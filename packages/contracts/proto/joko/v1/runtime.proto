@@ -217,6 +217,8 @@ message Target {
   optional string project_icon = 14;
   // Only routine completions are silenced. Errors and requests still notify.
   optional bool project_notifications_muted = 15;
+  // The original service can discover artwork in this trusted project.
+  optional bool project_artwork_available = 16;
 }
 
 enum SessionState {

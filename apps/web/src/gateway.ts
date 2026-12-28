@@ -22,7 +22,7 @@ import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readMode
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
 import { extensionHostUiPermission, extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
-import { ProjectArchiveBlocker, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
+import { ProjectArchiveBlocker, readProjectArtwork, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
 import { scheduleCheckDetails, scheduleCheckSucceeded, schedulePullRequestSkipReason,
   normalizeSchedulePullRequestRule, schedulePullRequestRuleFromProto, schedulePullRequestRuleToProto, schedulePullRequestUrl,
   schedulePluginSourcesFromProto, schedulePluginSourcesToProto } from "@joko/contracts";
@@ -1206,9 +1206,9 @@ export interface PiReleaseApi {
 }
 
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-  "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
+  "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+    "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
   piReleaseApi?(): PiReleaseApi;
   rendererSettingsClient?(): Client<typeof RendererSettingsService> | undefined;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
@@ -3971,6 +3971,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return this.#snapshot?.targets.find((target) => target.id === targetId);
   }
 
+  async getProjectArtwork(targetId: string, revision: bigint, online: boolean, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const reply = await createClient(TargetService, scope.transport).getProjectArtwork({
+      targetId, expectedRevision: { value: revision }, includePublicSources: online
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return readProjectArtwork(targetId, revision, online, reply);
+  }
+
   async getProjectArchivePreview(targetId: string, signal?: AbortSignal): Promise<GetProjectArchivePreviewResponse> {
     const scope = this.captureActionScope(signal);
     const preview = await createClient(TargetService, scope.transport).getProjectArchivePreview({ targetId }, { signal: scope.signal });
@@ -4699,6 +4708,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       pinned: protoTarget.pinned,
       archived: protoTarget.state === 2,
       projectArchivePreservesFiles: protoTarget.projectArchivePreservesFiles,
+      ...(protoTarget.projectArtworkAvailable && { projectArtworkAvailable: true }),
       ...(protoTarget.projectIcon && { projectIcon: protoTarget.projectIcon }),
       ...(protoTarget.projectNotificationsMuted !== undefined && { projectNotificationsMuted: protoTarget.projectNotificationsMuted }),
       ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
@@ -15944,6 +15954,7 @@ function mapTargetView(target: Snapshot["targets"][number], workspaces: readonly
     archived: target.state === 2,
     projectArchivePreservesFiles: target.projectArchivePreservesFiles,
     ...(target.projectIcon && { projectIcon: target.projectIcon }),
+    ...(target.projectArtworkAvailable && { projectArtworkAvailable: true }),
     ...(target.projectNotificationsMuted !== undefined && { projectNotificationsMuted: target.projectNotificationsMuted }),
     ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
     ...(target.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: target.sshWorktreeDerivationAllowed }),

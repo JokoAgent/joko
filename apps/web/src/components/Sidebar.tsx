@@ -195,6 +195,7 @@ import { dialogueBackends } from "./new-session-options.js";
 import { SidebarHoverCard, type SidebarHoverCardTriggerProps } from "./SidebarHoverCard.js";
 import { TaskTagDot, TaskTagDots, taskTagDisplayName } from "./TaskTags.js";
 import { ProjectIcon } from "./ProjectIcon.js";
+import { type ProjectArtworkSource, useDisplayedProjectIcon } from "./ProjectArtwork.js";
 import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 
 export const CONVERSATION_KEYWORD_DEBOUNCE_MS = 250;
@@ -361,6 +362,7 @@ interface SidebarRailPreviewState {
   readonly location: string;
 }
 interface SidebarProjectActions {
+  readonly projectArtwork?: ProjectArtworkSource;
   readonly allSessions: readonly SessionView[];
   readonly showArchived: boolean;
   readonly onEditTarget: (target: TargetView) => void;
@@ -441,6 +443,7 @@ export interface SidebarProps {
   readonly onRenameTarget?: (target: TargetView, name: string) => void;
   readonly onRemoveTarget?: (target: TargetView, archive?: GetProjectArchivePreviewResponse) => void;
   readonly getProjectArchivePreview?: SidebarProjectActions["getProjectArchivePreview"];
+  readonly projectArtwork?: ProjectArtworkSource;
   readonly onSetTargetSessionsArchived?: (target: TargetView, sessions: readonly SessionView[], archived: boolean) => void;
   readonly onCopyTargetLink?: (target: TargetView) => void;
   readonly onArchive: (session: SessionView) => void;
@@ -2224,6 +2227,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   ]);
   const railDialogueBackend = dialogueBackends(snapshot.backends, snapshot.settings.backendSettings)[0];
   const projectActions: SidebarProjectActions = {
+    projectArtwork: props.projectArtwork,
     showArchived,
     allSessions: navigationSessions,
     onEditTarget: (target) => navigateAndClose({ kind: "projects", projectId: target.id }),
@@ -6247,6 +6251,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
   const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();
   const [removeConfirmation, setRemoveConfirmation] = useState(false);
   const [projectArchive, setProjectArchive] = useState<GetProjectArchivePreviewResponse | "failed">();
+  const projectIcon = useDisplayedProjectIcon(target, actions.projectArtwork);
   const [archiveOnRemoval, setArchiveOnRemoval] = useState(false);
   const canReviewRemoval = target.projectArchivePreservesFiles === true && !target.archived && actions.getProjectArchivePreview !== undefined;
   const readRemovalReview = useEffectEvent((targetId: string, signal: AbortSignal) => actions.getProjectArchivePreview?.(targetId, signal));
@@ -6371,7 +6376,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
     }}
   >
     {!rail && (collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />)}
-    {(rail || target.projectIcon) && <ProjectIcon value={target.projectIcon} fallback={<FolderKanban aria-hidden="true" />} />}
+    {(rail || projectIcon) && <ProjectIcon value={projectIcon} fallback={<FolderKanban aria-hidden="true" />} />}
     {editing ? <input
       ref={renameRef}
       aria-label={t("projects.renameLabel")}
@@ -6421,7 +6426,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
         trigger={renderProjectHeader}
       >
         <div className="sidebar-hover-card__project-header">
-          <ProjectIcon value={target.projectIcon} fallback={<FolderOpen aria-hidden="true" />} />
+          <ProjectIcon value={projectIcon} fallback={<FolderOpen aria-hidden="true" />} />
           <strong>{target.name}</strong>
           <button
             type="button"

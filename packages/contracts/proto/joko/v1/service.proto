@@ -142,6 +142,7 @@ service BackendService {
 service TargetService {
   rpc ListTargets(ListTargetsRequest) returns (ListTargetsResponse);
   rpc GetTarget(GetTargetRequest) returns (GetTargetResponse);
+  rpc GetProjectArtwork(GetProjectArtworkRequest) returns (GetProjectArtworkResponse);
   rpc GetProjectArchivePreview(GetProjectArchivePreviewRequest) returns (GetProjectArchivePreviewResponse);
   // Browses directories on the connected Orchestrator node, never the client.
   rpc ListProjectDirectories(ListProjectDirectoriesRequest) returns (ListProjectDirectoriesResponse);
@@ -4423,4 +4424,30 @@ message WatchComputerAutomationRequest {}
 message WatchComputerAutomationResponse {
   ComputerAutomationSettings settings = 1;
   uint64 generation = 2;
+}
+
+message GetProjectArtworkRequest {
+  string target_id = 1;
+  Revision expected_revision = 2;
+  // Only from an explicit owner action. Background requests stay in the workspace.
+  bool include_public_sources = 3;
+}
+
+enum ProjectArtworkKind {
+  PROJECT_ARTWORK_KIND_UNSPECIFIED = 0;
+  PROJECT_ARTWORK_KIND_NONE = 1;
+  PROJECT_ARTWORK_KIND_LOCAL = 2;
+  PROJECT_ARTWORK_KIND_WEBSITE = 3;
+  PROJECT_ARTWORK_KIND_GITHUB = 4;
+}
+
+message GetProjectArtworkResponse {
+  string target_id = 1;
+  Revision target_revision = 2;
+  ProjectArtworkKind kind = 3;
+  // Relative asset path or public origin. Never an arbitrary renderer URL.
+  string source = 4;
+  bytes png = 5;
+  // Account artwork requires explicit selection and is never the project default.
+  bool candidate = 6;
 }

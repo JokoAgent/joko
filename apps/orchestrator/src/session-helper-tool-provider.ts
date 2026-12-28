@@ -664,6 +664,14 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     true
   ),
   nestedTool(
+    "get_project_icon",
+    "control",
+    "Find the automatic project icon and source, leaving manual settings intact. Use the same key as get_project_info. Public lookups require owner approval and are disabled in plan mode. A GitHub account avatar is only a candidate. Adopt it explicitly with update_project_info.",
+    objectSchema({ project_key: { type: "string", minLength: 1, maxLength: 4096 },
+      device: { type: "string", enum: ["local"] } }, ["project_key"]),
+    true
+  ),
+  nestedTool(
     "update_project_info",
     "control",
     "Review get_project_info first. Change name (blank restores default), icon (emoji, symbol:Rocket, text:AB:blue, PNG/JPEG/WebP data URI, null resets), or notificationsMuted (boolean, errors and requests stay enabled). A profile can combine name, icon and directories. Supply the entire ordered list to replace additional directories, [] to clear, or omit to preserve. Keep existing access, use write for new paths. Owner approval is required.",
@@ -941,7 +949,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session",
-      "rename_project", "remove_project", "create_project", "get_project_info", "update_project_info", ...HELPER_SETTINGS_ACTIONS],
+      "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
@@ -1813,18 +1821,20 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_available_models": return this.#listAvailableModels(input, caller, context, signal);
       case "list_projects": return this.#listProjects(input, caller, context, signal);
       case "get_project_info":
+      case "get_project_icon":
       case "update_project_info":
       case "rename_project":
       case "remove_project":
       case "create_project": {
-        assertKeys(input, name === "get_project_info" ? ["device", "project_key"] :
+        const readOnly = name === "get_project_info" || name === "get_project_icon";
+        assertKeys(input, readOnly ? ["device", "project_key"] :
           name === "update_project_info" ? ["device", "project_key", "field", "value"] :
           name === "rename_project" ? ["working_dir", "name"] :
           name === "create_project" ? ["working_dir", "device", "name"] : ["working_dir"]);
         if (input["device"] !== undefined && input["device"] !== "local") {
           throw new SessionHelperError("INVALID_ARGS", "Choose a project on the task computer.");
         }
-        const owner = this.#taskControlOwner(caller, context, signal, name === "get_project_info");
+        const owner = this.#taskControlOwner(caller, context, signal, readOnly);
         const service = this.#projectChanges?.();
         if (!service) throw new SessionHelperError("HOST_NOT_READY", "Project settings are unavailable.");
         const assertCurrent = () => {
@@ -1835,8 +1845,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             throw new SessionHelperError("PERMISSION_DENIED", "Use an original local task to manage this project.");
           }
         };
-        if (name === "get_project_info" || name === "update_project_info") {
-          return service.info(name, input, context, { connection: owner.connection, assertCurrent }, signal);
+        if (readOnly || name === "update_project_info") {
+          return service.info(name, input, context, { connection: owner.connection, assertCurrent, localOnly: !!caller.planMode }, signal);
         }
         return service.change(name, input["working_dir"], input["name"], context, { connection: owner.connection, assertCurrent }, signal);
       }
@@ -2496,8 +2506,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "list_projects") return localOwner && !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "rename_project" || tool.name === "remove_project" || tool.name === "create_project"
-          || tool.name === "get_project_info" || tool.name === "update_project_info") {
-          return localOwner && (!caller.planMode || tool.name === "get_project_info") && !!context.inputQueueItem
+          || tool.name === "get_project_info" || tool.name === "get_project_icon" || tool.name === "update_project_info") {
+          return localOwner && (!caller.planMode || tool.name === "get_project_info" || tool.name === "get_project_icon") && !!context.inputQueueItem
           && !!this.#host()?.captureOwnerInputConnection && !!this.#projectChanges?.();
         }
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);

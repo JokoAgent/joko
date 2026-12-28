@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { parseProjectIcon } from "@joko/contracts";
 import { ProjectIconField } from "./ProjectIconField.js";
+import { projectArtworkSource } from "./ProjectArtwork.js";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ProjectDirectoryListingView, TargetDraft, TargetView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -42,6 +43,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
   currentRef.current = { open, controller };
   const pickerOwner = localProjectPickerOwner(controller);
   const browserOwner = projectBrowserOwner(controller);
+  const artwork = projectArtworkSource(controller);
   useEffect(() => {
     pickerGenerationRef.current += 1;
     setPicking(false);
@@ -171,7 +173,8 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
         <label className="field"><span>{t("projects.name")}</span><input required maxLength={120} value={draft.name} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
         <label className="field"><span>{t("controls.backend")}</span><SelectControl disabled={editing || saving} value={draft.backendId} onChange={(event) => setDraft((current) => ({ ...current, backendId: event.target.value }))}>{snapshot.backends.map((backend) => <option value={backend.id} key={backend.id}>{backend.name}</option>)}</SelectControl></label>
         {target?.projectNotificationsMuted !== undefined && <>
-          <ProjectIconField key={target.id} value={draft.projectIcon ?? target.projectIcon ?? ""} t={t} disabled={saving}
+          <ProjectIconField key={JSON.stringify([target.id, target.revision.toString(), artwork?.owner])} target={target}
+            source={artwork} name={draft.name} value={draft.projectIcon ?? target.projectIcon ?? ""} t={t} disabled={saving}
             onBusy={setIconBusy} onChange={projectIcon => setDraft(current => ({ ...current, projectIcon }))} />
           <label className="check-row settings-form__wide"><CheckboxControl checked={draft.projectNotificationsMuted ?? target.projectNotificationsMuted}
             disabled={saving} onChange={event => {

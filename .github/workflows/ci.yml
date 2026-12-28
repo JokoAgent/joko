@@ -780,6 +780,13 @@ jobs:
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileExtensionsScreen.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'mobile Extension catalog authority|explicit saved-computer usage reads'
+      - name: Verify original project artwork, trust changes and completion notifications
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-artwork.test.ts src/project-profile.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'serializes project trust'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/mobile-push-store.test.ts
       - name: Verify task-scoped phone diagnostic consent and the original attachment
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

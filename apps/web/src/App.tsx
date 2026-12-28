@@ -177,6 +177,7 @@ import { isRuntimeProcessMonitorWindow } from "./runtime-process-monitor-window.
 import { ExtensionMainViewPage } from "./components/ExtensionMainViewPage.js";
 import { createProviderModelRefreshLifecycle } from "./provider-model-refresh-lifecycle.js";
 import type { NewSessionProjectPickerRequest } from "./components/NewSessionPage.js";
+import { projectArtworkSource } from "./components/ProjectArtwork.js";
 import type { ObjectiveDialogHandoffRequest } from "./components/ObjectiveIndicator.js";
 import type { MessageForkCompletion } from "./components/SessionPane.js";
 import type { DedicatedHardwareCommand, DedicatedHardwareTaskCatalog } from "./dedicated-hardware.js";
@@ -3691,6 +3692,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         onPin={(session) => runAction(`pin:${session.id}`, () => controller.pinSession(session.id, !session.pinned))}
         onPinTarget={(target) => runAction(`project-pin:${target.id}`, () => controller.updateTarget(target.id, { pinned: !target.pinned }, target.revision))}
         onRenameTarget={(target, name) => runAction(`project-rename:${target.id}`, () => controller.updateTarget(target.id, { name }, target.revision))}
+        projectArtwork={projectArtworkSource(controller)}
         getProjectArchivePreview={controller.archiveProjectKeepingFiles === undefined ? undefined : controller.getProjectArchivePreview}
         onRemoveTarget={(target, archive) => runAction(`project-archive:${target.id}`, async () => {
           if (archive === undefined) await controller.archiveTarget(target.id, true);

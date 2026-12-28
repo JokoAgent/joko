@@ -11,9 +11,11 @@ import { captureLocalProject as capture, hiddenWithProject, localProjectKey as k
 import type { ExtraDirectoryManager } from "./extra-directory-manager.js";
 import { projectInfoAction, type ProjectInfoAction } from "./session-helper-project-profile.js";
 import type { SessionHost } from "./session-host.js";
+import type { WorkspaceService } from "./workspace-service.js";
 
 export interface HelperProjectServices {
   store: OperationalStore;
+  workspaces?: WorkspaceService;
   directories?: { manager: ExtraDirectoryManager; refresh: (targetId: string) => Promise<void> };
   registration?: ProjectRegistration;
   run<T>(id: string, commit: () => Promise<T>): Promise<T>;
@@ -46,7 +48,7 @@ export class HelperProjectChanges {
   constructor(private readonly services: HelperProjectServices) {}
 
   info(action: ProjectInfoAction, input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
-    owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {
+    owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean }, signal?: AbortSignal) {
     return projectInfoAction(this.services, this.#pending, action, input, context, owner, signal);
   }
 

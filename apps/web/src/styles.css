@@ -4522,6 +4522,9 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .project-icon-field__row, .project-icon-field__symbols, .project-icon-field__colors { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .project-icon-field__row input:not([hidden]) { flex: 1 1 156px; min-width: 0; }
 .project-icon-field__row input[hidden] { display: none; }
+.project-icon-field__row > small { flex: 1 1 160px; }
+.project-icon-field__source { overflow-wrap: anywhere; min-width: 0; }
+.project-icon-field__result { flex: 1 0 100%; padding: 8px; border: 1px solid var(--line); background: var(--surface-sunken); }
 .project-icon-field__symbols { max-height: 124px; overflow-y: auto; padding: 6px; border: 1px solid var(--line); background: var(--surface-sunken); }
 .project-icon-field__symbols button, .project-icon-field__colors button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; color: var(--text-soft); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; }
 .project-icon-field__colors { gap: 2px; }

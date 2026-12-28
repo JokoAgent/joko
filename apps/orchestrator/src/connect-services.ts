@@ -605,6 +605,7 @@ import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } f
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
+import { resolveProjectArtwork } from "./project-artwork.js";
 import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
@@ -1687,6 +1688,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
   sessionLifecycleRetryDisposed.delete(application.store);
   application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
+    workspaces: dependencies.workspaceService,
     directories: {
       manager: dependencies.sessionHost.extraDirectories,
       refresh: targetId => dependencies.sessionHost.refreshTargetExtraDirectories(targetId)
@@ -3243,6 +3245,32 @@ export function createConnectServices(application: OrchestratorApplication, proj
         throw new ConnectError("Project not found.", Code.NotFound);
       }
       return { target: toProtoTarget(target) };
+    },
+    getProjectArtwork: async (request, context) => {
+      const connection = authenticate(context);
+      const target = requireUndeletedTarget(dependencies.store, request.targetId);
+      assertOrdinaryProjectMutation(target);
+      if (!request.expectedRevision) throw invalidArgument("expected_revision is required");
+      if (target.revision !== fromProtoRevision(request.expectedRevision, "get_project_artwork.expected_revision")) {
+        throw new ConnectError("The project changed. Refresh its settings.", Code.Aborted);
+      }
+      const controller = new AbortController();
+      const release = dependencies.connections.onRevoked(connection.id, () => controller.abort());
+      const signal = AbortSignal.any([controller.signal, context.signal]);
+      try {
+        const artwork = await resolveProjectArtwork({
+          store: dependencies.store, workspaces: dependencies.workspaceService, target, signal,
+          assertCurrent: () => dependencies.connections.fence(connection),
+          ...(request.includePublicSources && { allowPublic: async () => true })
+        });
+        signal.throwIfAborted();
+        dependencies.connections.fence(connection);
+        const kind = { none: contract.ProjectArtworkKind.NONE, local: contract.ProjectArtworkKind.LOCAL,
+          website: contract.ProjectArtworkKind.WEBSITE, github: contract.ProjectArtworkKind.GITHUB }[artwork.kind];
+        return { targetId: target.descriptor.id, targetRevision: toProtoRevision(target.revision), kind,
+          source: dependencies.credentials?.redactText(artwork.source) ?? artwork.source, candidate: artwork.candidate,
+          png: artwork.image ? Buffer.from(artwork.image.slice("data:image/png;base64,".length), "base64") : new Uint8Array() };
+      } finally { release(); }
     },
     getProjectArchivePreview: (request, context) => {
       authenticate(context);

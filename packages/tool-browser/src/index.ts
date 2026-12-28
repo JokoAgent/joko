@@ -4,6 +4,7 @@ export * from "./provider.js";
 export * from "./scroll.js";
 export * from "./dom-read.js";
 export * from "./proxy.js";
+export { isPublicBrowserHostname, requestPublicBrowserResource } from "./public-network.js";
 export * from "./real-profile.js";
 export * from "./takeovers.js";
 export { workspaceHtmlPreviewUrl, isWorkspaceHtmlPreviewUrl } from "./html-preview.js";

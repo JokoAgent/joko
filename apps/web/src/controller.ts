@@ -5944,6 +5944,7 @@ export function useAppController(): AppController {
     listNativeCatalogAdoptions: (signal) => gateway().listNativeCatalogAdoptions(signal),
     reconcileNativeCatalogAdoption: (operationId) => gateway().reconcileNativeCatalogAdoption(operationId),
     archiveTarget: (targetId, archived) => gateway().archiveTarget(targetId, archived),
+    getProjectArtwork: (targetId, revision, online, signal) => gateway().getProjectArtwork(targetId, revision, online, signal),
     getProjectArchivePreview: (targetId, signal) => gateway().getProjectArchivePreview(targetId, signal),
     archiveProjectKeepingFiles: (targetId, preview) => gateway().archiveProjectKeepingFiles(targetId, preview),
     deleteTarget: (targetId, deleteManagedWorkspace) => gateway().deleteTarget(targetId, deleteManagedWorkspace),

@@ -43,7 +43,7 @@ const GROUPS: readonly Control[] = [
   {
     key: "tasks.projects", domain: "tasks", title: "Registered projects",
     summary: "Find, create or restore projects. Read and edit names, icons, directories and notifications, or remove a project from the sidebar.",
-    names: ["list_projects", "rename_project", "remove_project", "create_project", "get_project_info", "update_project_info"],
+    names: ["list_projects", "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info"],
     terms: "项目列表 项目目录 项目路径 空项目 查询项目 任务电脑 项目别名 项目改名 移除项目 恢复项目 创建项目 添加项目 项目资料 项目图标 额外目录 项目静音 项目通知 project path directory alias rename remove restore create register profile icon mute notifications directories"
   },
   {

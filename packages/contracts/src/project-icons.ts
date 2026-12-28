@@ -1,3 +1,6 @@
+import { base64Encode } from "@bufbuild/protobuf/wire";
+import { ProjectArtworkKind, type GetProjectArtworkResponse } from "./gen/joko/v1/service_pb.js";
+
 // Public names only. A symbol is never an import path, URL or SVG payload.
 export const projectSymbols = [
   "Folder", "FolderOpen", "Code", "CodeXml", "Terminal", "SquareTerminal", "Braces", "FileCode",
@@ -67,4 +70,48 @@ export function parseProjectIcon(value: unknown): ProjectIcon | undefined {
   if (parts[0] === "text" && !color.startsWith("gradient-") && /^[\p{L}\p{N}]{1,2}$/u.test(parts[1])) {
     return { kind: "text", text: parts[1], color };
   }
+}
+
+export type ProjectArtworkPreview = { readonly kind: "none" } | {
+  readonly kind: "local" | "website" | "github";
+  readonly image: string;
+  readonly source: string;
+  readonly candidate: boolean;
+};
+
+export function projectInitialsIcon(name: string): string {
+  const normalized = name.normalize("NFKC").trim();
+  const words = normalized.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const [first, next] = Array.from(words[0] ?? "P");
+  const last = words.length > 1 ? Array.from(words.at(-1)!)[0]
+    : /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(first!) ? next : "";
+  const letters = Array.from((first! + (last ?? "")).toUpperCase()).filter(char => /[\p{L}\p{N}]/u.test(char)).slice(0, 2).join("");
+  let slot = 0;
+  for (const char of normalized.toLowerCase() || "project") slot = (31 * slot + char.codePointAt(0)!) % (projectTagColors.length - 1);
+  return "text:" + (letters || "P") + ":" + projectTagColors[slot];
+}
+
+/** Validate the response for this project and this lookup, before displaying even the source text. */
+export function readProjectArtwork(targetId: string, revision: bigint, online: boolean,
+  reply: GetProjectArtworkResponse): ProjectArtworkPreview {
+  const { png, kind, candidate, source } = reply;
+  if (!targetId || revision < 1n || reply.targetId !== targetId || reply.targetRevision?.value !== revision) {
+    throw new Error("The project changed. Refresh its settings.");
+  }
+  if (kind === ProjectArtworkKind.NONE && !candidate && !png.length && !source) return { kind: "none" };
+  const local = kind === ProjectArtworkKind.LOCAL;
+  const website = kind === ProjectArtworkKind.WEBSITE;
+  const github = kind === ProjectArtworkKind.GITHUB;
+  if ((!local && (!online || !github && !website)) || candidate !== github || !source || source.length > 2048
+    || /[\p{C}\p{Zl}\p{Zp}]/u.test(source)
+    || local && (/[\\:?#]/u.test(source) || source.split("/").some(part => !part || part.startsWith(".")))
+    || website && !/^https:\/\/(?:[\w.-]+|\[[a-f0-9:.]+\])$/iu.test(source)
+    || github && !/^https:\/\/github\.com\/[\w.-]+$/iu.test(source)
+    || png.length < 57 || png.length > 48 * 1024
+    || ![0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130].every((v, i) => png[png.length - 12 + i] === v)
+    || ![137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 96, 0, 0, 0, 96].every((v, i) => png[i] === v)) {
+    throw new Error("Invalid project artwork.");
+  }
+  return { kind: local ? "local" : github ? "github" : "website", source, candidate,
+    image: "data:image/png;base64," + base64Encode(png) };
 }

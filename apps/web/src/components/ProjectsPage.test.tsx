@@ -281,8 +281,48 @@ it("edits project symbols and completion preferences against the reviewed revisi
   expect(updateTarget).toHaveBeenLastCalledWith("project", { name: "Project", projectIcon: "" }, 1n);
 });
 
+it("keeps local automatic icons separate from explicit online candidates on the original project", async () => {
+  const image = "data:image/png;base64,QUJD";
+  const update = vi.fn<AppController["updateTarget"]>().mockResolvedValue();
+  const artwork = vi.fn<NonNullable<AppController["getProjectArtwork"]>>().mockImplementation(async (_id, _revision, online) => online
+    ? { kind: "github", source: "https://github.com/acme", candidate: true, image } : { kind: "none" });
+  const view = await mountProjectEditor(update, { projectNotificationsMuted: false, projectArtworkAvailable: true }, artwork);
+  expect(view.host.querySelector(".project-card__icon")?.textContent).toBe("P");
+  await view.edit("Two Words");
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  expect(dialog.querySelector(".project-card__icon")?.textContent).toBe("TW");
+  expect(artwork.mock.calls.every(([, , online]) => !online)).toBe(true);
+  await act(async () => button(dialog, "Look online").click());
+  expect(artwork).toHaveBeenLastCalledWith("project", 1n, true, expect.anything());
+  expect(dialog.textContent).toContain("GitHub account avatar");
+  expect(dialog.querySelector(".project-card__icon")?.textContent).toBe("TW");
+  expect(update).not.toHaveBeenCalled();
+  await act(async () => button(dialog, "Use this icon").click());
+  expect(dialog.querySelector(".project-card__icon img")?.getAttribute("src")).toBe(image);
+  await view.save();
+  expect(update).toHaveBeenCalledExactlyOnceWith("project", { name: "Two Words", projectIcon: image }, 1n);
+});
+
+it("drops a stale automatic image, and never starts passive reads for manually configured project cards", async () => {
+  const first = Promise.withResolvers<import("@joko/contracts").ProjectArtworkPreview>();
+  const old = "data:image/png;base64,QUJD", next = "data:image/png;base64,REVG";
+  const artwork = vi.fn<NonNullable<AppController["getProjectArtwork"]>>().mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ kind: "local", image: next, source: "icon.png", candidate: false });
+  const view = await mountProjectEditor(vi.fn(), { projectNotificationsMuted: false, projectArtworkAvailable: true }, artwork);
+  expect(artwork).toHaveBeenCalledExactlyOnceWith("project", 1n, false, expect.anything());
+  await view.replaceProject("New", 2n);
+  expect(artwork.mock.calls[0]![3].aborted).toBe(true);
+  await act(async () => first.resolve({ kind: "local", image: old, source: "old.png", candidate: false }));
+  expect(view.host.querySelector(".project-card__icon img")?.getAttribute("src")).toBe(next);
+  artwork.mockClear();
+  const manual = await mountProjectEditor(vi.fn(), { projectNotificationsMuted: false, projectArtworkAvailable: true, projectIcon: "text:J" }, artwork);
+  expect(manual.host.querySelector(".project-card__icon")?.textContent).toBe("J");
+  expect(artwork).not.toHaveBeenCalled();
+});
+
 async function mountProjectEditor(updateTarget: AppController["updateTarget"],
-  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted"> = {}) {
+  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted" | "projectArtworkAvailable"> = {},
+  getProjectArtwork?: AppController["getProjectArtwork"]) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -292,7 +332,7 @@ async function mountProjectEditor(updateTarget: AppController["updateTarget"],
   let snapshot = { ...emptySnapshot(), targets: [target] };
   const refresh = vi.fn(async () => undefined);
   const controller = { state: { connectionState: "connected", activeProfile: { id: "profile", serverId: "node" },
-    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh } as unknown as AppController;
+    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh, getProjectArtwork } as unknown as AppController;
   const render = () => act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
     t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }}
     onOpenNavigation={() => undefined} prepareSessionRemoval={async () => undefined} />));

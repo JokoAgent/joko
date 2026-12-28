@@ -4059,6 +4059,18 @@ describe("Connect security and protocol audit", () => {
       mkdirSync(root);
       store.upsertTarget({ id: targetId, backendId: "pi", displayName: "Before", workspaceRoot: root, managed: false, trusted: true }, { workspaceId });
       await workspaces.register({ id: workspaceId, root, displayName: "Before", trusted: true });
+      writeFileSync(join(root, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"><rect width="20" height="30" fill="blue"/></svg>');
+      const targets = createClient(contract.TargetService, transport);
+      const originalRevision = store.getTarget(targetId).revision;
+      const artwork = (value = store.getTarget(targetId).revision) => targets.getProjectArtwork({ targetId, expectedRevision: { value } }, auth);
+      await expect(targets.getProjectArtwork({ targetId }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(targets.getProjectArtwork({ targetId, expectedRevision: { value: originalRevision } })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      const discovered = await artwork();
+      expect(discovered).toMatchObject({ targetId, kind: contract.ProjectArtworkKind.LOCAL, source: "favicon.svg", candidate: false,
+        targetRevision: { value: originalRevision } });
+      expect([...discovered.png.slice(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+      rmSync(join(root, "favicon.svg"));
+      expect(toProtoTarget(store.getTarget(targetId)).projectIcon).toBeUndefined();
       const trust = (operationId: string, trusted: boolean) => request(operationId, {
         case: "setWorkspaceTrust", value: create(contract.SetWorkspaceTrustMutationSchema, { workspaceId, trusted })
       });
@@ -4086,6 +4098,8 @@ describe("Connect security and protocol audit", () => {
       expect(revoked.operation?.state).toBe(contract.OperationState.SUCCEEDED);
       await checkedRename;
       expect(toProtoTarget(store.getTarget(targetId))).toMatchObject({ projectNotificationsMuted: false });
+      await expect(artwork(originalRevision)).rejects.toMatchObject({ code: Code.Aborted });
+      await expect(artwork()).rejects.toMatchObject({ code: Code.PermissionDenied });
       expect(toProtoTarget(store.getTarget(targetId)).projectIcon).toBeUndefined();
       rename.mutation.preconditions[0]!.expectedRevision = create(contract.RevisionSchema, { value: store.getTarget(targetId).revision });
       await expect(operations.submitOperation({ ...rename, operationId: "rename-current-trust-project" }, authenticate(otherToken)))

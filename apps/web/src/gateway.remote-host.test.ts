@@ -3,6 +3,7 @@ import { createRouterTransport, type Transport } from "@connectrpc/connect";
 import {
   CapabilitySupport,
   DeviceSshService,
+  ProjectArtworkKind, GetProjectArtworkResponseSchema,
   BeginCredentialUploadResponseSchema,
   CreateRemoteHostResponseSchema,
   EntityKind,
@@ -39,6 +40,33 @@ import type { AppSnapshot } from "./model.js";
 
 describe("Remote Host gateway", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("binds automatic artwork to the requested target and revision, with no public sources on a passive read", async () => {
+    let revision = 6n;
+    const calls: boolean[] = [];
+    const transport = remoteTransport((method, request) => {
+      expect(method).toBe("getProjectArtwork");
+      expect(request).toMatchObject({ targetId: "source", expectedRevision: { value: 6n } });
+      calls.push(request.includePublicSources);
+      return create(GetProjectArtworkResponseSchema, { targetId: request.targetId, targetRevision: { value: revision }, kind: ProjectArtworkKind.GITHUB,
+        source: "https://github.com/acme", candidate: true,
+        png: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAA1BMVEUWapGny8LnAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAIElEQVRoge3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAHQNJGAAAbenHgoAAAAASUVORK5CYII=", "base64") });
+    });
+    const paired = createOrchestratorGateway(
+      { id: "paired", deviceId: "controller", name: "Desktop", origin: "http://127.0.0.1:4318", serverId: "paired-server" },
+      "test-pairing", {}, () => transport
+    );
+    const signal = new AbortController().signal;
+    await paired.connect();
+    await expect(paired.getProjectArtwork("source", 6n, false, signal)).rejects.toThrow("Invalid project artwork");
+    await expect(paired.getProjectArtwork("source", 6n, true, signal)).resolves.toMatchObject({
+      kind: "github", candidate: true, source: "https://github.com/acme", image: expect.stringMatching(/^data:image\/png;base64,/u)
+    });
+    revision = 7n;
+    await expect(paired.getProjectArtwork("source", 6n, true, signal)).rejects.toThrow("project changed");
+    expect(calls).toEqual([false, true, true]);
+    paired.disconnect();
+  });
 
   it("binds discovery, enrollment and withdrawal to the paired profile and original SSH target over Connect", async () => {
     let controllerDeviceId = "controller", targetDeviceId = "desktop";

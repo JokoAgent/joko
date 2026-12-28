@@ -15,9 +15,10 @@ const pathText = (value: string) => text(value) && (posix.isAbsolute(value) || w
 const hidden = (row: StoredTarget) => metadata(row).state === "archived";
 const directoryExists = (path: string) => stat(path).then(info => info.isDirectory(), () => false);
 
-export function visibleProject(row: StoredTarget, includeHidden = false) {
+export function visibleProject(row: StoredTarget, includeHidden = false, includeSsh = false) {
   const { descriptor: target } = row, meta = metadata(row);
-  return !target.managed && !target.remoteWorkspace && !isTargetDeleted(row) && !isPersonalDevelopmentTarget(row)
+  return !target.managed && (!target.remoteWorkspace || includeSsh && target.remoteWorkspace.kind === "ssh")
+    && !isTargetDeleted(row) && !isPersonalDevelopmentTarget(row)
     && !target.id.startsWith("extension-team-target-") && meta.state !== "deleting" && (includeHidden || !hidden(row))
     && meta.partnerId == null && !(typeof meta.kind === "string" && /^(?:partner|plugin|extension)(?:_|$)/u.test(meta.kind));
 }

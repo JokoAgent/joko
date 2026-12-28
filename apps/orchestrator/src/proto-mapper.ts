@@ -221,6 +221,7 @@ import {
 } from "@joko/contracts";
 import * as contract from "@joko/contracts";
 import type { CodeHostSessionReferenceProjection } from "@joko/code-host";
+import { visibleProject } from "./session-helper-projects.js";
 import { assertAudioArtifactMetadata, NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, nativeStartScopeOptionsAreValid, redactSecrets, sanitizePublicError, SESSION_REWIND_SERVICE_NODE_ONLY_OPTION, type AudioArtifactMetadata } from "@joko/core";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { validatedProviderCredentialSurfaces } from "./provider-credential-surface.js";
@@ -655,6 +656,7 @@ export function toProtoTarget(record: StoredTarget): ProtoTarget {
     pinned: booleanField(metadata, "pinned") ?? false,
     projectIcon: stringField(metadata, "projectIcon"),
     projectNotificationsMuted: booleanField(metadata, "projectNotificationsMuted") ?? false,
+    projectArtworkAvailable: record.descriptor.trusted && visibleProject(record, true, true),
     createdAt: toProtoTimestamp(record.createdAt),
     lastActivityAt: toProtoTimestamp(record.updatedAt),
     version: toProtoEntityVersion(record.revision, 0, record.updatedAt),

@@ -46,7 +46,7 @@ export interface BrowserPublicResponse {
 export async function requestPublicBrowserResource(
   url: URL,
   options: { readonly maximumBytes: number; readonly signal: AbortSignal; readonly assertCurrent: () => void;
-    readonly method?: "GET" | "HEAD"; readonly origin?: "null" }
+    readonly method?: "GET" | "HEAD"; readonly origin?: "null"; readonly identifyApplication?: boolean }
 ): Promise<BrowserPublicResponse> {
   if (url.protocol !== "https:" && url.protocol !== "http:" || url.username || url.password) {
     throw new Error("Browser resources require a public HTTP(S) URL.");
@@ -59,7 +59,8 @@ export async function requestPublicBrowserResource(
     const request = (url.protocol === "https:" ? httpsRequest : httpRequest)({
       hostname: pinned.address, port: url.port || undefined, path: `${url.pathname}${url.search}`,
       ...(url.protocol === "https:" && isIP(hostname) === 0 ? { servername: hostname } : {}),
-      headers: { host: url.host, "accept-encoding": "identity", ...(options.origin === undefined ? {} : { origin: options.origin }) },
+      headers: { host: url.host, "accept-encoding": "identity", ...(options.origin === undefined ? {} : { origin: options.origin }),
+        ...(options.identifyApplication && { "user-agent": "Joko" }) },
       method: options.method ?? "GET", agent: false, signal: options.signal
     }, async response => {
       const { headers, statusCode: status = 502 } = response;

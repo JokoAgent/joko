@@ -176,6 +176,7 @@ export interface BackendView {
 }
 
 export interface TargetView {
+  readonly projectArtworkAvailable?: boolean;
   readonly projectIcon?: string;
   readonly projectNotificationsMuted?: boolean;
   readonly id: string;
@@ -7244,6 +7245,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   }, expectedRevision: bigint): Promise<void>;
   /** Returns the same Target from the authoritative post-operation snapshot, or undefined if it no longer exists. */
   archiveTarget(targetId: string, archived: boolean): Promise<TargetView | undefined>;
+  getProjectArtwork?(targetId: string, revision: bigint, online: boolean, signal: AbortSignal): Promise<import("@joko/contracts").ProjectArtworkPreview>;
   getProjectArchivePreview?(targetId: string, signal?: AbortSignal): Promise<import("@joko/contracts").GetProjectArchivePreviewResponse>;
   archiveProjectKeepingFiles?(targetId: string, preview: import("@joko/contracts").GetProjectArchivePreviewResponse): Promise<void>;
   deleteTarget(targetId: string, deleteManagedWorkspace: boolean): Promise<void>;

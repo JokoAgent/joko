@@ -5,15 +5,16 @@ import { containsRecognizedCredential } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord, type StoredTarget } from "@joko/store";
 import type { ProjectDirectoryInput } from "./extra-directory-manager.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
+import { resolveProjectArtwork } from "./project-artwork.js";
 import { prepareProjectIcon, projectProfileMetadata, type ProjectProfilePatch } from "./project-profile.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperProjectServices } from "./session-helper-project-changes.js";
 import { captureLocalProject, localProjectKey, projectIdentity, visibleProject } from "./session-helper-projects.js";
 
-export type ProjectInfoAction = "get_project_info" | "update_project_info";
+export type ProjectInfoAction = "get_project_info" | "get_project_icon" | "update_project_info";
 type Fields = Readonly<Record<string, unknown>>;
-type Owner = { connection: ConnectionRecord; assertCurrent: () => void };
+type Owner = { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean };
 type Saved = { approved: false } | { approved: true; saved: true; refresh?: string };
 
 const invalid = (message: string) => new SessionHelperError("INVALID_ARGS", message);
@@ -122,6 +123,41 @@ export async function projectInfoAction(services: HelperProjectServices, pending
   if (path.length > 4096 || !isAbsolute(path) || !ordinaryText(path, redact)) throw invalid("Use local: followed by the exact registered project path.");
   const before = captureLocalProject(store, path);
   const target = before.root.descriptor;
+  if (action === "get_project_icon") {
+    const input = context.inputQueueItem;
+    if (!services.workspaces) throw new SessionHelperError("HOST_NOT_READY", "Project icons are unavailable.");
+    if (!input || !target.trusted) throw denied();
+    const controller = new AbortController();
+    const detach = revoke(connection.id, () => controller.abort());
+    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const check = () => {
+      active.throwIfAborted();
+      assertCurrent();
+      if (captureLocalProject(store, path).stamp !== before.stamp) throw changed();
+    };
+    const zh = persistedLocale(store) === "zh-CN";
+    const ask = async (origin?: string) => {
+      check();
+      const approved = await approve({
+        id: "helper-project-icon-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation: context.generation,
+        tool: action, assertCurrent: check,
+        title: origin ? zh ? "联网查找项目图标？" : "Look online for a project icon?"
+          : zh ? "允许读取其他项目的自动图标？" : "Read another project's automatic icon?",
+        summary: [redact(path), ...(origin ? [redact(origin)] : []),
+          zh ? "将向当前任务返回来源和缩略图，保留原设置。" : "Return the source and thumbnail to this task. Keep the current settings."].join("\n")
+      }, active);
+      check();
+      if (!approved) throw denied();
+      return true;
+    };
+    try {
+      if (!before.rows.some(row => row.descriptor.id === context.targetId)) await ask();
+      const icon = await resolveProjectArtwork({ store, target: before.root, workspaces: services.workspaces,
+        signal: active, assertCurrent: check, ...(!owner.localOnly && { allowPublic: ask }) });
+      check();
+      return { icon: { ...icon, source: redact(icon.source) } };
+    } finally { detach(); }
+  }
   const snapshot = directories?.manager.projectSnapshot(target.id);
   const rows = snapshot?.records ?? [];
   if (action === "get_project_info") {

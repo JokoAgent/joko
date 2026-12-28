@@ -52,12 +52,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(73);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(73);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(74);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(74);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(39);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(40);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -70,7 +70,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 39 },
+        { name: "control", tool_count: 40 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -118,6 +118,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "stop_session_turn",
       "list_projects",
       "get_project_info",
+      "get_project_icon",
       "update_project_info",
       "rename_project",
       "remove_project",
@@ -1813,6 +1814,40 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.getTarget("independent")).toEqual(independent);
     expect(store.getSession("session-a")).toEqual(task);
     expect(existsSync(roots.a)).toBe(true);
+  });
+
+  it("returns automatic artwork without changing a manual icon and asks the original owner before another project or network lookup", async ({ onTestFinished }) => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "art", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const workspaces = new WorkspaceService();
+    onTestFinished(() => workspaces.close());
+    const target = store.getTarget("target-b");
+    const id = target.descriptor.id;
+    const initial = store.upsertTarget(target.descriptor, { projectIcon: "symbol:Rocket" });
+    await workspaces.register({ id, root: roots.b, displayName: "Local", trusted: true });
+    await workspaces.register({ id: "target-a", root: roots.a, displayName: "Other", trusted: true });
+    writeFileSync(join(roots.b, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>');
+    writeFileSync(join(roots.a, "package.json"), JSON.stringify({ homepage: "https://example.com" }));
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => false);
+    const changes = new HelperProjectChanges({ store, approve, workspaces, run: (_id, task) => task(),
+      revoke: () => () => {}, publish: vi.fn(), redact: text => text });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const read = (root: string) => callNested(provider, "get_project_icon", { project_key: "local:" + root }, {
+      ...context("session-b", id), localProductScope: true, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "icon-input", runId: "current", attemptId: "attempt" } });
+    expect(resultData(await read(roots.b))).toMatchObject({ icon: { source: "favicon.svg", kind: "local", candidate: false,
+      image: expect.stringMatching(/^data:image\/png;base64,/u) } });
+    expect(approve).not.toHaveBeenCalled();
+    expect(store.getTarget(id)).toEqual(initial);
+    expect(errorData(await read(roots.a))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    approve.mockResolvedValueOnce(true);
+    expect(errorData(await read(roots.a))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledTimes(3);
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.id, tool: "get_project_icon",
+      summary: expect.stringContaining("https://example.com") }), expect.anything());
+    store.upsertTarget({ ...target.descriptor, trusted: false }, initial.metadata);
+    expect(errorData(await read(roots.b))).toMatchObject({ errorCode: "UNTRUSTED_TARGET" });
   });
 
   it("reads and edits a reviewed local profile atomically and preserves existing roots, task choices and workbench grants", async () => {

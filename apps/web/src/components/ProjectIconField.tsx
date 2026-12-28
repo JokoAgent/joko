@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { FolderKanban, Upload } from "lucide-react";
-import { parseProjectIcon, projectIconColors, projectSymbols, type ProjectIconColor } from "@joko/contracts";
+import { parseProjectIcon, projectIconColors, projectInitialsIcon, projectSymbols, type ProjectArtworkPreview, type ProjectIconColor } from "@joko/contracts";
+import type { TargetView } from "../model.js";
+import { canReadProjectArtwork, useProjectArtwork, type ProjectArtworkSource } from "./ProjectArtwork.js";
 import { ProjectIcon, projectIconPaint } from "./ProjectIcon.js";
 import { Button } from "./ui.js";
 import type { Translator } from "./types.js";
 
-export function ProjectIconField({ value, t, disabled, onChange, onBusy }: {
+export function ProjectIconField({ value, t, disabled, onChange, onBusy, target, source, name }: {
+  readonly target: TargetView;
+  readonly source?: ProjectArtworkSource;
+  readonly name: string;
   readonly value: string;
   readonly t: Translator;
   readonly disabled: boolean;
@@ -14,13 +19,29 @@ export function ProjectIconField({ value, t, disabled, onChange, onBusy }: {
 }): JSX.Element {
   const file = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | undefined>(undefined);
+  const search = useRef<AbortController | undefined>(undefined);
+  const [online, setOnline] = useState<ProjectArtworkPreview | "busy" | "failed">();
+  const local = useProjectArtwork(target, source);
+  const automatic = local?.kind === "local" ? local.image : projectInitialsIcon(name);
+  const canSearch = source && canReadProjectArtwork(target) && local?.kind !== "local";
   const [failed, setFailed] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const icon = parseProjectIcon(value);
   const color = icon?.kind === "text" || icon?.kind === "symbol" ? icon.color : "default";
   const label = icon?.kind === "emoji" ? icon.emoji : value.startsWith("text:") ? value.split(":")[1] : "";
   const paint = (next: ProjectIconColor) => next === "default" ? "" : ":" + next;
-  useEffect(() => () => { pending.current?.abort(); }, []);
+  useEffect(() => () => { pending.current?.abort(); search.current?.abort(); }, []);
+  const find = async () => {
+    if (!source || !canSearch || disabled) return;
+    search.current?.abort();
+    const request = new AbortController();
+    search.current = request;
+    setOnline("busy");
+    try {
+      const result = await source.read(target.id, target.revision, true, request.signal);
+      if (!request.signal.aborted) setOnline(result);
+    } catch { if (!request.signal.aborted) setOnline("failed"); }
+  };
   const select = (next: string) => {
     pending.current?.abort();
     pending.current = undefined;
@@ -56,7 +77,7 @@ export function ProjectIconField({ value, t, disabled, onChange, onBusy }: {
   return <div className="field settings-form__wide project-icon-field">
     <span>{t("projects.icon")}</span>
     <div className="project-icon-field__row">
-      <span className="project-card__icon"><ProjectIcon value={value} fallback={<FolderKanban aria-hidden="true" />} /></span>
+      <span className="project-card__icon"><ProjectIcon value={value || automatic} fallback={<FolderKanban aria-hidden="true" />} /></span>
       <input aria-label={t("projects.letters")} placeholder={t("projects.letters")} value={label ?? ""} disabled={disabled}
         maxLength={32} onChange={event => {
           const next = event.target.value;
@@ -72,6 +93,21 @@ export function ProjectIconField({ value, t, disabled, onChange, onBusy }: {
       }} />
       <Button disabled={disabled || !value} onClick={() => select("")}>{t("projects.resetIcon")}</Button>
     </div>
+    {!value && local?.kind === "local" && <small className="project-icon-field__source">{local.source}</small>}
+    {canSearch && <div className="project-icon-field__row">
+      <Button disabled={disabled || online === "busy"} onClick={() => { void find(); }}>
+        {t(online === "busy" ? "projects.lookingUp" : "projects.lookOnline")}
+      </Button>
+      <small>{t("projects.lookupHint")}</small>
+      {online === "failed" && <small role="alert">{t("projects.lookupFailed")}</small>}
+      {typeof online === "object" && (online.kind === "none"
+        ? <small role="status">{t("projects.noArtwork")}</small>
+        : <div className="project-icon-field__row project-icon-field__result">
+            <span className="project-card__icon"><ProjectIcon value={online.image} /></span>
+            <small className="project-icon-field__source">{online.candidate ? t("projects.accountAvatar") + " · " : ""}{online.source}</small>
+            <Button disabled={disabled || value === online.image} onClick={() => select(online.image)}>{t("projects.useIcon")}</Button>
+          </div>)}
+    </div>}
     {showOptions && <div className="project-icon-field__symbols" role="group" aria-label={t("projects.symbols")}>
       {projectSymbols.map(name => <button key={name} type="button" disabled={disabled} title={name} aria-label={name}
         aria-pressed={icon?.kind === "symbol" && icon.name === name}
