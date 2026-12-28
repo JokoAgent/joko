@@ -3718,6 +3718,7 @@ export async function createOrchestratorApplication(
   let extensionOAuthCards: ExtensionOAuthCards | undefined;
   let extensionText: ExtensionText | undefined;
   const extensionTasks: ExtensionTasks = taskAuthority = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
+    modelSources: { hosted: hostedAgentSources, peers: devicePeers, groups: providerGroups?.taskModels },
     locale: () => persistedLocale(store),
     autoTitle: (sessionId, prompt) => navigationForHelperTools?.observeAcceptedPrompt(sessionId, prompt),
     openTask: input => extensionTaskViews.openOwned(input),

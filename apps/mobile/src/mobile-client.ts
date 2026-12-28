@@ -4498,7 +4498,7 @@ export class MobileClient {
       setTaskPreferences: (expected, preferences, model, permissionMode, signal, workerPermissionMode) => owned(signal, async current => {
         await readExactDetail(expected, current); const api = this.network.extensionTaskApi?.(context.credential);
         if (!api || preferences.extensionId !== expected.extensionId) throw new Error("Plugin task preferences are unavailable.");
-        const result = await api.updatePreferences({ extensionId: expected.extensionId, expectedRevision: preferences.revision, model, permissionMode,
+        const result = await api.updatePreferences({ extensionId: expected.extensionId, expectedRevision: preferences.revision, supportsModelSources: true, model, permissionMode,
           ...(workerPermissionMode === undefined ? {} : { workerPermissionMode }),
           targetId: mobileExtensionTaskTarget(preferences, model) }, { signal: current }); requireCurrent(current);
         if (!result.preferences || result.preferences.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed."); return result.preferences;

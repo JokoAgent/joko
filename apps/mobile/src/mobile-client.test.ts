@@ -4000,6 +4000,9 @@ describe("mobile Extension catalog authority", () => {
     expect(update.mock.calls[2]?.[0]).toMatchObject({ expectedRevision: { value: 7n }, targetId: undefined, model: otherModel, permissionMode: PermissionMode.ASK });
     await transport.setTaskPreferences!(extension, preferences, preferences.model, PermissionMode.BYPASS_PERMISSIONS, signal, PermissionMode.AUTO);
     expect(update.mock.calls[3]?.[0]).toMatchObject({ expectedRevision: { value: 7n }, targetId: "opaque-approved-directory", permissionMode: PermissionMode.BYPASS_PERMISSIONS, workerPermissionMode: PermissionMode.AUTO });
+    const grouped = { ...otherModel, agentDeviceId: "office", modelGroup: "review", selectionKey: "a".repeat(64) };
+    await transport.setTaskPreferences!(extension, preferences, grouped, PermissionMode.ASK, signal);
+    expect(update.mock.calls[4]?.[0]).toMatchObject({ supportsModelSources: true, targetId: "opaque-approved-directory", model: grouped });
     await transport.retryTaskWriteAccess!(extension, "owned-task", signal).result;
     expect(retry).toHaveBeenCalledWith({ extensionId: extension.extensionId, taskId: "owned-task" }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(network.extensionTaskApi).toHaveBeenCalledWith(credential);
@@ -4007,7 +4010,7 @@ describe("mobile Extension catalog authority", () => {
     await expect(transport.setTaskPreferences!(extension, preferences, undefined, PermissionMode.ASK, signal)).rejects.toThrow(/owner changed/u);
     await expect(transport.retryTaskWriteAccess!(extension, "owned-task", signal).result).rejects.toThrow(/owner changed/u);
     expect(retry).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledTimes(4);
+    expect(update).toHaveBeenCalledTimes(5);
   });
   it("settles only the exact permission opened by the current plugin retry without selecting its task", async () => {
     const network = fakeNetwork(), extension = mobileExtensionFixture();

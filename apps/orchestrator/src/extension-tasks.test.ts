@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionTaskService, ServerInfoSchema } from "@joko/contracts";
+import { ExtensionTaskService, ServerInfoSchema, HostedAgentBackendCatalogSchema, TaskModelGroupSchema, TaskModelGroupStrategy, PermissionMode } from "@joko/contracts";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
+import { TaskModelGroups } from "./task-model-groups.js";
+import type { CompanionRouting } from "./partner-network-models.js";
 import { Code, ConnectError, createClient, createRouterTransport } from "@connectrpc/connect";
 import { createExtensionTaskConnectService } from "./extension-task-connect-service.js";
 import type { ConnectionManager } from "./connection-manager.js";
@@ -28,7 +32,7 @@ import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly targets?: boolean; readonly files?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
+async function fixture(options: { readonly hosted?: boolean; readonly im?: boolean; readonly edits?: boolean; readonly targets?: boolean; readonly files?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-plugin-tasks-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   await artifacts.initialize();
@@ -36,6 +40,10 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
   const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, permissionModes, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
     ? { ...capability, options: [...permissionModes] } : capability).concat({ key: "permission.change", supported: true },
       { key: "input.file", supported: options.files === true }) });
+  if (options.hosted) {
+    const original = adapter.describe.bind(adapter);
+    vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await original(), adapterKind: "hosted" }));
+  }
   let restarting: (id: string) => boolean = () => false;
   const host = new SessionHost(store, artifacts, [adapter], { partnerSessionRestarting: id => restarting(id) }); await host.initialize();
   const profiles = options.im ? new PartnerStore(join(root, "partners.db")) : undefined;
@@ -54,7 +62,7 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
   const autoTitle = vi.fn<(sessionId: string, prompt: PromptInput) => void>();
-  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, autoTitle, locale: () => "zh-CN", catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  const tasks = new ExtensionTasks({ store, host, modelSources: {}, imPartners, artifacts, autoTitle, locale: () => "zh-CN", catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
   restarting = id => tasks.im?.restarting(id) === true;
   await teams.initialize();
   installation = tasks.installation(extensionId, "resource");
@@ -68,6 +76,90 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
     changePackage: () => { discoveredRevision = "replacement"; },
     disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
 }
+async function pluginModelFixture(hosted = false) {
+  const f = await fixture({ hosted }), backendId = f.adapter.id;
+  const model = f.store.getBackend(backendId).descriptor.models[0]!, groupId = "reviewers";
+  const source = { controllerDeviceId: "controller", targetDeviceId: "office-pc", backendId: "pi" };
+  let granted = true, revision = 2n;
+  const check = () => { if (!granted) throw new Error("withdrawn"); };
+  const reference = { sourceKey: "original", backendId, providerId: model.providerId, modelId: model.modelId };
+  const ownerGeneration = () => "original-owner";
+  const directory = new ProviderGroupDirectory({ sources: () => [{ key: reference.sourceKey, kind: hosted ? "device" : "local",
+    backendId, nativeBackendId: hosted ? source.backendId : backendId, providerId: model.providerId, nodeId: "office-node",
+    displayName: "Office", providerName: "Work", agentKind: "pi", available: granted, remotelyEnabled: hosted,
+    ...(hosted && { controllerDeviceId: source.controllerDeviceId }), models: [model], assertCurrent: check }], running: () => 0,
+    ownerGeneration, quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
+  const groups = new TaskModelGroups({ store: f.store, ownerId: "home", directory, now: Date.now, modelEnabled: () => true, ownerGeneration });
+  const config = groups.save(0n, [create(TaskModelGroupSchema, { groupId, name: "Team reviewers",
+    strategy: TaskModelGroupStrategy.ORDERED, effortId: "medium", candidates: [{ source: reference }] })]);
+  const routing = { groups, hosted: { groupCatalog: () => hosted ? [{ backendId, source, name: "Office", available: granted,
+    catalog: create(HostedAgentBackendCatalogSchema, { nodeId: "office-node" }) }] : [],
+    captureCardModelTarget: (_backend: string, _provider: string, _model: string, controller: string) => {
+      if (controller !== source.controllerDeviceId) throw new Error("wrong controller");
+      check(); const before = revision; return () => { check(); if (revision !== before) throw new Error("new authority"); };
+    } }, peers: { captureBinding: (controller: string, device: string) => {
+      if (controller !== source.controllerDeviceId || device !== source.targetDeviceId) throw new Error("wrong grant");
+      check(); return { identity: { relationId: "original", relationRevision: revision } };
+    } } } as unknown as CompanionRouting;
+  Object.assign(f.tasks.options.modelSources!, routing);
+  const connections = { authenticate: (header?: string) => ({ id: "host", deviceId: header ?? source.controllerDeviceId }), fence: vi.fn() };
+  const api = createClient(ExtensionTaskService, createRouterTransport(router => router.service(ExtensionTaskService,
+    createExtensionTaskConnectService(f.tasks, connections as unknown as ConnectionManager, () => {}))));
+  return { ...f, api, groups, groupId, config, withdraw: () => { granted = false; }, regrant: () => { granted = true; revision++; } };
+}
+it("binds a plugin group once, follows its saved selection and can detach it on the identical concrete model", async () => {
+  const f = await pluginModelFixture();
+  const { items } = await f.request({ kind: "models" }) as { items: ReturnType<ExtensionTasks["models"]> };
+  const model = items.find(row => row.route.modelGroup === f.groupId)!;
+  expect(model).toMatchObject({ name: "Team reviewers", route: { modelId: f.route.modelId, selectionKey: expect.any(String) } });
+  const request = { kind: "create", title: "Work", requestKey: "pick-group", route: { ...f.route, modelGroup: f.groupId } };
+  const task = await f.request(request) as { taskId: string; revision: string };
+  expect(task).toMatchObject({ resolvedConfig: { modelGroup: f.groupId } });
+  expect(f.groups.binding(task.taskId)).toMatchObject({ groupId: f.groupId, rotationCommitted: true });
+  expect(await f.request(request)).toEqual(task);
+  const detached = await f.request({ kind: "setModel", taskId: task.taskId, expectedRevision: task.revision, route: f.route }) as { task: { revision: string } };
+  expect(f.groups.binding(task.taskId)).toBeUndefined();
+  expect(detached.task.revision).not.toBe(task.revision);
+  f.tasks.updatePreferences(f.extensionId, 0n, { model: model.route, permissionMode: "ask" }, () => {});
+  const restored = await f.request({ kind: "setModel", taskId: task.taskId, expectedRevision: detached.task.revision, route: "plugin-default" }) as { task: { revision: string } };
+  expect(restored).toMatchObject({ task: { resolvedConfig: { modelGroup: f.groupId } } });
+  f.groups.save(f.config.revision, []);
+  await expect(f.request({ kind: "send", taskId: task.taskId, expectedRevision: restored.task.revision,
+    requestKey: "removed", text: "private" })).rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+  const fallback = await f.request({ ...request, requestKey: "new-concrete-fallback" }) as { taskId: string };
+  expect(fallback).toMatchObject({ resolvedConfig: f.route });
+  expect(f.groups.binding(fallback.taskId)).toBeUndefined();
+});
+it.each([false, true])("pins the authenticated plugin device through Connect, creation and queued dispatch (group %s)", async useGroup => {
+  const f = await pluginModelFixture(true), { extensionId } = f;
+  expect(await f.request({ kind: "models" })).toEqual({ items: [] });
+  const result = await f.api.getPreferences({ extensionId });
+  const route = result.preferences!.models.find(item => !!item.route?.modelGroup === useGroup && item.route?.modelId === f.route.modelId)!;
+  expect(route).toMatchObject({ sourceName: "Office", route: { agentDeviceId: "office-pc", selectionKey: expect.stringMatching(/^[a-f0-9]{64}$/u) } });
+  const update = { extensionId, expectedRevision: result.preferences!.revision, model: route.route, permissionMode: PermissionMode.ASK, supportsModelSources: true };
+  await expect(f.api.updatePreferences(update, { headers: { authorization: "other" } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  await expect(f.api.updatePreferences({ ...update, model: { ...route.route!, agentDeviceId: "same-model-elsewhere" } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  const saved = await f.api.updatePreferences(update);
+  expect(saved.preferences?.model).toEqual(route.route);
+  await expect(f.api.updatePreferences({ ...update, expectedRevision: saved.preferences!.revision, model: undefined,
+    supportsModelSources: false })).rejects.toMatchObject({ code: Code.Aborted });
+  const createRequest = { kind: "create", title: "Office", requestKey: "office" };
+  await expect(f.request({ ...createRequest, route: f.route })).rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+  await expect(f.request({ ...createRequest, route: { ...f.route, agentDeviceId: "local" } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const task = await f.request(createRequest) as { taskId: string; revision: string };
+  expect(task).toMatchObject({ resolvedConfig: { agentDeviceId: "office-pc", ...(useGroup && { modelGroup: f.groupId }) } });
+  expect(JSON.stringify(task)).not.toContain("controller");
+  f.store.setQueuePaused({ sessionId: task.taskId, paused: true, reason: "Hold office", traceId: "test" });
+  const run = await f.request({ kind: "send", taskId: task.taskId, expectedRevision: task.revision,
+    text: "Office review", requestKey: "review" }) as { runId: string };
+  const queued = f.store.findQueueItemByRunId(task.taskId, run.runId)!;
+  f.tasks.assertQueueCurrent(queued);
+  f.withdraw();
+  expect(() => f.tasks.assertQueueCurrent(queued)).toThrow();
+  f.regrant();
+  expect(() => f.tasks.assertQueueCurrent(queued)).toThrow();
+  await expect(f.request({ ...createRequest, requestKey: "regranted" })).rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+});
 async function imProjectFixture() {
   const f = await fixture({ targets: true, edits: true });
   const imProject = "shared";

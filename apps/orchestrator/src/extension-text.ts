@@ -12,7 +12,7 @@ import { modelRoutingEnabled } from "./backend-model-access.js";
 export class ExtensionText {
   readonly #active = new Map<string, number>();
   constructor(readonly options: { readonly store: OperationalStore; readonly catalog: Pick<ExtensionCatalogManager, "get">;
-    readonly tasks: Pick<ExtensionTasks, "preferences">; readonly routes: ModelRouteCatalog;
+    readonly tasks: Pick<ExtensionTasks, "preferences"> & Partial<Pick<ExtensionTasks, "prepareModel">>; readonly routes: ModelRouteCatalog;
     readonly auxiliary: Pick<AuxiliaryTextRouting, "capture" | "isCurrent">; readonly infer?: typeof requestPluginTextInference;
     readonly adapters?: () => readonly BackendAdapter[] }) {}
   async oneshot(owner: ExtensionTaskOwner, value: unknown): Promise<{ readonly ok: boolean; readonly text?: string; readonly errorCode?: string }> {
@@ -22,10 +22,12 @@ export class ExtensionText {
       || request.expectJson !== undefined && typeof request.expectJson !== "boolean"
       || request.maxTokens !== undefined && (!Number.isSafeInteger(request.maxTokens) || Number(request.maxTokens) < 1)
       || request.callId !== undefined && (typeof request.callId !== "string" || !request.callId || request.callId.length > 128)) return { ok: false, errorCode: "INVALID_REQUEST" };
-    const initial = this.options.tasks.preferences(owner.extensionId), choice = initial.config.model;
+    const initial = this.options.tasks.preferences(owner.extensionId), saved = initial.config.model;
+    let selection: Awaited<ReturnType<ExtensionTasks["prepareModel"]>> | undefined;
     let plan: AuxiliaryTextPlan | undefined;
     const assertCurrent = () => {
       owner.assertCurrent(); owner.signal.throwIfAborted();
+      selection?.check();
       if (plan && !this.options.auxiliary.isCurrent(plan)) throw new Error("Auxiliary inference routes changed.");
       const extension = this.options.catalog.get(owner.extensionId);
       if (!extension.enabled || !extension.installed || !extension.runtime?.text?.oneshot || extension.owner.kind !== "resource" || extension.owner.resourceId !== owner.resourceId
@@ -38,12 +40,19 @@ export class ExtensionText {
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(60_000)]);
     try {
       const extension = this.options.catalog.get(owner.extensionId), declared = extension.runtime?.text?.model;
+      if (saved && (saved.modelGroup || saved.agentDeviceId || saved.selectionKey
+        || this.options.store.getBackend(saved.backendId).descriptor.adapterKind === "hosted")) {
+        if (!this.options.tasks.prepareModel) return { ok: false, errorCode: "ROUTE_UNAVAILABLE" };
+        selection = await this.options.tasks.prepareModel(owner, undefined, signal);
+        assertCurrent();
+      }
+      const choice = selection?.route ?? saved;
       const catalog = this.options.routes.list();
       let selected: readonly AuxiliaryTextReference[];
       if (choice) {
         // A different engine may provide the actual inference channel, but it
         // must preserve the user's exact provider and model billing identity.
-        const resolved = this.options.routes.resolve(choice) ? choice : catalog.find(route => route.credentialRoute && route.providerId === choice.providerId && route.modelId === choice.modelId)
+        const resolved = this.options.routes.resolve(choice) ? choice : (!selection && catalog.find(route => route.credentialRoute && route.providerId === choice.providerId && route.modelId === choice.modelId) || undefined)
           ?? (this.options.adapters?.().some(adapter => adapter.id === choice.backendId && adapter.inferNativeText && adapter.nativeTextInferenceCapabilities?.pluginOneshot) ? choice : undefined);
         if (!resolved) return { ok: false, errorCode: "ROUTE_UNAVAILABLE" };
         selected = [resolved];
@@ -84,6 +93,7 @@ export class ExtensionText {
             assertModelAllowed: (providerId, modelId) => { current(); if (providerId !== reference.providerId || modelId !== reference.modelId) throw new Error("Native one-shot billing identity changed."); } });
           current();
           if (request.expectJson) { text = text.replace(/^\s*```(?:json)?\s*/u, "").replace(/\s*```\s*$/u, ""); JSON.parse(text); }
+          selection?.commitIsolated?.();
           return { ok: true, text };
         } catch {
           if (signal.aborted) return { ok: false, errorCode: owner.signal.aborted ? "CANCELLED" : "TIMEOUT" };

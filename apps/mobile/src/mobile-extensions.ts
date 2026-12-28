@@ -37,7 +37,7 @@ const MAXIMUM_CATALOG_PAGES = 10_000;
 
 export function mobileExtensionTaskTarget(preferences: ExtensionTaskPreferences, model: ExtensionTaskRoute | undefined): string | undefined {
   const targetId = preferences.targetId;
-  if (model === undefined || targetId === undefined) return targetId;
+  if (model === undefined || model.selectionKey || targetId === undefined) return targetId;
   const directoryBackend = preferences.directories.find(directory => directory.targetId === targetId)?.backendId ?? preferences.model?.backendId;
   return directoryBackend !== undefined && model.backendId !== directoryBackend ? undefined : targetId;
 }

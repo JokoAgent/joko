@@ -27,6 +27,21 @@ async function fixture(selected?: ExtensionTaskPreferences["model"]) {
   cleanups.push(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   return { service, infer, owner, route, revoke: () => { current = false; }, changePreferences: () => { revision++; } };
 }
+it("resolves one-shot model groups at use time and commits only a still-authorized selection", async () => {
+  const f = await fixture({ backendId: "runtime", providerId: "primary", modelId: "answer", fastMode: false, modelGroup: "review" });
+  const commitIsolated = vi.fn(), check = vi.fn();
+  const prepareModel = vi.fn(async () => ({
+    route: { ...f.route, providerId: "fallback", fastMode: false }, check, commitIsolated, bind: vi.fn()
+  }));
+  Object.assign(f.service.options.tasks, { prepareModel });
+  const request = { type: "text-oneshot", prompt: "Evaluate this input" };
+  expect((await f.service.oneshot(f.owner, request)).ok).toBe(true);
+  expect(f.infer.mock.calls[0]![0].route.providerId).toBe("fallback");
+  expect(commitIsolated).toHaveBeenCalledTimes(1);
+  f.infer.mockImplementationOnce(async () => { check.mockImplementation(() => { throw new Error("withdrawn"); }); return "late"; });
+  expect((await f.service.oneshot(f.owner, request)).ok).toBe(false);
+  expect(commitIsolated).toHaveBeenCalledTimes(1);
+});
 it("pins the user's plugin route and never falls back after its failure", async () => {
   const f = await fixture({ backendId: "runtime", providerId: "primary", modelId: "answer", fastMode: false });
   f.infer.mockRejectedValue(new Error("Provider unavailable"));

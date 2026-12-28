@@ -8,7 +8,8 @@ import {
   EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
-  InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState
+  InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
+  TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 
@@ -740,6 +741,13 @@ describe("mounted Extension Library main-view bridge", () => {
     try {
       const owner = await pi.pair("Plugin SDK owner"), catalogDirectory = join(pi.rootDirectory, "sdk-catalog");
       const route = { providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID };
+      const groups = pi.application.providerGroups!.taskModels, catalog = groups.list();
+      const source = catalog.sources.find(item => item.available && item.source?.backendId === "pi"
+        && item.source.providerId === route.providerId && item.source.modelId === route.modelId)?.source;
+      if (!source) throw new Error("Missing real Pi model for the plugin SDK.");
+      groups.save(catalog.config?.revision ?? 0n, [create(TaskModelGroupSchema, {
+        groupId: "sdk-review", name: "SDK review", strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+      })]);
       await writeLibraryPackageCatalog(catalogDirectory, { taskSdk: route });
       const installed = await installLibraryExtension({ catalogDirectory }, owner);
       expect(installed.permissions).toContainEqual(expect.objectContaining({ permissionId: "runtime-managed-tasks", granted: true }));
@@ -787,6 +795,7 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(managed()).toHaveLength(1);
       const task = managed()[0]!.descriptor;
       expect(task).toMatchObject({ backendId: "pi", ...route, permissionMode: "ask" });
+      expect(groups.binding(task.id)).toMatchObject({ groupId: "sdk-review", rotationCommitted: true });
       const queue = store.listQueueItems({ sessionId: task.id });
       expect(queue).toHaveLength(1);
       expect(queue[0]!.state).toBe("completed");

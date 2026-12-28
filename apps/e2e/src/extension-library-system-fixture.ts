@@ -467,7 +467,12 @@ joko.tools.register("run_plugin_tasks", async ({ callId, invocationId, sessionId
     try { await joko.tasks.get({ callId, taskId: sessionId }); } catch (error) { foreign = error.code; }
     if (foreign !== "TASK_NOT_FOUND") throw new Error("Foreign task was visible");
     step = "create";
-    const task = await joko.tasks.create({ callId, requestKey: "create-" + callId, autoTitle: true, route });
+    const models = await joko.tasks.models({ callId });
+    const grouped = models.items.find(item => item.route.modelGroup === "sdk-review");
+    if (!cap.modelGroups || !grouped || grouped.route.providerId !== route.providerId || grouped.route.modelId !== route.modelId)
+      throw new Error("Missing authorized plugin group");
+    const task = await joko.tasks.create({ callId, requestKey: "create-" + callId, autoTitle: true, route: grouped.route });
+    if (task.resolvedConfig.modelGroup !== grouped.route.modelGroup) throw new Error("Missing plugin group binding");
     step = "send";
     const input = { callId, invocationId, taskId: task.taskId, requestKey: "review", expectedRevision: task.revision,
       text: "Review SDK evidence", context: "Original SDK task context", followUps: true,

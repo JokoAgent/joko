@@ -9,7 +9,7 @@ import { Button, Modal } from "./ui.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import "./extension-network.css";
 
-const routeKey = (route: Pick<ExtensionTaskRoute, "backendId" | "providerId" | "modelId">) => JSON.stringify([route.backendId, route.providerId, route.modelId]);
+const routeKey = (route: ExtensionTaskRoute) => route.selectionKey ?? JSON.stringify([route.backendId, route.providerId, route.modelId]);
 export function ExtensionTasksSection({ controller, extension, disabled, t, runAction }: {
   readonly controller: AppController; readonly extension: ExtensionCatalogEntryView; readonly disabled: boolean; readonly t: Translator; readonly runAction: RunAction;
 }): JSX.Element | null {
@@ -83,7 +83,7 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     if (!selected) return;
     void run(async () => {
       const api = controller.extensionTaskApi?.(); if (!api) throw new Error("Connection unavailable.");
-      const result = await api.updatePreferences({ extensionId: extension.id, expectedRevision: selected.revision, model, targetId, permissionMode: permission,
+      const result = await api.updatePreferences({ extensionId: extension.id, expectedRevision: selected.revision, supportsModelSources: true, model, targetId, permissionMode: permission,
         ...(effectiveWorkerPermission === undefined ? {} : { workerPermissionMode: effectiveWorkerPermission }) }, { signal: lifetime.abort.signal });
       lifetime.abort.signal.throwIfAborted();
       setConfirmFullAccess(false);
@@ -145,14 +145,21 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     }}>
       <h3>{t("extensions.tasks.title")}</h3>
       <label><span>{t("extensions.tasks.model")}</span><select value={model ? routeKey(model) : ""} disabled={disabled || busy} onChange={event => {
-        setModel(selected.models.find(item => item.route && routeKey(item.route) === event.target.value)?.route);
-      }}><option value="">{t("extensions.tasks.followDefault")}</option>{selected.models.map(item => item.route && <option key={routeKey(item.route)} value={routeKey(item.route)}>{item.name} · {item.route.backendId} · {item.route.providerId}</option>)}</select></label>
-      {model && <><label><span>{t("extensions.tasks.effort")}</span><select disabled={disabled || busy || !chosen?.efforts.length} value={model.effort ?? ""} onChange={event => setModel({ ...model, effort: event.target.value || undefined })}>
+        const next = selected.models.find(item => item.route && routeKey(item.route) === event.target.value)?.route;
+        setModel(next);
+        if (next && !next.selectionKey && targetId && !selected.directories.some(item => item.targetId === targetId && item.backendId === next.backendId)) setTargetId(undefined);
+      }}><option value="">{t("extensions.tasks.followDefault")}</option>
+        {model && !chosen && <option disabled value={routeKey(model)}>{t("common.unavailable")} · {model.modelGroup ?? model.modelId} {model.agentDeviceId}</option>}
+        {selected.models.map(item => item.route && <option key={routeKey(item.route)} value={routeKey(item.route)}>
+          {item.route.modelGroup ? [t("modelGroups.title"), item.name, item.sourceName].filter(Boolean).join(" · ")
+            : [item.name, item.sourceName ?? item.route.backendId, item.route.providerId].join(" · ")}
+        </option>)}</select></label>
+      {model && !model.modelGroup && chosen && <><label><span>{t("extensions.tasks.effort")}</span><select disabled={disabled || busy || !chosen?.efforts.length} value={model.effort ?? ""} onChange={event => setModel({ ...model, effort: event.target.value || undefined })}>
         <option value="">{t("extensions.tasks.followDefault")}</option>{chosen?.efforts.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <ModelSpeedControl value={decodeModelSpeed(model)} supportsFast={chosen?.supportsFastMode === true} supportsUltrafast={chosen?.supportsUltrafastMode}
           disabled={disabled || busy} t={t} onChange={speed => setModel({ ...model, ...encodeModelSpeed(speed) })} /></>}
       {selected.tasksAvailable && <><label><span>{t("extensions.tasks.directory")}</span><select value={targetId ?? ""} disabled={disabled || busy} onChange={event => setTargetId(event.target.value || undefined)}>
-        <option value="">{t("extensions.tasks.privateDirectory")}</option>{selected.directories.filter(item => !model || item.backendId === model.backendId).map(item => <option key={item.targetId} value={item.targetId}>{item.name}</option>)}</select></label>
+        <option value="">{t("extensions.tasks.privateDirectory")}</option>{selected.directories.filter(item => !model || model.selectionKey || item.backendId === model.backendId).map(item => <option key={item.targetId} value={item.targetId}>{item.name}</option>)}</select></label>
         <label><span>{t("extensions.tasks.permission")}</span><select value={permission} disabled={disabled || busy} onChange={event => {
           const next = Number(event.target.value) as PermissionMode;
           setPermission(next);

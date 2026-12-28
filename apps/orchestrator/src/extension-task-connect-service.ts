@@ -46,7 +46,7 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
     const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
     if (!tasks) throw new ConnectError("Plugin task management is unavailable.", Code.Unavailable);
     const assertCurrent = () => { context.signal.throwIfAborted(); connections.fence(connection); reconcile(); };
-    assertCurrent(); return { tasks, connectionId: connection.id, assertCurrent };
+    assertCurrent(); return { tasks, connectionId: connection.id, deviceId: connection.deviceId, assertCurrent };
   };
   const withOwner = async <T>(context: HandlerContext, call: (owned: ReturnType<typeof owner>) => T | Promise<T>): Promise<T> => {
     try { return await call(owner(context)); }
@@ -69,23 +69,23 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
     });
   };
   return {
-    getPreferences: (request, context) => withOwner(context, owned => ({ preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId), owned.connectionId) })),
+    getPreferences: (request, context) => withOwner(context, owned => ({ preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId, owned.deviceId), owned.connectionId) })),
     reviewImPermission: (request, context) => withOwner(context, owned => {
       if (!request.reviewId || !request.expectedExtensionRevision || !request.expectedPreferencesRevision || request.allow === undefined)
         throw new ConnectError("An explicit decision on the original project review is required.", Code.InvalidArgument);
       owned.assertCurrent();
       owned.tasks.imProjects.decide(request.extensionId, owned.connectionId, request.reviewId, request.expectedExtensionRevision.value,
         request.expectedPreferencesRevision.value, request.allow);
-      return { preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId), owned.connectionId) };
+      return { preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId, owned.deviceId), owned.connectionId) };
     }),
     setImBinding: (request, context) => withOwner(context, owned => {
       if (!request.expectedExtensionRevision || !request.expectedPartnerRevision || !request.expectedBindingRevision || !request.partnerId)
         throw new ConnectError("Current plugin, Partner and IM binding revisions are required.", Code.InvalidArgument);
-      const result = owned.tasks.configureImBinding(request.extensionId, request.expectedExtensionRevision.value, {
+      owned.tasks.configureImBinding(request.extensionId, request.expectedExtensionRevision.value, {
         partnerId: request.partnerId, partnerRevision: request.expectedPartnerRevision.value, bindingRevision: request.expectedBindingRevision.value,
         enabled: request.enabled, ownerCandidateId: request.ownerCandidateId
       }, owned.assertCurrent);
-      return { preferences: state(request.extensionId, result, owned.connectionId) };
+      return { preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId, owned.deviceId), owned.connectionId) };
     }),
     updatePreferences: (request, context) => withOwner(context, owned => {
       const permissionMode = fromProtoPermissionMode(request.permissionMode);
@@ -97,10 +97,13 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
       }
       const result = owned.tasks.updatePreferences(request.extensionId, request.expectedRevision.value, {
         ...(request.model ? { model: { backendId: request.model.backendId, providerId: request.model.providerId, modelId: request.model.modelId,
+          ...(request.model.agentDeviceId === undefined ? {} : { agentDeviceId: request.model.agentDeviceId }),
+          ...(request.model.modelGroup === undefined ? {} : { modelGroup: request.model.modelGroup }),
+          ...(request.model.selectionKey === undefined ? {} : { selectionKey: request.model.selectionKey }),
           ...(request.model.effort === undefined ? {} : { effort: request.model.effort }), fastMode: contract.decodeModelSpeed(request.model) } } : {}), ...(request.targetId === undefined ? {} : { targetId: request.targetId }),
         permissionMode,
         ...(workerPermissionMode === undefined ? {} : { workerPermissionMode })
-      }, owned.assertCurrent);
+      }, owned.assertCurrent, owned.deviceId, request.supportsModelSources);
       return { preferences: state(request.extensionId, result, owned.connectionId) };
     }),
     listBackgroundTasks: (request, context) => withOwner(context, owned => ({
@@ -109,7 +112,7 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
     revealTask: (request, context) => withOwner(context, owned => { owned.tasks.reveal(request.extensionId, request.taskId, owned.assertCurrent); return { taskId: request.taskId }; }),
     retryWriteAccess: (request, context) => withOwner(context, async owned => {
       const result = await owned.tasks.retryWriteAccess(request.extensionId, request.taskId, context.signal, owned.assertCurrent);
-      owned.assertCurrent(); return { granted: result.granted, preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId), owned.connectionId) };
+      owned.assertCurrent(); return { granted: result.granted, preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId, owned.deviceId), owned.connectionId) };
     })
   };
 }

@@ -463,6 +463,23 @@ describe("MobileExtensionsScreen", () => {
     expect(container.textContent).toContain("Calendar");
   });
 
+  it("retains the chosen plugin model group and displays the actual execution computer", async () => {
+    const local = { backendId: "pi", providerId: "local", modelId: "pi-model" };
+    const group = { ...local, modelGroup: "reviewers", selectionKey: "a".repeat(64) };
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, revision: { value: 7n },
+      showPreferences: true, tasksAvailable: true, permissionMode: PermissionMode.ASK, model: local,
+      models: [{ name: "Pi model", route: local }, { name: "Reviewers", route: group, sourceName: "Office" }] });
+    const setTaskPreferences = vi.fn<NonNullable<MobileExtensionTransport["setTaskPreferences"]>>(async () => preferences);
+    await render({ ...transport(), getTaskPreferences: async () => preferences, setTaskPreferences });
+    await press("View Mail");
+    const choose = (label: string) => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>('[testid="extensions.task-preferences"] button'))
+      .find(button => button.textContent === label)!.click());
+    await choose("Pi model · local");
+    await choose("Model group · Reviewers · Office");
+    expect(container.textContent).toContain("Reviewers · Model group · Office");
+    await choose("Save");
+    expect(setTaskPreferences).toHaveBeenCalledExactlyOnceWith(mail, preferences, expect.objectContaining(group), PermissionMode.ASK, expect.any(AbortSignal));
+  });
   it("keeps the plugin task draft across same-owner renders and shows when the new model changes directories", async () => {
     const model = { backendId: "pi", providerId: "local", modelId: "pi-model" };
     const other = { backendId: "codex", providerId: "local", modelId: "codex-model" };

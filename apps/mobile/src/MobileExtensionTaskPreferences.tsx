@@ -8,7 +8,7 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
 
-const key = (route: ExtensionTaskRoute) => JSON.stringify([route.backendId, route.providerId, route.modelId]);
+const key = (route: ExtensionTaskRoute) => route.selectionKey ?? JSON.stringify([route.backendId, route.providerId, route.modelId]);
 export function MobileExtensionTaskPreferences({ extension, transport, colors, locale, disabled }: {
   readonly extension: MobileExtension; readonly transport: MobileExtensionTransport; readonly colors: MobilePartnersColors;
   readonly locale: MobileSupportedLocale; readonly disabled: boolean;
@@ -115,12 +115,16 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
       ]);
     })}
     {state.showPreferences && <><Text style={[styles.title, { color: colors.ink }]}>{label("Model & tasks", "模型与任务")}</Text>
-    {action(model ? `${selected?.name ?? model.modelId} · ${model.providerId}` : label("Follow default", "跟随默认"), () => setExpanded(value => !value))}
+    {action(model ? selected ? [selected.name, model.modelGroup ? label("Model group", "模型组") : model.providerId, selected.sourceName].filter(Boolean).join(" · ")
+      : [label("Unavailable", "不可用"), model.modelGroup ?? model.modelId, model.agentDeviceId].filter(Boolean).join(" · ")
+      : label("Follow default", "跟随默认"), () => setExpanded(value => !value))}
     {expanded && <ScrollView style={styles.choices} nestedScrollEnabled>
       {action(label("Follow default", "跟随默认"), () => { setModel(undefined); setExpanded(false); }, !model)}
-      {state.models.map(value => value.route && action(`${value.name} · ${value.route.backendId} · ${value.route.providerId}`, () => { setModel(value.route); setExpanded(false); }, !!model && key(model) === key(value.route)))}
+      {state.models.map(value => value.route && action(value.route.modelGroup
+        ? [label("Model group", "模型组"), value.name, value.sourceName].filter(Boolean).join(" · ")
+        : [value.name, value.sourceName ?? value.route.backendId, value.route.providerId].join(" · "), () => { setModel(value.route); setExpanded(false); }, !!model && key(model) === key(value.route)))}
     </ScrollView>}
-    {model && <><Text style={{ color: colors.muted }}>{label("Reasoning effort", "思考强度")}</Text><View style={styles.row}>{selected?.efforts.map(effort => action(effort, () => setModel({ ...model, effort }), model.effort === effort))}</View>
+    {model && !model.modelGroup && selected && <><Text style={{ color: colors.muted }}>{label("Reasoning effort", "思考强度")}</Text><View style={styles.row}>{selected?.efforts.map(effort => action(effort, () => setModel({ ...model, effort }), model.effort === effort))}</View>
       <MobileModelSpeedControl value={decodeModelSpeed(model)} supportsFast={selected?.supportsFastMode === true} supportsUltrafast={selected?.supportsUltrafastMode}
         disabled={disabled || busy} colors={colors} locale={locale} onChange={speed => setModel({ ...model, ...encodeModelSpeed(speed) })} /></>}
     {state.targetId !== undefined && mobileExtensionTaskTarget(state, model) === undefined && <Text style={{ color: colors.muted }}>

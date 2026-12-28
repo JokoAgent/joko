@@ -2832,7 +2832,8 @@ export class SessionHost {
     this.#assertOpen();
     input.assertServiceScope?.();
     if (input.explicitModelSourceKey !== undefined && (
-      !["messaging", "partner", "session_handoff"].includes(input.serviceKind) || !input.assertServiceScope
+      !["messaging", "partner", "session_handoff", "extension"].includes(input.serviceKind) || !input.assertServiceScope
+      || input.serviceKind === "extension" && !input.onExtensionAdmitted
       || !/^[a-f0-9]{64}$/u.test(input.explicitModelSourceKey) || !input.runtimeBackendId || !input.providerId || !input.modelId
       || input.savedModelGroupId !== undefined || input.catalogImport !== undefined
       || input.nativeStart && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference !== undefined)

@@ -13,6 +13,12 @@ message ExtensionTaskRoute {
   optional string effort = 4;
   bool fast_mode = 5;
   bool ultrafast_mode = 6;
+  // The concrete route remains present for compatibility. A selected group
+  // resolves again on creation. A device is never inferred from the model id.
+  optional string agent_device_id = 7;
+  optional string model_group = 8;
+  // Opaque identity of the offered model source, scoped to the controller.
+  optional string selection_key = 9;
 }
 message ExtensionTaskModel {
   ExtensionTaskRoute route = 1;
@@ -20,6 +26,7 @@ message ExtensionTaskModel {
   repeated string efforts = 3;
   bool supports_fast_mode = 4;
   bool supports_ultrafast_mode = 5;
+  optional string source_name = 6;
 }
 message ExtensionTaskDirectory {
   string target_id = 1;
@@ -124,6 +131,8 @@ message ExtensionTaskServiceUpdatePreferencesRequest {
   optional string target_id = 4;
   PermissionMode permission_mode = 5;
   optional PermissionMode worker_permission_mode = 6;
+  // Older clients must not silently detach a saved group or device.
+  bool supports_model_sources = 7;
 }
 message ExtensionTaskServiceUpdatePreferencesResponse { ExtensionTaskPreferences preferences = 1; }
 message ExtensionTaskServiceListBackgroundTasksRequest { string extension_id = 1; }

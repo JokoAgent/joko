@@ -22,10 +22,10 @@ import { ExtensionTaskPages } from "./extension-task-pages.js";
 import type { ExtensionTaskInvocation } from "./extension-cards/task-invocations.js";
 import type { ExtensionTaskViewDispatcher } from "./extension-task-view-dispatcher.js";
 
-export interface ExtensionTaskRoute {
-  readonly backendId: string; readonly providerId: string; readonly modelId: string;
-  readonly effort?: string; readonly fastMode: boolean | "ultrafast";
-}
+import { ExtensionTaskModels, sameTaskModel, type ExtensionModelAssignment, type ExtensionModelBinding, type ExtensionTaskRoute } from "./extension-task-models.js";
+import type { CompanionRouting } from "./partner-network-models.js";
+
+export type { ExtensionTaskRoute } from "./extension-task-models.js";
 export type ExtensionTaskPermissionMode = "ask" | "acceptEdits" | "auto" | "bypassPermissions";
 export type ExtensionTaskWorkerPermissionMode = "auto" | "bypassPermissions";
 export interface ExtensionTaskPreferences {
@@ -33,6 +33,9 @@ export interface ExtensionTaskPreferences {
   readonly targetId?: string;
   readonly permissionMode: ExtensionTaskPermissionMode;
   readonly workerPermissionMode?: ExtensionTaskWorkerPermissionMode;
+}
+interface StoredTaskPreferences extends ExtensionTaskPreferences {
+  readonly modelControllerId?: string;
 }
 export interface ExtensionTaskOwner {
   readonly extensionId: string; readonly resourceId: string; readonly installation: string;
@@ -43,6 +46,7 @@ export interface ExtensionTaskOwner {
 }
 export interface ExtensionTaskSourceInput { readonly id: string; readonly runId: string; readonly attemptId: string }
 interface TaskReceipt {
+  readonly modelBinding?: ExtensionModelBinding;
   readonly autoTitle?: true;
   readonly imProject?: ExtensionImProjectBinding;
   readonly version: 1; readonly extensionId: string; readonly resourceId: string; readonly installation: string;
@@ -232,6 +236,7 @@ function sessionRuns(store: OperationalStore, sessionId: string): StoredRun[] {
   for (let offset = 0; ; offset += 500) { const page = store.listRuns({ sessionId, offset, limit: 500 }); result.push(...page); if (page.length < 500) return result; }
 }
 export class ExtensionTasks {
+  readonly modelDirectory: ExtensionTaskModels;
   readonly im?: ExtensionImLanes;
   readonly imProjects: ExtensionImProjects;
   readonly pages: ExtensionTaskPages;
@@ -240,6 +245,7 @@ export class ExtensionTasks {
   readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
     readonly imPartners?: ExtensionImPartners;
+    readonly modelSources?: CompanionRouting;
     readonly autoTitle?: (sessionId: string, prompt: PromptInput) => void;
     readonly locale?: () => string | undefined;
     readonly openTask?: ExtensionTaskViewDispatcher["openOwned"];
@@ -248,6 +254,8 @@ export class ExtensionTasks {
     readonly projects?: Pick<ExtensionProjectPolicies, "enabledForTarget" | "assertEnabledForSession">;
     readonly rootDirectory: string; readonly redact: (text: string) => string; readonly teams?: CollaborationGoalManager;
     readonly reviewNativeTool?: (scope: ExtensionTaskReviewScope, request: NativeToolAuthorizationRequest, assertCurrent: () => void) => Promise<NativeToolAuthorizationDecision> }) {
+    this.modelDirectory = new ExtensionTaskModels(options.store, options.modelSources,
+      () => failure("ROUTE_UNAVAILABLE", "The selected plugin model source is no longer available."));
     this.pages = new ExtensionTaskPages({ store: options.store, catalog: options.catalog,
       assertOwner: owner => this.#assert(owner), redact: options.redact });
     this.imProjects = new ExtensionImProjects({
@@ -309,13 +317,15 @@ export class ExtensionTasks {
       if (receipt.revoked) failure("PERMISSION_DENIED", "The original plugin task authorization was revoked.");
       const task = this.options.store.getSession(sessionId), lead = this.options.store.getSession(leadId), preferences = this.preferences(receipt.extensionId).config;
       this.#assertImProject(receipt, lead.descriptor);
+      this.#assertModel(receipt, leadId, true);
       this.options.projects?.assertEnabledForSession(receipt.extensionId, sessionId);
       if (task.descriptor.archived || task.descriptor.deletedAt || lead.descriptor.archived || lead.descriptor.deletedAt
         || !permissionAllowed(task.descriptor.permissionMode, preferences.permissionMode)) failure("PERMISSION_DENIED", "The native task exceeds its current plugin permission policy.");
-      const route = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode });
+      const sourceBound = !worker && !!receipt.modelBinding;
+      const route = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode }, sourceBound);
       const planReceipt = this.options.store.findSetting<{ readonly plan: TeamPlan; readonly settledLabels?: readonly string[] }>("service", PLANS, leadId), plan = planReceipt?.value.plan;
       const item = worker ? plan?.items.find(item => item.label === worker.label) : undefined;
-      const currentTarget = this.#target(task.descriptor.targetId, route.backendId);
+      const currentTarget = this.#target(task.descriptor.targetId, sourceBound ? undefined : route.backendId);
       const workspace = this.options.host.captureToolWorkspace({ sessionId, targetId: task.descriptor.targetId, generation: task.descriptor.binding.generation });
       workspace.assertCurrent(); if (workspace.remote) failure("PERMISSION_DENIED", "Plugin task native authority requires its approved local workspace.");
       const root = realpathSync(workspace.root);
@@ -430,11 +440,12 @@ export class ExtensionTasks {
     this.im.configure(this.#imOwner(id, assertCurrent), input);
     return this.preferences(id);
   }
-  preferences(id: string) {
+  preferences(id: string, controllerDeviceId = "") {
     const extension = this.options.catalog.get(id);
     if (!extension.installed || !extension.runtime || !extension.runtime.tasks && !extension.runtime.text) failure("PERMISSION_DENIED", "Plugin task preferences are unavailable.");
     this.#pruneWriteAttempts();
-    const stored = this.options.store.findSetting<ExtensionTaskPreferences>("service", PREFS, id);
+    const stored = this.options.store.findSetting<StoredTaskPreferences>("service", PREFS, id);
+    const directory = this.modelDirectory;
     const writeRequests = [...this.#writeAttempts.values()].flatMap(attempt => {
       const receipt = this.#receipt(attempt.taskId);
       if (attempt.extensionId !== id || attempt.pending || !receipt || receipt.revoked || receipt.installation !== attempt.installation) return [];
@@ -442,10 +453,12 @@ export class ExtensionTasks {
       return task.archived || task.deletedAt ? [] : [{ taskId: attempt.taskId, title: task.title, mode: attempt.mode }];
     });
     return { revision: stored?.revision ?? 0n, config: stored?.value ?? { permissionMode: "ask" as const }, writeRequests,
-      show: extension.runtime!.showTaskPreferences !== false, tasks: !!extension.runtime!.tasks, models: this.models(),
+      show: extension.runtime!.showTaskPreferences !== false, tasks: !!extension.runtime!.tasks,
+      get models() { return directory.list(controllerDeviceId); },
       targets: this.options.store.listTargets().filter(target => target.descriptor.trusted && !target.descriptor.remoteWorkspace).map(target => target.descriptor) };
   }
-  updatePreferences(id: string, expected: bigint, config: ExtensionTaskPreferences, assertCurrent: () => void): ReturnType<ExtensionTasks["preferences"]> {
+  updatePreferences(id: string, expected: bigint, config: ExtensionTaskPreferences, assertCurrent: () => void,
+    controllerDeviceId = "", supportsModelSources = true): ReturnType<ExtensionTasks["preferences"]> {
     assertCurrent(); const before = this.preferences(id);
     if (before.revision !== expected) failure("STALE_REVISION", "Plugin task preferences changed.");
     const value = record(config); exact(value, ["model", "targetId", "permissionMode", "workerPermissionMode"]);
@@ -456,32 +469,42 @@ export class ExtensionTasks {
         failure("INVALID_REQUEST", "Worker permission mode cannot exceed the plugin's task permission mode.");
       }
     }
-    const normalized: ExtensionTaskPreferences = {
-      ...(config.model ? { model: this.#route(config.model) } : {}),
-      ...(config.targetId !== undefined ? { targetId: this.#target(text(config.targetId), config.model?.backendId).descriptor.id } : {}),
+    const prior = before.config.model;
+    if (!supportsModelSources && (prior?.modelGroup || prior?.agentDeviceId)) {
+      failure("STALE_REVISION", "Use a client that supports the saved plugin model source.");
+    }
+    const retained = prior?.selectionKey && config.model && hash(config.model) === hash(prior);
+    const model = retained ? prior : config.model ? this.#route(config.model, true) : undefined;
+    const binding = model && !retained ? this.modelDirectory.select(model, controllerDeviceId, true) : undefined;
+    const modelControllerId = retained ? before.config.modelControllerId : binding?.controllerDeviceId;
+    const normalized: StoredTaskPreferences = {
+      ...(model && { model }), ...(modelControllerId && { modelControllerId }),
+      ...(config.targetId !== undefined ? { targetId: this.#target(text(config.targetId), model?.selectionKey ? undefined : model?.backendId).descriptor.id } : {}),
       permissionMode: config.permissionMode,
       ...(config.workerPermissionMode !== undefined ? { workerPermissionMode: config.workerPermissionMode } : {})
     };
     assertCurrent(); this.options.store.setSetting("service", PREFS, id, normalized);
-    return this.preferences(id);
+    return this.preferences(id, controllerDeviceId);
   }
-  models() {
-    return this.options.store.listBackends().flatMap(backend => backend.descriptor.models.filter(model => modelRoutingEnabled(this.options.store, backend.descriptor.id, model.providerId, model.modelId)).map(model => ({
-      route: { backendId: backend.descriptor.id, providerId: model.providerId, modelId: model.modelId,
-        ...(model.defaultEffort ? { effort: model.defaultEffort } : {}), fastMode: false },
-      efforts: model.thinkingLevels, supportsFastMode: model.supportsFastMode === true, supportsUltrafastMode: model.supportsUltrafastMode === true, name: model.displayName
-    })));
-  }
-  #route(input: unknown): ExtensionTaskRoute {
-    const value = record(input); exact(value, ["backendId", "providerId", "modelId", "effort", "fastMode"]);
+  models(controllerDeviceId = "") { return this.modelDirectory.list(controllerDeviceId); }
+  #route(input: unknown, allowSource = false): ExtensionTaskRoute {
+    const value = record(input); exact(value, ["backendId", "providerId", "modelId", "effort", "fastMode",
+      ...(allowSource ? ["agentDeviceId", "modelGroup", "selectionKey"] : [])]);
+    const agentDeviceId = value.agentDeviceId === undefined ? undefined : text(value.agentDeviceId, 128);
+    const modelGroup = value.modelGroup === undefined ? undefined : text(value.modelGroup, 128);
+    const selectionKey = value.selectionKey === undefined ? undefined : text(value.selectionKey, 64);
+    if (agentDeviceId && (agentDeviceId === "local" || !/^[A-Za-z0-9_.:-]+$/u.test(agentDeviceId))
+      || selectionKey && (!/^[a-f0-9]{64}$/u.test(selectionKey) || !agentDeviceId && !modelGroup))
+      failure("INVALID_REQUEST", "The selected model source is invalid.");
     const route: ExtensionTaskRoute = { backendId: text(value.backendId), providerId: text(value.providerId), modelId: text(value.modelId),
       ...(value.effort === undefined || value.effort === "" ? {} : { effort: text(value.effort, 32) }), fastMode: value.fastMode === "ultrafast" ? "ultrafast" : value.fastMode === true };
     if (typeof value.fastMode !== "boolean" && value.fastMode !== "ultrafast") failure("INVALID_REQUEST", "The model speed is invalid.");
     const backend = this.options.store.getBackend(route.backendId);
+    if (!allowSource && backend.descriptor.adapterKind === "hosted") failure("ROUTE_UNAVAILABLE", "An explicit execution device is required.");
     const model = backend.descriptor.models.find(candidate => candidate.providerId === route.providerId && candidate.modelId === route.modelId);
     if (!model || !modelRoutingEnabled(this.options.store, route.backendId, route.providerId, route.modelId) || route.effort && !model.thinkingLevels.includes(route.effort)
       || route.fastMode && (route.fastMode === "ultrafast" ? model.supportsUltrafastMode !== true : model.supportsFastMode !== true)) failure("ROUTE_UNAVAILABLE", "The selected model route is unavailable.");
-    return route;
+    return { ...route, ...(agentDeviceId && { agentDeviceId }), ...(modelGroup && { modelGroup }), ...(selectionKey && { selectionKey }) };
   }
   #target(id: string, backendId?: string) {
     const target = this.options.store.getTarget(id);
@@ -501,6 +524,52 @@ export class ExtensionTasks {
     if (!selected) return failure("ROUTE_UNAVAILABLE", "Choose a plugin model or an application default model first.");
     return this.#route(selected);
   }
+  #origin(owner: ExtensionTaskOwner) {
+    if (!owner.sourceSessionId || !owner.sourceInput) return;
+    try {
+      return this.options.host.captureOwnerInputConnection(owner.sourceSessionId, owner.sourceInput);
+    } catch { return; }
+  }
+  async prepareModel(owner: ExtensionTaskOwner, requested?: unknown, signal = owner.signal): Promise<ExtensionModelAssignment> {
+    const saved = this.preferences(owner.extensionId).config;
+    const origin = this.#origin(owner);
+    let route: ExtensionTaskRoute;
+    if (requested !== undefined || saved.model) route = this.#route(requested === undefined ? saved.model : requested, true);
+    else if (owner.sourceSessionId && origin) {
+      const session = this.options.store.getSession(owner.sourceSessionId).descriptor;
+      const model = this.models(origin.connection.deviceId).find(item => !item.route.modelGroup && sameTaskModel(item.route, {
+        backendId: session.backendId, providerId: session.providerId ?? "", modelId: session.modelId ?? "" }));
+      if (!model || session.archived || session.deletedAt) return failure("ROUTE_UNAVAILABLE", "The source task is no longer available.");
+      route = this.#route({ ...model.route, effort: session.effort, fastMode: session.fastMode }, true);
+    } else route = this.#resolve(owner);
+    const followSaved = saved.model && (requested === undefined || sameTaskModel(route, saved.model)
+      && route.modelGroup === saved.model.modelGroup && route.agentDeviceId === saved.model.agentDeviceId
+      && (route.selectionKey === undefined || route.selectionKey === saved.model.selectionKey));
+    if (followSaved && saved.model?.selectionKey) route = { ...route, selectionKey: saved.model.selectionKey };
+    const controller = followSaved ? saved.modelControllerId : origin?.connection.deviceId;
+    try {
+      const assignment = await this.modelDirectory.prepare(route, controller ?? "", signal);
+      const check = () => {
+        signal.throwIfAborted(); owner.assertCurrent();
+        if (!followSaved && assignment.binding?.controllerDeviceId) origin?.assertCurrent();
+        try { assignment.check(); }
+        catch { failure("ROUTE_UNAVAILABLE", "The chosen plugin model source changed."); }
+      };
+      check();
+      return { ...assignment, check };
+    } catch (error) {
+      signal.throwIfAborted(); owner.assertCurrent();
+      if (error instanceof ExtensionTaskFailure) throw error;
+      return failure("ROUTE_UNAVAILABLE", "The chosen plugin model source is unavailable.");
+    }
+  }
+  #assertModel(receipt: TaskReceipt, id: string, dispatch = false) {
+    const runtime = this.options.host.getSessionRuntimeControl(id);
+    const profile = dispatch ? runtime.effective : runtime.pending?.profile ?? runtime.effective;
+    if (!profile) return failure("ROUTE_UNAVAILABLE", "The plugin task has no active model.");
+    try { this.modelDirectory.assertBound(id, profile, receipt.modelBinding); }
+    catch { failure("ROUTE_UNAVAILABLE", "The original plugin task model source has retired."); }
+  }
   #receipt(sessionId: string): TaskReceipt | undefined { return this.options.store.findSetting<TaskReceipt>("service", TASKS, sessionId)?.value; }
   #assertImProject(receipt: TaskReceipt, task: StoredSession["descriptor"]) {
     if (!receipt.imProject) return;
@@ -515,9 +584,12 @@ export class ExtensionTasks {
   }
   #view(session: StoredSession) {
     const task = session.descriptor, runtime = this.options.host.getSessionRuntimeControl(task.id);
-    return { taskId: task.id, title: task.title, revision: hash([session.revision.toString(), runtime]),
+    const binding = this.#receipt(task.id)?.modelBinding;
+    const profile = runtime.pending?.profile ?? runtime.effective;
+    const source = profile && this.modelDirectory.view(task.id, profile, binding);
+    return { taskId: task.id, title: task.title, revision: hash([session.revision.toString(), runtime, binding, source]),
       status: task.deletedAt ? "deleted" : task.archived ? "archived" : "active", hidden: task.hidden === true,
-      resolvedConfig: runtime.pending?.profile ?? runtime.effective ?? { backendId: task.backendId, providerId: task.providerId, modelId: task.modelId, effort: task.effort, fastMode: task.fastMode },
+      resolvedConfig: profile ? { ...profile, ...source } : { backendId: task.backendId, providerId: task.providerId, modelId: task.modelId, effort: task.effort, fastMode: task.fastMode },
       permissionMode: task.permissionMode, planMode: task.planMode };
   }
   #all() { return this.options.store.listSettings("service", TASKS).flatMap(setting => {
@@ -659,7 +731,7 @@ export class ExtensionTasks {
     const operationId = store.getQueueItem(accepted.queueItemId).operationId;
     const input: InputReceipt = { version: 1, extensionId: parent.extensionId, resourceId: parent.resourceId, installation: parent.installation,
       operationId, fingerprint: hash([dispatchId, operationId]), ...accepted, workerDispatchId: dispatchId, followUpOf: parent.runId,
-      ...(parent.relay && { relay: parent.relay }), followUps: { tasks: 0 } };
+      ...(parent.relay && { relay: parent.relay }), ...(parent.modelBinding && { modelBinding: parent.modelBinding }), followUps: { tasks: 0 } };
     store.setSetting("service", INPUTS, accepted.runId, input);
   }
   assertQueueCurrent(item: QueueItemRecord): void {
@@ -683,6 +755,8 @@ export class ExtensionTasks {
       || extension.owner.kind !== "resource" || extension.owner.resourceId !== receipt.resourceId || extension.permissions.some(p => p.required && !p.granted)) failure("PERMISSION_DENIED", "Plugin task authority was revoked before dispatch.");
     const preferences = this.preferences(receipt.extensionId).config, task = this.options.store.getSession(item.sessionId).descriptor;
     this.#assertImProject(owner!, task);
+    if (hash([receipt.modelBinding]) !== hash([owner!.modelBinding])) failure("STALE_REVISION", "The queued model source changed.");
+    this.#assertModel(owner!, item.sessionId, true);
     this.options.projects?.assertEnabledForSession(receipt.extensionId, item.sessionId);
     if (task.planMode || !permissionAllowed(task.permissionMode, preferences.permissionMode)) failure("PERMISSION_DENIED", "The task exceeds the plugin permission policy.");
   }
@@ -696,6 +770,7 @@ export class ExtensionTasks {
     const ceiling = allowedExtensionWorkerPermissionCeiling(task.permissionMode, preferences);
     const goal = this.options.store.findActiveCollaborationGoalByLeadSession(leadSessionId);
     this.#assertImProject(receipt, task);
+    this.#assertModel(receipt, leadSessionId, true);
     const teamPermission = this.options.store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, leadSessionId)?.value;
     if (receipt.revoked || !installation?.active || installation.id !== receipt.installation || !extension.installed || !extension.enabled
       || !extension.runtime?.tasks || extension.permissions.some(value => value.required && !value.granted)
@@ -921,6 +996,7 @@ export class ExtensionTasks {
         return { version: 1, operations: [...(imProjects ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []),
           ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))],
           scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true,
+          modelGroups: !!this.options.modelSources?.groups, executionDevices: !!this.options.modelSources?.hosted,
           autoTitle: !!this.options.autoTitle, invocationContext: true, messageContext: true, messageRelay: true, runPreview: true, runProgress: true, followUps: true,
           teamWorkerPermissions: true, teamArchivedWorkers: !!this.options.teams, companionImLanes: !!this.im,
           imProjects, imProjectOverrides: imProjects, imProjectRestore: imProjects,
@@ -928,7 +1004,7 @@ export class ExtensionTasks {
           fullAccessWriteRequest: true, writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"],
           hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
       }
-      if (kind === "models") return { items: this.models() };
+      if (kind === "models") return { items: this.models(this.#origin(owner)?.connection.deviceId) };
       if (kind === "imProjects") return this.imProjects.list(owner);
       if (kind === "imProjectConfig") return this.imProjects.config(owner, request.imProject);
       if (kind === "create") {
@@ -953,7 +1029,10 @@ export class ExtensionTasks {
           return this.#view(task);
         }
         const shared = request.imProject === undefined ? undefined : this.imProjects.select(owner, request.imProject, request.imOverride);
-        const route = shared?.route ?? this.#resolve(owner, request.route), preferences = this.preferences(owner.extensionId), stamp = hash(preferences.config);
+        const preferences = this.preferences(owner.extensionId), stamp = hash(preferences.config);
+        const selection = shared ? undefined : await this.prepareModel(owner, request.route);
+        const route = shared?.route ?? selection!.route, binding = selection?.binding;
+        const targetBackend = binding ? undefined : route.backendId;
         const permissionMode: ExtensionTaskPermissionMode = shared?.binding.permissionMode ?? requestedPermissionMode ?? preferences.config.permissionMode;
         if (!permissionAllowed(permissionMode, preferences.config.permissionMode)) {
           failure("PERMISSION_DENIED", "The requested task permission exceeds the plugin's approved permission policy.");
@@ -987,8 +1066,10 @@ export class ExtensionTasks {
           if (!this.options.store.listTargets().some(target => target.descriptor.id === targetId)) await this.options.host.registerTarget({ id: targetId, backendId: route.backendId,
             displayName: this.options.catalog.get(owner.extensionId).name, workspaceRoot, managed: true, trusted: true });
         }
-        this.#target(targetId, route.backendId);
-        const current = () => { target?.assertCurrent(); this.#assert(owner, hidden); const registered = this.#target(targetId!, route.backendId);
+        const approvedTarget = this.#target(targetId, targetBackend);
+        const current = () => { target?.assertCurrent(); this.#assert(owner, hidden); const registered = this.#target(targetId!, targetBackend);
+          if (registered.revision !== approvedTarget.revision) failure("STALE_REVISION", "The plugin task directory changed.");
+          selection?.check();
           shared?.current(admittedSessionId);
           if (directoryIdentity !== undefined) {
             let sameDirectory = false;
@@ -1002,18 +1083,20 @@ export class ExtensionTasks {
             }
           }
           if (this.options.projects?.enabledForTarget(owner.extensionId, targetId!) === false) failure("PERMISSION_DENIED", "Plugin is disabled for this project.");
-          if (stamp !== hash(this.preferences(owner.extensionId).config)) failure("STALE_REVISION", "Plugin task settings changed during creation."); this.#route(route); };
+          if (stamp !== hash(this.preferences(owner.extensionId).config)) failure("STALE_REVISION", "Plugin task settings changed during creation."); this.#route(route, !!binding); };
         current();
         const receipt: TaskReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
-          ...(request.autoTitle === true && { autoTitle: true }),
+          ...(request.autoTitle === true && { autoTitle: true }), ...(binding && { modelBinding: binding }),
           ...(shared && { imProject: shared.binding }) };
         this.options.store.setSetting("service", TASKS, operationId, receipt);
         const created = await this.options.host.createServiceSession({ operationId, serviceKind: "extension", targetId, title, ...route,
           permissionMode, planMode: false, hidden, assertServiceScope: current,
+          ...(binding && { runtimeBackendId: route.backendId, explicitModelSourceKey: binding.selectionKey }),
           ...(request.isolatedWorkspace === true && !isolatedDirectory ? { worktree: { refreshRemote: false } } : {}),
           onExtensionAdmitted: (store, session) => {
             current(); const adopted = { ...receipt, sessionId: session.descriptor.id };
             admittedSessionId = session.descriptor.id;
+            if (binding) selection!.bind(admittedSessionId);
             shared?.commit(store, admittedSessionId);
             store.setSetting("service", TASKS, operationId, adopted); store.setSetting("service", TASKS, session.descriptor.id, adopted);
             if (owner.sourceSessionId && owner.sourceInput) this.#noteOpenedTask(store, owner.sourceInput, owner.sourceSessionId, session.descriptor.id, owner);
@@ -1273,14 +1356,33 @@ export class ExtensionTasks {
       if (request.expectedRevision !== (im?.revision ?? view.revision)) failure("STALE_REVISION", "Task configuration changed. Refresh before retrying.");
       if (task.descriptor.archived || task.descriptor.deletedAt) failure("TASK_BUSY", "The task is not active.");
       if (kind === "setModel") {
-        const route = this.#resolve(owner, request.route === "plugin-default" ? undefined : request.route), stamp = hash(this.preferences(owner.extensionId).config);
+        const stamp = hash(this.preferences(owner.extensionId).config);
+        const selection = await this.prepareModel(owner, request.route === "plugin-default" ? undefined : request.route);
+        const { route, binding } = selection;
+        const receipt = this.#receipt(task.descriptor.id)!;
+        if (receipt.imProject && binding?.controllerDeviceId) failure("ROUTE_UNAVAILABLE", "Shared IM projects require a local task model.");
+        const verify = () => {
+          selection.check();
+          const current = this.#own(owner, task.descriptor.id);
+          this.#assertImProject(this.#receipt(task.descriptor.id)!, current.descriptor);
+          if (hash(this.preferences(owner.extensionId).config) !== stamp) failure("STALE_REVISION", "Plugin preferences changed.");
+        };
         const result = await this.options.host.setSessionRuntimeControl({ sessionId: task.descriptor.id, expectedGeneration: this.options.host.getSessionRuntimeControl(task.descriptor.id).generation,
-          patch: route, source: "agent", assertAuthority: () => {
+          patch: route, source: "agent", ...(binding?.modelGroup && { routeActor: "model-group" as const }),
+          allowNativeProviderHandoff: true, assertAuthority: () => {
+            verify();
             const current = this.#own(owner, task.descriptor.id);
-            this.#assertImProject(this.#receipt(task.descriptor.id)!, current.descriptor);
-            if (this.#view(current).revision !== view.revision || request.route === "plugin-default" && hash(this.preferences(owner.extensionId).config) !== stamp)
+            if (this.#view(current).revision !== view.revision)
               failure("STALE_REVISION", "Task or plugin preferences changed.");
           } });
+        this.options.store.transaction(store => {
+          verify();
+          const runtime = this.options.host.getSessionRuntimeControl(task.descriptor.id);
+          const selected = runtime.pending?.profile ?? runtime.effective;
+          if (!selected || !sameTaskModel(selected, route)) failure("STALE_REVISION", "The model switch did not take effect.");
+          selection.bind(task.descriptor.id);
+          store.setSetting("service", TASKS, task.descriptor.id, { ...receipt, modelBinding: binding });
+        });
         return { status: result.status, task: this.#view(this.#own(owner, task.descriptor.id)) };
       }
       if (kind === "send") {
@@ -1298,9 +1400,15 @@ export class ExtensionTasks {
         this.#assert(owner);
         if (attachments.length && !this.options.artifacts) failure("HOST_NOT_READY", "Plugin attachment storage is unavailable.");
         const inputScope = taskScope(task);
+        const binding = !im ? this.#receipt(task.descriptor.id)?.modelBinding : undefined;
         const current = () => { this.#assert(owner);
           owner.invocation?.assertCurrent();
-          if (!im) this.#assertImProject(this.#receipt(task.descriptor.id)!, task.descriptor);
+          if (!im) {
+            const receipt = this.#receipt(task.descriptor.id)!;
+            this.#assertImProject(receipt, task.descriptor);
+            if (hash([receipt.modelBinding]) !== hash([binding])) failure("STALE_REVISION", "The plugin model changed before admission.");
+            this.#assertModel(receipt, task.descriptor.id);
+          }
           if (taskScope(scopedTask(task.descriptor.id)) !== inputScope
           || !permissionAllowed(task.descriptor.permissionMode, this.preferences(owner.extensionId).config.permissionMode)) failure("STALE_REVISION", "The task changed during attachment delivery."); };
         const staging = attachments.length ? await stageExtensionMessageAttachments(attachments, this.options.artifacts!, this.options.store, current) : undefined;
@@ -1322,7 +1430,7 @@ export class ExtensionTasks {
             const followUpOf = this.#pluginReply(store, owner, accepted.sessionId, im)?.runId;
             if (followUpOf !== parent?.runId) failure("STALE_REVISION", "The plugin follow-up changed before admission.");
             const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
-              ...(source && { relay: source }),
+              ...(source && { relay: source }), ...(binding && { modelBinding: binding }),
               ...(followUpOf && { followUpOf }), ...((request.followUps === true || followUpOf) && { followUps: { tasks: 0 } }),
               ...(owner.invocation && { invocationId: owner.invocation.id }), ...(im && { im }), ...accepted };
             store.setSetting("service", INPUTS, accepted.runId, receipt); store.setSetting("service", INPUTS, operationId, receipt);

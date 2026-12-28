@@ -37,6 +37,22 @@ async function render(patch: Partial<ExtensionTaskApi> = {}, targets = false) {
     disabled={false} t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }} />;
   await act(async () => root.render(view)); return { root, container, controller, api };
 }
+it("keeps a group, an execution device and a concrete route distinct even when their fallback models match", async () => {
+  const state = preferences(), route = state.model!;
+  const group = { ...route, modelGroup: "review", selectionKey: "a".repeat(64) };
+  const remote = { ...route, agentDeviceId: "office", selectionKey: "b".repeat(64) };
+  const f = await render({ getPreferences: async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, {
+    preferences: { ...state, models: [...state.models, { ...state.models[0]!, name: "Answer", route: remote, sourceName: "Office" },
+      { ...state.models[0]!, name: "Reviewers", route: group, sourceName: "Office" }] }
+  }) });
+  const select = f.container.querySelector("select")!;
+  expect([...select.options].map(item => item.text)).toEqual(expect.arrayContaining(["Answer · Office · provider", "Model groups · Reviewers · Office"]));
+  expect(new Set([...select.options].map(item => item.value)).size).toBe(4);
+  await act(async () => { select.value = group.selectionKey; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(f.container.textContent).not.toContain(translate("en", "extensions.tasks.effort"));
+  await act(async () => f.container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(vi.mocked(f.api.updatePreferences).mock.calls[0]?.[0]).toMatchObject({ supportsModelSources: true, model: group, targetId: "approved-directory" });
+});
 it.each([true, false])("reviews only the original messaging project without changing plugin defaults (%s)", async allow => {
   const reviewImPermission = vi.fn<ExtensionTaskApi["reviewImPermission"]>(async () =>
     create(ExtensionTaskServiceReviewImPermissionResponseSchema, { preferences: preferences() }));
