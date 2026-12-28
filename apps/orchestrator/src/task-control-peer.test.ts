@@ -3,7 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
-  ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
+  TaskControlPeerProjectActionSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
@@ -40,6 +40,39 @@ function route() {
   return { methods, response, encode, revoke() { allowed = false; },
     open: () => createTaskControlCapture(methods as unknown as DevicePeerOwner)(controller, "remote") };
 }
+
+it("validates the original paired project key, artwork proof, settings and ordered access before exposing a result", async () => {
+  const f = route(), remote = f.open().project!;
+  const request = create(TaskControlPeerProjectActionSchema, { ownerScope: "a".repeat(64), projectKey: "local:C:\\Apps\\Docs",
+    action: { case: "readProfile", value: true } });
+  for (const projectKey of ["local:relative", "remote:invalid%:/src", "remote:dev:/app/../docs", "other::local:/source"]) {
+    await expect(remote.invoke(create(TaskControlPeerProjectActionSchema, { ...request, projectKey }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  }
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  const valid = { settingsVersion: 9, directoriesSupported: true, directories: [{ path: "C:\\Extra", writable: false }] };
+  for (const value of [{ ...valid, icon: "https://example.com/image.jpg" }, { ...valid, directories: [{ path: "/docs" }] },
+    { ...valid, directoriesSupported: false }, { ...valid, directories: [...valid.directories, ...valid.directories] }]) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "projectProfile", value }
+    })));
+    await expect(remote.invoke(request)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "projectProfile", value: valid }
+  })));
+  await expect(remote.invoke(request)).resolves.toMatchObject({ case: "projectProfile", value: valid });
+  const confirm = create(TaskControlPeerProjectActionSchema, { ...request, action: { case: "confirmArtwork", value: randomUUID() } });
+  for (const origin of ["https://a.example/secret", "http://example.org", "https://user@example.com", "https://example.com:4444"]) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "artworkPrompt", value: { token: randomUUID(), origin } }
+    })));
+    await expect(remote.invoke(confirm)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "artwork", value: { source: { case: "local", value: "assets/logo.png" }, png: new Uint8Array([0]) } }
+  })));
+  await expect(remote.invoke(confirm)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+});
 
 it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {
   const f = route(), remote = f.open();

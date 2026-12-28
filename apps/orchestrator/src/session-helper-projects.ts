@@ -68,10 +68,10 @@ export function captureSshProject(store: OperationalStore, hostId: string, path:
   return { root, rows, stamp };
 }
 
-export function projectAddress(key: unknown, redact: (text: string) => string) {
+export function projectAddress(key: unknown, redact: (text: string) => string, paired = false) {
   const invalid = () => new SessionHelperError("INVALID_ARGS", "Use local:<absolute path> or remote:<encoded SSH Host ID>:<absolute path>.");
   if (typeof key !== "string" || !text(key) || key !== redact(key)) throw invalid();
-  if (key.startsWith("local:") && isAbsolute(key.slice(6))) return { path: key.slice(6) };
+  if (key.startsWith("local:") && (paired ? pathText : isAbsolute)(key.slice(6))) return { path: key.slice(6) };
   if (!key.startsWith("remote:")) throw invalid();
   const separator = key.indexOf(":", 7);
   if (separator <= 7) throw invalid();

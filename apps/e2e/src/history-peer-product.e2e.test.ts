@@ -630,6 +630,56 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("reads the paired project's profile and artwork through an approval on the original Pi task", { timeout: 150_000 }, async () => {
+  const replies: unknown[] = [];
+  let device = "", project_key = "";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return tool("get_project_info", { device, project_key });
+      if (replies.length === 1) return tool("get_project_icon", { device, project_key });
+      return { kind: "text", text: "Read the paired project." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true });
+    await withPairedHistory(local, target, async (owner, _writer, peer) => {
+      const caller = await createTask(owner, "Review the paired project");
+      const store = local.application.store;
+      const task = store.getSession(caller).descriptor;
+      const original = store.getTarget(task.targetId);
+      const project = target.application.store.getTarget("workspace-real-pi");
+      const root = project.descriptor.workspaceRoot;
+      device = peer.deviceId;
+      project_key = "local:" + root;
+      await writeFile(join(root, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>');
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(caller, BigInt(task.binding.generation), "Check the profile and icon on the paired computer.")));
+      const review = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        Boolean, "the paired artwork permission on the sender", 30_000);
+      expect(review!.payload).toMatchObject({ kind: "permission", toolName: "get_project_icon", summary: expect.stringContaining(root) });
+      expect(JSON.stringify(review!.payload)).toContain(device);
+      expect(replies, JSON.stringify(replies)).toMatchObject([{ ok: true, data: { project: {
+        device, project_key, main_directory: root, settings_version: 9, directories: [], notifications_muted: false
+      } } }]);
+      const decide = (client: PairedClient) => submit(client.clients.operation, client.connectionId, resolvePermissionMutation({
+        connectionId: client.connectionId, generation: BigInt(review!.generation), interactionId: review!.id,
+        decision: PermissionDecisionKind.ALLOW_ONCE }));
+      await expect(decide(authorizeDesktop(local, "Another device"))).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await decide(owner)).state).toBe(OperationState.SUCCEEDED);
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
+        "the paired project profile and icon", 30_000);
+      expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { icon: {
+        kind: "local", source: "favicon.svg", image: expect.stringMatching(/^data:image\/png;base64,/u), candidate: false
+      } } });
+      expect(target.application.store.getTarget(project.descriptor.id)).toEqual(project);
+      expect(store.getTarget(task.targetId)).toEqual(original);
+      expect(JSON.stringify(replies)).not.toContain(original.descriptor.workspaceRoot);
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
   type Choice = { select: Record<string, string>; member?: string };
   const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };

@@ -11,6 +11,9 @@ import { registerProject, type ProjectRegistration } from "./session-helper-proj
 import { captureLocalProject as capture, hiddenWithProject, localProjectKey as key, projectIdentity, projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
 import type { ExtraDirectoryManager } from "./extra-directory-manager.js";
 import { projectInfoAction, type ProjectInfoAction } from "./session-helper-project-profile.js";
+import type { TaskControlPeerProjectAction } from "@joko/contracts";
+import { receivePeerProject, sendPeerProject } from "./session-helper-peer-projects.js";
+import type { CaptureTaskControl, PeerTaskOrigin } from "./task-control-peer.js";
 import type { SessionHost } from "./session-host.js";
 import type { WorkspaceService } from "./workspace-service.js";
 
@@ -51,6 +54,16 @@ function message(tool: Action, zh: boolean) {
 export class HelperProjectChanges {
   readonly #pending = new Set<string>();
   constructor(private readonly services: HelperProjectServices) {}
+
+  receive(input: TaskControlPeerProjectAction, origin: PeerTaskOrigin, assertCurrent: () => void) {
+    return receivePeerProject(this.services, input, origin, assertCurrent);
+  }
+
+  remote(capture: CaptureTaskControl | undefined, device: string, action: "get_project_info" | "get_project_icon",
+    input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
+    owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean }, signal?: AbortSignal) {
+    return sendPeerProject(this.services, capture, device, action, input, context, owner, signal);
+  }
 
   info(action: ProjectInfoAction, input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
     owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean }, signal?: AbortSignal) {

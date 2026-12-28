@@ -7,13 +7,14 @@ import {
   type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
   type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt,
   type TaskControlPeerCreate, type TaskControlPeerCreated, type TaskControlPeerModelQuery, type TaskControlPeerModelPage,
-  type TaskControlPeerProjectPage, type TaskControlPeerProjectQuery
+  type TaskControlPeerProjectAction, type TaskControlPeerProjectPage, type TaskControlPeerProjectQuery
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { validModelPage, validModelQuery, validNewTask } from "./task-control-models.js";
 import { validHandoffReceipt } from "./session-helper-worktree.js";
+import { validProjectAction, validProjectResult } from "./task-control-projects.js";
 import { validProjectPage, validProjectQuery } from "./session-helper-projects.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
@@ -21,7 +22,7 @@ import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./t
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "createTask" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -36,6 +37,10 @@ export type ExecutePeerTaskChange = (sessionId: string, change: PeerTaskCommand,
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
   models?(query: TaskControlPeerModelQuery, signal?: AbortSignal): Promise<TaskControlPeerModelPage>;
+  project?: {
+    assertCurrent(): void;
+    invoke(input: TaskControlPeerProjectAction, signal?: AbortSignal): Promise<TaskChangeResult>;
+  };
   projects?(query: TaskControlPeerProjectQuery, signal?: AbortSignal): Promise<TaskControlPeerProjectPage>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
@@ -141,6 +146,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
   const { sessionId, change } = request;
   if (request.$unknown?.length || !uuid.test(request.requestId)) return false;
   if (change.case === "listModels") return !sessionId && validModelQuery(change.value);
+  if (change.case === "projectAction") return !sessionId && validProjectAction(change.value);
   if (change.case === "listProjects") return !sessionId && validProjectQuery(change.value);
   return localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
@@ -161,6 +167,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
 function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand }, result: TaskChangeResult): boolean {
   if (result.case === "failure") return true;
   if (request.change.case === "listModels") return result.case === "models" && validModelPage(request.change.value, result.value);
+  if (request.change.case === "projectAction") return validProjectResult(request.change.value, result);
   if (request.change.case === "listProjects") return result.case === "projects" && validProjectPage(request.change.value, result.value);
   if (request.change.case === "createTask") {
     const delivery = request.change.value.delivery!, task = request.change.value.task!;
@@ -270,6 +277,10 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
     };
     return {
+      project: {
+        assertCurrent,
+        invoke: (value, signal) => send("", { case: "projectAction", value }, signal)
+      },
       async projects(value, signal) {
         const result = await send("", { case: "listProjects", value }, signal);
         if (result.case !== "projects") throw failure(Failure.RESULT_UNKNOWN);

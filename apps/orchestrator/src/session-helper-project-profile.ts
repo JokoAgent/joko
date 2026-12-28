@@ -108,19 +108,41 @@ export function describeProjectChange(zh: boolean, path: string, change: Awaited
   return lines.join("\n");
 }
 
+export function captureProjectProfile(services: HelperProjectServices, projectKey: unknown, restore = false) {
+  const { store, redact } = services;
+  const { hostId, path } = projectAddress(projectKey, redact);
+  if (!ordinaryText(path, redact) || hostId && !ordinaryText(hostId, redact)) throw invalid("Use a public project key.");
+  if (hostId && (!services.ssh || restore)) throw unsupported();
+  const capture = () => hostId ? captureSshProject(store, hostId, path, services.ssh!.hostRevision) : captureLocalProject(store, path);
+  const before = capture();
+  const location = hostId ? "SSH   " + hostId + "\n" + path : path;
+  const target = before.root.descriptor;
+  return { hostId, path, capture, before, location, target };
+}
+
+export function readProjectProfile(services: HelperProjectServices, project: ReturnType<typeof captureProjectProfile>, projectKey: unknown) {
+  const { store, directories, redact } = services;
+  const { hostId, path, before, target } = project;
+  const snapshot = hostId && !directories?.manager.ssh ? undefined : directories?.manager.projectSnapshot(target.id);
+  const rows = snapshot?.records ?? [];
+  const metadata = record(before.root.metadata) ? before.root.metadata : {};
+  const modes = supportedExtraDirectoryAccessModes(store.getBackend(target.backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
+  return { project_key: projectKey, device: "local", main_directory: path, settings_version: 9,
+    name: target.displayName === ((hostId ? posix.basename(path) : basename(path)) || path) ? null : redact(target.displayName),
+    icon: typeof metadata.projectIcon === "string" ? metadata.projectIcon : null,
+    directories: rows.map(row => ({ path: redact(row.path), access: row.access === "read_write" ? "write" : "read" })),
+    directories_supported: !!snapshot && (snapshot.canAdd && modes.length > 0 || rows.length > 0),
+    notifications_muted: metadata.projectNotificationsMuted === true };
+}
+
 export async function projectInfoAction(services: HelperProjectServices, pending: Set<string>, action: ProjectInfoAction | "create_project",
   args: Fields, context: BridgeToolCallContext, owner: Owner, signal?: AbortSignal) {
   const { store, directories, approve, redact, publish, run, revoke } = services;
   const { connection, assertCurrent } = owner;
   assertCurrent();
   const projectKey = args.project_key;
-  const { hostId, path } = projectAddress(projectKey, redact);
-  if (!ordinaryText(path, redact) || hostId && !ordinaryText(hostId, redact)) throw invalid("Use a public project key.");
-  if (hostId && (!services.ssh || action === "create_project")) throw unsupported();
-  const capture = () => hostId ? captureSshProject(store, hostId, path, services.ssh!.hostRevision) : captureLocalProject(store, path);
-  const before = capture();
-  const location = hostId ? "SSH   " + hostId + "\n" + path : path;
-  const target = before.root.descriptor;
+  const project = captureProjectProfile(services, projectKey, action === "create_project");
+  const { hostId, path, capture, before, location, target } = project;
   if (action === "get_project_icon") {
     const input = context.inputQueueItem;
     if (!services.workspaces) throw new SessionHelperError("HOST_NOT_READY", "Project icons are unavailable.");
@@ -156,18 +178,9 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       return { icon: { ...icon, source: redact(icon.source) } };
     } finally { detach(); }
   }
+  if (action === "get_project_info") return { project: readProjectProfile(services, project, projectKey) };
   const snapshot = hostId && !directories?.manager.ssh ? undefined : directories?.manager.projectSnapshot(target.id);
   const rows = snapshot?.records ?? [];
-  if (action === "get_project_info") {
-    const metadata = record(before.root.metadata) ? before.root.metadata : {};
-    const modes = supportedExtraDirectoryAccessModes(store.getBackend(target.backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
-    return { project: { project_key: projectKey, device: "local", main_directory: path, settings_version: 9,
-      name: target.displayName === ((hostId ? posix.basename(path) : basename(path)) || path) ? null : redact(target.displayName),
-      icon: typeof metadata.projectIcon === "string" ? metadata.projectIcon : null,
-      directories: rows.map(row => ({ path: redact(row.path), access: row.access === "read_write" ? "write" : "read" })),
-      directories_supported: !!snapshot && (snapshot.canAdd && modes.length > 0 || rows.length > 0),
-      notifications_muted: metadata.projectNotificationsMuted === true } };
-  }
   const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
   if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
     || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();

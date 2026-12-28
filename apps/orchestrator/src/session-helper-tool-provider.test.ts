@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
   TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema, TaskControlPeerModelQuerySchema,
-  type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
+  TaskControlPeerProjectActionSchema, type TaskControlPeerProjectAction, type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { serveProjectGit } from "@joko/testkit";
@@ -1979,6 +1979,67 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await read(roots.b))).toMatchObject({ errorCode: "UNTRUSTED_TARGET" });
   });
 
+  it("reads a paired profile and reviews its artwork on the original input with a one-use route-bound proof", async ({ onTestFinished }) => {
+    const f = await pairedProjects();
+    onTestFinished(() => f.workspaces.close());
+    const { provider, args, input, local, approve, remote, invoke, origin, receive } = f;
+    const icon = () => callNested(provider, "get_project_icon", args, input);
+    expect(resultData(await callNested(provider, "get_project_info", args, input))).toMatchObject({
+      project: { ...args, name: "Remote alias", main_directory: remote.roots.b, settings_version: 9, directories: [],
+        icon: "symbol:Rocket", notifications_muted: true } });
+    expect(f.taskControl).toHaveBeenLastCalledWith(f.connection, "away");
+    expect(errorData(await callNested(provider, "get_project_info", { ...args, project_key: "local:" + local.roots.b }, input)))
+      .toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(approve).not.toHaveBeenCalled();
+    const peek = vi.spyOn(f.workspaces, "capturePreviewAuthority");
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await icon())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(peek).not.toHaveBeenCalled();
+    approve.mockImplementationOnce(async () => {
+      const row = remote.store.getTarget("target-b");
+      remote.store.upsertTarget({ ...row.descriptor, displayName: "Rebound" }, row.metadata);
+      return true;
+    });
+    expect(errorData(await icon())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(peek).not.toHaveBeenCalled();
+    expect(resultData(await icon())).toMatchObject({ icon: { kind: "local", source: "favicon.svg", image: expect.stringMatching(/^data:image\/png/u) } });
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: f.connection.id, queueId: "owner-input",
+      summary: expect.stringContaining(remote.roots.b) }), expect.anything());
+    const confirmed = invoke.mock.calls.at(-1)![0];
+    const rejected = { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED };
+    expect(await receive(confirmed)).toEqual(rejected);
+    const prompt = await receive(invoke.mock.calls.at(-2)![0]);
+    if (prompt.case !== "artworkPrompt") throw new Error("Missing artwork review");
+    const fresh = create(TaskControlPeerProjectActionSchema, { ...confirmed, action: { case: "confirmArtwork", value: prompt.value.token } });
+    expect(await receive(fresh, { ...origin, route: new AbortController().signal })).toEqual(rejected);
+    expect(await receive(fresh, { ...origin, controllerDeviceId: "other" })).toEqual(rejected);
+    expect(await receive(fresh, { serverId: "home", controllerDeviceId: "desktop", signal: origin.signal }))
+      .toEqual({ case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED });
+    expect((await receive(fresh)).case).toBe("artwork");
+    expect(await receive(fresh)).toEqual(rejected);
+    expect(remote.store.getTarget("target-b").metadata).toMatchObject({ projectIcon: "symbol:Rocket" });
+  });
+
+  it("stops a paired artwork lookup before an unapproved public origin or a replacement connection", async ({ onTestFinished }) => {
+    const f = await pairedProjects();
+    onTestFinished(() => f.workspaces.close());
+    const args = { ...f.args, project_key: "local:" + f.remote.roots.a };
+    const icon = () => callNested(f.provider, "get_project_icon", args, f.input);
+    f.approve.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(errorData(await icon())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(f.approve).toHaveBeenCalledTimes(2);
+    expect(f.approve).toHaveBeenLastCalledWith(expect.objectContaining({ tool: "get_project_icon",
+      summary: expect.stringContaining("https://example.com") }), expect.anything());
+    expect(f.invoke).toHaveBeenCalledTimes(2);
+    f.approve.mockImplementationOnce(async () => {
+      f.assertCurrent.mockImplementation(() => { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); });
+      return true;
+    });
+    expect(errorData(await icon())).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(f.invoke).toHaveBeenCalledTimes(3);
+    expect(f.taskControl).toHaveBeenCalledTimes(2);
+  });
+
   it("binds an SSH project profile and its automatic artwork to the encoded Host, remote path and original task", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "ssh-owner", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -2830,6 +2891,48 @@ describe("SessionHelperToolBridgeProvider", () => {
     }
   });
 });
+
+async function pairedProjects() {
+  const local = fixture(undefined, undefined, "pi"), remote = fixture(undefined, undefined, "pi");
+  const connection = local.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+  const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+  const localChanges = new HelperProjectChanges({ store: local.store, approve, run: (_id, task) => task(),
+    revoke: () => () => {}, publish: vi.fn(), redact: text => text });
+  const workspaces = new WorkspaceService();
+  const { roots, store } = remote;
+  const target = store.getTarget("target-b");
+  store.upsertTarget({ ...target.descriptor, displayName: "Remote alias" }, { projectIcon: "symbol:Rocket", projectNotificationsMuted: true });
+  for (const [id, root] of [["target-a", roots.a], ["target-b", roots.b]] as const) {
+    await workspaces.register({ id, root, displayName: id, trusted: true });
+  }
+  writeFileSync(join(roots.b, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>');
+  writeFileSync(join(roots.a, "package.json"), JSON.stringify({ homepage: "https://example.com" }));
+  const publish = vi.fn(), refresh = vi.fn(async (_id: string) => {});
+  const manager = new ExtraDirectoryManager(store);
+  const receiver = new HelperProjectChanges({ store, workspaces, approve: async () => { throw new Error("Approval belongs to the sender."); },
+    run: (_id, task) => task(), revoke: () => () => {}, publish, redact: text => text, directories: { manager, refresh } });
+  const away = new SessionHelperToolBridgeProvider({ store, host: () => remote.hostState as unknown as SessionHost, projectChanges: () => receiver });
+  const host = { ...local.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+  const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+    route: new AbortController().signal };
+  const receive = (value: TaskControlPeerProjectAction, source: PeerTaskOrigin = origin) =>
+    away.executeRemoteTaskChange("", { case: "projectAction", value }, vi.fn(), source);
+  const invoke = vi.fn(async (value: TaskControlPeerProjectAction) => {
+    const result = await receive(value);
+    if (result.case === "failure") throw new TaskControlError(result.value === TaskControlPeerFailure.PRECONDITION_FAILED
+      ? "PRECONDITION_FAILED" : "PERMISSION_DENIED");
+    return result;
+  });
+  const assertCurrent = vi.fn();
+  const taskControl = vi.fn(() => ({ apply: vi.fn(), project: { assertCurrent, invoke } }));
+  const provider = new SessionHelperToolBridgeProvider({ store: local.store, host: () => host as unknown as SessionHost, taskControl,
+    projectChanges: () => localChanges });
+  const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+    inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, effectIdentity: "a".repeat(64) };
+  const args = { device: "away", project_key: "local:" + roots.b };
+  return { local, remote, workspaces, receive, origin, provider, input, args, approve, assertCurrent, taskControl, invoke,
+    connection, publish, refresh, manager };
+}
 
 function fixture(
   taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined,

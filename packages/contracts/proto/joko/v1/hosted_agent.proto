@@ -80,6 +80,7 @@ message TaskControlPeerRequest {
     TaskControlPeerModelQuery list_models = 15;
     TaskControlPeerCreate create_task = 16;
     TaskControlPeerProjectQuery list_projects = 17;
+    TaskControlPeerProjectAction project_action = 18;
   }
 }
 
@@ -102,6 +103,9 @@ message TaskControlPeerReceipt {
     TaskControlPeerModelPage models = 13;
     TaskControlPeerCreated created = 14;
     TaskControlPeerProjectPage projects = 15;
+    TaskControlPeerProjectProfile project_profile = 16;
+    TaskControlPeerArtworkPrompt artwork_prompt = 17;
+    TaskControlPeerArtwork artwork = 18;
   }
 }
 
@@ -156,6 +160,48 @@ message TaskControlPeerModelPage {
 
 // The task owner resolves the project and source against its own trusted
 // registry. The original delivery token binds the complete selection.
+// A key addresses exactly one registered project on the selected computer.
+// The authenticated route supplies the controller, never a caller-supplied ID.
+message TaskControlPeerProjectAction {
+  string owner_scope = 1;
+  string project_key = 2;
+  oneof action {
+    bool read_profile = 3;
+    bool prepare_artwork_online = 4;
+    string confirm_artwork = 5;
+  }
+}
+
+message TaskControlPeerProjectDirectory {
+  string path = 1;
+  optional bool writable = 2;
+}
+
+message TaskControlPeerProjectProfile {
+  uint32 settings_version = 1;
+  optional string name = 2;
+  optional string icon = 3;
+  repeated TaskControlPeerProjectDirectory directories = 4;
+  bool directories_supported = 5;
+  bool notifications_muted = 6;
+}
+
+// A fresh one-use token is required for the project and each public origin.
+message TaskControlPeerArtworkPrompt {
+  string token = 1;
+  optional string origin = 2;
+}
+
+message TaskControlPeerArtwork {
+  bytes png = 1;
+  oneof source {
+    bool none = 2;
+    string local = 3;
+    string website = 4;
+    string github = 5;
+  }
+}
+
 message TaskControlPeerProjectQuery {
   bool include_hidden = 1;
   uint32 offset = 2;

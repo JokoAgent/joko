@@ -94,10 +94,14 @@ export function projectInitialsIcon(name: string): string {
 /** Validate the response for this project and this lookup, before displaying even the source text. */
 export function readProjectArtwork(targetId: string, revision: bigint, online: boolean,
   reply: GetProjectArtworkResponse): ProjectArtworkPreview {
-  const { png, kind, candidate, source } = reply;
   if (!targetId || revision < 1n || reply.targetId !== targetId || reply.targetRevision?.value !== revision) {
     throw new Error("The project changed. Refresh its settings.");
   }
+  return parseProjectArtwork(online, reply);
+}
+
+export function parseProjectArtwork(online: boolean,
+  { png, kind, candidate, source }: Pick<GetProjectArtworkResponse, "png" | "kind" | "candidate" | "source">): ProjectArtworkPreview {
   if (kind === ProjectArtworkKind.NONE && !candidate && !png.length && !source) return { kind: "none" };
   const local = kind === ProjectArtworkKind.LOCAL;
   const website = kind === ProjectArtworkKind.WEBSITE;
