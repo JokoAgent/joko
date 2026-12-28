@@ -863,15 +863,20 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(await appearance({ patch: { bodyFont: { resource: personal }, reading: { maxWidth: 400 } } }))
         .toMatchObject({ ok: true, result: { values: { bodyFont: { resource: personal } } } });
       await waitFor(fontLoaded, loaded => loaded, "font read from the plugin's own Library before withdrawal");
+      await waitFor(measure, value => value.width === 400, "Library reading width before withdrawal");
       const extension = (await owner.clients.extension.getExtension({ extensionId })).extension!;
       await mutate({ case: "setExtensionEnabled", value: { extensionId, expectedRevision: extension.revision, enabled: false } });
-      await waitFor(() => reply.evaluate(element => [getComputedStyle(element).fontFamily,
-        ...Array.from(document.fonts).map(face => face.family)].some(name => name.includes("JokoPlugin_"))),
-        installed => !installed, "retired plugin font and preference");
-      expect((await measure()).width).toBe(400);
+      const checkRetiredFont = async () => {
+        const reading = await waitFor(() => reply.evaluate(element => ({
+          width: element.clientWidth,
+          installed: [getComputedStyle(element).fontFamily, ...Array.from(document.fonts).map(face => face.family)]
+            .some(name => name.includes("JokoPlugin_")),
+        })), value => value.width > 0 && !value.installed, "laid out reply without the retired font");
+        expect(reading).toEqual({ width: 400, installed: false });
+      };
+      await checkRetiredFont();
       await reopenReply();
-      expect(await reply.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain("JokoPlugin_");
-      expect((await measure()).width).toBe(400);
+      await checkRetiredFont();
     } finally {
       await browser?.close();
       browser = undefined;
