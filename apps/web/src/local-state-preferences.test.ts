@@ -117,17 +117,20 @@ describe("cross-window durable UI preference mutations", () => {
     } finally { time.mockRestore(); }
   });
 
-  it("preserves a dark theme from an ambiguous legacy UI row without exporting an inferred choice", async () => {
+  it("distinguishes an untouched default theme from an explicit dark selection on the receiving device", async () => {
     const database = memoryPreferenceDatabase({ theme: "dark", chatWidthPercent: 70 }), local = memoryLocalState(database.database), check = () => {};
     const id = await local.initializeSetupAppearanceOwner(); local.bindRendererDocument(id);
     await local.mutatePreferences(current => ({ ...current, messageNavRailEnabled: false }), ["messageNavRailEnabled"]);
     expect(await local.readSetupRendererPreferences(id, check)).toEqual({ messageNavRailEnabled: false });
-    expect(await local.readSetupRendererPreferences(id, check, true)).toEqual({ theme: "dark", messageNavRailEnabled: false });
     const body = { kind: "applyPreferences" as const, requestId: crypto.randomUUID(), clientStoreId: id, operationKey: "a".repeat(64),
       bodyHash: "b".repeat(64), expiresAt: Date.now() + 30_000, values: { theme: "light" as const } };
     local.approveRendererPreferences(id, body.operationKey, body.bodyHash, body.expiresAt, check);
-    expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "applied", appliedFields: 0, retainedFields: 1 });
-    await local.mutatePreferences(current => current, ["theme"]);
+    expect(await local.applySetupRendererPreferences(body, check)).toEqual({ kind: "applied", appliedFields: 1, retainedFields: 0 });
+    expect(await local.readSetupRendererPreferences(id, check)).toEqual({ theme: "light", messageNavRailEnabled: false });
+    await local.mutatePreferences(current => ({ ...current, theme: "dark" }), ["theme"]);
+    const next = { ...body, requestId: crypto.randomUUID(), operationKey: "c".repeat(64), bodyHash: "d".repeat(64) };
+    local.approveRendererPreferences(id, next.operationKey, next.bodyHash, next.expiresAt, check);
+    expect(await local.applySetupRendererPreferences(next, check)).toEqual({ kind: "applied", appliedFields: 0, retainedFields: 1 });
     expect(await local.readSetupRendererPreferences(id, check)).toEqual({ theme: "dark", messageNavRailEnabled: false });
   });
 

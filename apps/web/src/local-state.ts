@@ -572,13 +572,10 @@ function readableSetupPreferences(stored: unknown): UiPreferences {
   return current;
 }
 
-type RendererPreferenceMark = RendererPreferenceField | "legacyTheme";
-function rendererDefaults(raw: unknown, stored: unknown): Set<RendererPreferenceMark> {
-  // Older UI rows always included the effective theme, including rows written
-  // for unrelated controls. Protect a possibly chosen dark theme on receipt.
-  if (raw === undefined) return new Set(stored && typeof stored === "object" && "theme" in stored && stored.theme === DEFAULT_UI_PREFERENCES.theme ? ["legacyTheme"] : []);
-  if (!Array.isArray(raw) || raw.length > rendererPreferenceFields.length + 1 || new Set(raw).size !== raw.length
-    || raw.some(key => key !== "legacyTheme" && !rendererPreferenceFields.includes(key))) throw new Error("Unreadable application preference choices.");
+function rendererDefaults(raw: unknown): Set<RendererPreferenceField> {
+  if (raw === undefined) return new Set();
+  if (!Array.isArray(raw) || raw.length > rendererPreferenceFields.length || new Set(raw).size !== raw.length
+    || raw.some(key => !rendererPreferenceFields.includes(key))) throw new Error("Unreadable application preference choices.");
   return new Set(raw);
 }
 
@@ -2549,20 +2546,14 @@ export class LocalState {
       }
     }
     const rendererEdits = rendererPreferenceFields.filter(key => current[key] !== next[key] || touched.includes(key));
-    {
-      const saved = await requestResult(store.get(setupRendererDefaults));
-      let defaults: Set<RendererPreferenceMark> | undefined;
-      try { defaults = rendererDefaults(saved, stored); } catch { /* Leave unreadable migration metadata intact for its owner. */ }
-      if (defaults) {
-        for (const key of rendererEdits) {
-          // These three ordinary controls persist an explicit choice even when it
-          // matches the product default. The other controls reset on their default.
-          if (key === "theme") defaults.delete("legacyTheme");
-          if (next[key] === DEFAULT_UI_PREFERENCES[key] && (key === "theme" || key === "locale" || key === "sessionNotificationsEnabled")) defaults.add(key);
-          else defaults.delete(key);
-        }
-        if (saved === undefined || rendererEdits.length) store.put([...defaults], setupRendererDefaults);
+    if (rendererEdits.length) {
+      const defaults = rendererDefaults(await requestResult(store.get(setupRendererDefaults)));
+      for (const key of rendererEdits) {
+        // Explicit choices on these three controls include their default values.
+        if (next[key] === DEFAULT_UI_PREFERENCES[key] && (key === "theme" || key === "locale" || key === "sessionNotificationsEnabled")) defaults.add(key);
+        else defaults.delete(key);
       }
+      store.put([...defaults], setupRendererDefaults);
     }
     // Revision and values share the transaction, including ordinary edits that
     // change a preference and later restore its original value during review.
@@ -2622,17 +2613,17 @@ export class LocalState {
     return result;
   }
 
-  async readSetupRendererPreferences(clientStoreId: string, check: () => void, receiving = false): Promise<RendererPreferenceValues> {
+  async readSetupRendererPreferences(clientStoreId: string, check: () => void): Promise<RendererPreferenceValues> {
     check();
     const store = this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE);
     const [owner, stored, selected] = await Promise.all([requestResult(store.get(setupAppearanceOwner)), requestResult(store.get("ui")),
       requestResult(store.get(setupRendererDefaults))]);
     check();
     if (owner !== clientStoreId || !isDesktopAppearanceStoreId(owner)) throw new Error("The original application database is unavailable.");
-    const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected, stored);
+    const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected);
     const entries = Object.entries(current.appShortcutOverrides).map(([action, combo]) => ({ action, combo }));
     return readRendererPreferenceValues({ ...Object.fromEntries(rendererPreferenceFields
-      .filter(key => (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || receiving && key === "theme" && defaults.has("legacyTheme"))
+      .filter(key => (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key))
         && (key !== "locale" || current.locale !== "en-XA"))
       .map(key => [key, current[key]])), ...(entries.length ? { appShortcuts: { platform: currentAppShortcutPlatform(), entries } } : {}) });
   }
@@ -2661,10 +2652,10 @@ export class LocalState {
       let accepted = Boolean(approval && approval.bodyHash === request.bodyHash && Date.now() < approval.expiresAt);
       if (accepted) { try { approval!.current(); } catch { accepted = false; } }
       if (!accepted) { await done; return { kind: "reviewRejected" } as const; }
-      const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected, stored), next = { ...current };
+      const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected), next = { ...current };
       let appliedFields = 0;
       for (const key of fields) {
-        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || key === "theme" && defaults.has("legacyTheme")) continue;
+        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key)) continue;
         if (key === "composerSendShortcut" && values.composerSendShortcut
           && composerVoiceShortcutsConflict(values.composerSendShortcut, readVoiceInputPreferences().shortcut, currentAppShortcutPlatform())) continue;
         Object.assign(next, { [key]: values[key] });
@@ -2726,7 +2717,6 @@ export class LocalState {
       const counts = { appliedFields, retainedFields: fields.length - appliedFields };
       check();
       if (appliedFields) {
-        if (await requestResult(store.get(setupRendererDefaults)) === undefined) store.put([...rendererDefaults(undefined, stored)], setupRendererDefaults);
         check();
         store.put(randomUuid(), rendererRevisionKey("appearance"));
         store.put(persistedUiPreferences(next), "ui");

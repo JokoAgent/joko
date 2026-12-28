@@ -4069,7 +4069,7 @@ export function useAppController(): AppController {
           if (!destination.managedLocal || destination.deviceId !== target.ownerDeviceId || target.clientStoreId !== local.rendererDocumentStoreId) {
             destinationOverrides = { ...destinationOverrides, rendererPreferences: undefined };
           } else {
-            const existing = await local.readSetupRendererPreferences(target.clientStoreId, assertCurrent, true);
+            const existing = await local.readSetupRendererPreferences(target.clientStoreId, assertCurrent);
             assertCurrent(); signal.throwIfAborted();
             const refreshed = encodeRendererPreferences(existing);
             const appShortcuts = target.appShortcuts && (refreshed.appShortcuts
