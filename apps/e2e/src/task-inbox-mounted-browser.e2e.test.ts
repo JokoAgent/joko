@@ -1,10 +1,11 @@
+import { mkdir, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
 import { JokoError } from "@joko/core";
-import { CODEX_LIKE_PROFILE, MINIMAL_PROFILE, PI_LIKE_PROFILE } from "@joko/testkit";
+import { CODEX_LIKE_PROFILE, MINIMAL_PROFILE, PI_LIKE_PROFILE, serveProjectGit } from "@joko/testkit";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createManualScheduleMutation, createSessionMutation, scheduleIdFrom, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
@@ -508,6 +509,73 @@ mountedIt("restores two selected Agents on the original connection without admit
     await browser?.close();
     await fixture.close();
   }
+});
+
+mountedIt("reviews a repository in Projects, cancels and retries a shallow clone on the same connection", { timeout: 120_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let remote: Awaited<ReturnType<typeof serveProjectGit>> | undefined;
+  let hold = true;
+  try {
+    const root = await realpath(fixture.rootDirectory);
+    const parent = join(root, "import");
+    await mkdir(parent);
+    await mkdir(join(parent, "Review checkout"));
+    const origin = remote = await serveProjectGit(root, () => hold);
+    const store = fixture.application.store;
+    const before = store.listTargets().length;
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Original project owner");
+    await page.goto(new URL("/#/projects", fixture.baseUrl).href);
+    await page.locator(".projects-page > .route-header").getByRole("button", { name: "New project" }).click();
+    const modal = page.getByRole("dialog");
+    const button = (name: string) => modal.getByRole("button", { name, exact: true });
+    await button("New folder or Git repository").click();
+    await modal.getByRole("combobox", { name: "Project source" }).click();
+    await page.getByRole("option", { name: "Clone a repository", exact: true }).click();
+    await modal.getByLabel("Repository URL", { exact: true }).fill(origin.url);
+    await modal.getByLabel("Parent directory", { exact: true }).fill(parent);
+    await modal.getByLabel("Project name", { exact: true }).fill("Review checkout");
+    await modal.getByLabel("Emoji or up to two letters or digits").fill("RC");
+    await modal.getByRole("checkbox", { name: /Mute completion notifications/u }).click();
+    await button("Review project").click();
+    await modal.getByText(origin.url, { exact: true }).waitFor();
+    await modal.getByText(join(parent, "Review checkout-2"), { exact: true }).waitFor();
+    expect(origin.requests).toEqual([]);
+    expect(store.listTargets()).toHaveLength(before);
+    await button("Clone and create").click();
+    await waitFor(async () => origin.requests.length, count => count === 1, "original import to reach Git");
+    await modal.getByText("Connecting to repository", { exact: true }).waitFor();
+    await button("Continue in background").click();
+    const panel = page.locator(".projects-page .project-imports");
+    await panel.getByRole("button", { name: "Cancel import" }).click();
+    await panel.getByText("Import cancelled", { exact: true }).waitFor();
+    expect(store.listTargets()).toHaveLength(before);
+    expect(origin.requests).toHaveLength(1);
+    hold = false;
+    await panel.getByRole("button", { name: "Review and retry" }).click();
+    await modal.getByRole("checkbox", { name: /Download the latest revision only/u }).click();
+    await button("Review project").click();
+    await modal.getByText(origin.url, { exact: true }).waitFor();
+    expect(origin.requests).toHaveLength(1);
+    await button("Clone and create").click();
+    await button("Use project").click();
+    await modal.waitFor({ state: "detached" });
+    await page.locator(".projects-page .project-card").filter({ hasText: "Review checkout" }).waitFor();
+    const records = store.listTargets().filter(row => row.descriptor.displayName === "Review checkout");
+    expect(records).toHaveLength(1);
+    const record = records[0]!;
+    expect(record).toMatchObject({ descriptor: { trusted: false, managed: false },
+      metadata: { projectIcon: "text:RC", projectNotificationsMuted: true } });
+    expect(await readFile(join(record.descriptor.workspaceRoot, "version.txt"), "utf8")).toBe("second");
+    expect((await readFile(join(record.descriptor.workspaceRoot, ".git", "shallow"), "utf8")).trim()).toMatch(/^[a-f0-9]{40,64}$/u);
+    expect(origin.requests.filter(request => request.startsWith("GET "))).toHaveLength(2);
+    expect(store.listOperations({ kind: "createReviewedProject" }).map(row => row.status).sort()).toEqual(["completed", "failed"]);
+  } finally { await browser?.close(); await remote?.close(); await fixture.close(); }
 });
 
 mountedIt("retains the empty project filter after reconnecting and shows the original project on its first task", { timeout: 90_000 }, async () => {

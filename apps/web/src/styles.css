@@ -4538,6 +4538,31 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .project-editor__path { display: flex; align-items: stretch; gap: 8px; }
 .project-editor__path input { min-width: 0; flex: 1; }
 .project-editor__path .button { flex: 0 0 auto; }
+.project-imports, .project-creation__directories, .project-creation__review, .project-creation__directory, .project-import {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.project-imports { margin-block: 8px; }
+.project-imports h2 { margin: 0; font-size: 15px; }
+.project-import, .project-creation__directory, .project-creation__review {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+  padding: 12px;
+}
+.project-import progress { width: 100%; accent-color: var(--accent); height: 8px; }
+.project-import .modal__actions, .project-creation__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.project-creation__directories > .button { justify-self: start; }
+.project-creation__review ol { margin: 0; padding-inline-start: 20px; }
+.project-creation__review bdi, .project-import bdi { font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
+.project-creation__review small, .project-import small { line-height: 1.5; }
+@media (max-width: 540px) {
+  .project-editor__path { flex-wrap: wrap; }
+  .project-editor__path input { flex-basis: 100%; }
+  .project-import .modal__actions .button { white-space: normal; }
+}
 .project-editor__browser { display: grid; gap: 12px; min-width: 0; }
 .project-editor__browser > p { margin: 0; }
 .project-editor__browser-location { overflow-wrap: anywhere; padding: 10px 12px; border-radius: var(--radius); background: var(--surface-subtle); }

@@ -11,7 +11,9 @@ import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, StatusDot, cx, CheckboxControl, SelectControl } from "./ui.js";
 import { WorktreeRemovalWarnings } from "./SessionDialogs.js";
+import type { ProjectCreationDraft } from "@joko/contracts";
 import { ProjectEditor } from "./ProjectEditor.js";
+import { ProjectImports } from "./ProjectImports.js";
 import { ProjectArtwork, projectArtworkSource } from "./ProjectArtwork.js";
 import { nativeImportProject } from "./native-import-project.js";
 
@@ -26,6 +28,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
 }): JSX.Element {
   const [showArchived, setShowArchived] = useState(false);
   const [editor, setEditor] = useState<TargetView | "new">();
+  const [initialCreation, setInitialCreation] = useState<ProjectCreationDraft>();
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string>();
   const [editorConflict, setEditorConflict] = useState(false);
@@ -52,6 +55,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
   const openEditor = useCallback((target: TargetView | "new" | undefined): void => {
     editorAttempt.current = undefined;
     setEditor(target);
+    setInitialCreation(undefined);
     setEditorSaving(false);
     setEditorError(undefined);
     setEditorConflict(false);
@@ -216,6 +220,8 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
   return <main ref={pageRef} className="route-page projects-page">
     <header className="route-header">{!controller.state.preferences.navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}<div><p className="eyebrow">{t("projects.eyebrow")}</p><h1>{t("nav.projects")}</h1><p>{t("projects.subtitle")}</p></div><Button tone="primary" onClick={() => openEditor("new")}><FolderPlus aria-hidden="true" />{t("projects.new")}</Button></header>
     <div className="projects-toolbar"><div className="segmented" role="radiogroup" aria-label={t("projects.filter")}><button type="button" role="radio" aria-checked={!showArchived} className={!showArchived ? "segmented__item is-active" : "segmented__item"} onClick={() => setShowArchived(false)}>{t("projects.active")}</button><button type="button" role="radio" aria-checked={showArchived} className={showArchived ? "segmented__item is-active" : "segmented__item"} onClick={() => setShowArchived(true)}>{t("nav.archived")}</button></div></div>
+    {editor === undefined && !showArchived && <ProjectImports controller={controller} t={t}
+      onRetry={draft => { openEditor("new"); setInitialCreation(draft); }} />}
     <section className="project-card-grid">{targets.map((target) => {
       const workspace = snapshot.workspaces.find((candidate) => candidate.id === target.workspaceId);
       const backend = snapshot.backends.find((candidate) => candidate.id === target.backendId);
@@ -250,7 +256,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
           <Button data-project-archive-action="" disabled={archivePendingIds.has(archiveOperationKey(target.id))} onClick={(event) => toggleArchived(target, event.currentTarget)}><Archive aria-hidden="true" />{archivePendingIds.has(archiveOperationKey(target.id)) ? t("common.working") : target.archived ? t("projects.restore") : t("session.archive")}</Button><Button tone="ghost" className="project-card__delete" onClick={() => setDeleteTarget(target)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></footer>
       </article>;
     })}{targets.length === 0 && <div className="project-empty"><FolderKanban aria-hidden="true" /><h2>{showArchived ? t("projects.noArchived") : t("projects.empty")}</h2><p>{t("projects.emptyBody")}</p>{!showArchived && <Button tone="primary" onClick={() => openEditor("new")}>{t("projects.new")}</Button>}</div>}</section>
-    <ProjectEditor open={editor !== undefined} target={editing} controller={controller} snapshot={snapshot} t={t} saving={editorSaving}
+    <ProjectEditor open={editor !== undefined} initialCreation={initialCreation} target={editing} controller={controller} snapshot={snapshot} t={t} saving={editorSaving}
       error={editorError ?? conflictError}
       saveUnavailable={editing !== undefined && (controller.state.connectionState !== "connected" || editorConflict && currentEditTarget === undefined)}
       onRefresh={editorConflict && currentEditTarget === undefined ? () => withEditorAttempt(() => controller.refresh()) : undefined}

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { parseProjectIcon } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { parseProjectIcon, ProjectCreationDraftSchema, type ProjectCreationDraft } from "@joko/contracts";
+import { ProjectCreationForm, type BrowseProjectFolder } from "./ProjectCreationForm.js";
+import { projectCreationOwner } from "../project-creation-receipts.js";
 import { ProjectIconField } from "./ProjectIconField.js";
 import { projectArtworkSource } from "./ProjectArtwork.js";
 import type { AppController } from "../controller.js";
@@ -16,10 +19,12 @@ interface DirectoryBrowserState {
   readonly error?: string;
 }
 
-export function ProjectEditor({ open, target, initialDirectory, controller, snapshot, t, saving = false, saveUnavailable = false, error, onRefresh, onClose, onSave }: {
+export function ProjectEditor({ open, target, initialDirectory, initialCreation, onCreated, controller, snapshot, t, saving = false, saveUnavailable = false, error, onRefresh, onClose, onSave }: {
   readonly open: boolean;
   readonly target?: TargetView;
   readonly initialDirectory?: string;
+  readonly initialCreation?: ProjectCreationDraft;
+  readonly onCreated?: (targetId: string) => void;
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
   readonly t: Translator;
@@ -38,7 +43,9 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
   const pickerGenerationRef = useRef(0);
   const browserGenerationRef = useRef(0);
   const browserAbortRef = useRef<AbortController | undefined>(undefined);
-  const formRef = useRef<HTMLFormElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const [creation, setCreation] = useState(initialCreation);
+  const choose = useRef<((path: string) => void) | undefined>(undefined);
   const currentRef = useRef({ open, controller });
   currentRef.current = { open, controller };
   const pickerOwner = localProjectPickerOwner(controller);
@@ -49,6 +56,8 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
     setPicking(false);
     setIconBusy(false);
     setPickerError(undefined);
+    setCreation(initialCreation);
+    choose.current = undefined;
     if (!open) return;
     const workspace = snapshot.workspaces.find((candidate) => candidate.id === target?.workspaceId);
     setDraft(target === undefined ? {
@@ -61,7 +70,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
       backendId: target.backendId, name: target.name, workspaceKind: workspace?.kind ?? "userProject",
       serverPath: workspace?.serverPath ?? "", createIfMissing: false
     });
-  }, [open, target?.id, initialDirectory]);
+  }, [open, target?.id, initialDirectory, initialCreation]);
   useEffect(() => {
     browserGenerationRef.current += 1;
     browserAbortRef.current?.abort();
@@ -77,6 +86,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
   }, [controller.state.connectionState]);
   useEffect(() => () => { pickerGenerationRef.current += 1; browserGenerationRef.current += 1; browserAbortRef.current?.abort(); }, []);
   const closeBrowser = (): void => {
+    choose.current = undefined;
     browserGenerationRef.current += 1;
     browserAbortRef.current?.abort();
     setBrowser(undefined);
@@ -106,6 +116,10 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
         error: cause instanceof Error ? cause.message : t("error.unexpected") });
     });
   };
+  const selectPath = (path: string) => {
+    if (choose.current) choose.current(path);
+    else setDraft(value => ({ ...value, serverPath: path, name: value.name.trim() === "" ? projectNameFromDirectory(path) : value.name }));
+  };
   const pickDirectory = async (): Promise<void> => {
     const owner = pickerOwner;
     const picker = window.jokoDesktop?.projects?.pickDirectory;
@@ -118,8 +132,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
       const current = currentRef.current;
       if (pickerGenerationRef.current !== generation || !current.open
         || !sameProjectPickerOwner(localProjectPickerOwner(current.controller), owner)) return;
-      if (!result.cancelled) setDraft((value) => ({ ...value, serverPath: result.path,
-        name: value.name.trim() === "" ? projectNameFromDirectory(result.path) : value.name }));
+      if (!result.cancelled) selectPath(result.path);
     } catch (cause) {
       const current = currentRef.current;
       if (pickerGenerationRef.current === generation && current.open
@@ -127,8 +140,14 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
         setPickerError(cause instanceof Error ? cause.message : t("error.unexpected"));
       }
     } finally {
-      if (pickerGenerationRef.current === generation) setPicking(false);
+      if (pickerGenerationRef.current === generation) { setPicking(false); choose.current = undefined; }
     }
+  };
+  const browse: BrowseProjectFolder = (path, accept) => {
+    choose.current = accept;
+    setPickerError(undefined);
+    if (pickerOwner) void pickDirectory();
+    else browseServicePath(path.trim());
   };
   const editing = target !== undefined;
   const visibleBrowser = browser?.owner === browserOwner ? browser : undefined;
@@ -137,10 +156,10 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
     && draft.name.trim().length > 0 && draft.backendId.length > 0
     && (editing || draft.workspaceKind === "managedDialogue" || draft.serverPath.trim().length > 0);
   return <Modal open={open} title={editing ? t("projects.edit") : t("projects.new")}
-    description={editing ? t("projects.editBody") : pickerOwner === undefined ? t("projects.createBody") : t("projects.createLocalBody")} size="large"
+    description={editing ? t("projects.editBody") : creation ? t("projectCreation.body") : pickerOwner === undefined ? t("projects.createBody") : t("projects.createLocalBody")} size="large"
     onClose={saving ? () => undefined : () => { closeBrowser(); onClose(); }}>
-    <form ref={formRef} className="settings-form" onSubmit={(event) => { event.preventDefault(); if (valid && !saving && !saveUnavailable && visibleBrowser === undefined) onSave(draft); }}>
-      {visibleBrowser !== undefined ? <div className="project-editor__browser">
+    <div ref={formRef}>
+      {visibleBrowser !== undefined && <div className="project-editor__browser">
         <p>{t("projects.browseServiceBody")}</p>
         <div className="project-editor__browser-location"><strong>{visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("projects.browseServiceHome")}</strong></div>
         {disconnected ? <p role="alert">{t("projects.browseServiceDisconnected")}</p>
@@ -163,12 +182,21 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
             onClick={() => {
               const path = visibleBrowser.listing?.path;
               if (path === undefined || projectBrowserOwner(currentRef.current.controller) !== visibleBrowser.owner) return;
-              setDraft((value) => ({ ...value, serverPath: path,
-                name: value.name.trim() === "" ? projectNameFromDirectory(path) : value.name }));
+              selectPath(path);
               closeBrowser();
             }}>{t("projects.browseServiceChoose")}</Button>
         </div>
-      </div> : <>
+      </div>}
+      <div hidden={!!visibleBrowser}>
+      {creation && !editing ? <ProjectCreationForm controller={controller} t={t} initial={creation} snapshot={snapshot}
+        picking={picking || !!visibleBrowser} pickerError={pickerError} localPicker={!!pickerOwner} browse={browse}
+        onClose={onClose} onCreated={onCreated ?? onClose} onBack={() => { setPickerError(undefined); setCreation(undefined); }} /> :
+      <form className="settings-form" onSubmit={(event) => { event.preventDefault(); if (valid && !saving && !saveUnavailable && visibleBrowser === undefined) onSave(draft); }}>
+      {!editing && projectCreationOwner(controller) && <Button disabled={picking || saving} onClick={() => {
+        setPickerError(undefined);
+        setCreation(create(ProjectCreationDraftSchema, { backendId: draft.backendId, displayName: draft.name.slice(0, 80),
+          serverPath: draft.serverPath.trim() }));
+      }}>{t("projectCreation.start")}</Button>}
       <div className="settings-form__grid">
         <label className="field"><span>{t("projects.name")}</span><input required maxLength={120} value={draft.name} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
         <label className="field"><span>{t("controls.backend")}</span><SelectControl disabled={editing || saving} value={draft.backendId} onChange={(event) => setDraft((current) => ({ ...current, backendId: event.target.value }))}>{snapshot.backends.map((backend) => <option value={backend.id} key={backend.id}>{backend.name}</option>)}</SelectControl></label>
@@ -194,8 +222,9 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
         {onRefresh !== undefined && <Button disabled={saving || disconnected} onClick={onRefresh}>{t("common.refresh")}</Button>}
         <Button type="submit" tone="primary" disabled={!valid || saving || picking || saveUnavailable}>{saving ? t("common.working") : editing ? t("common.save") : t("projects.create")}</Button>
       </div>
-      </>}
-    </form>
+      </form>}
+      </div>
+    </div>
   </Modal>;
 }
 

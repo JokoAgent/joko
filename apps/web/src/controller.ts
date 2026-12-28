@@ -382,6 +382,7 @@ export interface AppController extends OperationApi {
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort | undefined;
   openPairedDraft?(id: string, generation: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
   openNewComposerDraft?(signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
+  projectCreation?(signal?: AbortSignal): import("@joko/connection-transport").ProjectCreationClient | undefined;
   externalSessionImport?(signal?: AbortSignal): import("@joko/connection-transport").ExternalSessionImportClient | undefined;
   readonly readDesktopMenuBarUsage?: (source: DesktopMenuBarSource, signal: AbortSignal, refreshAccounts?: boolean) => Promise<DesktopMenuBarUsage>;
   readonly taskSharing?: TaskSharingApi;
@@ -4767,6 +4768,12 @@ export function useAppController(): AppController {
       stop?.();
     };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, linkGatewayGeneration]);
+  const projectCreationAvailable = state.connectionState === "connected" && !state.sessionAccess
+    && state.taskSource?.kind !== "joined" && artifactGateway?.projectCreation !== undefined;
+  const openProjectCreation = useCallback<NonNullable<AppController["projectCreation"]>>((signal) => {
+    if (!projectCreationAvailable) return undefined;
+    return artifactGateway?.projectCreation?.(signal);
+  }, [artifactGateway, projectCreationAvailable]);
   const externalHistoryAvailable = state.connectionState === "connected" && !state.sessionAccess
     && state.taskSource?.kind !== "joined" && artifactGateway?.externalSessionImport !== undefined;
   const openExternalSessionImport = useCallback<NonNullable<AppController["externalSessionImport"]>>((signal) => {
@@ -5837,6 +5844,7 @@ export function useAppController(): AppController {
     saveDraft,
     openPairedDraft,
     openNewComposerDraft,
+    projectCreation: projectCreationAvailable ? openProjectCreation : undefined,
     externalSessionImport: externalHistoryAvailable ? openExternalSessionImport : undefined,
     readDraftSnapshot,
     saveDraftIfRevision,

@@ -8,7 +8,7 @@ import { Button } from "./ui.js";
 import type { Translator } from "./types.js";
 
 export function ProjectIconField({ value, t, disabled, onChange, onBusy, target, source, name }: {
-  readonly target: TargetView;
+  readonly target?: TargetView;
   readonly source?: ProjectArtworkSource;
   readonly name: string;
   readonly value: string;
@@ -23,7 +23,7 @@ export function ProjectIconField({ value, t, disabled, onChange, onBusy, target,
   const [online, setOnline] = useState<ProjectArtworkPreview | "busy" | "failed">();
   const local = useProjectArtwork(target, source);
   const automatic = local?.kind === "local" ? local.image : projectInitialsIcon(name);
-  const canSearch = source && canReadProjectArtwork(target) && local?.kind !== "local";
+  const canSearch = target && source && canReadProjectArtwork(target) && local?.kind !== "local";
   const [failed, setFailed] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const icon = parseProjectIcon(value);
@@ -32,7 +32,7 @@ export function ProjectIconField({ value, t, disabled, onChange, onBusy, target,
   const paint = (next: ProjectIconColor) => next === "default" ? "" : ":" + next;
   useEffect(() => () => { pending.current?.abort(); search.current?.abort(); }, []);
   const find = async () => {
-    if (!source || !canSearch || disabled) return;
+    if (!source || !target || !canSearch || disabled) return;
     search.current?.abort();
     const request = new AbortController();
     search.current = request;

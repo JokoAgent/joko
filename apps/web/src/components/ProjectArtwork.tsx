@@ -33,12 +33,12 @@ export function canReadProjectArtwork(target: TargetView) {
   return target.projectArtworkAvailable && target.trusted && !target.archived && target.remoteWorkspace?.kind !== "device_peer";
 }
 
-export function useProjectArtwork(target: TargetView, source?: ProjectArtworkSource): ProjectArtworkPreview | undefined {
-  const { id, revision } = target;
-  const key = canReadProjectArtwork(target) && source ? JSON.stringify([source.owner, id, revision.toString()]) : "";
+export function useProjectArtwork(target: TargetView | undefined, source?: ProjectArtworkSource): ProjectArtworkPreview | undefined {
+  const id = target?.id, revision = target?.revision;
+  const key = target && id && revision && canReadProjectArtwork(target) && source ? JSON.stringify([source.owner, id, revision.toString()]) : "";
   const [result, setResult] = useState<{ key: string; icon: ProjectArtworkPreview }>();
   const load = useEffectEvent(async (requested: string, signal: AbortSignal) => {
-    if (!source || requested !== key || signal.aborted) return;
+    if (!source || !id || !revision || requested !== key || signal.aborted) return;
     try {
       const icon = await source.read(id, revision, false, signal);
       if (!signal.aborted && (icon.kind === "none" || icon.kind === "local")) setResult({ key: requested, icon });

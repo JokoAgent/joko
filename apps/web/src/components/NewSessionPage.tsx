@@ -3392,7 +3392,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       <IconButton label={t("common.close")} disabled={submitting} onClick={onClose}><X aria-hidden="true" /></IconButton>
     </header>
 
-    <ProjectEditor open={projectEditorOpen} initialDirectory={projectEditorInitialDirectory} controller={controller} snapshot={snapshot} t={t} saving={projectCreatePending} error={projectCreateError} onClose={() => { projectCreateEpochRef.current += 1; setProjectEditorOpen(false); setProjectEditorInitialDirectory(undefined); setProjectCreatePending(false); setProjectCreateError(undefined); }} onSave={createProject} />
+    <ProjectEditor open={projectEditorOpen} onCreated={targetId => {
+      setSelection({ kind: "target", targetId });
+      setStartKind("fresh");
+      setNativeReference("");
+      setNativeSelectionWarning(undefined);
+      setProjectEditorInitialDirectory(undefined);
+      setProjectEditorOpen(false);
+    }} initialDirectory={projectEditorInitialDirectory} controller={controller} snapshot={snapshot} t={t} saving={projectCreatePending} error={projectCreateError} onClose={() => { projectCreateEpochRef.current += 1; setProjectEditorOpen(false); setProjectEditorInitialDirectory(undefined); setProjectCreatePending(false); setProjectCreateError(undefined); }} onSave={createProject} />
     <RemoteProjectEditor open={remoteProjectEditorOpen} controller={controller} snapshot={snapshot}
       restoreFocusFallback={() => pageRef.current?.querySelector<HTMLElement>(".new-task-project-picker__trigger") ?? null}
       initialBackendId={backend?.id} eligibleTargetIds={new Set(activeTargets.map((target) => target.id))}

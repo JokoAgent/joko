@@ -111,7 +111,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
-import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
+import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
@@ -1243,6 +1243,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   pairedDraft?(id: string, generation: bigint, signal: AbortSignal): PairedDraftPort | undefined;
   newComposerDraft?(profile: ConnectionProfile, signal: AbortSignal): PairedDraftPort | undefined;
   watchPairedDraftPresence?(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined;
+  projectCreation?(signal?: AbortSignal): import("@joko/connection-transport").ProjectCreationClient | undefined;
   externalSessionImport?(signal?: AbortSignal): ExternalSessionImportClient | undefined;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
   deviceSshTunnel?(grant: import("@joko/contracts").DeviceSshGrant, pin: import("@joko/contracts").DeviceSshHostKey,
@@ -1765,6 +1766,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#taskSharing) return undefined;
     const scope = this.captureActionScope(signal);
     return watchPairedDraftPresence(scope.transport, { onChange, signal: scope.signal, mode: "poll" });
+  }
+
+  projectCreation(signal?: AbortSignal): import("@joko/connection-transport").ProjectCreationClient | undefined {
+    if (this.#taskSharing || !this.#profile) return undefined;
+    const scope = this.captureActionScope(signal);
+    return createProjectCreationClient(scope.transport, this.#profile.id, scope.signal);
   }
 
   externalSessionImport(signal?: AbortSignal): ExternalSessionImportClient | undefined {

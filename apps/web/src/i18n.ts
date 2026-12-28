@@ -4,6 +4,7 @@ import { deviceAuthorizationEnglish, deviceAuthorizationChinese } from './i18n/d
 import { connectionEntriesEnglish, connectionEntriesChinese } from './i18n/connection-entries.js';
 import { serverAccessEnglish, serverAccessChinese } from '@joko/contracts/server-access';
 import { providerAccountResetEnglish, providerAccountResetChinese } from '@joko/contracts';
+import { projectCreationEnglish, projectCreationChinese } from "./i18n/project-creation.js";
 import { engineAccountEnglish, engineAccountChinese } from "./i18n/plugin-engine-accounts.js";
 
 const en = {
@@ -20,6 +21,7 @@ const en = {
   "partnerGroup.pinFailed": "Could not save this pin",
   ...providerAccountResetEnglish,
   ...engineAccountEnglish,
+  ...projectCreationEnglish,
   "context.panel.codexApplied": "Codex thread window {window} tokens · auto-compact at {limit}",
   "context.panel.codexCeiling": "Codex caps automatic compaction at 90% of the thread window.",
   "context.panel.codexPending": "The new context settings are waiting for the thread to reload.",
@@ -8178,6 +8180,7 @@ const zhBase: Record<MessageKey, string> = {
   "settings.modelPurposeVideo": "视频生成（兼容 xAI）",
   ...providerAccountResetChinese,
   ...engineAccountChinese,
+  ...projectCreationChinese,
   "context.panel.codexApplied": "Codex 线程窗口 {window} tokens · 达到 {limit} 时自动压缩",
   "context.panel.codexCeiling": "Codex 的自动压缩阈值最高为线程窗口的 90%。",
   "context.panel.codexPending": "新的上下文设置将在该线程重新加载后生效。",
