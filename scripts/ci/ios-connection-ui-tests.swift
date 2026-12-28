@@ -1171,7 +1171,11 @@ final class JokoConnectionUITests: XCTestCase {
         }
         if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 30) != .completed {
             let menuExists = menu.exists
-            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
+            let stillActive = activeBackButtons()
+            let sameTitle = header.exists && header.label == title
+            let loading = header.exists && header.label == "Loading…"
+            let stillHittable = stillActive.count == 1 && stillActive[0].button.isHittable
+            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), sameTitle=\(sameTitle), loading=\(loading), sameFrame=\(stillActive.first?.frame == previous), backHittable=\(stillHittable), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
         }
     }
 

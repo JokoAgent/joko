@@ -5596,6 +5596,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const session = state.detail?.sessions.find((item) => item.sessionId === state.selectedId)
     || (state.taskSource?.kind === "joined" ? undefined : state.owner?.sessions.find((item) => item.sessionId === state.selectedId));
   const headerSourceKey = client.taskHeaderSourceKey();
+  // The selected task owns Back. Refreshing its command authority can briefly
+  // retire the runtime key while this same task remains on screen.
+  const headerNavigationKey = JSON.stringify([mobileHomeSourceKey(state), state.selectedId,
+    state.taskSource?.kind === "joined" ? state.taskSource.joined.joinId : null]);
   const observedRole = useMobileTaskHeaderRole(client, headerSourceKey);
   const headerRole = session && isWorkerHistory(session) ? { ...observedRole, role: "worker" as const } : observedRole;
   const workerReadOnly = headerRole.role === "worker";
@@ -9031,7 +9035,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileKeyboardAvoidingView style={styles.fill} keyboard={keyboard} consumedBottomInset={consumedBottomInset}
       behavior={Platform.OS === "android" ? "height" : undefined}
       accessibilityElementsHidden={drawerMounted} importantForAccessibility={drawerMounted ? "no-hide-descendants" : "auto"}>
-    <MobileTaskHeader key={headerSourceKey ?? `${mobileHomeSourceKey(state)}/${state.owner?.generation}/${state.selectedId}/${session?.backendId}/${session?.targetId}/${session?.nativeBinding?.runtimeGeneration}`}
+    <MobileTaskHeader key={headerNavigationKey}
+      commandOwner={headerSourceKey ?? JSON.stringify([state.owner?.generation?.toString(), session?.backendId,
+        session?.targetId, session?.nativeBinding?.runtimeGeneration?.toString()])}
       title={partnerRead.partner?.displayName ?? (partnerRead.ready ? session?.displayName || mobileMessage(locale, "task.titleFallback")
         : mobileMessage(locale, "task.loading"))}
       identity={partnerRead.partner ? { mark: <MobilePartnerAvatar preset={partnerRead.partner.avatar} partner={partnerRead.partner} colors={colors} size={32} />,

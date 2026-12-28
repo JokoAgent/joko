@@ -30,7 +30,8 @@ export function MobileNavigationFrame({ children, dark = false }: { readonly chi
     // its native target. Horizontal controls are keyed React views. Replacing
     // their whole UIKit header during a role read cancels an active Back tap.
     const retained = previous?.owner === owner && previous.header.mode === header.mode
-      && (header.mode !== "rail" || sameButtons(previous.header.leading, header.leading)
+      && (header.mode !== "rail" || previous.header.commandGeneration === header.commandGeneration
+        && sameButtons(previous.header.leading, header.leading)
         && sameButtons(previous.header.trailing, header.trailing));
     const next = { owner, header, target: retained ? previous.target : ++targetSequence.current };
     current.current = next; setSlot(next);

@@ -1712,6 +1712,21 @@ async function renderTask(patch: Partial<TaskProps> = {}): Promise<void> {
 async function closeTaskDrawer(): Promise<void> { await act(async () => finishDrawerClose?.()); }
 
 describe("actual Home navigation hosts", () => {
+  it("keeps the original task Back button while its command owner is refreshed and saves its own draft on one press", async () => {
+    await renderTask();
+    const back = button("Task back");
+    const previous = headerProps.commandOwner;
+    headerSourceEpoch += 1;
+    await renderTask();
+    expect(headerProps.commandOwner).not.toBe(previous);
+    expect(button("Task back")).toBe(back);
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => back.click());
+    expect(draftFlush).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "current" }));
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it("resumes a paired task after a short disconnect without applying the retired observer's reply", async () => {
     const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
     const { createHash } = await import("node:crypto");

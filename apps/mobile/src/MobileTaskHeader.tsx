@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,7 +25,7 @@ readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search"
 }
 
 export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationRef, quickSwitch, persistentNavigation,
-  onNavigate, actions, shortcutScope, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
+  onNavigate, actions, shortcutScope, commandOwner = shortcutScope, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
   pinned = false, syncing = false, notice, detailsOnly = false, primaryActionsReady = true, drawerMounted = false, selection }: {
   readonly title: string;
   readonly subtitle: string;
@@ -36,6 +36,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   readonly onNavigate: () => void;
   readonly actions: readonly MobileTaskHeaderAction[];
   readonly shortcutScope?: string;
+  readonly commandOwner?: string;
   readonly titleAccessory?: ReactNode;
   readonly menuHeader?: ReactNode;
   readonly identity?: { readonly mark: ReactNode; readonly label: string; readonly settingsLabel: string;
@@ -55,6 +56,13 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
 }) {
   const [menuVisible, setMenuVisible] = useState(false);
   const [menuGeneration, setMenuGeneration] = useState(0);
+  const [commands, setCommands] = useState({ owner: commandOwner, generation: 0 });
+  if (commands.owner !== commandOwner) {
+    // Close and replace the old command surface before showing the new one.
+    // A disconnected then restored owner must also get a fresh generation.
+    setCommands({ owner: commandOwner, generation: commands.generation + 1 });
+    setMenuVisible(false);
+  }
   const [, updateShortcuts] = useState(0);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -62,14 +70,15 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   const layout = mobileTaskHeaderLayout({ platform: Platform.OS, barEdge: window.barEdge, persistent: persistentNavigation === true,
     selection: selection !== undefined, partner: identity !== undefined, drawerMounted });
   const mounted = useRef(true);
-  const current = useRef({ actions, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection });
-  current.current = { actions, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection };
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const current = useRef({ actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection });
+  current.current = { actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection };
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const available = (): boolean => mounted.current && AppState.currentState === "active"
     && current.current.layout !== "selection" && current.current.layout !== "hidden";
   const activate = (id: MobileTaskHeaderAction["id"]): void => {
     const latest = current.current;
-    if (!available() || latest.disabled || latest.shortcutScope !== shortcutScope || ((id === "files" || id === "remote-desktop") && (latest.detailsOnly || !latest.primaryActionsReady))) return;
+    if (!available() || latest.commands !== commands || latest.disabled || latest.shortcutScope !== shortcutScope
+      || ((id === "files" || id === "remote-desktop") && (latest.detailsOnly || !latest.primaryActionsReady))) return;
     if (latest.detailsOnly && !["collaboration", "search", "copy-link", "refresh"].includes(id)) return;
     const action = latest.actions.find(item => item.id === id);
     if (!action || action.disabled || (action.shortcut && (!latest.primaryActionsReady || latest.identity || !shortcutScope))) return;
@@ -79,7 +88,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     }
     action.onPress();
   };
-  const openMenu = (): void => { if (available() && !current.current.disabled) setMenuVisible(true); };
+  const openMenu = (): void => { if (available() && current.current.commands === commands && !current.current.disabled) setMenuVisible(true); };
   const back: MobileNavigationButton = { id: "back", label: navigationLabel, symbol: "chevron.backward", disabled: false,
     onPress: () => { if (available()) current.current.onNavigate(); } };
   const list: MobileNavigationButton | undefined = quickSwitch && !persistentNavigation
@@ -121,10 +130,10 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       style={[styles.subtitle, { color: colors.muted }, Platform.OS === "ios" && styles.centeredText]}>{notice || subtitle}</Text>}
   </View>;
   const nativeTitle = <View style={{ width: titleWidth, height: 44, minWidth: 0, overflow: "hidden", justifyContent: "center" }}>{heading}</View>;
-  const right = <MobileTaskHeaderButtons buttons={trailing} colors={colors} />;
+  const right = <MobileTaskHeaderButtons key={commands.generation} buttons={trailing} colors={colors} />;
   const port = useMobileNavigationHeader({ mode: layout === "horizontal" || layout === "rail" ? layout : "hidden",
     ink: colors.ink, left: leading, title: nativeTitle, right,
-    leading: list ? [list, back] : [back], trailing });
+    leading: list ? [list, back] : [back], trailing, commandGeneration: commands.generation });
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") return;
@@ -145,7 +154,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       <Pressable accessibilityRole="checkbox" accessibilityLabel={mobileMessage(locale, selection.allSelected ? "share.restoreSelection" : "share.selectAll")}
         accessibilityState={{ checked: selection.allSelected, disabled: selection.busy }} disabled={selection.busy}
         onPress={() => { if (mounted.current && AppState.currentState === "active" && current.current.layout === "selection"
-          && current.current.selection && !current.current.selection.busy) current.current.selection.onToggleAll(); }} style={styles.selectionButton}>
+          && current.current.commands === commands && current.current.selection && !current.current.selection.busy) current.current.selection.onToggleAll(); }} style={styles.selectionButton}>
         <Text style={{ color: selection.busy ? colors.muted : colors.ink }}>{selection.allSelected ? "☑ " : "☐ "}
           {mobileMessage(locale, selection.allSelected ? "share.restoreSelection" : "share.selectAll")}</Text>
       </Pressable>
@@ -157,7 +166,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       {(layout !== "rail" || !port.native) && leading}
       {identity ? <Pressable accessibilityRole="button" accessibilityLabel={identity.label}
         accessibilityHint={identity.settingsLabel} accessibilityState={{ disabled: identity.disabled }} disabled={identity.disabled}
-        onPress={() => { if (available() && current.current.identity && !current.current.identity.disabled) current.current.identity.onOpen(); }}
+        onPress={() => { if (available() && current.current.commands === commands && current.current.identity && !current.current.identity.disabled) current.current.identity.onOpen(); }}
         style={[styles.heading, styles.identity]} testID="partner.header.identity">
         {identity.mark}<View style={styles.heading}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.identityTitle, { color: colors.ink }]}>{title}</Text>
@@ -166,19 +175,21 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       </Pressable> : heading}
       {identity && <Pressable accessibilityRole="button" accessibilityLabel={identity.settingsLabel}
         accessibilityState={{ disabled: identity.disabled }} disabled={identity.disabled}
-        onPress={() => { if (available() && current.current.identity && !current.current.identity.disabled) current.current.identity.onOpen(); }}
+        onPress={() => { if (available() && current.current.commands === commands && current.current.identity && !current.current.identity.disabled) current.current.identity.onOpen(); }}
         style={[styles.iconButton, identity.disabled && styles.disabled]} testID="partner.header.settings">
         <Text style={[styles.menuIcon, { color: colors.ink }]}>⚙</Text>
       </Pressable>}
       {(layout !== "rail" || !port.native) && right}
     </View>
     }
-    <MobileTaskOptionsSheet key={menuGeneration} visible={menuVisible && !disabled && !selection} items={actions.filter(action =>
+    <MobileTaskOptionsSheet key={`${commands.generation}/${menuGeneration}`} visible={menuVisible && !disabled && !selection} items={actions.filter(action =>
       action.shortcut ? !!shortcutScope && !identity && !detailsOnly && primaryActionsReady :
       detailsOnly ? ["collaboration", "search", "copy-link", "refresh"].includes(action.id) : (action.id !== "files" && action.id !== "remote-desktop") || primaryActionsReady)} colors={colors} locale={locale}
       maximumContentHeight={Math.max(54, height - insets.top - insets.bottom - 100)}
       header={menuHeader}
-      cancelAccessibilityLabel={mobileMessage(locale, "task.closeActions")} onClose={() => setMenuVisible(false)}
+      cancelAccessibilityLabel={mobileMessage(locale, "task.closeActions")} onClose={() => {
+        if (current.current.commands === commands) setMenuVisible(false);
+      }}
       onAction={(id) => {
         activate(id as MobileTaskHeaderAction["id"]);
       }} />

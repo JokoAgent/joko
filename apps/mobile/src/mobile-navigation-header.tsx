@@ -16,6 +16,7 @@ export interface MobileNavigationHeader {
   readonly right: ReactNode;
   readonly leading: readonly MobileNavigationButton[];
   readonly trailing: readonly MobileNavigationButton[];
+  readonly commandGeneration?: number;
 }
 export interface MobileNavigationHeaderPort {
   readonly native: boolean;
