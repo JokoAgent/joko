@@ -146,7 +146,10 @@ describe("ProvisionalWorktreePool", () => {
       await restored.recover();
       expect(restored.isCancelled("before")).toBe(true);
       expect(restored.listPooled()).toHaveLength(1);
-      const next = await restored.acquire({ sessionId: "after", cwd: f.repo });
+      const next = await restored.acquire({ sessionId: "after", cwd: f.repo, worktreeName: "repair-timeout" });
+      if (!next.ok) throw new Error(next.error.code);
+      expect(next.value.lease.branch).toMatch(/^joko\/ephemeral\/repair-timeout-[a-f0-9]{12}-[a-f0-9]{8}$/u);
+      expect(await git(first.value.lease.path, "branch", "--show-current")).toBe(next.value.lease.branch);
       expect(next).toMatchObject({ ok: true, reusedFromPool: true, value: { lease: { path: first.value.lease.path } } });
     } finally { service.dispose(); }
   });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { readProjectSnapshot, type ProjectSnapshotOperation, type ProjectSnapshotPage } from "./project-snapshot.js";
+import { MANAGED_BRANCH_PREFIX, matchesWorktreeName, validWorktreeName } from "./managed-branch.js";
 import { CheckoutReservations, verifyReservation } from "./checkout-reservation.js";
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
@@ -85,7 +86,6 @@ import {
   type WorktreeSweepRecord
 } from "./types.js";
 
-const MANAGED_BRANCH_PREFIX = "joko/ephemeral";
 const SNAPSHOT_REF_PREFIX = "refs/joko/worktree-snapshots";
 const ENTRY_ID_PATTERN = /^[a-f0-9]{24}$/u;
 const MERGED_ARCHIVE_REFRESH_TIMEOUT_MS = 8_000;
@@ -422,7 +422,7 @@ export class EphemeralWorktreeService {
   }
 
   async #claimPooledCheckout(candidate: { readonly lease: WorktreeLease; readonly owner: string; readonly assertUnused?: () => void },
-    sessionId: string, root: string, source: WorktreeSourceResolution, control: WorktreeOperationControl
+    sessionId: string, root: string, source: WorktreeSourceResolution, control: WorktreeOperationControl, worktreeName?: string
   ): Promise<ManagedWorktreeEntry | undefined> {
     const store = this.#requireStore();
     const entry = store.get(candidate.lease.id);
@@ -435,7 +435,7 @@ export class EphemeralWorktreeService {
     const pool = entry.pool;
     return withWorktreeSourceLock(entry.path, async () => {
       if (source.sparseProfile) await requireSparseProfile(root, source.sparseProfile, control);
-      const branch = await this.#uniqueBranch(sessionId, root, control);
+      const branch = await this.#uniqueBranch(sessionId, root, control, worktreeName);
       await this.#poolFingerprint(entry, control);
       await store.set({ ...entry, pool: { ...pool, nextBranch: branch } }, control, candidate.assertUnused);
       // Rename, without force, while preserving the original files and index.
@@ -475,6 +475,7 @@ export class EphemeralWorktreeService {
       if (existing !== undefined) {
         if (existing.pool) throw new WorktreeServiceError("SESSION_CONFLICT", "The prior worktree owner is retired.");
         if ((!options?.expectedLease && (existing.status === "reserved") !== !!accepted.onDemand)
+          || (accepted.worktreeName !== undefined && !matchesWorktreeName(existing.branch, accepted.worktreeName))
           || !samePath(existing.repositoryRoot, detection.repositoryRoot)
           || (accepted.sparseProfile && !sameSparseProfile(accepted.sparseProfile, existing.source.sparseProfile))) {
           throw new WorktreeServiceError(
@@ -510,10 +511,10 @@ export class EphemeralWorktreeService {
       const sparseProfile = accepted.sparseProfile ?? await inheritedSparseSelection(detection.repositoryRoot, control);
       const source = sparseProfile ? { ...resolved, sparseProfile } : resolved;
       if (!accepted.onDemand && candidate && sameSparseProfile(sparseProfile, candidate.lease.source.sparseProfile)) {
-        const reused = await this.#claimPooledCheckout(candidate, accepted.sessionId, detection.repositoryRoot, source, control);
+        const reused = await this.#claimPooledCheckout(candidate, accepted.sessionId, detection.repositoryRoot, source, control, accepted.worktreeName);
         if (reused) return Object.freeze({ lease: leaseFromEntry(reused), existing: false });
       }
-      const created = await this.#createEntry(detection, accepted.sessionId, source, control, undefined, undefined, accepted.onDemand);
+      const created = await this.#createEntry(detection, accepted.sessionId, source, control, undefined, undefined, accepted.onDemand, accepted.worktreeName);
       return Object.freeze({ lease: leaseFromEntry(created), existing: false });
     });
   }
@@ -1001,7 +1002,8 @@ export class EphemeralWorktreeService {
     control: WorktreeOperationControl,
     prepareCheckout?: (entry: ManagedWorktreeEntry, onUnconfirmedExit: (closed: Promise<void>) => void) => Promise<void>,
     assertSourceCurrent?: () => void,
-    onDemand?: boolean
+    onDemand?: boolean,
+    worktreeName?: string
   ): Promise<ManagedWorktreeEntry> {
     const profile = source.sparseProfile && await requireSparseProfile(detection.repositoryRoot, source.sparseProfile, control);
     const store = this.#requireStore();
@@ -1024,7 +1026,7 @@ export class EphemeralWorktreeService {
     if (await pathExists(path)) {
       throw new WorktreeServiceError("PATH_UNSAFE", "The managed worktree slot already exists.");
     }
-    const branch = await this.#uniqueBranch(sessionId, detection.repositoryRoot, control);
+    const branch = await this.#uniqueBranch(sessionId, detection.repositoryRoot, control, worktreeName);
     const now = this.#now();
     const creating: ManagedWorktreeEntry = {
       id,
@@ -2770,12 +2772,14 @@ export class EphemeralWorktreeService {
   async #uniqueBranch(
     sessionId: string,
     repositoryRoot: string,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    worktreeName?: string
   ): Promise<string> {
+    const prefix = worktreeName ? worktreeName + "-" : "";
     const sessionKey = createHash("sha256").update(sessionId).digest("hex").slice(0, 12);
     for (let attempt = 0; attempt < 32; attempt += 1) {
       const suffix = randomUUID().replaceAll("-", "").slice(0, 8);
-      const branch = `${MANAGED_BRANCH_PREFIX}/${sessionKey}-${suffix}`;
+      const branch = `${MANAGED_BRANCH_PREFIX}/${prefix}${sessionKey}-${suffix}`;
       if (!(await branchExists(repositoryRoot, branch, control))) return branch;
     }
     throw new WorktreeServiceError("GIT_FAILED", "A unique managed branch could not be allocated.");
@@ -2888,7 +2892,7 @@ async function defaultIncludesArchivedContent(
 }
 
 function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
-  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile", "onDemand", "handoffBase"])) {
+  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile", "onDemand", "handoffBase", "worktreeName"])) {
     throw invalidArgument("request", "The worktree acquisition request is invalid.");
   }
   const sessionId = validateSessionId(value["sessionId"]);
@@ -2898,6 +2902,10 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   }
   if (value["refreshRemote"] !== undefined && typeof value["refreshRemote"] !== "boolean") {
     throw invalidArgument("refreshRemote", "refreshRemote must be a boolean.");
+  }
+  const worktreeName = value["worktreeName"];
+  if (worktreeName !== undefined && !validWorktreeName(worktreeName)) {
+    throw invalidArgument("worktreeName", "Invalid worktree name.");
   }
   if (value["handoffBase"] !== undefined && (value["handoffBase"] !== true || value["refreshRemote"] !== true)) {
     throw invalidArgument("handoffBase", "A handoff must request the current remote base.");
@@ -2912,6 +2920,7 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   return {
     sessionId,
     cwd: value["cwd"],
+    ...(worktreeName && { worktreeName }),
     ...(value["handoffBase"] === true && { handoffBase: true as const }),
     ...(value["onDemand"] === true && { onDemand: true }),
     ...(sparseProfile && { sparseProfile: Object.freeze({ ...sparseProfile }) }),

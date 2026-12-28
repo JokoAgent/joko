@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { WorktreeServiceError, type WorktreeErrorCode } from "./errors.js";
 import { WorktreeOperationControl } from "./operation.js";
+import { validLeaseBranch } from "./managed-branch.js";
 import { validSparseSelection } from "./sparse-profiles.js";
 import { validateWorktreeRemovalEvidence, type WorktreeRemovalEvidence } from "./removal-evidence.js";
 import type { WorktreeRecyclePolicy, WorktreeSourceResolution } from "./types.js";
@@ -378,7 +379,7 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
       || typeof parked["owner"] !== "string" || !/^[0-9a-f]{64}$/u.test(parked["owner"])
       || typeof parked["fingerprint"] !== "string" || !/^[0-9a-f]{64}$/u.test(parked["fingerprint"])
       || (parked["nextBranch"] !== undefined && (typeof parked["nextBranch"] !== "string"
-        || !/^joko\/ephemeral\/[a-f0-9]{12}-[a-f0-9]{8}$/u.test(parked["nextBranch"])))) {
+        || !validLeaseBranch(parked["nextBranch"])))) {
       throw new WorktreeServiceError("STATE_CORRUPT", "The parked checkout has invalid ownership metadata.");
     }
     pool = { owner: parked["owner"], fingerprint: parked["fingerprint"],
@@ -413,7 +414,7 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
     && !(status === "restoring" && archiveSnapshot?.kind === "clean" && archiveSnapshot.lfsReceipt)) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A restoring worktree has no dirty archive identity.");
   }
-  if (!/^joko\/ephemeral\/[a-f0-9]{12}-[a-f0-9]{8}$/u.test(branch)
+  if (!validLeaseBranch(branch)
     || sessionId.length === 0 || sessionId.includes("\0") || /[\r\n]/u.test(sessionId)) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A worktree state entry has invalid ownership metadata.");
   }

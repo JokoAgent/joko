@@ -41,6 +41,28 @@ afterEach(async () => {
 });
 
 describe("EphemeralWorktreeService", () => {
+  test("keeps a short worktree name separate from the checkout path, lease owner and exact branch", { timeout: 60_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "branch-name", request = { sessionId, cwd, worktreeName: "fix-ui" };
+    for (const bad of ["", "./path", "HEAD", "fix--ui", "fix-ui\n", "-flag", "a-b-c-d-e-f-g", "x".repeat(21)]) {
+      expectFailure(await service.acquire({ ...request, worktreeName: bad }), "INVALID_ARGUMENT");
+    }
+    const { lease } = unwrap(await service.acquire(request));
+    expect(lease.branch).toMatch(/^joko\/ephemeral\/fix-ui-[a-f0-9]{12}-[a-f0-9]{8}$/u);
+    expect(lease.path).not.toContain("fix-ui");
+    expect((await git(lease.path, ["branch", "--show-current"])).trim()).toBe(lease.branch);
+    expectFailure(await service.acquire({ ...request, worktreeName: "fix" }), "SESSION_CONFLICT");
+    const another = unwrap(await service.acquire({ ...request, sessionId: "other" })).lease;
+    expect(another.branch).not.toBe(lease.branch);
+    expect(another.path).not.toBe(lease.path);
+    expect(unwrap(await service.release(sessionId, { deleteUnmodifiedBranch: true }))).toMatchObject({ status: "destroyed" });
+    expect(await gitBranchExists(cwd, lease.branch)).toBe(false);
+    expect(await gitBranchExists(cwd, another.branch)).toBe(true);
+    service.dispose();
+  });
+
   test("queries only the on-demand commit, its history and branch membership without a checkout",
     { timeout: 100_000 }, async () => {
     const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
@@ -154,7 +176,7 @@ describe("EphemeralWorktreeService", () => {
     expect(await readFile(join(lease.path, "mine"), "utf8")).toBe("unrelated");
   });
 
-  test.each(["complete", "sparse"])("keeps the original on-demand %s slot and commit across archive, restart and activation",
+  test.each(["complete", "sparse", "named"])("keeps the original on-demand %s slot and commit across archive, restart and activation",
     { timeout: 90_000 }, async kind => {
     const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot, recycle: true });
@@ -162,8 +184,10 @@ describe("EphemeralWorktreeService", () => {
     await git(root, ["config", "core.autocrlf", "false"]);
     const sparseProfile = kind === "sparse" ? await addSparseProfile(root, service) : undefined;
     const commit = (await git(root, ["rev-parse", "HEAD"])).trim();
-    const sessionId = "snapshot", request = { sessionId, cwd: root, sourceRef: "main", onDemand: true, sparseProfile };
+    const sessionId = "snapshot", request = { sessionId, cwd: root, sourceRef: "main", onDemand: true, sparseProfile,
+      ...(kind === "named" && { worktreeName: "fix-issue-321" }) };
     const { lease } = unwrap(await service.acquire(request));
+    if (kind === "named") expect(lease.branch).toMatch(/^joko\/ephemeral\/fix-issue-321-[a-f0-9]{12}-[a-f0-9]{8}$/u);
     expect(lease.checkoutPending).toBe(true);
     const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
     const ref = "refs/joko/reservations/" + lease.id;

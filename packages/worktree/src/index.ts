@@ -1,4 +1,5 @@
 export * from "./errors.js";
+export { MAX_WORKTREE_NAME_LENGTH, validWorktreeName, matchesWorktreeName } from "./managed-branch.js";
 export { cloneProjectRepository, assertEmptyCloneDirectory, ProjectCloneError, type ProjectCloneProgress,
   type ProjectCloneRequest, type ProjectCloneFailure, type ProjectClonePhase } from "./project-clone.js";
 export * from "./credential-paths.js";

@@ -102,6 +102,7 @@ export interface WorktreeLease {
 }
 
 export interface WorktreeAcquireRequest {
+  readonly worktreeName?: string;
   readonly onDemand?: boolean;
   readonly sessionId: string;
   readonly sparseProfile?: WorktreeSparseProfileSelection;
