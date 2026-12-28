@@ -113,6 +113,8 @@ import { ScheduleRunNotificationController } from "./schedule-run-notifications.
 import { isSilentTaskRun } from "./session-task-activity.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
+import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
+import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
@@ -1235,6 +1237,138 @@ describe("SessionHost", () => {
     expect(() => f.host.enqueueServiceInput({ operationId: "forged-task-message", sessionId: recipient, source: "system", originSessionId: sender,
       taskMessageOrigin: { senderSessionId: recipient }, prompt })).toThrow("original system handoff");
   });
+  describe("local Worker runtime handoff", () => {
+    async function workerFixture() {
+      const profile = { ...PI_LIKE_PROFILE,
+        capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+          ? { ...capability, options: ["ask", "auto"] } : capability),
+        models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+      const first = new FakeBackendAdapter({ ...profile, id: "worker-first" });
+      const second = new FakeBackendAdapter({ ...profile, id: "worker-second" });
+      const f = await createMultiAdapterFixture([first, second]);
+      const { host, store } = f;
+      const targetId = "worker-project";
+      await host.registerTarget({ id: targetId, backendId: first.id, displayName: "Project", workspaceRoot: f.directory, managed: false, trusted: true });
+      const connection = store.createConnection({ id: "runtime-device", name: "Runtime device", authKeyDigest: "digest" });
+      const route = { targetId, providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask" as const, planMode: false, fastMode: false };
+      const lead = (await host.createSession({ operationId: "runtime-lead", connection, title: "Keep the original Lead", ...route })).value.sessionId;
+      const manager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+      await manager.initialize();
+      cleanups.push(() => manager.close());
+      const goal = manager.createGoal({ operationId: "worker-goal", leadSessionId: lead, expectedSessionGeneration: 1,
+        title: "Runtime settings", objective: "Verify Worker delivery" }).goal;
+      const create = { operationId: "runtime-worker", goalId: goal.id, callerLeadSessionId: lead, expectedGoalRevision: goal.revision,
+        label: "Reviewer", role: "reviewer", assignment: "", route };
+      const initial = (await manager.createWorker(create)).worker;
+      const sessionId = initial.sessionId!;
+      const worker = () => store.getCollaborationWorker(initial.id);
+      const session = () => store.getSession(sessionId).descriptor;
+      const change = (backendId: string) => manager.setWorkerRuntime({ goalId: goal.id, callerLeadSessionId: lead,
+        workerRef: initial.id, patch: { backendId, providerId: "test", modelId: "text", effort: "medium" } });
+      const dispatch = async (message: string, generation = worker().sessionGeneration!) => {
+        const { dispatch } = await manager.sendMessage({ operationId: "worker-" + message, goalId: goal.id, workerId: initial.id,
+          callerLeadSessionId: lead, expectedSessionGeneration: generation, message });
+        return store.getQueueItem(dispatch.queueItemId!);
+      };
+      return { ...f, lead, goal, manager, create, initial, sessionId, worker, session, first, second, change, dispatch,
+        handoffs: new SessionRuntimeHandoffStore(store) };
+    }
+
+    it("delivers the Lead's queued assignment through the new binding and preserves the reservation through a round trip", async () => {
+      const { lead, store, host, manager, create, initial, sessionId, worker, session, first, second, change, dispatch, handoffs } = await workerFixture();
+      const before = session(), original = store.getSession(lead).descriptor;
+      const oldSend = vi.spyOn(first, "send"), newSend = vi.spyOn(second, "send");
+      await expect(change(second.id)).resolves.toMatchObject({ result: { status: "deferred", effectiveBoundary: "next_send" } });
+      expect(session()).toEqual(before);
+      expect(handoffs.read(sessionId)?.pending).toMatchObject({ worker: { workerId: initial.id, leadSessionId: lead } });
+      const assertDelivery = (queueItemId: string, previous: number) => {
+        const adoption = store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1);
+        expect(adoption?.generation).toBe(previous + 1);
+        // The adapter resumes its adopted native identity before dispatch.
+        const attempt = store.getAttempt(store.getQueueItem(queueItemId).attemptId!).descriptor;
+        expect(attempt.generation).toBe(previous + 2);
+        expect(session().binding.generation).toBe(attempt.generation);
+        expect(worker().sessionGeneration).toBe(attempt.generation);
+      };
+      const completed = (runId: string) => eventually(() => store.getRun(runId).descriptor.state === "completed", 5_000);
+      const item = await dispatch("review-input");
+      await completed(item.runId);
+      expect(oldSend).not.toHaveBeenCalled();
+      expect(newSend).toHaveBeenCalledOnce();
+      expect(newSend.mock.calls[0]![0].text).toContain("review-input");
+      assertDelivery(item.id, before.binding.generation);
+      expect(session()).toMatchObject({ id: sessionId, backendId: second.id, targetId: before.targetId, permissionMode: "ask", planMode: false });
+      expect(worker()).toMatchObject({ sessionId, backendId: second.id, sessionGeneration: session().binding.generation,
+        backendInstanceGeneration: store.getBackend(second.id).descriptor.instanceGeneration, permissionMode: "ask", planMode: false });
+      expect(store.getSession(lead).descriptor).toEqual(original);
+      expect((await manager.createWorker(create)).worker.id).toBe(initial.id);
+      expect(store.listCollaborationWorkers({ goalId: initial.goalId })).toHaveLength(1);
+      await expect(dispatch("stale-input", before.binding.generation)).rejects.toThrow();
+      expect(newSend).toHaveBeenCalledOnce();
+      expect(manager.leadForWorkerRead(initial.id, sessionId).sessionId).toBe(lead);
+      const report = (generation: number) => manager.sendWorkerReport({ operationId: "assignment-reply", workerId: initial.id,
+        callerWorkerSessionId: sessionId, expectedWorkerRevision: worker().revision, expectedWorkerSessionGeneration: generation,
+        message: "Owner checked the new binding." });
+      expect(() => report(before.binding.generation)).toThrow(/generation/);
+      const reply = report(session().binding.generation);
+      await completed(reply.runId);
+      expect(oldSend).toHaveBeenCalledOnce();
+      expect(oldSend.mock.calls[0]![0].text).toContain("Owner checked the new binding.");
+      oldSend.mockClear();
+      const previous = session().binding.generation;
+      await change(first.id);
+      const back = await dispatch("back-input");
+      await completed(back.runId);
+      expect(oldSend).toHaveBeenCalledOnce();
+      expect(oldSend.mock.calls[0]![0].text).toContain("back-input");
+      assertDelivery(back.id, previous);
+      expect(worker()).toMatchObject({ sessionId, backendId: first.id });
+      expect(session().binding.opaqueRef).toEqual(before.binding.opaqueRef);
+      expect(host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
+      expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(2);
+    });
+
+    it("holds the original assignment when the Lead loses authority during native creation", async () => {
+      const { lead, store, sessionId, worker, session, second, change, dispatch, handoffs } = await workerFixture();
+      const before = session();
+      const create = second.createSession.bind(second);
+      const send = vi.spyOn(second, "send");
+      const native = vi.spyOn(second, "createSession").mockImplementationOnce(async (...args) => {
+        const binding = await create(...args);
+        store.updateSession(lead, { archived: true });
+        return binding;
+      });
+      await change(second.id);
+      const item = await dispatch("hold-input");
+      await eventually(() => handoffs.read(sessionId)?.pending?.phase === "unknown", 5_000);
+      expect(native).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+      expect(store.getRun(item.runId).descriptor.state).toBe("queued");
+      expect(session().binding).toEqual(before.binding);
+      expect(worker()).toMatchObject({ sessionId, backendId: before.backendId, sessionGeneration: before.binding.generation });
+      expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(0);
+    });
+
+    it("refuses a released Worker even with its latest revision", async () => {
+      const { manager, lead, worker, change, second, handoffs, sessionId } = await workerFixture();
+      const current = worker();
+      await manager.releaseWorker({ operationId: "release-runtime", workerId: current.id, callerLeadSessionId: lead,
+        expectedRevision: current.revision, expectedSessionGeneration: current.sessionGeneration! });
+      expect(worker().runtimeReleased).toBe(true);
+      await expect(change(second.id)).rejects.toThrow(/changed|stopped/);
+      expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+    });
+
+    it("refuses an unowned route and a Lead handoff without weakening the original Worker boundary", async () => {
+      const { lead, host, sessionId, second, handoffs } = await workerFixture();
+      const patch = { backendId: second.id, providerId: "test", modelId: "text", effort: "medium" };
+      for (const id of [sessionId, lead]) {
+        await expect(host.setSessionRuntimeControl({ sessionId: id, expectedGeneration: 0, patch })).rejects.toThrow(/cannot hand off|Worker/);
+        expect(handoffs.read(id)?.pending).toBeUndefined();
+      }
+    });
+  });
+
   it("hands off at the next send and resumes parked bindings with delta history in the same task", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability),

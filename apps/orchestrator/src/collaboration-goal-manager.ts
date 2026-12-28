@@ -334,8 +334,17 @@ export class CollaborationGoalManager {
   ownsRuntimeRoute(session: SessionDescriptor): boolean {
     this.#sessionHost.assertGroupWorkerCurrent?.(session.id);
     const target = this.#store.getTarget(session.targetId);
-    return target.descriptor.trusted && !isTargetDeleted(target) && (target.descriptor.backendId === session.backendId
-      || !isExtensionTaskControlled(this.#store, session.id) && this.#sessionHost.collaborationGroupForSession?.(session) !== undefined);
+    if (!target.descriptor.trusted || isTargetDeleted(target)) return false;
+    if (target.descriptor.backendId === session.backendId) return true;
+    if (isExtensionTaskControlled(this.#store, session.id)) return false;
+    if (this.#sessionHost.collaborationGroupForSession?.(session)) return true;
+    // A native handoff keeps the original workspace. Only the exact Worker
+    // adopted by its active team may report from another Backend there.
+    const worker = this.#store.findCollaborationWorkerBySession(session.id);
+    if (!worker || worker.targetId !== session.targetId || worker.backendId !== session.backendId
+      || worker.sessionGeneration !== session.binding.generation) return false;
+    this.#store.captureRuntimeWorkerBinding(session.id, worker.id);
+    return true;
   }
 
   createGoal(input: {
@@ -2353,7 +2362,7 @@ export class CollaborationGoalManager {
           throw new CollaborationGoalManagerError("COLLABORATION_WORKER_ROUTE_UNAVAILABLE", "Task model groups are unavailable on this host.");
         }
         result = await this.#sessionHost.selectWorkerTaskModelGroup({
-          sessionId,
+          sessionId, workerId: worker.id,
           groupId: patch.modelGroup,
           expectedGeneration,
           ...(patch.effort === undefined ? {} : { effort: patch.effort }),
@@ -2363,7 +2372,7 @@ export class CollaborationGoalManager {
         });
       } else {
         result = await this.#sessionHost.setSessionRuntimeControl({
-          sessionId,
+          sessionId, workerId: worker.id,
           expectedGeneration,
           patch: {
             ...(patch.backendId === undefined ? {} : { backendId: patch.backendId }),

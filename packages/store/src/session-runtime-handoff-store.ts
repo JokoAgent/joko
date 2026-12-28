@@ -46,7 +46,20 @@ export interface RuntimeSwitchContext {
   readonly parkedContextTokens?: number | null;
 }
 
+/** A Lead may change assignment text or queue work after a selection. The
+ * original team, worker, sessions and execution owners must still be live. */
+export interface RuntimeWorkerBinding {
+  readonly workerId: string;
+  readonly goalId: string;
+  readonly leadSessionId: string;
+  readonly leadGeneration: number;
+  readonly leadBackendGeneration: number;
+  readonly sessionGeneration: number;
+  readonly backendGeneration: number;
+}
+
 export interface PendingRuntimeHandoff {
+  readonly worker?: RuntimeWorkerBinding;
   /** Attribution for the eventual applied route. Never used for routing or authorization. */
   readonly routeActor?: RuntimeRouteActor;
   readonly generation: number; readonly source: "agent" | "fallback";
@@ -192,6 +205,7 @@ export class SessionRuntimeHandoffStore {
   }
   stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", options: {
     readonly fresh?: boolean; readonly nativeProvider?: boolean; readonly windowSwitch?: PendingRuntimeHandoff["windowSwitch"];
+    readonly worker?: RuntimeWorkerBinding;
     readonly pairedAccountQueueItemId?: string; readonly routeActor?: RuntimeRouteActor; readonly mediaContinuationQueueItemId?: string;
   } = {}): void {
     const { fresh, nativeProvider, windowSwitch, pairedAccountQueueItemId, routeActor, mediaContinuationQueueItemId } = options;
@@ -201,11 +215,13 @@ export class SessionRuntimeHandoffStore {
       if (current?.pending && current.pending.phase !== "pending" && current.pending.phase !== "closed") {
         throw new StoreError("The native handoff effect must be reconciled before another selection.");
       }
+      this.store.assertRuntimeWorkerBinding(sessionId, options.worker);
       this.save(sessionId, { format: 1, generation, parked: current?.parked ?? [],
         ...(current?.injection === undefined ? {} : { injection: current.injection }),
         pending: { generation, profile, source, phase: current?.pending?.phase === "closed" ? "closed" : "pending",
           ...(routeActor === undefined ? {} : { routeActor }),
           ...(fresh ? { fresh: true } : {}),
+          ...(options.worker && { worker: options.worker }),
           ...(windowSwitch ? { windowSwitch } : {}),
           ...(nativeProvider ? { nativeProvider: true } : {}),
           ...(pairedAccountQueueItemId === undefined ? {} : { pairedAccountQueueItemId }),
@@ -221,7 +237,9 @@ export class SessionRuntimeHandoffStore {
       }
       const owner = current.pending.pairedAccountQueueItemId;
       const continuation = current.pending.mediaContinuationQueueItemId;
-      const next = { ...current, pending: { ...pending,
+      const { worker: _worker, ...step } = pending;
+      const next = { ...current, pending: { ...step,
+        ...(current.pending.worker && { worker: current.pending.worker }),
         ...(current.pending.windowSwitch === undefined ? {} : { windowSwitch: { ...current.pending.windowSwitch,
           targetWindow: Math.min(current.pending.windowSwitch.targetWindow,
             pending.windowSwitch?.targetWindow ?? current.pending.windowSwitch.targetWindow) } }),
@@ -378,7 +396,9 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "windowSwitch", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "worker", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "windowSwitch", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
+    || pending["worker"] !== undefined && (!runtimeWorker(pending["worker"]) || pending["pairedAccountQueueItemId"] !== undefined
+      || pending["mediaContinuationQueueItemId"] !== undefined)
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
     || pending["routeActor"] !== undefined && !RUNTIME_ROUTE_ACTORS.some(actor => actor === pending["routeActor"])
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
@@ -439,6 +459,13 @@ function validConsumption(value: unknown): value is RuntimeHandoffConsumption {
     && integer(value["characters"]) && value["characters"] > 0 && value["characters"] <= MAXIMUM_RUNTIME_HANDOFF_CHARACTERS;
 }
 
+function runtimeWorker(value: unknown): value is RuntimeWorkerBinding {
+  return object(value) && keys(value, ["workerId", "goalId", "leadSessionId", "leadGeneration", "leadBackendGeneration", "sessionGeneration", "backendGeneration"])
+    && ["workerId", "goalId", "leadSessionId"].every(key => boundedText(value[key], 512))
+    && integer(value["leadGeneration"]) && value["leadGeneration"] > 0
+    && integer(value["sessionGeneration"]) && value["sessionGeneration"] > 0
+    && integer(value["backendGeneration"]) && integer(value["leadBackendGeneration"]);
+}
 function validSwitchContext(value: unknown): value is RuntimeSwitchContext {
   return object(value) && keys(value, ["hasHistory", "parkedContextTokens"]) && typeof value["hasHistory"] === "boolean"
     && (value["parkedContextTokens"] === undefined || value["parkedContextTokens"] === null

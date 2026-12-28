@@ -495,6 +495,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/collaboration-store.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/collaboration-connect-service.test.ts src/set-worker-runtime.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts|initializes Worker drafts from Orchestrator|starts a Worker in ask mode|retries the selected computer and project'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkerDispatchFooter.test.tsx
@@ -1153,7 +1154,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'same-Backend model window|sets the first explicit runtime model|keeps a temporary route when the owner|hands off at the next send|keeps a closed provider turn out of full and parked runtime handoffs|reserves the assembled prompt before consuming a runtime handoff|discards parked bindings and unsent runtime handoff text when clearing context|clears context in place while switching|fails closed on native reset failure|chooses a fresh runtime or bounded delta for a parked binding|creates a fresh full handoff only when a parked binding|rewinds only the visible conversation|dialogue rewind|atomically rebuilds context and queues an edited latest user message' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'local Worker runtime handoff|same-Backend model window|sets the first explicit runtime model|keeps a temporary route when the owner|hands off at the next send|keeps a closed provider turn out of full and parked runtime handoffs|reserves the assembled prompt before consuming a runtime handoff|discards parked bindings and unsent runtime handoff text when clearing context|clears context in place while switching|fails closed on native reset failure|chooses a fresh runtime or bounded delta for a parked binding|creates a fresh full handoff only when a parked binding|rewinds only the visible conversation|dialogue rewind|atomically rebuilds context and queues an edited latest user message' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
       - name: Verify the Pi request limit and the next fresh prompt
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

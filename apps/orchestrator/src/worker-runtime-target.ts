@@ -16,8 +16,12 @@ export function currentWorkerRuntimeSession(store: OperationalStore, target: {
   if (!goal || goal.status !== "active" || goal.revision !== target.goalRevision
     || !lead || lead.archived || lead.deletedAt !== undefined || goal.leadSessionId !== lead.id || goal.sessionGeneration !== lead.binding.generation
     || !worker || worker.goalId !== goal.id || worker.revision !== target.workerRevision
-    || worker.status === "archived" || worker.status === "stopping" || worker.status === "stopped"
+    || worker.runtimeReleased || ["archived", "stopping", "stopped", "provisioning", "dispatch_unknown"].includes(worker.status)
+    || goal.backendId !== lead.backendId || goal.targetId !== lead.targetId
+    || store.getBackend(lead.backendId).descriptor.instanceGeneration !== goal.backendInstanceGeneration
     || !session || session.archived || session.deletedAt !== undefined || worker.sessionId !== session.id
+    || worker.backendId !== session.backendId || worker.targetId !== session.targetId
+    || store.getBackend(session.backendId).descriptor.instanceGeneration !== worker.backendInstanceGeneration
     || worker.sessionGeneration !== session.binding.generation || BigInt(session.binding.generation) !== target.sessionGeneration
     || isActiveIncomingPairedWorker(store, session.id)) return undefined;
   return session;

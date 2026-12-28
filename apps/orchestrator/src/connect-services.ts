@@ -21916,7 +21916,7 @@ async function dispatchMutation(
           finally { owner.dispose(); }
           return;
         }
-        await host.setSessionRuntimeControl({ sessionId: value.sessionId, expectedGeneration,
+        await host.setSessionRuntimeControl({ sessionId: value.sessionId, expectedGeneration, workerId: value.workerTarget?.workerId,
           patch: { ...(value.backendId === undefined ? {} : { backendId: value.backendId }),
             ...(value.providerId === undefined ? {} : { providerId: value.providerId }),
             ...(value.modelId === undefined ? {} : { modelId: value.modelId }),

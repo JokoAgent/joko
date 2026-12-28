@@ -13,7 +13,7 @@ import {
 import path, { type PlatformPath } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import * as sqliteVec from "sqlite-vec";
-import { SessionRuntimeHandoffStore, type RuntimeHandoffSource } from "./session-runtime-handoff-store.js";
+import { SessionRuntimeHandoffStore, type RuntimeHandoffSource, type RuntimeWorkerBinding } from "./session-runtime-handoff-store.js";
 import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 import { guardOperationalDatabase, isOperationalSqliteCorruption } from "./operational-sqlite.js";
 import { TaskShareStore, taskShareQueueLockOwner, type TaskShareGuestProof } from "./task-share-store.js";
@@ -31,7 +31,7 @@ import {
   type ParsedConversationSearchQuery
 } from "@joko/core";
 import { SIDE_CHAT_HISTORY_BOUNDARY_KEY } from "./side-chat-history.js";
-import { taskSourcePredicate } from "./session-task-source.js";
+import { taskSourcePredicate, readSessionTaskSource } from "./session-task-source.js";
 import { parseCurrentRunUsageEventPayload, parseRunUsageSummary, runUsageSettingKey } from "./run-usage-shape.js";
 
 import type {
@@ -5417,7 +5417,7 @@ export class OperationalStore {
         const original = this.collaborationWorkerReservedRoute(replay.id);
         const retired = this.findSetting<string>("service", replay.id, "collaboration.worker-displaced-label.v1")?.value;
         assertSameCollaborationWorkerReservation({ ...replay, ...(original && { backendId: original.backendId, providerId: original.providerId,
-          modelId: original.modelId, effort: original.effort }), ...(retired !== undefined && { label: retired }) }, input);
+          modelId: original.modelId, effort: original.effort, fastMode: original.fastMode }), ...(retired !== undefined && { label: retired }) }, input);
         return replay;
       }
       const goal = this.getCollaborationGoal(input.goalId);
@@ -5612,9 +5612,47 @@ export class OperationalStore {
     `).all(...params) as Row[]).map(collaborationWorkerFromRow);
   }
 
-  collaborationWorkerReservedRoute(workerId: string): Pick<CollaborationWorkerRecord, "backendId" | "providerId" | "modelId" | "effort"> | undefined {
-    return this.findSetting<Pick<CollaborationWorkerRecord, "backendId" | "providerId" | "modelId" | "effort">>(
-      "service", workerId, "collaboration.worker-reserved-route.v1")?.value;
+  collaborationWorkerReservedRoute(workerId: string) {
+    return this.findSetting<Pick<CollaborationWorkerRecord, "backendId" | "providerId" | "modelId" | "effort" | "fastMode">
+      & { readonly viaProviderGroup: boolean }>("service", workerId, "collaboration.worker-reserved-route.v1")?.value;
+  }
+
+  captureRuntimeWorkerBinding(sessionId: string, workerId: string): RuntimeWorkerBinding {
+    const worker = this.getCollaborationWorker(workerId);
+    const goal = this.getCollaborationGoal(worker.goalId);
+    const reservation = this.collaborationWorkerReservedRoute(worker.id);
+    if (worker.sessionId !== sessionId || worker.sessionGeneration === undefined || worker.backendInstanceGeneration === undefined
+      || worker.runtimeReleased || ["provisioning", "dispatch_unknown", "stopping", "stopped", "archived"].includes(worker.status)
+      || goal.status !== "active" || !reservation || reservation.viaProviderGroup
+      || readSessionTaskSource(this, goal.leadSessionId)?.extensionId !== "") {
+      throw new StoreError("A local Worker handoff requires its original active team and execution owner.");
+    }
+    for (const [member, id] of [[worker, sessionId], [goal, goal.leadSessionId]] as const) {
+      const session = this.getSession(id).descriptor, target = this.getTarget(member.targetId);
+      if (session.archived || session.deletedAt !== undefined || session.remoteWorkspace || target.descriptor.remoteWorkspace
+        || !target.descriptor.trusted || isTargetDeleted(target) || session.targetId !== member.targetId
+        || session.binding.generation !== member.sessionGeneration || session.backendId !== member.backendId
+        || this.getBackend(member.backendId).descriptor.instanceGeneration !== member.backendInstanceGeneration
+        || this.findSessionRuntimePolicy(id) || this.findPendingSessionLifecycleCleanup(id)) {
+        throw new StoreError("The Worker or Lead lost its original runtime binding.");
+      }
+    }
+    return { workerId, goalId: goal.id, leadSessionId: goal.leadSessionId, leadGeneration: goal.sessionGeneration,
+      leadBackendGeneration: goal.backendInstanceGeneration, sessionGeneration: worker.sessionGeneration,
+      backendGeneration: worker.backendInstanceGeneration };
+  }
+
+  assertRuntimeWorkerBinding(sessionId: string, original?: RuntimeWorkerBinding): void {
+    if (!original) {
+      if (this.findCollaborationWorkerBySession(sessionId)) throw new StoreError("A Worker handoff requires the original team.");
+      return;
+    }
+    const current = this.captureRuntimeWorkerBinding(sessionId, original.workerId);
+    if (current.goalId !== original.goalId || current.leadSessionId !== original.leadSessionId
+      || current.leadGeneration !== original.leadGeneration || current.leadBackendGeneration !== original.leadBackendGeneration
+      || current.sessionGeneration !== original.sessionGeneration || current.backendGeneration !== original.backendGeneration) {
+      throw new StoreError("The original Worker handoff is no longer current.");
+    }
   }
 
   bindCollaborationWorkerSession(
@@ -5671,8 +5709,12 @@ export class OperationalStore {
         input.updatedAt ?? this.now(),
         "worker bind time"
       ));
-      if (selectedByGroup) this.setSetting("service", current.id, "collaboration.worker-reserved-route.v1", {
-        backendId: current.backendId, providerId: current.providerId, modelId: current.modelId, effort: current.effort
+      // Creation replay uses the accepted reservation, independent of later runtime selections.
+      this.setSetting("service", current.id, "collaboration.worker-reserved-route.v1", {
+        backendId: current.backendId, fastMode: current.fastMode, viaProviderGroup: selectedByGroup,
+        ...(current.providerId === undefined ? {} : { providerId: current.providerId }),
+        ...(current.modelId === undefined ? {} : { modelId: current.modelId }),
+        ...(current.effort === undefined ? {} : { effort: current.effort })
       });
       const result = this.database.prepare(`
         UPDATE collaboration_workers
@@ -10352,7 +10394,7 @@ export class OperationalStore {
       const current = this.getSession(sessionId), source = pending?.origin;
       if (pending?.generation !== generation || pending.phase !== "ready" || !source || !pending.binding
         || (!pending.nativeProvider && pending.handoff === undefined) || pending.backendInstanceGeneration === undefined) throw new StoreError("Native handoff has no exact prepared adoption receipt.");
-      this.assertSessionRuntimeHandoffSource(sessionId, source);
+      this.assertSessionRuntimeHandoffSource(sessionId, source, pending.worker);
       if (this.getBackend(pending.profile.backendId).descriptor.instanceGeneration !== pending.backendInstanceGeneration
         || pending.binding.generation !== source.binding.generation + 1) throw new StoreError("Native handoff Backend generation changed before adoption.");
       if (pending.nativeProvider && (pending.profile.backendId !== source.backendId
@@ -10377,6 +10419,19 @@ export class OperationalStore {
         this.saveRetainedSessionContextCursors(sessionId, history.map(event => event.globalCursor), at);
       }
       this.database.prepare("UPDATE product_sessions SET backend_id = ? WHERE id = ?").run(pending.profile.backendId, sessionId);
+      if (pending.worker) {
+        // Match the Backend at the original generation first. The session
+        // generation trigger then advances both rows under the same checks.
+        const profile = pending.windowSwitch?.scope === "runtime" ? current.descriptor : pending.profile;
+        const result = this.database.prepare(`
+          UPDATE collaboration_workers SET backend_id = ?, provider_id = ?, model_id = ?, effort = ?, fast_mode = ?,
+            backend_instance_generation = ?
+          WHERE id = ? AND session_id = ? AND goal_id = ? AND session_generation = ? AND backend_instance_generation = ?
+        `).run(pending.profile.backendId, profile.providerId ?? null, profile.modelId ?? null, profile.effort ?? null, speedInt(profile.fastMode),
+          pending.backendInstanceGeneration, pending.worker.workerId, sessionId, pending.worker.goalId,
+          pending.worker.sessionGeneration, pending.worker.backendGeneration);
+        if (result.changes !== 1) throw new StoreError("The Worker changed before its native handoff was adopted.");
+      }
       const updated = this.updateSession(sessionId, { binding: pending.binding,
         ...(pending.windowSwitch?.scope === "runtime" ? {} : { providerId: pending.profile.providerId,
           modelId: pending.profile.modelId, effort: pending.profile.effort ?? null, fastMode: pending.profile.fastMode }) }, current.revision, at);
@@ -10400,7 +10455,8 @@ export class OperationalStore {
     });
   }
 
-  assertSessionRuntimeHandoffSource(sessionId: string, source: RuntimeHandoffSource): void {
+  assertSessionRuntimeHandoffSource(sessionId: string, source: RuntimeHandoffSource, worker?: RuntimeWorkerBinding): void {
+    this.assertRuntimeWorkerBinding(sessionId, worker);
     const current = this.getSession(sessionId), descriptor = current.descriptor;
     if (descriptor.backendId !== source.backendId || descriptor.targetId !== source.targetId
       || !sameNativeBinding(descriptor.binding, source.binding) || descriptor.archived || descriptor.deletedAt !== undefined
@@ -10412,7 +10468,7 @@ export class OperationalStore {
       || descriptor.permissionMode !== source.permissionMode || descriptor.planMode !== source.planMode
       || this.getBackend(source.backendId).descriptor.instanceGeneration !== source.backendInstanceGeneration
       || this.findPendingSessionLifecycleCleanup(sessionId) !== undefined || this.findPendingContextRebuild(sessionId) !== undefined
-      || this.findSessionRuntimePolicy(sessionId) !== undefined || this.findCollaborationWorkerBySession(sessionId) !== undefined
+      || this.findSessionRuntimePolicy(sessionId) !== undefined
       || this.listCollaborationGoals({ leadSessionId: sessionId }).length > 0
       || this.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length > 0
       || this.listQueueItems({ sessionId, states: ["dispatching", "dispatch_unknown", "backend_accepted"], limit: 1 }).length > 0) {
