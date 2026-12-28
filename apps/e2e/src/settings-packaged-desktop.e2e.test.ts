@@ -326,6 +326,17 @@ async function gamepadChildProcesses(parent: number, executable: string): Promis
 // Only the workflow's private Xvfb screen and clipboard may be sampled.
 const x11PackagedIt = process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"
   && process.env.JOKO_DESKTOP_CI_XVFB === "1" ? packagedIt : it.skip;
+
+// Closing the native window on keydown also retires its DevTools session.
+// Send the complete key through X11 so keyup does not require the retired page.
+async function closeX11Capture(application: ElectronApplication, page: Page) {
+  const win = await application.browserWindow(page);
+  const xid = await win.evaluate(window => window.getNativeWindowHandle().readUInt32LE(0));
+  expect(xid).toBeGreaterThan(0);
+  await promisify(execFile)("xdotool", ["windowfocus", "--sync", String(xid), "key", "Escape"], { timeout: 5000 });
+  await expect.poll(() => page.isClosed()).toBe(true);
+}
+
 x11PackagedIt("captures the owned X11 display through Settings and reopens its saved translation target", { timeout: 150_000 }, async () => {
   expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
   expect(process.env.XDG_SESSION_TYPE).toBe("x11");
@@ -373,7 +384,10 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   const reopened = await open();
   expect(await reopened.locator("#translation-language").inputValue()).toBe("pt-PT");
   await reopened.keyboard.press("Escape");
-  await expect.poll(() => reopened.isClosed()).toBe(true);
+  expect(reopened.isClosed()).toBe(false);
+  expect(await reopened.locator("#translation-language").isVisible()).toBe(false);
+  expect(await reopened.locator("#edit-actions").isVisible()).toBe(true);
+  await closeX11Capture(application, reopened);
   expect(await row.isVisible()).toBe(true);
   expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
 
@@ -457,8 +471,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     .toEqual({ width: 480, height: 256 });
   await pinned.keyboard.press("0");
   await expect.poll(bounds).toMatchObject({ width: 480, height: 256 });
-  await pinned.keyboard.press("Escape");
-  await expect.poll(() => pinned.isClosed()).toBe(true);
+  await closeX11Capture(application, pinned);
   expect(await button.isVisible()).toBe(true);
   await main.bringToFront();
   await button.click();
@@ -467,8 +480,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await next.keyboard.press("r");
   await next.locator("#edit-actions").waitFor();
   expect(await next.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual([480, 256]);
-  await next.keyboard.press("Escape");
-  await expect.poll(() => next.isClosed()).toBe(true);
+  await closeX11Capture(application, next);
 });
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {

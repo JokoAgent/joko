@@ -378,7 +378,16 @@ const toolbarObserver = new ResizeObserver(() => view.style.setProperty("--edito
 toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
 const handleEditorKey = (event) => {
-  if (event.key === "Escape") { event.preventDefault(); void bridge.cancel().catch(() => undefined); }
+  if (event.key === "Escape" && !event.isComposing) {
+    event.preventDefault();
+    if (event.repeat) return;
+    const menu = element("capture-task-actions");
+    if (menu.open) {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    } else void bridge.cancel().catch(() => undefined);
+    return;
+  }
   if (event.isComposing || event.target?.matches?.("input, textarea, select")) return;
   if (region.nudge(event) || region.adjusting || event.altKey) return;
   const key = event.key.toLowerCase();

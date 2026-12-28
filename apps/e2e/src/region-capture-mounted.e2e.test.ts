@@ -41,6 +41,7 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
       return { ...current, revision: ++revision };
     };
     Object.assign(window, { redactionTestResults: results, jokoRegionCapture: {
+      cancel: async () => { results.push({ action: "cancel", pixels: [], signature: "" }); },
       read: async () => ({ png: new Uint8Array(await (await png())!.arrayBuffer()), width, height,
         mode: "edit", locale: "en", dark: false, attachAvailable: true, translation: saved("pt-BR") }),
       setTranslation: async (value: string) => saved(value),
@@ -113,6 +114,12 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   const language = page.getByRole("combobox", { name: "Translation language" });
   expect(await language.locator("option").count()).toBe(33);
   expect(await language.inputValue()).toBe("pt-BR");
+  await language.focus();
+  await page.keyboard.press("Escape");
+  expect(await language.isVisible()).toBe(false);
+  expect(await page.locator("#capture-task-actions summary").evaluate(control => control === document.activeElement)).toBe(true);
+  expect(await evidence()).toHaveLength(count);
+  await page.getByText("Analyze screenshot", { exact: true }).click();
   expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "pt-BR", signature });
   await language.selectOption("ar");
   await page.getByText("Could not save the translation language. Try again.", { exact: true }).waitFor();
@@ -134,6 +141,10 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
     await expect.poll(async () => (await evidence()).length).toBe(++count);
     expect((await evidence()).at(-1)).toMatchObject({ action, signature });
   }
+  await page.keyboard.press("Escape");
+  expect(await evidence()).toHaveLength(count);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await evidence()).at(-1)?.action).toBe("cancel");
 });
 
 mounted("samples original pixels on a scaled display, reuses the saved selection and copies colors without exporting", { timeout: 75_000 }, async () => {
