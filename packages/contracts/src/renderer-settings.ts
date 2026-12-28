@@ -24,8 +24,9 @@ export interface RendererWallpaper {
   wallpaperVisibility: number | null;
   wallpaperBlur: number | null;
   wallpaperMotion?: "static" | "dynamic";
+  appIcon?: "default" | "night" | "mark" | "portrait";
 }
-export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion"] as const;
+export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion", "appIcon"] as const;
 export interface RendererAppearance extends Partial<RendererWallpaper> {
   uiFamily: string;
   codeFamily: string;
@@ -71,7 +72,7 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
   const values = raw as Record<string, unknown>, fields = section === "appearance"
     ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId")
-      ? rendererWallpaperFields.filter(key => key !== "wallpaperMotion" || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
+      ? rendererWallpaperFields.filter(key => key !== "wallpaperMotion" && key !== "appIcon" || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -82,6 +83,8 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
       if (!allowed.includes(value)) throw invalid();
     } else if (key === "wallpaperId") {
       if (value !== "none" && value !== "custom") throw invalid();
+    } else if (key === "appIcon") {
+      if (value !== "default" && value !== "night" && value !== "mark" && value !== "portrait") throw invalid();
     } else if (key === "wallpaperMotion") {
       if (value !== "static" && value !== "dynamic") throw invalid();
     } else if (key === "wallpaperBlur") {
@@ -115,7 +118,9 @@ export function rendererValueFromWire(section: RendererSection, input?: Renderer
   const fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(raw, true);
   const wallpaper = input.section.case === "appearance" && input.section.value.wallpaper;
   return rendererValue(section, { ...Object.fromEntries(fields.map(field =>
-    [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])), ...(wallpaper && {
+    [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])),
+    ...(input.section.case === "appearance" && input.section.value.appIcon !== undefined && { appIcon: input.section.value.appIcon }),
+    ...(wallpaper && {
       wallpaperId: wallpaper.mode, wallpaperOverlay: wallpaper.overlay,
       wallpaperVisibility: wallpaper.visibility ?? null, wallpaperBlur: wallpaper.blur ?? null,
       ...(wallpaper.motion !== undefined && { wallpaperMotion: wallpaper.motion })
@@ -142,7 +147,8 @@ export function rendererSettingsReview(section: RendererSection, current: Render
   wallpaperRevision?: number) {
   const title = zh ? reset ? "恢复此窗口的外观默认值？" : "修改此窗口的设置？"
     : reset ? "Restore this window’s appearance defaults?" : "Change settings in this window?";
-  const subject = "wallpaperId" in current ? zh ? "字体、缩放与本机壁纸" : "Fonts, zoom and device wallpaper"
+  const subject = "appIcon" in current ? zh ? "字体、缩放、本机壁纸与程序坞图标" : "Fonts, zoom, device wallpaper and Dock icon"
+    : "wallpaperId" in current ? zh ? "字体、缩放与本机壁纸" : "Fonts, zoom and device wallpaper"
     : section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
   const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
     ...(wallpaperRevision !== undefined ? ["wallpaperMotion" in current

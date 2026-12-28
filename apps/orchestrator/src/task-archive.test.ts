@@ -208,14 +208,15 @@ it.each(["dedicated", "shared"])("fences application settings by connection, doc
   await stream.return?.();
 });
 
-it("reviews a native wallpaper in its original window, replays its receipt and rejects an intervening replacement", async () => {
+it.each([false, true])("reviews a native wallpaper in its original window, replays its receipt and rejects an intervening replacement (Dock %s)", async dock => {
   const f = await settingsFixture();
   const transport = createRouterTransport(router => router.service(RendererSettingsService, f.rendererSettings.service()));
   const client = createClient(RendererSettingsService, transport), documentId = randomUUID();
   const stream = client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
   expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
   const section = "appearance", fonts = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
-  const defaults = { ...fonts, wallpaperId: "none" as const, wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2, wallpaperMotion: "static" as const };
+  const defaults = { ...fonts, wallpaperId: "none" as const, wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2, wallpaperMotion: "static" as const,
+    ...(dock && { appIcon: "default" as const }) };
   let state: RendererSnapshot = { revision: "initial", value: fonts, defaults: fonts };
   const respond = async (change?: number) => {
     const request = { documentId, requestId: (await stream.next()).value!.requestId };
@@ -231,12 +232,18 @@ it("reviews a native wallpaper in its original window, replays its receipt and r
     await respond();
     return ((await pending)?.data as { revision: string }).revision;
   };
-  const patch = { wallpaperVisibility: 0, wallpaperBlur: 20, wallpaperOverlay: 0.85, wallpaperMotion: "dynamic" };
+  const patch = { wallpaperVisibility: 0, wallpaperBlur: 20, wallpaperOverlay: 0.85, wallpaperMotion: "dynamic", ...(dock && { appIcon: "mark" }) };
   const unsupported = f.call("update_app_settings", { section, expectedRevision: await revision(), patch }, f.owner(1));
   await respond();
   expect(await unsupported).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
   expect(f.approve).not.toHaveBeenCalled();
   state = { ...state, value: { ...defaults, wallpaperId: "custom" }, defaults, wallpaperRevision: 7 };
+  if (!dock) {
+    const noDock = f.call("update_app_settings", { section, expectedRevision: await revision(), patch: { appIcon: "night" } }, f.owner(4));
+    await respond();
+    expect(await noDock).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(f.approve).not.toHaveBeenCalled();
+  }
   const args = { section, expectedRevision: await revision(), patch };
   const update = f.call("update_app_settings", args, f.owner(2));
   await respond();

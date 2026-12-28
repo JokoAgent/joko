@@ -23,7 +23,7 @@ export const rendererPatches = {
     codeSize, terminalSize: codeSize.nullable(), windowZoom: z.number().min(0.5).max(3).multipleOf(0.1),
     wallpaperId: z.enum(["none", "custom"]), wallpaperOverlay: z.number().min(0).max(1).multipleOf(0.05),
     wallpaperVisibility: z.number().min(0).max(1).multipleOf(0.01).nullable(), wallpaperBlur: z.int().min(0).max(20).nullable(),
-    wallpaperMotion: z.enum(["static", "dynamic"])
+    wallpaperMotion: z.enum(["static", "dynamic"]), appIcon: z.enum(["default", "night", "mark", "portrait"])
   }).partial()
 };
 export function isRendererSetting(section: string): section is RendererSection {

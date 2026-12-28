@@ -52,6 +52,8 @@ message RendererAppearanceSettings {
   double window_zoom = 7;
   // Only a client with a device-local wallpaper owner can offer these fields.
   RendererWallpaperSettings wallpaper = 8;
+  // Offered by a Mac with a Dock. Shares the device-local wallpaper revision.
+  optional string app_icon = 9;
 }
 
 message RendererWallpaperSettings {
