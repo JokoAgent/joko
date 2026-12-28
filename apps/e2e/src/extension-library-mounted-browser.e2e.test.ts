@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
@@ -800,18 +801,19 @@ describe("mounted Extension Library main-view bridge", () => {
           code: [code.fontStyle, code.fontWeight, parseFloat(code.lineHeight) / parseFloat(code.fontSize)] };
       });
       await reply.locator("code").waitFor();
-      const original = await measure();
+      const original = await waitFor(measure, actual => actual.width > 0, "laid out original reply");
       const reopenReply = async () => {
         await page.reload({ waitUntil: "domcontentloaded" });
         await reconnectSavedMountedNode(page, pi.baseUrl);
         if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
         await reply.locator("code").waitFor();
+        await waitFor(measure, actual => actual.width > 0, "laid out restored reply");
       };
       await control.click();
       const initial = await appearance();
       expect(initial.result.values).toEqual({ codeFont: { family: "", size: 14 } });
       expect(await appearance({ patch: { uiFont: { weight: 500 } } })).toEqual({ ok: false, errorCode: "FIELD_NOT_DECLARED" });
-      for (const resource of ["asset:missing", "asset:broken"]) {
+      for (const resource of ["asset:missing", "asset:broken", "library:absent.ttf", `joko-media://blobs/${"0".repeat(64)}.bin`]) {
         expect(await appearance({ patch: { bodyFont: { resource }, reading: { maxWidth: 450 } } }))
           .toEqual({ ok: false, errorCode: "RESOURCE_UNAVAILABLE" });
         expect(await appearance()).toEqual(initial);
@@ -845,8 +847,22 @@ describe("mounted Extension Library main-view bridge", () => {
       await waitFor(measure, actual => actual.body[0] === original.body[0], "restored message typography");
       expect(await measure()).toEqual(original);
       expect(await fontLoaded()).toBe(false);
-      expect(await appearance({ patch: { bodyFont: { resource }, reading: { maxWidth: 400 } } })).toMatchObject({ ok: true });
-      await waitFor(fontLoaded, loaded => loaded, "reapplied font before withdrawal");
+      const api = owner.clients.extension;
+      const binding = { extensionId, expectedRevision: (await api.getExtension({ extensionId })).extension!.revision };
+      const { surface } = await api.openExtensionMainView(binding);
+      if (!surface) throw new Error("Missing Library writer.");
+      try {
+        const { library } = await api.openExtensionLibrary({ ...binding, surfaceId: surface.surfaceId });
+        const content = await readFile(join(pi.rootDirectory, "presentation-catalog", "packages", "library-surface", "reading.ttf"));
+        const write = await api.callExtensionLibrary({ sessionId: library!.sessionId, call: create(ExtensionLibraryCallSchema, {
+          operation: { case: "write", value: { path: "personal.ttf", content, ifNotExists: true } }
+        }) });
+        expect(write.result?.result).toMatchObject({ case: "write", value: { bytes: BigInt(content.length) } });
+      } finally { await api.closeExtensionMainView({ surfaceId: surface.surfaceId }); }
+      const personal = "library:personal.ttf";
+      expect(await appearance({ patch: { bodyFont: { resource: personal }, reading: { maxWidth: 400 } } }))
+        .toMatchObject({ ok: true, result: { values: { bodyFont: { resource: personal } } } });
+      await waitFor(fontLoaded, loaded => loaded, "font read from the plugin's own Library before withdrawal");
       const extension = (await owner.clients.extension.getExtension({ extensionId })).extension!;
       await mutate({ case: "setExtensionEnabled", value: { extensionId, expectedRevision: extension.revision, enabled: false } });
       await waitFor(() => reply.evaluate(element => [getComputedStyle(element).fontFamily,

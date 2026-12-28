@@ -141,8 +141,9 @@ describe("ExtensionMainViewManager", () => {
         hostUi: { placement: { kind: "command", id: "edit" }, viewId: "reading", scope: "global", approvalRevision: "1",
           appearanceFields: ["bodyFont", "wallpaper"] }
       }, assertAuthorityCurrent: () => {} });
+      const readOwnedFile = vi.fn(async () => font);
       const read = (field = "bodyFont", ref = "asset:mono", connection = connectionId) =>
-        f.manager.readAppearanceResource(surface.id, connection, field, ref, new AbortController().signal);
+        f.manager.readAppearanceResource(surface.id, connection, field, ref, new AbortController().signal, readOwnedFile);
       expect(await read()).toMatchObject({ body: font, mediaType: "font/ttf", sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
       await expect(read("bodyFont", "asset:mono", "other")).rejects.toThrow();
       await expect(read("uiFont")).rejects.toThrow();
@@ -154,8 +155,19 @@ describe("ExtensionMainViewManager", () => {
       for (const ref of ["asset:bad", "asset:missing", "asset:../package/mono.ttf", "mono.ttf", "file:///private"]) {
         await expect(read("bodyFont", ref)).rejects.toThrow();
       }
+      const media = "joko-media://blobs/" + "a".repeat(64) + ".png";
+      for (const ref of [media, "library:../font", "library:data/%2e", "library:/absolute", "library:dir//font"]) {
+        await expect(read("bodyFont", ref)).rejects.toThrow();
+      }
+      await expect(read("uiFont", "library:mono.ttf")).rejects.toThrow();
+      expect(readOwnedFile).not.toHaveBeenCalled();
+      await expect(read("bodyFont", "library:fonts/mono.ttf")).resolves.toMatchObject({ body: font, mediaType: "font/ttf" });
+      expect(readOwnedFile).toHaveBeenCalledWith(surface, { kind: "library", path: "fonts/mono.ttf" });
+      await expect(read("wallpaper", "library:fonts/mono.ttf")).rejects.toThrow();
       await f.manager.getSurface(surface.id, connectionId, "hidden");
       await expect(read()).rejects.toThrow();
+      await expect(read("bodyFont", "library:fonts/mono.ttf")).rejects.toThrow();
+      expect(readOwnedFile).toHaveBeenCalledTimes(2);
       await f.manager.getSurface(surface.id, connectionId, "resume");
       expect((await read()).body).toEqual(font);
       f.setCurrent(false);

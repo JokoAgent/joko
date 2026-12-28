@@ -13,7 +13,7 @@ import {
   createOperationalMailDraftRecordStore,
   type MailRecordPruneLimits,
 } from "./mail-record-store.js";
-import { validTaskModelGroupRevision } from "@joko/contracts";
+import { EXTENSION_APPEARANCE_MAX_BYTES, type ExtensionAppearanceReference, validTaskModelGroupRevision } from "@joko/contracts";
 import { EXTENSION_CARD_ACTION_ID_RE, EXTENSION_CARD_ACTION_PROMPT_MAX_LEN, extensionCardRootCallId, isExtensionCardLinkAllowed } from "./protocol.js";
 import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-reader.js";
 import { extensionCardMediaUris, type ExtensionCardMedia, type ExtensionMailAttachment, type ExtensionMailUploadMetadata } from "./media.js";
@@ -218,6 +218,20 @@ export class ExtensionCardsManager {
     current();
     if (!this.options.media || !mail || mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state) || !mail.fields.some(field => field.kind === "mail-attachments")) throw new Error("Mail attachments unavailable.");
     return this.options.media.begin(row, connectionId, input, current);
+  }
+  async readAppearanceMedia(extensionId: string, task: Pick<ExtensionCardScope, "sessionId" | "sessionCreatedAt" | "targetId">,
+    file: Extract<ExtensionAppearanceReference, { kind: "media" }>, field: string, assertCaller: () => void): Promise<Buffer> {
+    const { media } = this.options, source = this.options.authority(extensionId);
+    if (!media || !source) throw new Error("Extension media unavailable.");
+    const scope = { extensionId, authorityKey: source.key, sessionId: task.sessionId, sessionCreatedAt: task.sessionCreatedAt,
+      targetId: task.targetId, toolUseId: null };
+    const current = () => { assertCaller(); this.assertAuthority(scope); };
+    const { blob } = await media.describe(scope, file.hash, current, file.uri);
+    const kind = field === "wallpaper" ? blob.mimeType === "video/mp4" ? "video" : "image" : "font";
+    if (blob.byteLength > EXTENSION_APPEARANCE_MAX_BYTES[kind]) throw new Error("Extension media exceeds the appearance limit.");
+    const result = await media.read(scope, file.hash, current, file.uri);
+    current();
+    return Buffer.from(result.data);
   }
   #mediaScope(input: { sessionId: string; cardId: string; extensionId: string; uri: string }, assertCaller: () => void): { scope: ExtensionCardScope; current: () => void } {
     if (!this.options.media || Boolean(input.cardId) === Boolean(input.extensionId)) throw new Error("Extension media scope invalid.");

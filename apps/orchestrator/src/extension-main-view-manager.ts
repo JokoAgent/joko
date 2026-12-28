@@ -5,7 +5,8 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
-  EXTENSION_APPEARANCE_MAX_BYTES, extensionAppearanceAccepts, extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId
+  EXTENSION_APPEARANCE_MAX_BYTES, extensionAppearanceAccepts, extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId,
+  parseExtensionAppearanceReference, type ExtensionAppearanceReference, type ExtensionAppearanceResourceKind
 } from "@joko/contracts";
 import { appearanceResourceMediaType } from "./extension-appearance-resource.js";
 import type { ExtensionAppearanceAsset } from "./extension-surface-manifest.js";
@@ -547,17 +548,29 @@ export class ExtensionMainViewManager {
     });
   }
 
-  async readAppearanceResource(surfaceId: string, connectionId: string, field: string, reference: string, signal: AbortSignal) {
-    await this.getSurface(surfaceId, connectionId, undefined, signal);
+  async readAppearanceResource(surfaceId: string, connectionId: string, field: string, reference: string, signal: AbortSignal,
+    readOwnedFile: (view: ExtensionMainViewSurface, file: Exclude<ExtensionAppearanceReference, { kind: "asset" }>) => Promise<Buffer>) {
+    const view = await this.getSurface(surfaceId, connectionId, undefined, signal);
     const surface = this.#surfaces.get(surfaceId);
-    const resource = surface?.appearanceAssets?.find(item => reference === "asset:" + item.id);
     const denied = new ExtensionMainViewError(404, "Extension appearance resource unavailable.");
-    if (!surface || surface.connectionId !== connectionId || surface.background || !resource
-      || !surface.authority.hostUi?.appearanceFields?.includes(field) || !extensionAppearanceAccepts(field, resource.kind)) throw denied;
-    const root = join(surface.root, "package");
-    const file = resolve(root, ...resource.path.split("/"));
-    const { body } = await readStableAsset(root, file, EXTENSION_APPEARANCE_MAX_BYTES[resource.kind], false, true);
-    const mediaType = body && appearanceResourceMediaType(body, resource.kind);
+    const file = parseExtensionAppearanceReference(reference);
+    if (!surface || surface.connectionId !== connectionId || surface.background || !file
+      || !surface.authority.hostUi?.appearanceFields?.includes(field) || field === "reading") throw denied;
+    let body: Buffer | undefined;
+    let declared: ExtensionAppearanceResourceKind | undefined;
+    if (file.kind === "asset") {
+      const resource = surface.appearanceAssets?.find(item => file.id === item.id);
+      if (!resource || !extensionAppearanceAccepts(field, resource.kind)) throw denied;
+      declared = resource.kind;
+      const root = join(surface.root, "package");
+      const path = resolve(root, ...resource.path.split("/"));
+      ({ body } = await readStableAsset(root, path, EXTENSION_APPEARANCE_MAX_BYTES[resource.kind], false, true));
+    } else {
+      if (file.kind === "media" && (!surface.authority.taskView || surface.authority.hostUi.scope !== "task")) throw denied;
+      try { body = await readOwnedFile(view, file); }
+      catch { signal.throwIfAborted(); throw denied; }
+    }
+    const mediaType = body && appearanceResourceMediaType(body, declared ?? (field === "wallpaper" ? "wallpaper" : "font"));
     if (!body || !mediaType) throw denied;
     await this.getSurface(surfaceId, connectionId, undefined, signal);
     if (surface.background || surface.lifetime.signal.aborted) throw denied;

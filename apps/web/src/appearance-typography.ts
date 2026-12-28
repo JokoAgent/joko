@@ -1,4 +1,4 @@
-import { isDesktopAppearanceValue, isExtensionAppearanceAssetId } from "@joko/contracts";
+import { isDesktopAppearanceValue, parseExtensionAppearanceReference } from "@joko/contracts";
 
 interface FontTraits {
   weight?: number;
@@ -33,7 +33,7 @@ export interface PluginFont extends PluginAppearanceSource {
 export type PluginFontFiles = Partial<Record<FontRole, ArrayBuffer>>;
 
 export function isAppearanceResourceReference(value: unknown): value is string {
-  return typeof value === "string" && value.startsWith("asset:") && isExtensionAppearanceAssetId(value.slice(6));
+  return parseExtensionAppearanceReference(value) !== undefined;
 }
 
 export function sameAppearanceSource(a: PluginAppearanceSource, b: PluginAppearanceSource | undefined): boolean {

@@ -119,6 +119,19 @@ it("sniffs media response bytes, returns only source-owned metadata and retains 
   const scope = { extensionId: "extension", authorityKey: f.authority.key, declaration: { hosts: ["api.example.test"] }, task, readOnly: true, signal: new AbortController().signal, assertCurrent: () => {} };
   const uri = `joko-media://blobs/${sha256}.gif`, request = { url: "https://api.example.test/image", as: "media" };
   expect(await network.request(scope, request)).toMatchObject({ ok: true, media: { url: uri, hash: sha256, ext: ".gif", bytes: bytes.length } });
+  const image = { kind: "media", hash: sha256, uri } as const;
+  const read = (owner = task, file: typeof image = image, current = () => {}) =>
+    f.manager.readAppearanceMedia(owner.extensionId, owner, file, "wallpaper", current);
+  expect(await read()).toEqual(Buffer.from(bytes));
+  for (const owner of [{ ...task, sessionId: "other" }, { ...task, sessionCreatedAt: 2 },
+    { ...task, extensionId: "other" }, { ...task, targetId: "wrong" }]) {
+    await expect(read(owner)).rejects.toThrow();
+  }
+  await expect(read(task, { ...image, uri: uri + "2" })).rejects.toThrow();
+  let active = true;
+  const pending = read(task, image, () => { if (!active) throw new Error("Revoked view"); });
+  active = false;
+  await expect(pending).rejects.toThrow("Revoked view");
   const id = f.manager.registerCall("extension", f.authority.key, "task", null);
   expect(await f.manager.cards.handleCardUpdate("extension", f.authority.key, { type: "card-update", version: 1, callId: id, html: `<img src="${uri}">` }, () => {})).toEqual({ accepted: true });
   const input = { sessionId: "task", cardId: id, extensionId: "", uri };

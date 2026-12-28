@@ -8,6 +8,21 @@ export type ExtensionAppearanceResourceKind = keyof typeof EXTENSION_APPEARANCE_
 export function isExtensionAppearanceAssetId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/u.test(value);
 }
+export type ExtensionAppearanceReference =
+  | { kind: "asset"; id: string }
+  | { kind: "library"; path: string }
+  | { kind: "media"; hash: string; uri: string };
+
+export function parseExtensionAppearanceReference(value: unknown): ExtensionAppearanceReference | undefined {
+  if (typeof value !== "string" || value.length > 1024) return;
+  if (value.startsWith("asset:") && isExtensionAppearanceAssetId(value.slice(6))) return { kind: "asset", id: value.slice(6) };
+  const media = /^joko-media:\/\/blobs\/([0-9a-f]{64})\.[a-z0-9]+$/u.exec(value);
+  if (media) return { kind: "media", hash: media[1]!, uri: value };
+  if (!value.startsWith("library:")) return;
+  const path = value.slice(8);
+  if (!/[\\\u0000-\u001f\u007f:%?#]/u.test(path)
+    && path.split("/").every(part => part && part !== "." && part !== "..")) return { kind: "library", path };
+}
 export function extensionAppearanceAccepts(field: string, kind: ExtensionAppearanceResourceKind): boolean {
   return kind === "font" ? field === "bodyFont" || field === "uiFont" || field === "codeFont" : field === "wallpaper";
 }

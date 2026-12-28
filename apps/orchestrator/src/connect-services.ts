@@ -258,6 +258,7 @@ import {
   type ExtensionLibraryTrashEntry as NativeExtensionLibraryTrashEntry,
   type ExtensionLibraryGraceEntry as NativeExtensionLibraryGraceEntry
 } from "./extension-library-manager.js";
+import { readAppearanceLibraryFile } from "./extension-appearance-resource.js";
 import {
   ExtensionLibraryError,
   ExtensionLibraryFileNotFoundError,
@@ -6944,7 +6945,35 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (!views) throw new ConnectError("Extension main views are unavailable.", Code.Unimplemented);
       const surfaceId = nonBlankRequest(request.surfaceId, "surface_id");
       const { body, mediaType, sha256 } = await extensionMainViewEffect(() =>
-        views.readAppearanceResource(surfaceId, connection.id, request.field, request.reference, context.signal));
+        views.readAppearanceResource(surfaceId, connection.id, request.field, request.reference, context.signal, async (view, file) => {
+          const { authority: owner } = view;
+          const current = () => {
+            context.signal.throwIfAborted();
+            dependencies.connections.fence(connection);
+            if (!views.isSurfaceCurrent(surfaceId, connection.id)) throw new Error("Extension view closed.");
+          };
+          current();
+          if (file.kind === "media") {
+            if (!dependencies.extensionCards || !owner.taskView) throw new Error("Task media unavailable.");
+            return dependencies.extensionCards.readAppearanceMedia(owner.extensionId, owner.taskView, file, request.field, current);
+          }
+          const manager = requireExtensionLibraryManager(dependencies);
+          const authority = requireExtensionLibraryAuthority(dependencies, owner.extensionId, BigInt(owner.hostUi!.approvalRevision), true);
+          if (authority.library.extensionEntry !== owner.extensionEntry || authority.resourceId !== owner.resourceId
+            || authority.resourceRevision !== owner.resourceRevision || authority.discoveredRevision !== owner.discoveredRevision
+            || authority.backendId !== owner.backendId || authority.backendRevision !== owner.backendRevision
+            || authority.backendGeneration !== owner.backendGeneration) throw new Error("Library source changed.");
+          // Only the host opens this session. The embedded view receives no Library bridge or session id.
+          const checkLibrary = extensionLibraryAuthorityFence(dependencies, connection, authority);
+          const session = await manager.openSession({ authority, connectionId: connection.id, surfaceId, surfaceExpiresAt: view.expiresAt,
+            assertAuthorityCurrent: async () => {
+              current();
+              checkLibrary();
+              await views.getSurface(surfaceId, connection.id, undefined, context.signal);
+            } });
+          try { return await readAppearanceLibraryFile(manager, session, connection.id, file.path, request.field); }
+          finally { await manager.closeSession(session.sessionId, connection.id); }
+        }));
       const chunk = 192 * 1024;
       for (let offset = 0; offset < body.length; offset += chunk) {
         context.signal.throwIfAborted();
