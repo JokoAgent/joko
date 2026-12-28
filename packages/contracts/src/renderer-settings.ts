@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { isWallpaperMode, isWallpaperPreset, type WallpaperPreset } from "./wallpaper-playlist.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue } from "./desktop-appearance.js";
 import { RendererSettingsSection, RendererSettingsStateSchema, RendererSettingsValueSchema,
   type RendererSettingsState, type RendererSettingsValue } from "./gen/joko/v1/renderer_settings_pb.js";
@@ -19,14 +20,15 @@ export interface RendererPreferences {
   worktreeModelNaming?: boolean;
 }
 export interface RendererWallpaper {
-  wallpaperId: "none" | "custom";
+  wallpaperId: "none" | "custom" | WallpaperPreset;
+  wallpaperPlaylistActive?: boolean;
   wallpaperOverlay: number;
   wallpaperVisibility: number | null;
   wallpaperBlur: number | null;
   wallpaperMotion?: "static" | "dynamic";
   appIcon?: "default" | "night" | "mark" | "portrait";
 }
-export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion", "appIcon"] as const;
+export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion", "appIcon", "wallpaperPlaylistActive"] as const;
 export interface RendererAppearance extends Partial<RendererWallpaper> {
   uiFamily: string;
   codeFamily: string;
@@ -72,7 +74,7 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
   const values = raw as Record<string, unknown>, fields = section === "appearance"
     ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId")
-      ? rendererWallpaperFields.filter(key => key !== "wallpaperMotion" && key !== "appIcon" || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
+      ? rendererWallpaperFields.filter(key => !["wallpaperMotion", "appIcon", "wallpaperPlaylistActive"].includes(key) || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -82,7 +84,9 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
       const allowed: readonly unknown[] = preferences[key as keyof RendererPreferences];
       if (!allowed.includes(value)) throw invalid();
     } else if (key === "wallpaperId") {
-      if (value !== "none" && value !== "custom") throw invalid();
+      if (!isWallpaperMode(value) || isWallpaperPreset(value) && !Object.hasOwn(values, "wallpaperPlaylistActive")) throw invalid();
+    } else if (key === "wallpaperPlaylistActive") {
+      if (typeof value !== "boolean") throw invalid();
     } else if (key === "appIcon") {
       if (value !== "default" && value !== "night" && value !== "mark" && value !== "portrait") throw invalid();
     } else if (key === "wallpaperMotion") {
@@ -105,11 +109,11 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
 export function rendererValueWire(section: RendererSection, values: RendererValue): RendererSettingsValue {
   const clean = rendererValue(section, values);
   if ("theme" in clean) return create(RendererSettingsValueSchema, { section: { case: "preferences", value: clean } });
-  const { terminalSize, wallpaperId, wallpaperOverlay, wallpaperVisibility, wallpaperBlur, wallpaperMotion, ...rest } = clean;
+  const { terminalSize, wallpaperId, wallpaperOverlay, wallpaperVisibility, wallpaperBlur, wallpaperMotion, wallpaperPlaylistActive, ...rest } = clean;
   return create(RendererSettingsValueSchema, { section: { case: "appearance",
     value: { ...rest, ...(terminalSize !== null && { terminalSize }),
       ...(wallpaperId && { wallpaper: { mode: wallpaperId, overlay: wallpaperOverlay,
-        visibility: wallpaperVisibility ?? undefined, blur: wallpaperBlur ?? undefined, motion: wallpaperMotion } }) } } });
+        visibility: wallpaperVisibility ?? undefined, blur: wallpaperBlur ?? undefined, motion: wallpaperMotion, playlistActive: wallpaperPlaylistActive } }) } } });
 }
 
 export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
@@ -123,7 +127,8 @@ export function rendererValueFromWire(section: RendererSection, input?: Renderer
     ...(wallpaper && {
       wallpaperId: wallpaper.mode, wallpaperOverlay: wallpaper.overlay,
       wallpaperVisibility: wallpaper.visibility ?? null, wallpaperBlur: wallpaper.blur ?? null,
-      ...(wallpaper.motion !== undefined && { wallpaperMotion: wallpaper.motion })
+      ...(wallpaper.motion !== undefined && { wallpaperMotion: wallpaper.motion }),
+      ...(wallpaper.playlistActive !== undefined && { wallpaperPlaylistActive: wallpaper.playlistActive })
     }) });
 }
 
@@ -156,6 +161,9 @@ export function rendererSettingsReview(section: RendererSection, current: Render
         : `Device wallpaper revision ${wallpaperRevision}. The wallpaper file stays on this device.`
       : zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除图片。`
         : `Device wallpaper revision ${wallpaperRevision}. The image stays on this device.`] : []),
+    ...("wallpaperPlaylistActive" in current && current.wallpaperPlaylistActive
+      && "wallpaperPlaylistActive" in requested && !requested.wallpaperPlaylistActive
+      ? [zh ? "将停止轮播并显示所选壁纸，保留轮播列表。" : "This stops playback and keeps your wallpaper playlist."] : []),
     ...("worktreeModelNaming" in requested && requested.worktreeModelNaming
       && !("worktreeModelNaming" in current && current.worktreeModelNaming)
       ? [zh ? "新建工作树时，辅助文本模型将收到首条消息的前 2,000 个字符。生成的分支名会显示在 Git 中。"

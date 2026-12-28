@@ -216,7 +216,7 @@ it.each([false, true])("reviews a native wallpaper in its original window, repla
   expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
   const section = "appearance", fonts = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
   const defaults = { ...fonts, wallpaperId: "none" as const, wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2, wallpaperMotion: "static" as const,
-    ...(dock && { appIcon: "default" as const }) };
+    ...(dock && { appIcon: "default" as const, wallpaperPlaylistActive: false }) };
   let state: RendererSnapshot = { revision: "initial", value: fonts, defaults: fonts };
   const respond = async (change?: number) => {
     const request = { documentId, requestId: (await stream.next()).value!.requestId };
@@ -232,12 +232,12 @@ it.each([false, true])("reviews a native wallpaper in its original window, repla
     await respond();
     return ((await pending)?.data as { revision: string }).revision;
   };
-  const patch = { wallpaperVisibility: 0, wallpaperBlur: 20, wallpaperOverlay: 0.85, wallpaperMotion: "dynamic", ...(dock && { appIcon: "mark" }) };
+  const patch = { wallpaperVisibility: 0, wallpaperBlur: 20, wallpaperOverlay: 0.85, wallpaperMotion: "dynamic", ...(dock && { appIcon: "mark", wallpaperId: "aurora" }) };
   const unsupported = f.call("update_app_settings", { section, expectedRevision: await revision(), patch }, f.owner(1));
   await respond();
   expect(await unsupported).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
   expect(f.approve).not.toHaveBeenCalled();
-  state = { ...state, value: { ...defaults, wallpaperId: "custom" }, defaults, wallpaperRevision: 7 };
+  state = { ...state, value: { ...defaults, wallpaperId: "custom", ...(dock && { wallpaperPlaylistActive: true }) }, defaults, wallpaperRevision: 7 };
   if (!dock) {
     const noDock = f.call("update_app_settings", { section, expectedRevision: await revision(), patch: { appIcon: "night" } }, f.owner(4));
     await respond();
@@ -248,6 +248,10 @@ it.each([false, true])("reviews a native wallpaper in its original window, repla
   const update = f.call("update_app_settings", args, f.owner(2));
   await respond();
   expect((await respond(8)).accepted).toBe(true);
+  if (dock) {
+    expect(state.value).toMatchObject({ wallpaperPlaylistActive: false, wallpaperId: "aurora" });
+    expect(f.approve.mock.calls[0]?.[0]).toMatchObject({ summary: expect.stringContaining("stops playback") });
+  }
   expect(await update).toMatchObject({ data: { approved: true, overrides: patch, replayed: false } });
   expect(await f.call("update_app_settings", args, f.owner(2))).toMatchObject({ data: { replayed: true } });
   expect(f.approve).toHaveBeenCalledTimes(1);

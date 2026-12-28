@@ -410,6 +410,7 @@ const desktopCapabilities = Object.freeze([
   "app.update",
   "appearance.zoom",
   "appearance.wallpaper",
+  "appearance.wallpaperPresets",
   ...(process.platform === "darwin" ? ["appearance.dockIcon" as const] : []),
   "application.menu",
   "inspector.detach",
@@ -2580,7 +2581,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
     !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
-  if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
+  if (Object.hasOwn(entry, "mode") && !wallpaperContract.isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
   if (Object.hasOwn(entry, "maskOpacity") && (typeof maskOpacity !== "number" || !Number.isFinite(maskOpacity)
     || maskOpacity < 0 || maskOpacity > 1 || Math.abs(maskOpacity * 20 - Math.round(maskOpacity * 20)) > 1e-7)) {
@@ -2598,7 +2599,7 @@ function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper settings are invalid.");
   const entry = value as Record<string, unknown>;
   if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
-    || entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper settings are invalid.");
+    || !wallpaperContract.isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper settings are invalid.");
   const revision = requireDesktopWallpaperRevision(entry["revision"]);
   const maskOpacity = entry["maskOpacity"];
   if (typeof maskOpacity !== "number" || !Number.isFinite(maskOpacity) || maskOpacity < 0 || maskOpacity > 1

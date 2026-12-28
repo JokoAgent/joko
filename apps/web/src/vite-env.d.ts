@@ -146,7 +146,7 @@ interface JokoDesktopWallpaperSettings {
   readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
-  readonly mode: "none" | "custom";
+  readonly mode: "none" | "custom" | import("@joko/contracts").WallpaperPreset;
   readonly maskOpacity: number;
   readonly motion?: "static" | "dynamic";
   readonly appIcon?: "default" | "night" | "mark" | "portrait";
@@ -289,6 +289,7 @@ type JokoDesktopCapability =
   | "attention.badge"
   | "appearance.zoom"
   | "appearance.wallpaper"
+  | "appearance.wallpaperPresets"
   | "appearance.dockIcon"
   | "application.menu"
   | "extension.libraryGestures"

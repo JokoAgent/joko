@@ -132,15 +132,17 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   await local.mutatePreferences(current => ({ ...current, uiSize: 16, chatWidthPercent: 90 }));
   const id = "b".repeat(64), customImage = { id, url: `joko-wallpaper://image/${id}.webp`, width: 20, height: 20 };
   let native: JokoDesktopWallpaperSettings = { version: 1, revision: 3, mode: "custom", maskOpacity: 0.2, customImage,
-    ...(dock && { appIcon: "night" }) };
+    ...(dock && { appIcon: "night", playlist: { entries: [{ key: id, name: "private-night.png" }],
+      current: id, trigger: "manual", order: "random", minutes: 10 } }) };
   const set = vi.fn(async ({ expectedRevision, ...patch }: JokoDesktopWallpaperSettingsChange) => {
     if (expectedRevision !== native.revision) throw new Error("changed");
-    native = { ...native, ...patch, revision: expectedRevision + 1 };
+    native = { ...native, ...patch, revision: expectedRevision + 1,
+      ...(patch.mode !== undefined && native.playlist && { playlist: { ...native.playlist, current: null } }) };
     return native;
   });
   const denied = vi.fn();
   const wallpaper = { get: async () => native, set, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
-  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", ...(dock ? ["appearance.dockIcon"] : [])], wallpaper } });
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", ...(dock ? ["appearance.dockIcon", "appearance.wallpaperPresets"] : [])], wallpaper } });
   let write: unknown;
   const approvals = new RendererSettingsApprovals();
   const reply = vi.fn(async (request: ReplyRendererSettingsRequest) => request.result);
@@ -164,6 +166,9 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
       ...(dock && { appIcon: "portrait" }) });
     const review = rendererSettingsReview("appearance", before.value, requested, reset, false, before.wallpaperRevision);
     expect(review.summary).not.toContain(id);
+    expect(review.summary.includes("stops playback")).toBe(reset && "wallpaperPlaylistActive" in before.value && !!before.value.wallpaperPlaylistActive);
+    expect(JSON.stringify(before)).not.toContain("private-night.png");
+    expect(JSON.stringify(before)).not.toContain(id);
     expect(review.summary.includes("Dock icon")).toBe("appIcon" in before.value);
     const decision = { kind: "permission" as const, decisionId: String(PermissionDecisionKind.ALLOW_ONCE) };
     const interactionId = "renderer-settings-" + randomUuid();
@@ -175,7 +180,7 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   };
   const before = (await invoke())!;
   expect(before).toMatchObject({ wallpaperRevision: 3, value: { wallpaperId: "custom", wallpaperBlur: null, wallpaperMotion: "static", uiSize: 16 } });
-  if (dock) expect(before).toMatchObject({ value: { appIcon: "night" }, defaults: { appIcon: "default" } });
+  if (dock) expect(before).toMatchObject({ value: { appIcon: "night", wallpaperPlaylistActive: true }, defaults: { appIcon: "default", wallpaperPlaylistActive: false } });
   else expect(before.value).not.toHaveProperty("appIcon");
   await prepare(before);
   native = { ...native, revision: 4 };
@@ -190,12 +195,12 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   expect(set).toHaveBeenCalledOnce();
   expect(set.mock.calls[0]?.[0]).not.toHaveProperty("mode");
   expect(publish).not.toHaveBeenCalled();
-  if (dock) expect(native.appIcon).toBe("portrait");
+  if (dock) expect(native).toMatchObject({ appIcon: "portrait", playlist: { current: id } });
   await prepare(changed, true);
   const reset = (await invoke())!;
   expect(reset).toMatchObject({ wallpaperRevision: 6, value: changed.defaults });
   expect(native).toMatchObject({ mode: "none", visibility: null, blur: null, motion: "static", customImage });
-  if (dock) expect(native.appIcon).toBe("default");
+  if (dock) expect(native).toMatchObject({ appIcon: "default", playlist: { current: null, entries: [{ key: id }] } });
   expect(await local.readPreferences()).toMatchObject({ chatWidthPercent: 90 });
   expect(denied).not.toHaveBeenCalled();
   expect(publish).toHaveBeenCalledOnce();
@@ -212,7 +217,7 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   write = undefined;
   const modern = (await invoke())!;
   const legacyView = (value: object) => rendererValue("appearance",
-    Object.fromEntries(Object.entries(value).filter(([field]) => field !== "wallpaperMotion" && field !== "appIcon")));
+    Object.fromEntries(Object.entries(value).filter(([field]) => field !== "wallpaperMotion" && field !== "appIcon" && field !== "wallpaperPlaylistActive")));
   const legacy = { ...modern, value: legacyView(modern.value), defaults: legacyView(modern.defaults) };
   await prepare(legacy, true);
   expect(await invoke()).toMatchObject({ wallpaperRevision: 9, value: legacy.defaults });

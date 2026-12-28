@@ -152,6 +152,23 @@ describe("Desktop wallpaper store", () => {
     } finally { dispose(); vi.useRealTimers(); }
   });
 
+  it("keeps a built-in selection distinct from both single and playlist media across a restart", async () => {
+    const { directory, store, selected } = await fixture();
+    const single = (await store.importFromSelectedFile(selected, 1)).customImage;
+    const own = () => undefined;
+    await store.set({ expectedRevision: 2, mode: "eclipse", motion: "dynamic" });
+    await store.playlist(3, { type: "add", id: "prism" }, [], own);
+    await store.playlist(4, { type: "add", id: "prism" }, [], own);
+    await store.playlist(5, { type: "next" }, [], own);
+    const reopened = new DesktopWallpaperStore({ directory });
+    expect(await reopened.initialize()).toMatchObject({ mode: "eclipse", motion: "dynamic", customImage: single,
+      playlist: { entries: [{ key: "prism" }], current: "prism" } });
+    expect(await reopened.playlist(6, { type: "stop" }, [], own)).toMatchObject({ mode: "eclipse", playlist: { current: null } });
+    await expect(reopened.playlist(7, { type: "add", id: "custom" as "prism" }, [], own)).rejects.toThrow();
+    await expect(reopened.set({ expectedRevision: 7, mode: "../x" as "prism" })).rejects.toThrow();
+    expect(await reopened.set({ expectedRevision: 7, mode: "custom" })).toMatchObject({ customImage: single });
+  });
+
   it("rolls back a broken multi-file import and rejects invalid intervals without publishing", async () => {
     const { store, selected, directory, root } = await fixture();
     const invalid = join(root, "bad.png");

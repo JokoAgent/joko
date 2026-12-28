@@ -1269,6 +1269,20 @@ packagedIt("keeps the native window controls clickable and restores project regi
     await movieLayer.waitFor({ state: "detached" });
     await choose.waitFor({ state: "visible" });
     expect(await none.getAttribute("aria-checked")).toBe("true");
+    await main.emulateMedia({ reducedMotion: "no-preference" });
+    await wallpaper.getByRole("radio", { name: /^(?:Aurora|极光)$/u }).click();
+    const preset = main.locator('.app[data-wallpaper-preset="aurora"]');
+    const animation = () => preset.evaluate(element => getComputedStyle(element, "::before").animationName);
+    expect(await preset.evaluate(element => getComputedStyle(element, "::before").backgroundImage)).toContain("radial-gradient");
+    expect(await animation()).toBe("none");
+    const animate = wallpaper.getByRole("checkbox", { name: /Animate this wallpaper|播放壁纸动效/u });
+    await animate.check();
+    await waitFor(animation, name => name === "wallpaper-drift", "the animated built-in wallpaper");
+    await main.emulateMedia({ reducedMotion: "reduce" });
+    await waitFor(animation, name => name === "none", "the static version of the same wallpaper");
+    await animate.uncheck();
+    await none.click();
+    await preset.waitFor({ state: "detached" });
   } finally {
     await videoPicker.evaluate(restore => restore());
     await videoPicker.dispose();

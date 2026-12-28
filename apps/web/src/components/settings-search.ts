@@ -1,3 +1,4 @@
+import { wallpaperPresets } from "@joko/contracts";
 import { translate, type MessageKey } from "../i18n.js";
 import type { SettingsSection, SettingsSubsection } from "./SettingsPage.js";
 import type { Translator } from "./types.js";
@@ -77,6 +78,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     capability: "appearance.dockIcon", aliases: ["macOS", "app icon", "应用图标", "程序坞"] }),
   ...group("general", "settings.appearance", ["settings.wallpaper.title", "settings.wallpaper.playlist", "settings.wallpaper.order",
     "settings.wallpaper.trigger", "settings.wallpaper.minutes"], { subsection: "appearance", capability: "appearance.wallpaper" }),
+  ...group("general", "settings.appearance", ["settings.wallpaper.addPreset", "settings.wallpaper.presetMotion",
+    ...wallpaperPresets.map(id => `settings.wallpaper.${id}` as const)], { subsection: "appearance", capability: "appearance.wallpaperPresets" }),
   ...group("general", "settings.applicationBehavior", [
     "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut", "settings.sendShortcutSmart",
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",

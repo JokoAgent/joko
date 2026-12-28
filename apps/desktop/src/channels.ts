@@ -1,3 +1,5 @@
+import { isWallpaperMode } from "@joko/contracts";
+
 export const DESKTOP_CHANNELS = {
   windowMinimize: "joko:window:minimize",
   windowToggleMaximize: "joko:window:toggle-maximize",
@@ -1098,7 +1100,7 @@ export interface DesktopWallpaperSettings {
   readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
-  readonly mode: "none" | "custom";
+  readonly mode: "none" | "custom" | import("@joko/contracts").WallpaperPreset;
   readonly maskOpacity: number;
   readonly motion?: "static" | "dynamic";
   readonly appIcon?: "default" | "night" | "mark" | "portrait";
@@ -1158,7 +1160,7 @@ export function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWall
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
     !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
-  if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
+  if (Object.hasOwn(entry, "mode") && !isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
   if (Object.hasOwn(entry, "maskOpacity") && (typeof maskOpacity !== "number" || !Number.isFinite(maskOpacity)
     || maskOpacity < 0 || maskOpacity > 1 || Math.abs(maskOpacity * 20 - Math.round(maskOpacity * 20)) > 1e-7)) {

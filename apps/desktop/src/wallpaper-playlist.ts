@@ -11,6 +11,8 @@ export function nextWallpaper({ entries, current, order }: WallpaperPlaylist): s
 export function changePlaylist(list: WallpaperPlaylist, action: WallpaperPlaylistAction,
   imported: readonly WallpaperPlaylistItem[]): WallpaperPlaylist {
   switch (action.type) {
+    case "add": return list.entries.some(item => item.key === action.id) ? list
+      : { ...list, entries: [...list.entries, { key: action.id, name: action.id }] };
     case "import": {
       const byId = new Map(list.entries.map(entry => [entry.key, entry]));
       for (const entry of imported) byId.set(entry.key, entry);

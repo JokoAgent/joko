@@ -93,6 +93,9 @@ describe("settings search", () => {
     const native = buildSettingsSearchDocuments(t, { visibleSections: SETTINGS_NAV_SECTION_IDS, desktopCapabilities: ["native.taskStatus", "appearance.wallpaper", "app.update"] });
     expect(native.some(({ entry }) => entry.section === "taskStatus")).toBe(true);
     expect(native.some(({ entry }) => entry.titleKey === "settings.wallpaper.title")).toBe(true);
+    expect(native.some(({ entry }) => entry.titleKey === "settings.wallpaper.aurora")).toBe(false);
+    const presets = buildSettingsSearchDocuments(t, { visibleSections: SETTINGS_NAV_SECTION_IDS, desktopCapabilities: ["appearance.wallpaper", "appearance.wallpaperPresets"] });
+    expect(presets.some(({ entry }) => entry.titleKey === "settings.wallpaper.aurora")).toBe(true);
     expect(native.some(({ entry }) => entry.titleKey === "settings.aboutAutoUpdateLabel")).toBe(true);
     expect(native.some(({ entry }) => entry.titleKey === "settings.betaChannel.title")).toBe(true);
   });

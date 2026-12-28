@@ -29,6 +29,13 @@ test("native wallpaper fields stay together and retain explicit zero separately 
   const mac = { ...video, defaults: { ...video.defaults, appIcon: "default" }, value: { ...video.value, appIcon: "portrait" } };
   const dock = fromBinary(RendererSettingsStateSchema, toBinary(RendererSettingsStateSchema, rendererStateWire("appearance", mac)));
   assert.deepEqual(rendererStateFromWire("appearance", dock), mac);
+  const playing = { ...mac, defaults: { ...mac.defaults, wallpaperPlaylistActive: false },
+    value: { ...mac.value, wallpaperId: "aurora", wallpaperPlaylistActive: true } };
+  const playlist = fromBinary(RendererSettingsStateSchema, toBinary(RendererSettingsStateSchema, rendererStateWire("appearance", playing)));
+  assert.deepEqual(rendererStateFromWire("appearance", playlist), playing);
+  assert.throws(() => rendererValue("appearance", { ...value, wallpaperId: "aurora" }));
+  assert.throws(() => rendererValue("appearance", { ...playing.value, wallpaperPlaylistActive: null }));
+  assert.throws(() => rendererValue("appearance", { ...playing.value, wallpaperId: "other" }));
   assert.throws(() => rendererStateFromWire("appearance", { ...dock, defaults: mp4.defaults }));
   assert.throws(() => rendererValue("appearance", { ...value, appIcon: "file:///icon" }));
   assert.throws(() => rendererValue("appearance", { ...value, appIcon: null }));

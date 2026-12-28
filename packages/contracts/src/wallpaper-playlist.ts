@@ -1,4 +1,15 @@
 /** Device-local Desktop IPC. Only the native file chooser supplies paths. */
+export const animatedWallpaperPresets = ["ember", "aurora", "tide", "eclipse", "prism"] as const;
+export const wallpaperPresets = [...animatedWallpaperPresets, "launch", "orbits", "dunes", "horizon",
+  "folds", "sphere", "clouds", "quartz"] as const;
+export type WallpaperPreset = typeof wallpaperPresets[number];
+export function isWallpaperPreset(value: unknown): value is WallpaperPreset {
+  return wallpaperPresets.some(item => item === value);
+}
+export function isWallpaperMode(value: unknown): value is WallpaperPreset | "none" | "custom" {
+  return value === "none" || value === "custom" || isWallpaperPreset(value);
+}
+
 export interface WallpaperPlaylistItem {
   readonly key: string;
   readonly name: string;
@@ -13,6 +24,7 @@ export interface WallpaperPlaylist {
 }
 export type WallpaperPlaylistAction =
   | { readonly type: "next" | "stop" | "import" }
+  | { readonly type: "add"; readonly id: WallpaperPreset }
   | { readonly type: "remove"; readonly key: string }
   | { readonly type: "trigger"; readonly value: WallpaperPlaylist["trigger"] }
   | { readonly type: "order"; readonly value: WallpaperPlaylist["order"] }
@@ -31,6 +43,7 @@ function keys(value: object, fields: string): void {
   if (Object.keys(value).sort().join(",") !== fields) invalid();
 }
 function mediaKey(key: unknown): string {
+  if (isWallpaperPreset(key)) return key;
   return typeof key === "string" && /^[a-f0-9]{64}$/u.test(key) ? key : invalid();
 }
 function trigger(value: unknown): WallpaperPlaylist["trigger"] {
@@ -48,6 +61,7 @@ export function parseWallpaperPlaylistAction(input: unknown): WallpaperPlaylistA
   const { type, value } = action;
   switch (type) {
     case "stop": case "next": case "import": keys(action, "type"); return { type };
+    case "add": keys(action, "id,type"); return isWallpaperPreset(action.id) ? { type, id: action.id } : invalid();
     case "remove": keys(action, "key,type"); return { type, key: mediaKey(action.key) };
     case "trigger": keys(action, "type,value"); return { type, value: trigger(value) };
     case "order": keys(action, "type,value"); return { type, value: order(value) };
@@ -67,6 +81,7 @@ export function parseWallpaperPlaylist(input: unknown): WallpaperPlaylist {
     const key = mediaKey(row.key), name = row.name;
     if (seen.has(key) || typeof name !== "string" || !name.trim() || name.length > 255
       || /[\\/\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name)) invalid();
+    if (isWallpaperPreset(key) && (key !== name || row.video !== undefined)) invalid();
     seen.add(key);
     return Object.freeze({ key, name, ...(row.video === true && { video: true as const }) });
   });

@@ -1,4 +1,4 @@
-import { parseWallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
+import { isWallpaperMode, isWallpaperPreset, parseWallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 type WallpaperApi = NonNullable<JokoDesktopApi["wallpaper"]>;
@@ -241,7 +241,7 @@ function wallpaperEffects(entry: Record<string, unknown>) {
 export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
   if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
     || value["version"] !== 1 || !Number.isSafeInteger(value["revision"]) || (value["revision"] as number) < 1
-    || (value["mode"] !== "none" && value["mode"] !== "custom")
+    || !isWallpaperMode(value["mode"])
     || typeof value["maskOpacity"] !== "number" || !Number.isFinite(value["maskOpacity"])
     || value["maskOpacity"] < 0 || value["maskOpacity"] > 1
     || Math.abs(value["maskOpacity"] * 20 - Math.round(value["maskOpacity"] * 20)) > 1e-7) {
@@ -302,9 +302,14 @@ export function wallpaperVeil(mask: number, dark: boolean): number {
   return mask <= 0.6 ? base + mask * 40 : base + 24 + (mask - 0.6) * (76 - base) / 0.4;
 }
 
-export function currentWallpaper(settings?: JokoDesktopWallpaperSettings) {
+export function currentWallpaper(settings?: JokoDesktopWallpaperSettings):
+  | { readonly id: string; readonly video?: true; readonly url: string; readonly preset?: never }
+  | { readonly id: string; readonly preset: import("@joko/contracts").WallpaperPreset; readonly video?: never }
+  | undefined {
   const list = settings?.playlist;
   const entry = list?.current && list.entries.find(item => item.key === list.current);
+  const selection = entry ? entry.key : settings?.mode;
+  if (isWallpaperPreset(selection)) return { id: selection, preset: selection };
   if (!entry) return settings?.mode === "custom" ? settings.customImage ?? undefined : undefined;
   return { id: entry.key, video: entry.video,
     url: entry.video ? `joko-wallpaper://video/${entry.key}.mp4` : `joko-wallpaper://image/${entry.key}.webp` };

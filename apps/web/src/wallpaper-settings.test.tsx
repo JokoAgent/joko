@@ -230,6 +230,38 @@ it("makes the browser limitation explicit without creating a browser file picker
   expect(view.host.querySelector('input[type="file"]')).toBeNull();
 });
 
+it("selects offline presets, limits animation to supported artwork and localizes playlist names", async () => {
+  const native = installNative(settings(1), true);
+  const playlist = vi.fn<NonNullable<Api["playlist"]>>().mockResolvedValueOnce({
+    cancelled: false, settings: { ...settings(4, "aurora"), motion: "dynamic",
+      playlist: { entries: [{ key: "quartz", name: "quartz" }], current: "quartz", trigger: "manual", minutes: 10, order: "random" } }
+  });
+  Object.assign(native.api, { playlist });
+  const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
+  const section = wallpaper(view.host);
+  const app = required(view.host.querySelector<HTMLElement>(".app"));
+  expect(section.querySelectorAll('[role="radio"]')).toHaveLength(15);
+  await act(async () => radio(section, "Aurora").click());
+  expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 1, mode: "aurora" });
+  expect(app.dataset.wallpaperPreset).toBe("aurora");
+  expect(app.dataset.wallpaperMotion).toBeUndefined();
+  expect(app.style.getPropertyValue("--app-wallpaper-image")).toContain("radial-gradient");
+  expect(app.style.getPropertyValue("--app-wallpaper-image")).not.toContain("url(");
+  await act(async () => required(section.querySelector<HTMLInputElement>('input[type="checkbox"]')).click());
+  expect(app.dataset.wallpaperMotion).toBe("dynamic");
+  const add = required(section.querySelector<HTMLSelectElement>('select[aria-label="Add a built-in wallpaper"]'));
+  await act(async () => {
+    add.value = "quartz";
+    add.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(playlist).toHaveBeenLastCalledWith(3, { type: "add", id: "quartz" });
+  expect(app.dataset.wallpaperPreset).toBe("quartz");
+  expect(app.dataset.wallpaperMotion).toBeUndefined();
+  expect(section.querySelector('li[aria-current="true"]')?.textContent).toBe("Rose quartz");
+  expect(add.querySelector<HTMLOptionElement>('option[value="quartz"]')?.disabled).toBe(true);
+  expect(native.current().customImage).toEqual(image);
+});
+
 it("selects native playlist media, tracks changes from another window and returns to the saved wallpaper", async () => {
   const native = installNative(settings(1));
   const key = "c".repeat(64), another = "d".repeat(64);
@@ -341,7 +373,7 @@ it.each([
 function settings(revision: number, mode: JokoDesktopWallpaperSettings["mode"] = "custom", maskOpacity = 0.2, customImage: JokoDesktopWallpaperSettings["customImage"] = image): JokoDesktopWallpaperSettings {
   return { version: 1, revision, mode, maskOpacity, customImage };
 }
-function installNative(initial: JokoDesktopWallpaperSettings) {
+function installNative(initial: JokoDesktopWallpaperSettings, presets = false) {
   let current = initial;
   const listeners = new Set<(settings: JokoDesktopWallpaperSettings) => void>();
   const order: string[] = [];
@@ -354,7 +386,7 @@ function installNative(initial: JokoDesktopWallpaperSettings) {
     onChanged: vi.fn<Api["onChanged"]>((listener) => { order.push("subscribe"); listeners.add(listener); return () => listeners.delete(listener); })
   };
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-    capabilities: ["appearance.wallpaper", ...(initial.appIcon ? ["appearance.dockIcon"] : [])],
+    capabilities: ["appearance.wallpaper", ...(presets ? ["appearance.wallpaperPresets"] : []), ...(initial.appIcon ? ["appearance.dockIcon"] : [])],
     platform: initial.appIcon ? "darwin" : "win32", wallpaper: api,
     applicationMenu: { configure: async () => undefined, onCommand: () => () => undefined },
     sessionWindows: { getOwner: async () => ({ profileId: "profile", sessionId: "task" }) },

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, lstatSync, realpathSync, renameSync } from "node:fs";
 import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { emptyWallpaperPlaylist, parseWallpaperPlaylist, parseWallpaperPlaylistAction,
+import { emptyWallpaperPlaylist, isWallpaperMode, parseWallpaperPlaylist, parseWallpaperPlaylistAction,
   type WallpaperPlaylist, type WallpaperPlaylistAction, type WallpaperPlaylistItem } from "@joko/contracts";
 import { changePlaylist } from "./wallpaper-playlist.js";
 import { parseDesktopWallpaperSettingsChange, wallpaperEffects, type DesktopWallpaperSettings, type DesktopWallpaperSettingsChange } from "./channels.js";
@@ -11,7 +11,7 @@ import { WALLPAPER_VIDEO_MAXIMUM_BYTES, wallpaperVideoSize } from "./wallpaper-v
 import { DesktopWallpaperError, WALLPAPER_MAXIMUM_BYTES, assertStoredWallpaperImage, desktopWallpaperImageUrl, prepareWallpaperImage, validDimension, validWallpaperImageId } from "./wallpaper-image.js";
 
 type Image = NonNullable<DesktopWallpaperSettings["customImage"]>;
-interface PersistedSettings { readonly version: 1; readonly revision: number; readonly mode: "none" | "custom";
+interface PersistedSettings { readonly version: 1; readonly revision: number; readonly mode: DesktopWallpaperSettings["mode"];
   readonly playlist?: WallpaperPlaylist;
   readonly appIcon?: DesktopWallpaperSettings["appIcon"];
   readonly visibility?: number | null; readonly blur?: number | null; readonly motion?: "static" | "dynamic";
@@ -254,13 +254,13 @@ function parseSettings(value: unknown): PersistedSettings {
   if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur", "motion", "appIcon", "playlist"])) throw new DesktopWallpaperError("UNAVAILABLE");
   const record = value as Record<string, unknown>;
   if (record["version"] !== 1 || !Number.isSafeInteger(record["revision"]) || (record["revision"] as number) < 1
-    || record["mode"] !== "none" && record["mode"] !== "custom" || !validOpacity(record["maskOpacity"])) throw new DesktopWallpaperError("UNAVAILABLE");
+    || !isWallpaperMode(record["mode"]) || !validOpacity(record["maskOpacity"])) throw new DesktopWallpaperError("UNAVAILABLE");
   const image = record["customImage"] as Image | null;
   const validSize = (value: number) => image?.video === true ? Number.isSafeInteger(value) && value >= 1 && value <= 8192 : validDimension(value);
   if (image !== null && (!exactKeys(image, ["id", "width", "height"], ["video"]) || !validWallpaperImageId(image.id)
     || Object.hasOwn(image, "video") && image.video !== true || !validSize(image.width) || !validSize(image.height))) throw new DesktopWallpaperError("UNAVAILABLE");
   if (record["mode"] === "custom" && image === null) throw new DesktopWallpaperError("UNAVAILABLE");
-  return { version: 1, revision: record["revision"] as number, mode: record["mode"] as "none" | "custom", ...wallpaperEffects(record),
+  return { version: 1, revision: record["revision"] as number, mode: record["mode"], ...wallpaperEffects(record),
     ...(Object.hasOwn(record, "playlist") && { playlist: parseWallpaperPlaylist(record["playlist"]) }),
     maskOpacity: record["maskOpacity"] as number, customImage: image === null ? null : {
       id: image.id, width: image.width, height: image.height, ...(image.video && { video: true as const })

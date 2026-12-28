@@ -523,6 +523,16 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] .app[data-wallpaper-active="true"] { --app-wallpaper-veil: var(--app-wallpaper-dark-veil); }
 }
+@keyframes wallpaper-drift {
+  from { background-position: 0% 40%; }
+  to { background-position: 100% 60%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-wallpaper-active="true"][data-wallpaper-motion="dynamic"]::before {
+    background-size: 122% 112%;
+    animation: wallpaper-drift 10s ease-in-out infinite alternate;
+  }
+}
 .app[data-wallpaper-active="true"]::before { filter: var(--app-wallpaper-filter, none); clip-path: inset(0); }
 .app[data-wallpaper-active="true"][data-wallpaper-video="true"]::before { background-color: transparent; filter: none; }
 .app > .app-wallpaper-video { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; pointer-events: none; object-fit: cover; filter: var(--app-wallpaper-filter, none); clip-path: inset(0); }
@@ -3363,6 +3373,8 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .wallpaper-settings__heading p, .wallpaper-settings__actions p, .wallpaper-settings__error p { margin: 5px 0 0; font-size: var(--text-11); }
 .wallpaper-settings__heading > .button { flex-shrink: 0; }
 .wallpaper-settings__options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 520px; }
+.wallpaper-settings__options.wallpaper-presets { max-width: 760px; grid-template-columns: repeat(auto-fill, minmax(114px, 1fr)); }
+.wallpaper-presets .wallpaper-settings__preview { height: auto; aspect-ratio: 8 / 5; }
 .wallpaper-settings__options.dock-icon-options { grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); max-width: 368px; }
 .dock-icon-options .wallpaper-settings__preview { height: 76px; }
 .dock-icon-options > button strong { text-align: center; }

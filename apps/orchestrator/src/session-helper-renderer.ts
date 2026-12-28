@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { rendererSettingsReview, rendererValue, type RendererSection } from "@joko/contracts";
+import { rendererSettingsReview, rendererValue, wallpaperPresets, type RendererSection } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { SessionHost } from "./session-host.js";
@@ -21,7 +21,7 @@ export const rendererPatches = {
   appearance: z.strictObject({
     uiFamily: family, codeFamily: family, terminalFamily: family, uiSize: z.int().min(12).max(24),
     codeSize, terminalSize: codeSize.nullable(), windowZoom: z.number().min(0.5).max(3).multipleOf(0.1),
-    wallpaperId: z.enum(["none", "custom"]), wallpaperOverlay: z.number().min(0).max(1).multipleOf(0.05),
+    wallpaperId: z.enum(["none", "custom", ...wallpaperPresets]), wallpaperOverlay: z.number().min(0).max(1).multipleOf(0.05),
     wallpaperVisibility: z.number().min(0).max(1).multipleOf(0.01).nullable(), wallpaperBlur: z.int().min(0).max(20).nullable(),
     wallpaperMotion: z.enum(["static", "dynamic"]), appIcon: z.enum(["default", "night", "mark", "portrait"])
   }).partial()
@@ -127,7 +127,8 @@ export async function changeRenderer(services: Services, owner: Owner, operation
     }
     let proposed;
     try {
-      proposed = rendererValue(section, reset ? defaults : { ...value, ...change.patch });
+      proposed = rendererValue(section, reset ? defaults : { ...value, ...change.patch,
+        ...("wallpaperPlaylistActive" in value && change.patch && "wallpaperId" in change.patch && { wallpaperPlaylistActive: false }) });
       if (Object.values(proposed).some(item => typeof item === "string" && containsRecognizedCredential(item))) throw new TypeError();
     } catch { throw new SessionHelperError("INVALID_ARGS", "Choose valid public application settings."); }
     if (!await services.approve({

@@ -7,6 +7,7 @@ import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoi
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
+import { hasPresetMotion, presetBackground } from "./wallpaper-presets.js";
 import { currentWallpaper, useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
 import { WallpaperVideo } from "./components/WallpaperVideo.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
@@ -3564,10 +3565,13 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       className={cx("app", shellNavigationOpen && "has-navigation", settingsRoute ? "navigation-hidden" : `navigation-${navigationMode}`, formalFilesMode && "workspace-files-mode", navigationDrag !== undefined && !settingsRoute && "is-navigation-resizing", inspectorAttached && "has-inspector")}
       data-wallpaper-active={wallpaperActive ? "true" : undefined}
       data-wallpaper-video={wallpaperVideo ? "true" : undefined}
+      data-wallpaper-preset={selectedWallpaper?.preset}
+      data-wallpaper-motion={hasPresetMotion(selectedWallpaper?.preset) && wallpaper?.motion === "dynamic" ? "dynamic" : undefined}
       data-task-visit-history={desktopTaskHistory ? "true" : undefined}
       style={{
         ...(wallpaperActive ? {
-          "--app-wallpaper-image": wallpaperVideo ? "none" : `url("${selectedWallpaper.url}")`,
+          "--app-wallpaper-image": selectedWallpaper.preset ? presetBackground(selectedWallpaper.preset)
+            : wallpaperVideo ? "none" : `url("${selectedWallpaper.url}")`,
           ...wallpaperStyle(wallpaper)
         } : {}),
         "--sidebar-width": `${navigationWidth}px`,
