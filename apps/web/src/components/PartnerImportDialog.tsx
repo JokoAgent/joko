@@ -75,7 +75,7 @@ function ImportContent({ controller, ownerKey, foreground, t, onClose, onCreated
         {result?.canonicalSessionId && <Button tone="primary" disabled={state.busy || preparing || !foreground} onClick={() => void open()}>{m.open}</Button>}</div>
     </> : !state.preview ? <div className="partner-import__sources">{state.sources?.map(source => <Button key={source.id} disabled={locked} onClick={() => void editor.choose(source.id)}>{importSourceLabel(source)}</Button>)}
       {state.sources?.length === 0 && <p>{m.empty}</p>}
-      {editor.api.grokBotExportPrompt && editor.api.registerGrokBotExport && <details>
+      {editor.api.grokBotExportPrompt && <details>
         <summary>{m.grokImport}</summary>
         <div className="partner-import__grok">
           <label>{m.grokPrompt}<textarea readOnly rows={3} value={editor.api.grokBotExportPrompt} onFocus={event => event.currentTarget.select()} /></label>

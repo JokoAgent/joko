@@ -138,14 +138,15 @@ function observedImportEffect<Args extends unknown[], Result>(phase: string, act
   };
 }
 describe("native import service and owning effects", () => {
-  it("negotiates Downloads discovery and imports a selected bot with a connection-owned durable receipt", async () => {
+  it("includes Downloads discovery and imports a selected bot with a connection-owned durable receipt", async () => {
     const f = await fixture();
     const signal = new AbortController().signal;
     const raw = createClient(PartnerImportService, createRouterTransport(router => { router.service(PartnerImportService, f.service); }));
     await mkdir(join(f.root, "Downloads"));
     await writeFile(join(f.root, "Downloads", "grok-bot-export-local.json"), JSON.stringify({ name: "Local guide", instructions: "From Downloads" }));
-    const legacy = await raw.listPartnerImportSources({ controllerId: "legacy" });
-    expect(legacy.sources.some(source => source.name === "Local guide")).toBe(false);
+    const catalog = await raw.listPartnerImportSources({ controllerId: "paired-sheet" });
+    expect(catalog.sources).toContainEqual(expect.objectContaining({ name: "Local guide", kind: PartnerImportSourceKind.GROK_BOT }));
+    expect(catalog.grokBotExportPrompt).toBeUndefined();
     const sources = await f.api.sources(signal, "zh-CN");
     const discovered = sources.find(source => source.name === "Local guide")!;
     expect(discovered.kind).toBe(PartnerImportSourceKind.GROK_BOT);
@@ -159,7 +160,7 @@ describe("native import service and owning effects", () => {
           timezone: "UTC", active: true, script: "unused-native-script" }] },
     ] }) + "\n```";
     const bytes = Buffer.from(" ".repeat(GROK_BOT_EXPORT_CHUNK_BYTES) + reply);
-    const registered = await f.api.registerGrokBotExport!(bytes, false, signal);
+    const registered = await f.api.registerGrokBotExport(bytes, false, signal);
     expect(registered.map(source => source.name)).toEqual(["First bot", "Second bot"]);
     expect(registered.every(source => source.kind === PartnerImportSourceKind.GROK_BOT)).toBe(true);
     expect(JSON.stringify(registered)).not.toContain("Second identity");
@@ -217,7 +218,7 @@ describe("native import service and owning effects", () => {
     const f = await fixture();
     const signal = new AbortController().signal;
     const bytes = Buffer.from(JSON.stringify({ name: "Local guide", instructions: "Review records.", memories: ["A pending fact"] }));
-    const [source] = await f.api.registerGrokBotExport!(bytes, false, signal);
+    const [source] = await f.api.registerGrokBotExport(bytes, false, signal);
     const preview = await f.api.preview(source!.id, signal);
     const identity = preview.entries.find(entry => entry.category === PartnerImportCategory.PERSONALITY)!;
     const requestId = "grok_review_receipt_0001";
@@ -267,10 +268,10 @@ describe("native import service and owning effects", () => {
     f.authenticate("device-a");
     expect(await rpc.registerGrokBotExport(last)).toMatchObject({ nextOffset: totalBytes, sources: [{ name: "Chunked", kind: PartnerImportSourceKind.GROK_BOT }] });
     const signal = new AbortController().signal;
-    await expect(f.api.registerGrokBotExport!(Buffer.from('{"name":"Bad","instructions":"test","api_key":"private-value"}'), false, signal)).rejects.toThrow("SOURCE_EXPORT_CONTAINS_SECRETS");
+    await expect(f.api.registerGrokBotExport(Buffer.from('{"name":"Bad","instructions":"test","api_key":"private-value"}'), false, signal)).rejects.toThrow("SOURCE_EXPORT_CONTAINS_SECRETS");
     // Stored ZIP containing grok-bot-export.json with one bot and its instructions.
     const archive = Buffer.from("UEsDBBQAAAAAAAAAAAB8em47TQAAAE0AAAAUAAAAZ3Jvay1ib3QtZXhwb3J0Lmpzb257Im5hbWUiOiJBcmNoaXZlIGd1aWRlIiwiaW5zdHJ1Y3Rpb25zIjoiSW1wb3J0ZWQgZnJvbSB0aGUgc2VsZWN0ZWQgYXJjaGl2ZS4ifVBLAQIUABQAAAAAAAAAAAB8em47TQAAAE0AAAAUAAAAAAAAAAAAAAAAAAAAAABncm9rLWJvdC1leHBvcnQuanNvblBLBQYAAAAAAQABAEIAAAB/AAAAAAA=", "base64");
-    const [source] = await f.api.registerGrokBotExport!(archive, true, signal);
+    const [source] = await f.api.registerGrokBotExport(archive, true, signal);
     expect(source).toMatchObject({ name: "Archive guide", kind: PartnerImportSourceKind.GROK_BOT });
     expect((await f.api.preview(source!.id, signal)).entries).toMatchObject([{ description: "Imported from the selected archive." }]);
     expect(f.storage.listReceipts()).toEqual([]);
@@ -557,8 +558,8 @@ describe("native import service and owning effects", () => {
     const f = await fixture({ resourceFiles: 20 });
     const signal = new AbortController().signal;
     await f.memory.update({ makerEnabled: false });
-    const entry = (await f.api.packages!("en", signal)).find(row => row.packageId === "engineer-bot")!;
-    const admitted = await f.api.invitePackage!(entry, "en", signal);
+    const entry = (await f.api.packages("en", signal)).find(row => row.packageId === "engineer-bot")!;
+    const admitted = await f.api.invitePackage(entry, "en", signal);
     const partial = await f.imports.waitForRequest(admitted.requestId);
     expect(partial).toMatchObject({ saved: true, status: "needs-attention", canonicalSessionId: expect.any(String) });
     const partner = f.partners.getPartner(partial.partnerId);
@@ -600,8 +601,8 @@ describe("native import service and owning effects", () => {
     const f = await fixture({ resourceFiles: 20 });
     const signal = new AbortController().signal;
     const install = vi.spyOn(f.routines, "installPackage").mockRejectedValueOnce(new Error("Fixture routine write failed"));
-    const entry = (await f.api.packages!("en", signal)).find(row => row.packageId === "engineer-bot")!;
-    const admitted = await f.api.invitePackage!(entry, "en", signal);
+    const entry = (await f.api.packages("en", signal)).find(row => row.packageId === "engineer-bot")!;
+    const admitted = await f.api.invitePackage(entry, "en", signal);
     const partial = await f.imports.waitForRequest(admitted.requestId);
     expect(partial).toMatchObject({ saved: true, status: "needs-attention", canonicalSessionId: expect.any(String) });
     const partner = f.partners.getPartner(partial.partnerId);
@@ -628,8 +629,8 @@ describe("native import service and owning effects", () => {
 
   it("projects a saved package once a model has been selected", async () => {
     const f = await fixture({ resourceFiles: 20, noDefaults: true }); const signal = new AbortController().signal;
-    const entry = (await f.api.packages!("en", signal)).find(row => row.packageId === "engineer-bot")!;
-    const admitted = await f.api.invitePackage!(entry, "en", signal);
+    const entry = (await f.api.packages("en", signal)).find(row => row.packageId === "engineer-bot")!;
+    const admitted = await f.api.invitePackage(entry, "en", signal);
     const saved = await f.imports.waitForRequest(admitted.requestId);
     expect(saved).toMatchObject({ saved: true, status: "complete" }); expect(saved.canonicalSessionId).toBeUndefined();
     const pending = f.partners.getPartner(saved.partnerId);
@@ -648,7 +649,7 @@ describe("native import service and owning effects", () => {
       displayName: "Manual", templateId: "general", avatar: "mint-crane", identitySource: "Manual identity", usesDirectoryDefaults: false,
       capabilities: { modelChain: [], permissionMode: "ask", planMode: false } })).rejects.toMatchObject({ code: "PARTNER_INVALID" });
     await f.imports.recover();
-    expect((await f.api.invitePackage!(entry, "zh-CN", signal)).requestId).toBe(saved.requestId);
+    expect((await f.api.invitePackage(entry, "zh-CN", signal)).requestId).toBe(saved.requestId);
     const ready = await f.partners.updatePartner(pending.id, pending.revision, { usesDirectoryDefaults: false, capabilities: { modelChain: [{ backendId: PI_LIKE_PROFILE.id,
       providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
     expect(ready.initializationState).toBe("ready"); expect(ready.canonicalSessionId).toBeDefined();
@@ -666,9 +667,9 @@ describe("native import service and owning effects", () => {
   it("applies directory defaults only to waiting packages that still follow them", async () => {
     const f = await fixture({ resourceFiles: 20, noDefaults: true });
     const signal = new AbortController().signal;
-    const catalog = await f.api.packages!("en", signal);
-    const first = await f.api.invitePackage!(catalog.find(row => row.packageId === "engineer-bot")!, "en", signal);
-    const second = await f.api.invitePackage!(catalog.find(row => row.packageId === "nightly-audit-engineer")!, "en", signal);
+    const catalog = await f.api.packages("en", signal);
+    const first = await f.api.invitePackage(catalog.find(row => row.packageId === "engineer-bot")!, "en", signal);
+    const second = await f.api.invitePackage(catalog.find(row => row.packageId === "nightly-audit-engineer")!, "en", signal);
     const saved = await f.imports.waitForRequest(first.requestId);
     const changedImport = await f.imports.waitForRequest(second.requestId);
     const pending = f.partners.getPartner(saved.partnerId);
@@ -899,7 +900,7 @@ describe("native import service and owning effects", () => {
   it("discovers bundled partners and admits one durable installation with skills, knowledge and disabled routines", async () => {
     let canonical: string | undefined;
     const f = await fixture({ resourceFiles: 20, currentCanonicalSession: () => canonical }); const signal = new AbortController().signal;
-    const catalog = await f.api.packages!("en", signal);
+    const catalog = await f.api.packages("en", signal);
     expect(catalog).toHaveLength(10); const entry = catalog.find(row => row.packageId === "engineer-bot")!;
     expect(catalog.every(row => row.packageVersion === "0.1.0")).toBe(true);
     const identity = { packageId: entry.packageId, packageVersion: "0.1.0", packageHash: entry.packageHash };
@@ -907,9 +908,9 @@ describe("native import service and owning effects", () => {
     expect(entry.tools.map(tool => [tool.id, tool.requiresUserAuthorization])).toEqual([["github", true], ["gitlab", true], ["notion", true]]);
     expect(catalog.find(row => row.packageId === "ad-spend-watch")?.routines[0]?.optionalToolIds)
       .toEqual(["google-sheets", "google-gmail", "outlook-mail"]);
-    await expect(f.api.invitePackage!({ ...entry, packageHash: "0".repeat(64) }, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await expect(f.api.invitePackage!({ ...identity, packageVersion: "0.1.1" }, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    const [first, second] = await Promise.all([f.api.invitePackage!(identity, "en", signal), f.api.invitePackage!(identity, "en", signal)]);
+    await expect(f.api.invitePackage({ ...entry, packageHash: "0".repeat(64) }, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(f.api.invitePackage({ ...identity, packageVersion: "0.1.1" }, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const [first, second] = await Promise.all([f.api.invitePackage(identity, "en", signal), f.api.invitePackage(identity, "en", signal)]);
     expect(second.requestId).toBe(first.requestId);
     const result = await f.imports.waitForRequest(first.requestId);
     expect(result).toMatchObject({ saved: true, status: "complete" });
@@ -922,36 +923,36 @@ describe("native import service and owning effects", () => {
     expect(receipt.nativePackage).toMatchObject(identity); expect(receipt.checkpointCleared).toBe(true);
     const restored = new PartnerImportStorage(f.store, await CredentialVault.open(join(f.root, "credentials", "master.key")), f.root);
     expect(restored.readReceipt(result.requestId)?.nativePackage).toMatchObject(identity);
-    expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation?.partnerId).toBe(profile.id);
+    expect((await f.api.packages("en", signal)).find(row => row.packageId === entry.packageId)?.installation?.partnerId).toBe(profile.id);
     canonical = "new-main-canonical-session";
-    expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation?.canonicalSessionId).toBe(canonical);
-    expect((await f.api.invitePackage!(entry, "en", signal)).canonicalSessionId).toBe(canonical);
+    expect((await f.api.packages("en", signal)).find(row => row.packageId === entry.packageId)?.installation?.canonicalSessionId).toBe(canonical);
+    expect((await f.api.invitePackage(entry, "en", signal)).canonicalSessionId).toBe(canonical);
     expect((await f.api.status(result.requestId, signal))?.canonicalSessionId).toBe(canonical);
     expect(f.storage.readReceipt(result.requestId)?.result.canonicalSessionId).toBe(profile.canonicalSessionId);
     const differentContent = { ...receipt.nativePackage!, packageHash: "fc5d20a857ec05b1aa9a87ba0a2ca00e63f3d8cbeac878885dc50862e5c8b8ab" };
     f.storage.saveReceipt({ ...receipt, nativePackage: differentContent });
-    await expect(f.api.invitePackage!(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(f.api.invitePackage(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(differentContent);
     const differentVersion = { ...receipt.nativePackage!, packageVersion: "0.1.1" };
     f.storage.saveReceipt({ ...receipt, nativePackage: differentVersion });
-    expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
-    await expect(f.api.invitePackage!(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await f.api.packages("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
+    await expect(f.api.invitePackage(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(differentVersion);
     f.storage.saveReceipt(receipt);
     const deletion = await f.partners.deletePartner({ requestId: "package_install_delete_0001", partnerId: profile.id, expectedRevision: profile.revision, confirmName: profile.displayName });
     expect(deletion.phase).toBe("completed");
-    expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
+    expect((await f.api.packages("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
   }, 20_000);
   it("installs every bundled package using the version and hash read from the v1 catalog", async () => {
     const f = await fixture({ resourceFiles: 20 });
     const signal = new AbortController().signal;
-    const catalog = await f.api.packages!("en", signal);
+    const catalog = await f.api.packages("en", signal);
     expect(catalog).toHaveLength(10);
     const partners = new Set<string>();
     for (const { packageId, packageVersion, packageHash } of catalog) {
       expect(packageVersion).toBe("0.1.0");
       const identity = { packageId, packageVersion, packageHash };
-      const invited = await f.api.invitePackage!(identity, "en", signal);
+      const invited = await f.api.invitePackage(identity, "en", signal);
       const saved = await f.imports.waitForRequest(invited.requestId);
       expect(saved).toMatchObject({ status: "complete", saved: true });
       expect(f.storage.readReceipt(invited.requestId)?.nativePackage).toMatchObject(identity);

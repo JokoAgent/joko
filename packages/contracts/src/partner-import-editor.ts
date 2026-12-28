@@ -110,7 +110,7 @@ export class PartnerImportEditor {
     if (!this.locked) this.#set({ preview: undefined, selected: new Set(), category: undefined, error: undefined });
   }
   async registerGrokBot(input: string | Pick<File, "name" | "size" | "arrayBuffer">): Promise<boolean> {
-    if (this.locked || this.state.preview || !this.api.registerGrokBotExport) return false;
+    if (this.locked || this.state.preview) return false;
     let accepted = false;
     await this.#perform(async signal => {
       const zip = typeof input !== "string" && /\.zip$/i.test(input.name);
@@ -128,7 +128,7 @@ export class PartnerImportEditor {
         if (bytes.byteLength !== input.size) throw new Error("SOURCE_CHANGED");
       }
       if (bytes.byteLength > limit) throw new Error("SOURCE_FILE_TOO_LARGE");
-      const sources = await this.api.registerGrokBotExport!(bytes, zip, signal); this.#current(signal);
+      const sources = await this.api.registerGrokBotExport(bytes, zip, signal); this.#current(signal);
       const ids = new Set(sources.map(source => source.id));
       this.#set({ sources: [...sources, ...(this.state.sources ?? []).filter(source => !ids.has(source.id))] });
       accepted = true;

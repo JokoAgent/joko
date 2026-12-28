@@ -20,18 +20,18 @@ export interface PartnerImportApi {
   readonly grokBotExportPrompt?: string;
   newRequestId(): string;
   sources(signal: AbortSignal, grokBotExportLocale?: string): Promise<readonly PartnerImportSource[]>;
-  registerGrokBotExport?(bytes: Uint8Array, zip: boolean, signal: AbortSignal): Promise<readonly PartnerImportSource[]>;
+  registerGrokBotExport(bytes: Uint8Array, zip: boolean, signal: AbortSignal): Promise<readonly PartnerImportSource[]>;
   preview(sourceId: string, signal: AbortSignal): Promise<PartnerImportPreview>;
   start(selection: MessageInitShape<typeof StartPartnerImportRequestSchema>["selection"], signal: AbortSignal): Promise<PartnerImportResult>;
   status(requestId: string, signal: AbortSignal): Promise<PartnerImportResult | undefined>;
   retry(requestId: string, resumeSetup: boolean, signal: AbortSignal): Promise<PartnerImportResult>;
-  packages?(locale: string, signal: AbortSignal): Promise<readonly PartnerPackageEntry[]>;
-  invitePackage?(entry: Pick<PartnerPackageEntry, "packageId" | "packageVersion" | "packageHash">, locale: string, signal: AbortSignal): Promise<PartnerImportResult>;
+  packages(locale: string, signal: AbortSignal): Promise<readonly PartnerPackageEntry[]>;
+  invitePackage(entry: Pick<PartnerPackageEntry, "packageId" | "packageVersion" | "packageHash">, locale: string, signal: AbortSignal): Promise<PartnerImportResult>;
 }
 interface ImportRpc {
-  listPartnerPackages?(request: { locale: string }, options: { signal: AbortSignal }): Promise<ListPartnerPackagesResponse>;
-  invitePartnerPackage?(request: { packageId: string; packageVersion: string; packageHash: string; locale: string; controllerId: string }, options: { signal: AbortSignal }): Promise<InvitePartnerPackageResponse>;
-  listPartnerImportSources(request: { controllerId: string; includeGrokBot: boolean; grokBotExportLocale?: string }, options: { signal: AbortSignal }): Promise<ListPartnerImportSourcesResponse>;
+  listPartnerPackages(request: { locale: string }, options: { signal: AbortSignal }): Promise<ListPartnerPackagesResponse>;
+  invitePartnerPackage(request: { packageId: string; packageVersion: string; packageHash: string; locale: string; controllerId: string }, options: { signal: AbortSignal }): Promise<InvitePartnerPackageResponse>;
+  listPartnerImportSources(request: { controllerId: string; grokBotExportLocale?: string }, options: { signal: AbortSignal }): Promise<ListPartnerImportSourcesResponse>;
   registerGrokBotExport(request: MessageInitShape<typeof RegisterGrokBotExportRequestSchema>, options: { signal: AbortSignal }): Promise<RegisterGrokBotExportResponse>;
   previewPartnerImport(request: { sourceId: string; controllerId: string }, options: { signal: AbortSignal }): Promise<PreviewPartnerImportResponse>;
   readPartnerImportPreview(request: { previewId: string; offset: number; controllerId: string }, options: { signal: AbortSignal }): Promise<ReadPartnerImportPreviewResponse>;
@@ -55,17 +55,15 @@ export function createPartnerImportApi(options: { rpc: ImportRpc; ownerKey: stri
     ownerKey: options.ownerKey, newRequestId: options.newRequestId,
     get grokBotExportPrompt() { return grokBotExportPrompt; },
     packages: (locale, signal) => invoke(signal, async () => {
-      if (!rpc.listPartnerPackages) throw new Error("Partner discovery is unavailable.");
       const entries = (await rpc.listPartnerPackages({ locale }, { signal })).entries;
       if (new Set(entries.map(entry => entry.packageId)).size !== entries.length || entries.some(entry => !entry.packageId || !entry.packageVersion || !/^[a-f0-9]{64}$/.test(entry.packageHash))) throw new Error("Partner discovery catalog is invalid.");
       return entries;
     }),
     invitePackage: (entry, locale, signal) => invoke(signal, async () => {
-      if (!rpc.invitePartnerPackage) throw new Error("Partner discovery is unavailable.");
       return result((await rpc.invitePartnerPackage({ packageId: entry.packageId, packageVersion: entry.packageVersion, packageHash: entry.packageHash, locale, controllerId }, { signal })).result);
     }),
     sources: (signal, grokBotExportLocale) => invoke(signal, async () => {
-      const response = await rpc.listPartnerImportSources({ controllerId, includeGrokBot: true, grokBotExportLocale }, { signal });
+      const response = await rpc.listPartnerImportSources({ controllerId, grokBotExportLocale }, { signal });
       const { sources } = response;
       if (sources.some(source => !source.id || source.kind === 0) || new Set(sources.map(source => source.id)).size !== sources.length) throw new Error("Import source catalog is invalid.");
       signal.throwIfAborted(); options.assertCurrent();

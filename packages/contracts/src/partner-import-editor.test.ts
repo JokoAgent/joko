@@ -14,7 +14,8 @@ function fixture() {
     entries: [{ id: "memory", index: 0, name: "Memory", category: PartnerImportCategory.MEMORY, selected: true },
       { id: "skill", index: 1, name: "Skill", category: PartnerImportCategory.SKILLS, selected: true }] });
   let receipt: PartnerImportResult | undefined;
-  const api: PartnerImportApi = { ownerKey: "owner", newRequestId: vi.fn(() => "import_request_000001"), sources: vi.fn(async () => [preview.source!]), preview: vi.fn(async () => preview),
+  const api: PartnerImportApi = { packages: vi.fn(), invitePackage: vi.fn(), registerGrokBotExport: vi.fn(),
+    ownerKey: "owner", newRequestId: vi.fn(() => "import_request_000001"), sources: vi.fn(async () => [preview.source!]), preview: vi.fn(async () => preview),
     status: vi.fn(async () => receipt), start: vi.fn(async selection => {
       receipt = create(PartnerImportResultSchema, { requestId: selection.requestId, partnerId: "partner", canonicalSessionId: "task", status: PartnerImportStatus.NEEDS_ATTENTION,
         saved: true, savedEntryIds: ["memory"], checks: [{ entryId: "memory", status: 1 }, { entryId: "skill", status: 3, message: "IMPORT_ITEM_FAILED" }] });
@@ -54,7 +55,6 @@ describe("import controller recovery", () => {
   });
   it("checks file size before reading and discards a changed file before registering it", async () => {
     const { api } = fixture();
-    api.registerGrokBotExport = vi.fn();
     const editor = new PartnerImportEditor(api, new PartnerImportReceipts(storage(), "node"));
     await editor.load();
     const read = vi.fn(async () => new ArrayBuffer(4));
@@ -72,11 +72,11 @@ describe("import controller recovery", () => {
     const uploadId = "grok_upload_request_0001";
     const registerGrokBotExport = vi.fn();
     const api = createPartnerImportApi({ ownerKey: "owner", controllerId: "sheet", assertCurrent() {}, newRequestId: () => uploadId,
-      rpc: { registerGrokBotExport, listPartnerImportSources: vi.fn(), previewPartnerImport: vi.fn(), readPartnerImportPreview: vi.fn(),
+      rpc: { listPartnerPackages: vi.fn(), invitePartnerPackage: vi.fn(), registerGrokBotExport, listPartnerImportSources: vi.fn(), previewPartnerImport: vi.fn(), readPartnerImportPreview: vi.fn(),
         startPartnerImport: vi.fn(), retryPartnerImport: vi.fn(), getPartnerImportStatus: vi.fn() } });
     const source = create(PartnerImportSourceSchema, { id: "atlas", name: "Atlas", kind: PartnerImportSourceKind.GROK_BOT });
     const signal = new AbortController().signal;
-    const upload = () => api.registerGrokBotExport!(Uint8Array.of(42), false, signal);
+    const upload = () => api.registerGrokBotExport(Uint8Array.of(42), false, signal);
     for (const bad of [{ uploadId: "another_upload_00001", nextOffset: 1, sources: [source] },
       { uploadId, nextOffset: 0, sources: [source] }, { uploadId, nextOffset: 1, sources: [source, source] },
       { uploadId, nextOffset: 1, sources: [{ ...source, kind: PartnerImportSourceKind.OPENCLAW }] }]) {

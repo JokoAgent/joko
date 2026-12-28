@@ -139,11 +139,11 @@ export class PartnerImportManager {
     return this.#grokExports.register(request, scope.ownerKey, this.#readers(this.#controller(scope)));
   }
 
-  async sources(scope: PartnerImportController, includeGrokBot = true): Promise<readonly AgentImportSource[]> {
+  async sources(scope: PartnerImportController): Promise<readonly AgentImportSource[]> {
     const assertOwner = this.#controller(scope); assertOwner(); this.#prune();
     const deps = this.#readers(assertOwner); const reader = createImportSourceReader(deps);
-    const sources = await discoverImportSources(deps, reader, includeGrokBot); assertOwner();
-    const result = includeGrokBot ? this.#grokExports.list(scope.ownerKey) : [];
+    const sources = await discoverImportSources(deps, reader); assertOwner();
+    const result = this.#grokExports.list(scope.ownerKey);
     const grokIds = new Map<string, string>();
     for (const [id, source] of this.#sources) if (source.owner === scope.ownerKey) {
       if (source.value.kind === "grok-bot") grokIds.set(source.value.agentId, id);

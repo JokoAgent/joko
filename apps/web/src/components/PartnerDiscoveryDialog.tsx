@@ -41,7 +41,7 @@ export function PartnerDiscoveryDialog({ controller, ownerKey, foreground, onClo
   useEffect(() => {
     if (!foreground) return;
     const read = new AbortController(); let active = true; setError(undefined);
-    void api.packages?.(locale, read.signal).then(rows => { if (active) setEntries(rows); }).catch(cause => {
+    void api.packages(locale, read.signal).then(rows => { if (active) setEntries(rows); }).catch(cause => {
       if (active && !read.signal.aborted) setError(failure(cause));
     });
     return () => { active = false; read.abort(); };
@@ -65,7 +65,7 @@ export function PartnerDiscoveryDialog({ controller, ownerKey, foreground, onClo
   }, [selected]);
   const updateResult = (id: string, result: PartnerImportResult) => setEntries(rows => rows?.map(row => row.packageId === id ? { ...row, installation: result } : row));
   const invite = async (item: PartnerPackageEntry) => {
-    if (operation.current || !foreground || !api.invitePackage) return;
+    if (operation.current || !foreground) return;
     operation.current = true; setPending(item.packageId); setError(undefined);
     try {
       let result = await api.invitePackage(item, locale, abort.current.signal);

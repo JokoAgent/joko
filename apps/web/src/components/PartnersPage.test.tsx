@@ -4,7 +4,7 @@ import { create } from "@bufbuild/protobuf";
 import { PartnerImportCategory, PartnerImportPreviewPageSchema, PartnerImportResultSchema, PartnerImportSourceSchema, PartnerImportStatus,
   ListPartnerHomeTargetsResponseSchema, InspectPartnerHomeTargetResponseSchema, MovePartnerHomeResponseSchema,
   GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, PartnerHomeMovePhase, PermissionMode, type PartnerHomeApi,
-  type PartnerImportApi, type PartnerImportResult, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
+  PartnerImportSourceKind, type PartnerImportApi, type PartnerImportResult, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
 import { act, StrictMode, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -481,6 +481,27 @@ describe("PartnersPage", () => {
     await act(async () => { view.root.render(<StrictMode>{page(controller({}, "next-node"), snapshot(), selected.id)}</StrictMode>); await settle(); });
     expect(document.body.querySelector(".partner-memory")).toBeNull();
   });
+  it("distinguishes Grok review from paused routines in the import dialog", async () => {
+    const source = create(PartnerImportSourceSchema, { id: "grok", name: "Analyst", kind: PartnerImportSourceKind.GROK_BOT });
+    const api: PartnerImportApi = { ownerKey: "", newRequestId: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(),
+      sources: vi.fn(async () => [source]), registerGrokBotExport: vi.fn(), status: vi.fn(), retry: vi.fn(), start: vi.fn(),
+      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source, name: source.name,
+        avatar: { value: { case: "presetId", value: "peach" } }, total: 2, entries: [
+          { id: "identity", index: 0, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true },
+          { id: "routine", index: 1, name: "Weekly", category: PartnerImportCategory.AUTOMATIONS, enabled: false }
+        ] })) };
+    const view = await mount({ strict: true, partners: [], controllerOverrides: { partnerImportApi: (ownerKey: string) => ({ ...api, ownerKey }) } });
+    await act(async () => { button(view.host, "Import a local agent").click(); await settle(); });
+    await act(async () => { button(document.body, "Analyst · Grok Bot").click(); await settle(); });
+    expect(document.body.textContent).toContain("review file");
+    expect(document.body.textContent).not.toContain("Turn off the originals");
+    expect(document.body.textContent).not.toContain("Take over selected");
+    await act(async () => required(document.body.querySelector<HTMLInputElement>('input[aria-label="Routines"]')).click());
+    expect(document.body.textContent).not.toContain("review file");
+    expect(document.body.textContent).toContain("Turn off the originals");
+    expect(document.body.textContent).not.toContain("Take over selected");
+    expect(api.start).not.toHaveBeenCalled();
+  });
   it("imports all paged categories from the actual directory entry and reopens the original saved task after closing an accepted request", async () => {
     const preview = create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", avatar: { value: { case: "presetId", value: "peach" } }, total: 30,
       entries: [...Array.from({ length: 25 }, (_, index) => ({ id: `memory-${index}`, index, name: `Memory ${index}`, category: PartnerImportCategory.MEMORY, selected: true })),
@@ -490,7 +511,8 @@ describe("PartnersPage", () => {
         { id: "account-b", index: 28, name: "Account B", category: PartnerImportCategory.CONNECTIONS, selected: true, exclusiveWith: ["account-a"] },
         { id: "routine", index: 29, name: "Weekly", category: PartnerImportCategory.AUTOMATIONS, selected: true, enabled: false }] });
     let result: PartnerImportResult | undefined; let finish!: (value: PartnerImportResult) => void;
-    const api: PartnerImportApi = { ownerKey: "", newRequestId: vi.fn(() => "directory_import_000001"), sources: vi.fn(async () => [create(PartnerImportSourceSchema, { id: "source", name: "Native analyst" })]),
+    const api: PartnerImportApi = { packages: vi.fn(), invitePackage: vi.fn(), registerGrokBotExport: vi.fn(),
+      ownerKey: "", newRequestId: vi.fn(() => "directory_import_000001"), sources: vi.fn(async () => [create(PartnerImportSourceSchema, { id: "source", name: "Native analyst" })]),
       preview: vi.fn(async () => preview), status: vi.fn(async () => result), retry: vi.fn(), start: vi.fn(() => new Promise<PartnerImportResult>(resolve => { finish = resolve; })) };
     const view = await mount({ strict: true, partners: [], controllerOverrides: { partnerImportApi: (ownerKey: string) => ({ ...api, ownerKey }) } });
     await act(async () => { button(view.host, "Import a local agent").click(); await settle(); });

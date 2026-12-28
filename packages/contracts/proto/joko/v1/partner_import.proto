@@ -91,7 +91,6 @@ message PartnerImportResult {
 }
 message ListPartnerImportSourcesRequest {
   string controller_id = 1;
-  bool include_grok_bot = 2;
   optional string grok_bot_export_locale = 3;
 }
 message ListPartnerImportSourcesResponse {

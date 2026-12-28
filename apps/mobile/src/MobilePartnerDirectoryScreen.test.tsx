@@ -18,7 +18,7 @@ import type { MobilePartnerDeletionTransport } from "./mobile-partner-deletion";
 import { create } from "@bufbuild/protobuf";
 import * as groupWire from "@joko/contracts";
 import { RunState, SessionState, SnapshotSchema, PartnerImportEditor, PartnerImportReceipts, PartnerImportPreviewPageSchema,
-  PartnerImportSourceSchema, PartnerImportResultSchema, PartnerImportCategory, PartnerImportStatus, type PartnerImportApi } from "@joko/contracts";
+  PartnerImportSourceSchema, PartnerImportResultSchema, PartnerImportCategory, PartnerImportStatus, PartnerImportSourceKind, type PartnerImportApi } from "@joko/contracts";
 import type { MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
 import type { MobilePartnerWorkingTransport } from "./mobile-partner-working";
 import type { MobileComposerRichInputProps } from "./MobileComposerRichInput";
@@ -1055,6 +1055,33 @@ describe("MobilePartnerDirectoryScreen", () => {
     await press(conversations, actions); await press(identities, actions);
     expect(onOpenConversations).toHaveBeenCalledOnce(); expect(onOpenIdentities).toHaveBeenCalledOnce();
   });
+  it.each(["ios", "android"] as const)("distinguishes Grok review from paused routines on %s", async platform => {
+    native.platform = platform;
+    const active = transport();
+    const source = create(PartnerImportSourceSchema, { id: "grok", name: "Analyst", kind: PartnerImportSourceKind.GROK_BOT });
+    const api: PartnerImportApi = { ownerKey: active.ownerKey, newRequestId: vi.fn(), packages: vi.fn(), invitePackage: vi.fn(),
+      sources: vi.fn(async () => [source]), registerGrokBotExport: vi.fn(), status: vi.fn(), retry: vi.fn(), start: vi.fn(),
+      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source, name: source.name,
+        avatar: { value: { case: "presetId", value: "peach" } }, total: 2, entries: [
+          { id: "identity", index: 0, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true },
+          { id: "routine", index: 1, name: "Weekly", category: PartnerImportCategory.AUTOMATIONS, enabled: false }
+        ] })) };
+    const editor = new PartnerImportEditor(api, new PartnerImportReceipts({ getItem: async () => null,
+      setItem: vi.fn(), removeItem: vi.fn() }, "node"));
+    const observation = { ownerKey: active.ownerKey, online: true, snapshot: create(SnapshotSchema) };
+    await render(active, undefined, undefined, observation, undefined, undefined, undefined, () => editor);
+    await press("Import a local agent");
+    await press("Analyst · Grok Bot");
+    expect(container.textContent).toContain("review file");
+    expect(container.textContent).not.toContain("Turn off the originals");
+    expect(container.textContent).not.toContain("Take over selected");
+    await press("Routines");
+    expect(container.textContent).not.toContain("review file");
+    expect(container.textContent).toContain("Turn off the originals");
+    expect(container.textContent).not.toContain("Take over selected");
+    expect(api.start).not.toHaveBeenCalled();
+  });
+
   it.each([
     { platform: "ios", partial: false, outcome: "success" },
     { platform: "android", partial: true, outcome: "success" },
@@ -1067,7 +1094,8 @@ describe("MobilePartnerDirectoryScreen", () => {
     let finish!: (result: { sessionId: string }) => void;
     let fail!: (error: Error) => void;
     vi.mocked(active.openImported).mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
-    const api: PartnerImportApi = { ownerKey: active.ownerKey, newRequestId: () => "mobile_directory_import_0001",
+    const api: PartnerImportApi = { packages: vi.fn(), invitePackage: vi.fn(), registerGrokBotExport: vi.fn(),
+      ownerKey: active.ownerKey, newRequestId: () => "mobile_directory_import_0001",
       sources: vi.fn(async () => [create(PartnerImportSourceSchema, { id: "source", name: "Native analyst" })]),
       preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", avatar: { value: { case: "presetId", value: "peach" } }, total: 4,
         entries: [

@@ -44,8 +44,8 @@ export function createPartnerImportConnectService(manager: PartnerImportManager 
       create(contract.InvitePartnerPackageResponseSchema, { result: result(await owner().invitePackage(request, request.locale, controller)) })),
     listPartnerImportSources: (request, context) => invoke(context, request.controllerId, async controller =>
       create(contract.ListPartnerImportSourcesResponseSchema, {
-        sources: (await owner().sources(controller, request.includeGrokBot)).map(toProtoImportSource),
-        ...(request.includeGrokBot && request.grokBotExportLocale !== undefined
+        sources: (await owner().sources(controller)).map(toProtoImportSource),
+        ...(request.grokBotExportLocale !== undefined
           ? { grokBotExportPrompt: getGrokBotExportPrompt(request.grokBotExportLocale) } : {}),
       })),
     registerGrokBotExport: (request, context) => invoke(context, request.controllerId, async controller =>

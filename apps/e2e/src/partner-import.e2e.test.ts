@@ -527,9 +527,9 @@ it("activates the already installed engineer Partner after the Owner configures 
   const signal = new AbortController().signal;
   const api = importApi(clients.partnerImport);
   expect((await clients.partner.getPartnerDirectory({})).directory?.defaultCapabilities).toBeUndefined();
-  const entry = (await api.packages!("en", signal)).find(item => item.packageId === "engineer-bot")!;
+  const entry = (await api.packages("en", signal)).find(item => item.packageId === "engineer-bot")!;
   expect(entry).toMatchObject({ packageVersion: "0.1.0", packageHash: expect.stringMatching(/^[a-f0-9]{64}$/u) });
-  const admitted = await api.invitePackage!(entry, "en", signal);
+  const admitted = await api.invitePackage(entry, "en", signal);
   const saved = await application.partnerImports!.waitForRequest(admitted.requestId);
   expect(saved).toMatchObject({ saved: true, status: "complete" });
   expect(saved.canonicalSessionId).toBeUndefined();
@@ -570,15 +570,15 @@ it("activates the already installed engineer Partner after the Owner configures 
   await clients.partner.updatePartnerDefaults({ expectedDirectoryRevision: changed.directory!.revision, capabilities });
   expect(fixture.application.store.listSessions({ targetId: pending.homeTargetId }).map(item => item.descriptor.id)).toEqual([sessionId]);
   expect(fixture.application.store.listEvents({ sessionId }).filter(event => event.id === opening?.id)).toHaveLength(1);
-  expect(await currentApi.invitePackage!(entry, "en", signal)).toMatchObject({ requestId: admitted.requestId, canonicalSessionId: sessionId });
+  expect(await currentApi.invitePackage(entry, "en", signal)).toMatchObject({ requestId: admitted.requestId, canonicalSessionId: sessionId });
 
   const original = (await clients.partner.getPartner({ partnerId: ready.partnerId })).partner!;
   await clients.partner.deletePartner({ requestId: randomUUID(), partnerId: original.partnerId, expectedRevision: original.revision,
     confirmName: original.displayName });
   expect(fixture.application.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
-  const available = (await currentApi.packages!("en", signal)).find(row => row.packageId === entry.packageId)!;
+  const available = (await currentApi.packages("en", signal)).find(row => row.packageId === entry.packageId)!;
   expect(available.installation).toBeUndefined();
-  const reinstall = await currentApi.invitePackage!(available, "en", signal);
+  const reinstall = await currentApi.invitePackage(available, "en", signal);
   expect(reinstall.requestId).not.toBe(admitted.requestId);
   const replacement = await fixture.application.partnerImports!.waitForRequest(reinstall.requestId);
   expect(replacement).toMatchObject({ status: "complete", saved: true, canonicalSessionId: expect.any(String) });
@@ -586,7 +586,7 @@ it("activates the already installed engineer Partner after the Owner configures 
   expect(replacement.canonicalSessionId).not.toBe(sessionId);
   const freshId = replacement.canonicalSessionId!;
   const fresh = createHash("sha256").update(JSON.stringify([freshId, `package-welcome-${reinstall.requestId}`])).digest("hex");
-  expect(await currentApi.invitePackage!(entry, "en", signal)).toMatchObject({ requestId: reinstall.requestId, canonicalSessionId: freshId });
+  expect(await currentApi.invitePackage(entry, "en", signal)).toMatchObject({ requestId: reinstall.requestId, canonicalSessionId: freshId });
   const messages = fixture.application.store.listEvents({ sessionId: freshId }).filter(event => event.payload.type === "message_complete");
   expect(messages).toMatchObject([{ id: `import-message-${fresh}`, sessionId: freshId, payload: { role: "assistant", blocks: [
     { kind: "text", text: expect.stringMatching(/\S/u) }
@@ -606,7 +606,7 @@ it("retries the failed installed skill and writes one opening to the original re
   const api = createPartnerImportApi({ rpc: clients.partnerImport, ownerKey: connectionId,
     controllerId: "partner-discovery", assertCurrent() {}, newRequestId: randomUUID });
   const signal = new AbortController().signal;
-  const entry = (await api.packages!("en", signal)).find(item => item.packageId === "engineer-bot")!;
+  const entry = (await api.packages("en", signal)).find(item => item.packageId === "engineer-bot")!;
   const entryId = "skill-engineer-bot-ops";
   const slug = `engineer-bot-ops-${createHash("sha256").update(JSON.stringify(entryId)).digest("hex").slice(0, 16)}`;
   const homes = join(application.config.dataDirectory, "partner-homes");
@@ -624,7 +624,7 @@ it("retries the failed installed skill and writes one opening to the original re
   }) as typeof fs.lstat);
   let requestId: string;
   try {
-    requestId = (await api.invitePackage!(entry, "en", signal)).requestId;
+    requestId = (await api.invitePackage(entry, "en", signal)).requestId;
     await application.partnerImports!.waitForRequest(requestId);
   } finally { denied.mockRestore(); }
   expect(failedDestination).toBeDefined();
@@ -647,7 +647,7 @@ it("retries the failed installed skill and writes one opening to the original re
   const welcomeId = `import-message-${createHash("sha256").update(JSON.stringify([sessionId, `package-welcome-${requestId}`])).digest("hex")}`;
   expect(application.store.findEvent(welcomeId)).toBeUndefined();
 
-  expect(await api.invitePackage!(entry, "en", signal)).toMatchObject({ requestId });
+  expect(await api.invitePackage(entry, "en", signal)).toMatchObject({ requestId });
   await application.partnerImports!.waitForRequest(requestId);
   const recovered = (await api.status(requestId, signal))!;
   expect(recovered).toMatchObject({ partnerId: failed.partnerId, canonicalSessionId: sessionId, status: PartnerImportStatus.COMPLETE });
@@ -660,6 +660,6 @@ it("retries the failed installed skill and writes one opening to the original re
   expect((await routines()).routines.find(routine => routine.id === earlier.id)?.definition?.enabled).toBe(false);
   expect(application.store.findEvent(welcomeId)).toMatchObject({ sessionId,
     payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: expect.stringMatching(/\S/u) }] } });
-  expect(await api.invitePackage!(entry, "en", signal)).toEqual(recovered);
+  expect(await api.invitePackage(entry, "en", signal)).toEqual(recovered);
   expect(application.store.listEvents({ sessionId }).filter(event => event.id === welcomeId)).toHaveLength(1);
 }, 150000);
