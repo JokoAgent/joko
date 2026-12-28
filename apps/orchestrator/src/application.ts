@@ -1583,6 +1583,7 @@ export async function createOrchestratorApplication(
     appSettings: new SessionHelperSettings({
       rendererSettings,
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
+      databaseWarningChanged: () => connections.taskActivity.storageSettingsChanged(),
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       promptPrediction: () => promptPredictionForHelperTools,
       toolPolicies: () => toolPolicies,

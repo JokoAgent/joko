@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/task_activity.proto.
  */
 export const file_joko_v1_task_activity: GenFile = /*@__PURE__*/
-  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkizgEKEVRhc2tBY3Rpdml0eVN0YXRlEhIKCmdlbmVyYXRpb24YASABKAQSEAoIcmV2aXNpb24YAiABKAQSMwoOYWN0aXZlX2RldmljZXMYAyADKAsyGy5qb2tvLnYxLlRhc2tBY3Rpdml0eURldmljZRItCiVhY3RpdmVfY29sbGFib3JhdGlvbl9sZWFkX3Nlc3Npb25faWRzGAQgAygJEi8KDHRhc2tfYXJjaGl2ZRgFIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZSJyChhXYXRjaFRhc2tBY3Rpdml0eVJlcXVlc3QSGgoSdmlld2VkX3Nlc3Npb25faWRzGAEgAygJEjoKEmFyY2hpdmVfcHJvdGVjdGlvbhgCIAEoCzIeLmpva28udjEuVGFza0FyY2hpdmVQcm90ZWN0aW9uIkYKGVdhdGNoVGFza0FjdGl2aXR5UmVzcG9uc2USKQoFc3RhdGUYASABKAsyGi5qb2tvLnYxLlRhc2tBY3Rpdml0eVN0YXRlIkEKFVRhc2tBcmNoaXZlUHJvdGVjdGlvbhINCgVyZWFkeRgBIAEoCBIZChFkcmFmdF9zZXNzaW9uX2lkcxgCIAMoCSI0ChNUYXNrQXJjaGl2ZVNldHRpbmdzEg8KB2VuYWJsZWQYASABKAgSDAoEZGF5cxgCIAEoDSJhChFUYXNrQXJjaGl2ZU5vdGljZRIQCghiYXRjaF9pZBgBIAEoCRINCgVjb3VudBgCIAEoDRIVCg1leHBpcmVzX2F0X21zGAMgASgDEhQKDHJlbWFpbmluZ19tcxgEIAEoDSK0AQoQVGFza0FyY2hpdmVTdGF0ZRIuCghzZXR0aW5ncxgBIAEoCzIcLmpva28udjEuVGFza0FyY2hpdmVTZXR0aW5ncxIQCghyZXZpc2lvbhgCIAEoBBIdChBsYXN0X2NoZWNrX2F0X21zGAMgASgDSACIAQESKgoGbm90aWNlGAQgASgLMhouam9rby52MS5UYXNrQXJjaGl2ZU5vdGljZUITChFfbGFzdF9jaGVja19hdF9tcyJOChxHZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEQoEZGF5cxgCIAEoDUgAiAEBQgcKBV9kYXlzIpABCh1HZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXNwb25zZRIoCgVzdGF0ZRgBIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZRIXCg9jYW5kaWRhdGVfY291bnQYAiABKA0SEgoKa2VwdF9jb3VudBgDIAEoDRIYChBwcm90ZWN0aW9uX3JlYWR5GAQgASgIIsIBChlDb250cm9sVGFza0FyY2hpdmVSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEgoKcmVxdWVzdF9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoBBIuCgZ1cGRhdGUYBCABKAsyHC5qb2tvLnYxLlRhc2tBcmNoaXZlU2V0dGluZ3NIABIPCgVyZXNldBgFIAEoCEgAEhcKDXVuZG9fYmF0Y2hfaWQYBiABKAlIAEIICgZhY3Rpb24iWAoaQ29udHJvbFRhc2tBcmNoaXZlUmVzcG9uc2USKAoFc3RhdGUYASABKAsyGS5qb2tvLnYxLlRhc2tBcmNoaXZlU3RhdGUSEAoIcmVzdG9yZWQYAiABKA0yugIKE1Rhc2tBY3Rpdml0eVNlcnZpY2USXAoRV2F0Y2hUYXNrQWN0aXZpdHkSIS5qb2tvLnYxLldhdGNoVGFza0FjdGl2aXR5UmVxdWVzdBoiLmpva28udjEuV2F0Y2hUYXNrQWN0aXZpdHlSZXNwb25zZTABEmYKFUdldFRhc2tBcmNoaXZlUHJldmlldxIlLmpva28udjEuR2V0VGFza0FyY2hpdmVQcmV2aWV3UmVxdWVzdBomLmpva28udjEuR2V0VGFza0FyY2hpdmVQcmV2aWV3UmVzcG9uc2USXQoSQ29udHJvbFRhc2tBcmNoaXZlEiIuam9rby52MS5Db250cm9sVGFza0FyY2hpdmVSZXF1ZXN0GiMuam9rby52MS5Db250cm9sVGFza0FyY2hpdmVSZXNwb25zZWIGcHJvdG8z");
+  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkihwIKEVRhc2tBY3Rpdml0eVN0YXRlEhIKCmdlbmVyYXRpb24YASABKAQSEAoIcmV2aXNpb24YAiABKAQSMwoOYWN0aXZlX2RldmljZXMYAyADKAsyGy5qb2tvLnYxLlRhc2tBY3Rpdml0eURldmljZRItCiVhY3RpdmVfY29sbGFib3JhdGlvbl9sZWFkX3Nlc3Npb25faWRzGAQgAygJEi8KDHRhc2tfYXJjaGl2ZRgFIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZRI3ChBkYXRhYmFzZV93YXJuaW5nGAYgASgLMh0uam9rby52MS5EYXRhYmFzZVdhcm5pbmdTdGF0ZSJyChhXYXRjaFRhc2tBY3Rpdml0eVJlcXVlc3QSGgoSdmlld2VkX3Nlc3Npb25faWRzGAEgAygJEjoKEmFyY2hpdmVfcHJvdGVjdGlvbhgCIAEoCzIeLmpva28udjEuVGFza0FyY2hpdmVQcm90ZWN0aW9uIkYKGVdhdGNoVGFza0FjdGl2aXR5UmVzcG9uc2USKQoFc3RhdGUYASABKAsyGi5qb2tvLnYxLlRhc2tBY3Rpdml0eVN0YXRlIkEKFVRhc2tBcmNoaXZlUHJvdGVjdGlvbhINCgVyZWFkeRgBIAEoCBIZChFkcmFmdF9zZXNzaW9uX2lkcxgCIAMoCSI0ChNUYXNrQXJjaGl2ZVNldHRpbmdzEg8KB2VuYWJsZWQYASABKAgSDAoEZGF5cxgCIAEoDSJhChFUYXNrQXJjaGl2ZU5vdGljZRIQCghiYXRjaF9pZBgBIAEoCRINCgVjb3VudBgCIAEoDRIVCg1leHBpcmVzX2F0X21zGAMgASgDEhQKDHJlbWFpbmluZ19tcxgEIAEoDSK0AQoQVGFza0FyY2hpdmVTdGF0ZRIuCghzZXR0aW5ncxgBIAEoCzIcLmpva28udjEuVGFza0FyY2hpdmVTZXR0aW5ncxIQCghyZXZpc2lvbhgCIAEoBBIdChBsYXN0X2NoZWNrX2F0X21zGAMgASgDSACIAQESKgoGbm90aWNlGAQgASgLMhouam9rby52MS5UYXNrQXJjaGl2ZU5vdGljZUITChFfbGFzdF9jaGVja19hdF9tcyJOChxHZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEQoEZGF5cxgCIAEoDUgAiAEBQgcKBV9kYXlzIpABCh1HZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXNwb25zZRIoCgVzdGF0ZRgBIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZRIXCg9jYW5kaWRhdGVfY291bnQYAiABKA0SEgoKa2VwdF9jb3VudBgDIAEoDRIYChBwcm90ZWN0aW9uX3JlYWR5GAQgASgIIsIBChlDb250cm9sVGFza0FyY2hpdmVSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEgoKcmVxdWVzdF9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoBBIuCgZ1cGRhdGUYBCABKAsyHC5qb2tvLnYxLlRhc2tBcmNoaXZlU2V0dGluZ3NIABIPCgVyZXNldBgFIAEoCEgAEhcKDXVuZG9fYmF0Y2hfaWQYBiABKAlIAEIICgZhY3Rpb24iWAoaQ29udHJvbFRhc2tBcmNoaXZlUmVzcG9uc2USKAoFc3RhdGUYASABKAsyGS5qb2tvLnYxLlRhc2tBcmNoaXZlU3RhdGUSEAoIcmVzdG9yZWQYAiABKA0iawoXRGF0YWJhc2VXYXJuaW5nU2V0dGluZ3MSGgoNdGhyZXNob2xkX2dpYhgBIAEoAUgAiAEBEhUKCGRpc2FibGVkGAIgASgISAGIAQFCEAoOX3RocmVzaG9sZF9naWJCCwoJX2Rpc2FibGVkIowBChREYXRhYmFzZVdhcm5pbmdTdGF0ZRIyCghzZXR0aW5ncxgBIAEoCzIgLmpva28udjEuRGF0YWJhc2VXYXJuaW5nU2V0dGluZ3MSEAoIcmV2aXNpb24YAiABKAQSGwoOZGF0YWJhc2VfYnl0ZXMYAyABKARIAIgBAUIRCg9fZGF0YWJhc2VfYnl0ZXMiMwodTWVhc3VyZURhdGFiYXNlV2FybmluZ1JlcXVlc3QSEgoKZ2VuZXJhdGlvbhgBIAEoBCJOCh5NZWFzdXJlRGF0YWJhc2VXYXJuaW5nUmVzcG9uc2USLAoFc3RhdGUYASABKAsyHS5qb2tvLnYxLkRhdGFiYXNlV2FybmluZ1N0YXRlIswBCh1Db250cm9sRGF0YWJhc2VXYXJuaW5nUmVxdWVzdBISCgpnZW5lcmF0aW9uGAEgASgEEhIKCnJlcXVlc3RfaWQYAiABKAkSHgoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKARIAYgBARIyCgZ1cGRhdGUYBCABKAsyIC5qb2tvLnYxLkRhdGFiYXNlV2FybmluZ1NldHRpbmdzSAASDwoFcmVzZXQYBSABKAhIAEIICgZhY3Rpb25CFAoSX2V4cGVjdGVkX3JldmlzaW9uInwKHkNvbnRyb2xEYXRhYmFzZVdhcm5pbmdSZXNwb25zZRIsCgVzdGF0ZRgBIAEoCzIdLmpva28udjEuRGF0YWJhc2VXYXJuaW5nU3RhdGUSGgoSY29tbWl0dGVkX3JldmlzaW9uGAIgASgEEhAKCHJlcGxheWVkGAMgASgIMpAEChNUYXNrQWN0aXZpdHlTZXJ2aWNlElwKEVdhdGNoVGFza0FjdGl2aXR5EiEuam9rby52MS5XYXRjaFRhc2tBY3Rpdml0eVJlcXVlc3QaIi5qb2tvLnYxLldhdGNoVGFza0FjdGl2aXR5UmVzcG9uc2UwARJmChVHZXRUYXNrQXJjaGl2ZVByZXZpZXcSJS5qb2tvLnYxLkdldFRhc2tBcmNoaXZlUHJldmlld1JlcXVlc3QaJi5qb2tvLnYxLkdldFRhc2tBcmNoaXZlUHJldmlld1Jlc3BvbnNlEl0KEkNvbnRyb2xUYXNrQXJjaGl2ZRIiLmpva28udjEuQ29udHJvbFRhc2tBcmNoaXZlUmVxdWVzdBojLmpva28udjEuQ29udHJvbFRhc2tBcmNoaXZlUmVzcG9uc2USaQoWTWVhc3VyZURhdGFiYXNlV2FybmluZxImLmpva28udjEuTWVhc3VyZURhdGFiYXNlV2FybmluZ1JlcXVlc3QaJy5qb2tvLnYxLk1lYXN1cmVEYXRhYmFzZVdhcm5pbmdSZXNwb25zZRJpChZDb250cm9sRGF0YWJhc2VXYXJuaW5nEiYuam9rby52MS5Db250cm9sRGF0YWJhc2VXYXJuaW5nUmVxdWVzdBonLmpva28udjEuQ29udHJvbERhdGFiYXNlV2FybmluZ1Jlc3BvbnNlYgZwcm90bzM");
 
 /**
  * An authenticated remote Device with at least one specific task view open.
@@ -72,6 +72,13 @@ export type TaskActivityState = Message<"joko.v1.TaskActivityState"> & {
    * @generated from field: joko.v1.TaskArchiveState task_archive = 5;
    */
   taskArchive?: TaskArchiveState | undefined;
+
+  /**
+   * Initial size of this computer’s SQLite files and the current warning policy.
+   *
+   * @generated from field: joko.v1.DatabaseWarningState database_warning = 6;
+   */
+  databaseWarning?: DatabaseWarningState | undefined;
 };
 
 /**
@@ -360,6 +367,164 @@ export const ControlTaskArchiveResponseSchema: GenMessage<ControlTaskArchiveResp
   messageDesc(file_joko_v1_task_activity, 11);
 
 /**
+ * @generated from message joko.v1.DatabaseWarningSettings
+ */
+export type DatabaseWarningSettings = Message<"joko.v1.DatabaseWarningSettings"> & {
+  /**
+   * @generated from field: optional double threshold_gib = 1;
+   */
+  thresholdGib?: number | undefined;
+
+  /**
+   * @generated from field: optional bool disabled = 2;
+   */
+  disabled?: boolean | undefined;
+};
+
+/**
+ * Describes the message joko.v1.DatabaseWarningSettings.
+ * Use `create(DatabaseWarningSettingsSchema)` to create a new message.
+ */
+export const DatabaseWarningSettingsSchema: GenMessage<DatabaseWarningSettings> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 12);
+
+/**
+ * @generated from message joko.v1.DatabaseWarningState
+ */
+export type DatabaseWarningState = Message<"joko.v1.DatabaseWarningState"> & {
+  /**
+   * Missing when a stored policy cannot be safely interpreted.
+   *
+   * @generated from field: joko.v1.DatabaseWarningSettings settings = 1;
+   */
+  settings?: DatabaseWarningSettings | undefined;
+
+  /**
+   * @generated from field: uint64 revision = 2;
+   */
+  revision: bigint;
+
+  /**
+   * Absent if no regular database file could be measured.
+   *
+   * @generated from field: optional uint64 database_bytes = 3;
+   */
+  databaseBytes?: bigint | undefined;
+};
+
+/**
+ * Describes the message joko.v1.DatabaseWarningState.
+ * Use `create(DatabaseWarningStateSchema)` to create a new message.
+ */
+export const DatabaseWarningStateSchema: GenMessage<DatabaseWarningState> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 13);
+
+/**
+ * @generated from message joko.v1.MeasureDatabaseWarningRequest
+ */
+export type MeasureDatabaseWarningRequest = Message<"joko.v1.MeasureDatabaseWarningRequest"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+};
+
+/**
+ * Describes the message joko.v1.MeasureDatabaseWarningRequest.
+ * Use `create(MeasureDatabaseWarningRequestSchema)` to create a new message.
+ */
+export const MeasureDatabaseWarningRequestSchema: GenMessage<MeasureDatabaseWarningRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 14);
+
+/**
+ * @generated from message joko.v1.MeasureDatabaseWarningResponse
+ */
+export type MeasureDatabaseWarningResponse = Message<"joko.v1.MeasureDatabaseWarningResponse"> & {
+  /**
+   * @generated from field: joko.v1.DatabaseWarningState state = 1;
+   */
+  state?: DatabaseWarningState | undefined;
+};
+
+/**
+ * Describes the message joko.v1.MeasureDatabaseWarningResponse.
+ * Use `create(MeasureDatabaseWarningResponseSchema)` to create a new message.
+ */
+export const MeasureDatabaseWarningResponseSchema: GenMessage<MeasureDatabaseWarningResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 15);
+
+/**
+ * @generated from message joko.v1.ControlDatabaseWarningRequest
+ */
+export type ControlDatabaseWarningRequest = Message<"joko.v1.ControlDatabaseWarningRequest"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: string request_id = 2;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: optional uint64 expected_revision = 3;
+   */
+  expectedRevision?: bigint | undefined;
+
+  /**
+   * @generated from oneof joko.v1.ControlDatabaseWarningRequest.action
+   */
+  action: {
+    /**
+     * @generated from field: joko.v1.DatabaseWarningSettings update = 4;
+     */
+    value: DatabaseWarningSettings;
+    case: "update";
+  } | {
+    /**
+     * @generated from field: bool reset = 5;
+     */
+    value: boolean;
+    case: "reset";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ControlDatabaseWarningRequest.
+ * Use `create(ControlDatabaseWarningRequestSchema)` to create a new message.
+ */
+export const ControlDatabaseWarningRequestSchema: GenMessage<ControlDatabaseWarningRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 16);
+
+/**
+ * @generated from message joko.v1.ControlDatabaseWarningResponse
+ */
+export type ControlDatabaseWarningResponse = Message<"joko.v1.ControlDatabaseWarningResponse"> & {
+  /**
+   * @generated from field: joko.v1.DatabaseWarningState state = 1;
+   */
+  state?: DatabaseWarningState | undefined;
+
+  /**
+   * @generated from field: uint64 committed_revision = 2;
+   */
+  committedRevision: bigint;
+
+  /**
+   * @generated from field: bool replayed = 3;
+   */
+  replayed: boolean;
+};
+
+/**
+ * Describes the message joko.v1.ControlDatabaseWarningResponse.
+ * Use `create(ControlDatabaseWarningResponseSchema)` to create a new message.
+ */
+export const ControlDatabaseWarningResponseSchema: GenMessage<ControlDatabaseWarningResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 17);
+
+/**
  * @generated from service joko.v1.TaskActivityService
  */
 export const TaskActivityService: GenService<{
@@ -389,6 +554,22 @@ export const TaskActivityService: GenService<{
     methodKind: "unary";
     input: typeof ControlTaskArchiveRequestSchema;
     output: typeof ControlTaskArchiveResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.TaskActivityService.MeasureDatabaseWarning
+   */
+  measureDatabaseWarning: {
+    methodKind: "unary";
+    input: typeof MeasureDatabaseWarningRequestSchema;
+    output: typeof MeasureDatabaseWarningResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.TaskActivityService.ControlDatabaseWarning
+   */
+  controlDatabaseWarning: {
+    methodKind: "unary";
+    input: typeof ControlDatabaseWarningRequestSchema;
+    output: typeof ControlDatabaseWarningResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_task_activity, 0);

@@ -109,6 +109,7 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const subagents = { current: undefined as HelperSubagents | undefined };
   const rendererSettings = new RendererSettingsCoordinator(f.application.connections);
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
+    databaseWarningChanged: () => f.activity.storageSettingsChanged(),
     rendererSettings, promptPrediction: () => prediction.current,
     subagents: () => subagents.current,
     memory: () => memoryTarget,
@@ -662,6 +663,36 @@ it("offers only settings pages on the original node and never places a credentia
   f.capture.mockImplementationOnce(() => { throw new Error("no owner"); });
   expect(await link({ page: "general" })).toMatchObject({ errorCode: "PERMISSION_DENIED" });
   expect(f.approve).not.toHaveBeenCalled();
+});
+
+it("reviews a bounded database warning with the original input, publishes once, and restores both defaults without revision ABA", async () => {
+  const f = await settingsFixture(), section = "databaseWarning";
+  const publish = vi.spyOn(f.activity, "storageSettingsChanged");
+  const defaults = { disabled: false, thresholdGiB: 10 };
+  expect(await f.call("list_app_settings", { query: "数据库大小" })).toMatchObject({
+    ok: true, data: { sections: [{ section, requiresOwnerApproval: true, scope: "local_node" }] } });
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true, data: {
+    defaults, value: defaults, overrides: {}, customizedKeys: [], revision: "0" } });
+  const update = { section, expectedRevision: "0", patch: { thresholdGiB: 2.75, disabled: true } };
+  for (const patch of [{}, { unknown: "lost" }, { disabled: 1 }, { thresholdGiB: 1025 }, { thresholdGiB: "2" }]) {
+    expect(await f.call("update_app_settings", { ...update, patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(f.approve).not.toHaveBeenCalled();
+  f.approve.mockResolvedValueOnce(false);
+  for (let i = 0; i < 2; i++) expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  expect(publish).not.toHaveBeenCalled();
+  const saved = await f.call("update_app_settings", update, f.owner(2));
+  expect(saved).toMatchObject({ ok: true, data: { approved: true, value: update.patch, overrides: update.patch, replayed: false } });
+  expect(f.approve.mock.calls[1]![0]).toMatchObject({ queueId: "queue", connectionId: f.who.connection.id, risk: "high",
+    tool: "update_app_settings", summary: expect.stringContaining('"thresholdGiB":2.75') });
+  expect(await f.call("update_app_settings", update, f.owner(2))).toMatchObject({ ok: true, data: { replayed: true } });
+  expect(publish).toHaveBeenCalledTimes(1); expect(f.approve).toHaveBeenCalledTimes(2);
+  const changed = f.store.findSetting("service", "orchestrator", "settings.database_warning")!.revision;
+  expect(await f.call("reset_app_settings", { section, expectedRevision: String(changed) }, f.owner(3))).toMatchObject({
+    ok: true, data: { value: defaults, overrides: {}, approved: true } });
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(await f.call("update_app_settings", update, f.owner(4))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(f.approve).toHaveBeenCalledTimes(3);
 });
 
 it("discovers the owner node's archive policy, previews counts privately and changes the live scan after independent approvals", async () => {

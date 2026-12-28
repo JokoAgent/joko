@@ -86,7 +86,7 @@ export class TaskArchiveManager {
   publishPolicyChange() {
     this.#epoch++;
     this.#schedule(true);
-    this.ports.activity.archiveChanged();
+    this.ports.activity.storageSettingsChanged();
   }
 
   control(connection: ConnectionRecord, request: ControlTaskArchiveRequest) {
@@ -126,7 +126,7 @@ export class TaskArchiveManager {
     if (!result.replayed) {
       if (batchId) this.#batches.delete(batchId);
       if (settings) this.publishPolicyChange();
-      else this.ports.activity.archiveChanged();
+      else this.ports.activity.storageSettingsChanged();
     }
     return { state: this.state(), restored: result.value.restored };
   }
@@ -284,7 +284,7 @@ export class TaskArchiveManager {
     } finally {
       if (!this.#closed) {
         if (entries.size) this.#batches.set(randomUUID(), { entries, expiresAt: this.#now() + 60_000 });
-        activity.archiveChanged();
+        activity.storageSettingsChanged();
       }
     }
   }

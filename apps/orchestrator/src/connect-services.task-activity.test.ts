@@ -42,6 +42,50 @@ function fixture() {
 }
 
 describe("authenticated task-page activity", () => {
+  it("measures and publishes the original node's database warning, rejects stale writes and replays only the owner's receipt", async () => {
+    const f = fixture(), owner = f.pair("owner"), second = f.pair("other"), api = f.client(), observer = f.watch(second, [], api);
+    const auth = { headers: { authorization: `Bearer ${owner.authKey}` } };
+    const other = { headers: { authorization: `Bearer ${second.authKey}` } };
+    await vi.waitFor(() => expect(observer.last?.databaseWarning?.settings).toMatchObject({ thresholdGib: 10, disabled: false }));
+    const generation = observer.last!.generation;
+    await expect(api.measureDatabaseWarning({ generation })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(api.measureDatabaseWarning({ generation: generation + 1n }, auth)).rejects.toMatchObject({ code: Code.Aborted });
+    const first = await api.measureDatabaseWarning({ generation }, auth);
+    expect(first.state?.revision).toBe(0n);
+    expect(first.state?.databaseBytes).toBeUndefined();
+    const update = { generation, requestId: "warn-1", expectedRevision: 0n,
+      action: { case: "update", value: { thresholdGib: 1.25, disabled: true } } } as const;
+    await expect(api.controlDatabaseWarning({ ...update, generation: generation + 1n }, auth)).rejects.toMatchObject({ code: Code.Aborted });
+    for (const value of [{}, { thresholdGib: 0.99 }, { thresholdGib: 1024.1 }, { thresholdGib: NaN }, { thresholdGib: Infinity }]) {
+      await expect(api.controlDatabaseWarning({ ...update, action: { case: "update", value } }, auth))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    await expect(api.controlDatabaseWarning({ ...update, expectedRevision: undefined }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const changed = await api.controlDatabaseWarning(update, auth);
+    expect(changed.replayed).toBe(false); expect(changed.committedRevision).toBeGreaterThan(0n);
+    await vi.waitFor(() => expect(observer.last?.databaseWarning).toMatchObject({
+      revision: changed.committedRevision, settings: { thresholdGib: 1.25, disabled: true } }));
+    await expect(api.controlDatabaseWarning(update, other)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(api.controlDatabaseWarning({ ...update, action: { case: "reset", value: true } }, auth))
+      .rejects.toMatchObject({ code: Code.AlreadyExists });
+    const enable = await api.controlDatabaseWarning({ generation, requestId: "warn-2", expectedRevision: changed.committedRevision,
+      action: { case: "update", value: { disabled: false } } }, other);
+    expect(enable.state?.settings).toMatchObject({ thresholdGib: 1.25, disabled: false });
+    const reset = await api.controlDatabaseWarning({ generation, requestId: "warn-3", expectedRevision: enable.committedRevision,
+      action: { case: "reset", value: true } }, other);
+    expect(reset.committedRevision).toBeGreaterThan(enable.committedRevision);
+    await vi.waitFor(() => expect(observer.last?.databaseWarning).toMatchObject({ revision: reset.committedRevision,
+      settings: { thresholdGib: 10, disabled: false } }));
+    await expect(api.controlDatabaseWarning(update, auth)).resolves.toMatchObject({ replayed: true,
+      committedRevision: changed.committedRevision, state: { revision: reset.committedRevision, settings: { thresholdGib: 10 } } });
+    await expect(api.controlDatabaseWarning({ ...update, requestId: "warn-4" }, auth)).rejects.toMatchObject({ code: Code.Aborted });
+    expect(f.store.findOperation("warn-4")).toMatchObject({ status: "failed" });
+    await expect(api.controlDatabaseWarning({ ...update, requestId: "warn-4" }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await api.measureDatabaseWarning({ generation }, auth)).state).toEqual(reset.state);
+    f.connections.revokeDevice("owner");
+    await expect(api.controlDatabaseWarning(update, auth)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  });
+
   it("observes only the original active Lead while a local Worker is running", async () => {
     const f = fixture();
     const goal = f.store.createCollaborationGoal({ leadSessionId: "task-a", expectedSessionGeneration: 1,

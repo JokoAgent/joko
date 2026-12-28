@@ -565,7 +565,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-archive.test.ts src/connect-services.task-activity.test.ts src/session-helper-tool-provider.test.ts src/subagent-model-settings.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-archive.test.ts src/database-warning.test.ts src/connect-services.task-activity.test.ts src/session-helper-tool-provider.test.ts src/subagent-model-settings.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SubagentModelSection.test.tsx src/setup-migration.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/subagent-model-settings.e2e.test.ts
           pnpm --filter @joko/contracts exec node --test test/renderer-settings.test.mjs

@@ -54,7 +54,7 @@ export class TaskActivityRegistry {
     this.#protectionListeners.add(listener);
     return () => { this.#protectionListeners.delete(listener); };
   }
-  archiveChanged(): void {
+  storageSettingsChanged(): void {
     this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true);
   }
   /** This union is private to the service. Missing or stale coverage blocks unattended writes. */

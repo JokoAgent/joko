@@ -10,6 +10,7 @@ import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_ID
 import type { ConnectionRecord } from "@joko/store";
 import { DEFAULT_CLAUDE_COMPACTION_PCT, DEFAULT_COLLABORATION_LIMITS, DEFAULT_GOAL_SETTINGS,
   type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { DEFAULT_DATABASE_WARNING, commitDatabaseWarning, readDatabaseWarning } from "./database-warning.js";
 import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-archive.js";
 import type { SessionHost } from "./session-host.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
@@ -39,6 +40,7 @@ const patches = {
   chatEmbedding: toggle,
   promptRecommendations: toggle,
   silentEncryptedRetry: toggle,
+  databaseWarning: z.strictObject({ thresholdGiB: z.number().min(1).max(1024), disabled: z.boolean() }).partial(),
   "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
   "git-safety": z.strictObject({ mode: z.enum(["off", "existing-git", "all-projects"]) }).partial(),
   collaboration: z.strictObject({ workerSoftLimit: z.int().min(1).max(MAX_WORKERS), workerHardLimit: z.int().min(1).max(MAX_WORKERS),
@@ -90,6 +92,9 @@ const entries = {
   silentEncryptedRetry: { title: "Silent retry for incompatible reasoning history", zh: "加密推理历史不兼容时静默重试",
     effect: "Compatible Backends may retry a rejected turn without the incompatible reasoning history. Applies to new and active sessions.",
     zhEffect: "请求被拒时，支持此设置的后端可移除不兼容的推理历史后重试。对新建和运行中的会话生效。", defaults: NODE_TOGGLE_DEFAULTS.silentEncryptedRetry },
+  databaseWarning: { title: "Database size warning", zh: "数据库大小提醒",
+    effect: "Changes the startup reminder for this computer. This does not clean up history.",
+    zhEffect: "更改这台电脑启动时的数据库大小提醒，不会清理历史记录。", defaults: DEFAULT_DATABASE_WARNING },
   "task-management": { title: "Automatic task archive", zh: "自动归档", effect: "Idle tasks can be archived on the next scan.",
     zhEffect: "下次扫描时可能归档闲置任务。", defaults: DEFAULT_TASK_ARCHIVE_SETTINGS },
   "git-safety": { title: "Git safety snapshots", zh: "Git 安全快照", effect: "Applies from the next turn. All projects may initialize new Git repositories.",
@@ -137,6 +142,7 @@ const update = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("chatEmbedding"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("promptRecommendations"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("silentEncryptedRetry"), expectedRevision: revision, patch: toggle }),
+  z.strictObject({ section: z.literal("databaseWarning"), expectedRevision: revision, patch: patches.databaseWarning }),
   z.strictObject({ section: z.literal("task-management"), expectedRevision: revision, patch: patches["task-management"] }),
   z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
   z.strictObject({ section: z.literal("collaboration"), expectedRevision: revision, patch: patches.collaboration }),
@@ -171,6 +177,7 @@ interface Services extends NodeToggleServices {
   toolPolicies?: () => ToolPolicySettingsRepository;
   governance: RuntimeGovernanceSettingsRepository;
   archive: () => TaskArchiveManager | undefined;
+  databaseWarningChanged?: () => void;
   pi?: () => (PiSettingsProjection & { backendId: string; isCurrent: () => boolean }) | undefined;
   approve: SessionHost["requestOwnerToolApproval"];
   applyPriority: (priority: ManagedProcessPriority, assertCurrent: () => void) => Promise<void>;
@@ -267,6 +274,11 @@ export class SessionHelperSettings {
       const target = this.#pi();
       return readPiCompaction(this.services.store, target.backendId, target.defaultThreshold);
     }
+    if (id === "databaseWarning") {
+      const current = readDatabaseWarning(this.services.store);
+      if (!current) throw new SessionHelperError("HOST_NOT_READY", "Database warning settings are unreadable.");
+      return { ...current, customizedKeys: Object.keys(current.overrides) };
+    }
     if (id === "task-management") {
       const current = this.services.archive()?.state();
       if (!current?.settings) throw new SessionHelperError("HOST_NOT_READY", "The task archive is unavailable.");
@@ -346,6 +358,9 @@ export class SessionHelperSettings {
       case "promptRecommendations":
       case "silentEncryptedRetry":
         commitNodeToggle(this.services.store, change.section, change.patch?.enabled);
+        break;
+      case "databaseWarning":
+        commitDatabaseWarning(this.services.store, change.patch, expected);
         break;
       case "task-management": {
         const archive = this.services.archive();
@@ -504,6 +519,7 @@ export class SessionHelperSettings {
             if (!target.isCurrent() || this.#snapshot(change.section).revision !== saved.revision) throw changed();
           }) ? "applied" : "partial";
         }
+        if (change.section === "databaseWarning") this.services.databaseWarningChanged?.();
         if (change.section === "task-management") this.services.archive()?.publishPolicyChange();
         if (pi && piPatch) {
           liveProjection = await reconcilePiSettings(store, pi, piPatch, () => {

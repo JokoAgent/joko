@@ -23,6 +23,7 @@ import { readTaskBackgroundOutput } from "./background-task-output.js";
 import { createAppDefaultModelConnectService } from "./app-default-model-connect-service.js";
 import type { TaskArchiveManager } from "./task-archive.js";
 import { commitPiSettings, reconcilePiSettings } from "./pi-runtime-settings.js";
+import { controlDatabaseWarning, measureDatabaseBytes, projectDatabaseWarning } from "./database-warning.js";
 import { TaskActivityRequestError } from "./task-activity.js";
 import { createHelpConnectService } from "./help-connect-service.js";
 import { createPiReleaseConnectService } from "./pi-release-connect-service.js";
@@ -2453,7 +2454,21 @@ export function createConnectServices(application: OrchestratorApplication, proj
     if (generation !== requested) throw new ConnectError("The task archive service changed.", Code.Aborted);
     return dependencies.taskArchive;
   };
+  const initialDatabaseBytes = measureDatabaseBytes(dependencies.store.filePath);
+  const requireStorageOwner = (context: HandlerContext, requested: bigint) => {
+    const owner = authenticate(context);
+    context.signal.throwIfAborted(); projectionShutdownSignal?.throwIfAborted();
+    if (generation !== requested) throw new ConnectError("The storage service changed.", Code.Aborted);
+    dependencies.connections.fence(owner);
+    return owner;
+  };
   const taskActivity = {
+    measureDatabaseWarning: async (request, context) => {
+      requireStorageOwner(context, request.generation);
+      return { state: projectDatabaseWarning(dependencies.store, measureDatabaseBytes(dependencies.store.filePath)) };
+    },
+    controlDatabaseWarning: async (request, context) => controlDatabaseWarning(dependencies.store,
+      requireStorageOwner(context, request.generation), request, () => dependencies.connections.taskActivity.storageSettingsChanged()),
     getTaskArchivePreview: async (request, context) => {
       const connection = authenticate(context);
       return requireTaskArchive(request.generation).preview(request.days, () => {
@@ -2491,6 +2506,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           if (observed !== snapshot.revision) {
             observed = snapshot.revision;
             yield { state: create(contract.TaskActivityStateSchema, { generation, revision: snapshot.revision,
+              databaseWarning: projectDatabaseWarning(dependencies.store, initialDatabaseBytes),
               ...(dependencies.taskArchive && { taskArchive: dependencies.taskArchive.state() }),
               activeDevices: snapshot.activeDevices.map(device => create(contract.TaskActivityDeviceSchema, device)),
               activeCollaborationLeadSessionIds: [...snapshot.activeCollaborationLeadSessionIds] }) };
