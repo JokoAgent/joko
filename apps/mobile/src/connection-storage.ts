@@ -862,11 +862,13 @@ function isPending(value: unknown): value is PendingOperation {
   if (record.kind === "session-side-chat" && (!validReceiptIdentity(record.backendId) || !validReceiptIdentity(record.targetId)
     || record.sourceGeneration === undefined || record.taskJoinId !== undefined)) return false;
   if (String(record.kind).startsWith("objective-") && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined)) return false;
-  if (String(record.kind).startsWith("collaboration-") && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined
+  const collaboration = String(record.kind).startsWith("collaboration-");
+  if (collaboration && (!validReceiptIdentity(record.sessionId) || record.sourceGeneration === undefined || record.taskJoinId !== undefined
     || record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
-  if (record.collaborationOwnerDigest !== undefined && (!String(record.kind).startsWith("collaboration-") || record.kind === "collaboration-paired"
-    || record.taskJoinId !== undefined || typeof record.collaborationOwnerDigest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(record.collaborationOwnerDigest))) return false;
-  if (record.kind === "collaboration-paired" ? !validPairedOperation(record.pairedOperation) || record.taskJoinId !== undefined : record.pairedOperation !== undefined) return false;
+  if (collaboration && record.kind !== "collaboration-paired"
+    ? typeof record.collaborationOwnerDigest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(record.collaborationOwnerDigest)
+    : record.collaborationOwnerDigest !== undefined) return false;
+  if (record.kind === "collaboration-paired" ? !validPairedOperation(record.pairedOperation) : record.pairedOperation !== undefined) return false;
   if (["session-rewind", "workspace-rewind"].includes(String(record.kind)) && (!validReceiptIdentity(record.sessionId)
     || !validReceiptIdentity(record.eventId) || !validReceiptIdentity(record.targetId) || !validReceiptIdentity(record.backendId)
     || record.sourceGeneration === undefined)) return false;

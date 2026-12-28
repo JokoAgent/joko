@@ -3021,7 +3021,7 @@ describe("shared task source on the native task client", () => {
     }
     await Promise.all([composer.flush(), interactions.flush(), newTask.flush()]);
     const ownerKeys = (owner: PairedCredential) => [
-      `joko.mobile.objective-form.v1.${owner.profileId}.session`, `joko.mobile.worker-form.v1.${owner.profileId}.session`,
+      `joko.mobile.objective-form.v1.${owner.profileId}.session`,
       `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.session.1`,
       `joko.mobile.partner-creation.v1:${encodeURIComponent(JSON.stringify([owner.serverId, owner.profileId, owner.deviceId, new URL(owner.origin).href]))}`,
       `joko.mobile.shared-task.actions.v1:${JSON.stringify([owner.profileId, owner.serverId, owner.origin, owner.connectionId, owner.deviceId])}`
@@ -10530,19 +10530,17 @@ describe("native mobile connection and operation ownership", () => {
       const restartedDrafts = { values: drafts.values, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver), composer: new MobileComposerDraftStore(drafts.composer.driver) };
       const [original] = await storage.loadPending();
       expect(original!.collaborationOwnerDigest).toBe(pairedOwnerDigest(credential));
-      const { collaborationOwnerDigest: _owner, ...legacy } = original!;
-      const unbound = { ...legacy, operationId: "older-worker-without-matching-form" };
       const otherCredential = { ...credential, origin: "http://192.168.9.9:4321" };
       const replacement = memoryStorage(otherCredential).storage;
-      await replacement.savePending([original!, legacy, unbound]);
+      await replacement.savePending([original!]);
       vi.mocked(network.getServiceOperation!).mockClear();
       const other = client(network, replacement, undefined, undefined, () => `collaboration-request-${++request}`, undefined, restartedDrafts);
       await other.start(); await other.select("session"); await other.reconcile();
       expect(other.state.pending).toEqual([]); expect(await other.taskCollaborationApi()!.restore(new AbortController().signal)).toBeUndefined();
-      expect(network.getServiceOperation).not.toHaveBeenCalled(); expect(await replacement.loadPending()).toEqual([original, legacy, unbound]);
+      expect(network.getServiceOperation).not.toHaveBeenCalled(); expect(await replacement.loadPending()).toEqual([original]);
       other.dispose();
       const otherReceipt = { ...original!, collaborationOwnerDigest: pairedOwnerDigest(otherCredential) };
-      await storage.savePending([legacy, unbound, otherReceipt]);
+      await storage.savePending([original!, otherReceipt]);
       const restarted = client(network, storage, undefined, undefined, () => `collaboration-request-${++request}`, undefined, restartedDrafts);
       await restarted.start();
       expect(restarted.state.pending).toEqual([original]);
@@ -10551,7 +10549,7 @@ describe("native mobile connection and operation ownership", () => {
       expect(createGoal).toHaveBeenCalledOnce(); expect(createWorker).toHaveBeenCalledOnce();
       vi.mocked(network.getServiceOperation!).mockImplementation(async (_credential, id) => create(OperationSchema, { operationId: id, state: OperationState.SUCCEEDED }));
       await restarted.reconcile(); expect(restarted.state.pending).toEqual([]); expect(createWorker).toHaveBeenCalledOnce();
-      expect(await storage.loadPending()).toEqual([unbound, otherReceipt]);
+      expect(await storage.loadPending()).toEqual([otherReceipt]);
       expect(await restarted.taskCollaborationApi()!.restore(new AbortController().signal)).toBeUndefined();
     }
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toBeNull();

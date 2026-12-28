@@ -21,7 +21,7 @@ interface WorkerPreferences {
   readonly selections: Readonly<Record<string, { readonly model?: MobileModelControlSelection; readonly permissionMode: PermissionMode }>>;
 }
 interface StoredWorkerForm {
-  readonly version: 1 | 2;
+  readonly version: 2;
   readonly identity: MobileWorkerFormIdentity;
   readonly input: MobileWorkerForm;
   readonly operationId?: string;
@@ -83,10 +83,6 @@ export class MobileWorkerStorage {
   async read(identity: MobileWorkerFormIdentity): Promise<MobileWorkerForm | undefined> {
     return this.#serialize(async () => (await this.#record(identity))?.input);
   }
-  async confirmsOperation(identity: MobileWorkerFormIdentity, operationId: string): Promise<boolean> {
-    validIdentity(operationId);
-    return this.#serialize(async () => (await this.#record(identity))?.operationId === operationId);
-  }
   async clear(identity: MobileWorkerFormIdentity, operationId?: string): Promise<void> {
     await this.#serialize(async () => {
       const current = await this.#record(identity);
@@ -99,9 +95,8 @@ export class MobileWorkerStorage {
     await this.#serialize(async () => {
       await this.driver.removeItem(preferenceKey(owner.profileId));
       const current = `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.`;
-      const legacy = `joko.mobile.worker-form.v1.${encodeURIComponent(owner.profileId)}.`;
       for (const key of await this.driver.getAllKeys?.() ?? []) {
-        if (key.startsWith(current) || key.startsWith(legacy)) {
+        if (key.startsWith(current)) {
           await this.driver.removeItem(key);
         } else if (key.startsWith("joko.mobile.worker-form.v2.")) {
           // A previous origin can have a different digest for this same local profile.
@@ -118,23 +113,16 @@ export class MobileWorkerStorage {
     });
   }
   async #record(identity: MobileWorkerFormIdentity): Promise<StoredWorkerForm | undefined> {
-    const key = formKey(identity), oldKey = legacyFormKey(identity);
-    const current = await this.driver.getItem(key);
-    const raw = current ?? await this.driver.getItem(oldKey);
+    const raw = await this.driver.getItem(formKey(identity));
     if (raw === null) return;
     if (raw.length > 270_000) throw new Error("The worker recovery form is invalid.");
     const value = JSON.parse(raw) as StoredWorkerForm;
-    if (value?.version !== (current === null ? 1 : 2) || !value.identity || typeof value.identity !== "object") throw new Error("The worker recovery form is invalid.");
-    if (["profileId", "connectionId", "serverId", "sessionId", "generation"].some(field => value.identity[field as keyof MobileWorkerFormIdentity] !== identity[field as keyof MobileWorkerFormIdentity])) return;
-    if (value.identity.ownerDigest !== identity.ownerDigest && !(current === null && value.identity.ownerDigest === undefined
-      && workerFormSourceMatches(value.input?.sourceScope, identity.ownerDigest))) return;
+    if (value?.version !== 2 || !value.identity || typeof value.identity !== "object") throw new Error("The worker recovery form is invalid.");
+    if (value.identity.ownerDigest !== identity.ownerDigest || value.identity.profileId !== identity.profileId
+      || value.identity.connectionId !== identity.connectionId || value.identity.serverId !== identity.serverId
+      || value.identity.sessionId !== identity.sessionId || value.identity.generation !== identity.generation) return;
     if (value.operationId !== undefined) validIdentity(value.operationId);
-    const record = { version: 2 as const, identity, input: normalizeMobileWorkerForm(value.input), operationId: value.operationId };
-    if (current === null) {
-      await this.driver.setItem(key, JSON.stringify(record));
-      await this.driver.removeItem(oldKey);
-    }
-    return record;
+    return { ...value, input: normalizeMobileWorkerForm(value.input) };
   }
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
     const result = (writes.get(this.driver) ?? Promise.resolve()).then(operation);
@@ -150,9 +138,6 @@ function formKey(identity: MobileWorkerFormIdentity): string {
   Object.values(identity).forEach(validIdentity);
   if (!/^sha256:[a-f0-9]{64}$/u.test(identity.ownerDigest) || !/^[1-9][0-9]*$/u.test(identity.generation)) throw new Error("The worker form runtime or source is invalid.");
   return `joko.mobile.worker-form.v2.${encodeURIComponent(identity.ownerDigest)}.${encodeURIComponent(identity.sessionId)}.${identity.generation}`;
-}
-function legacyFormKey(identity: MobileWorkerFormIdentity): string {
-  return `joko.mobile.worker-form.v1.${encodeURIComponent(identity.profileId)}.${encodeURIComponent(identity.sessionId)}`;
 }
 function validIdentity(value: string): void {
   if (typeof value !== "string" || !value || value.length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error("The worker form owner is invalid.");

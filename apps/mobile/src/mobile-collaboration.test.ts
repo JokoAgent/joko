@@ -140,21 +140,19 @@ describe("mobile collaboration contract and local recovery", () => {
     await storage.clear({ ...identity, connectionId: "replacement" }); expect(await storage.read(identity)).toBeDefined();
     await storage.clear(identity); expect(await storage.read(identity)).toBeUndefined();
   });
-  it("isolates old forms, route changes and later saves before applying the original receipt", async () => {
+  it("isolates Worker forms by device and runtime across reconnects and late receipts", async () => {
     const values = new Map<string, string>();
     const driver = { getItem: async (key: string) => values.get(key) ?? null, setItem: async (key: string, value: string) => { values.set(key, value); },
       removeItem: async (key: string) => { values.delete(key); } };
     const original = { profileId: "same", connectionId: "same", serverId: "same", deviceId: "same", origin: "https://node.local", displayName: "Phone", endpointPublicKey: "node-key" };
     const own = mobileWorkerFormIdentity(original, "task", "7"), other = mobileWorkerFormIdentity({ ...original, endpointPublicKey: "another-key" }, "task", "7");
-    const legacy = { profileId: own.profileId, connectionId: own.connectionId, serverId: own.serverId, sessionId: own.sessionId, generation: own.generation };
-    const oldKey = "joko.mobile.worker-form.v1.same.task", storage = new MobileWorkerStorage(driver);
-    const old = JSON.stringify({ version: 1, identity: legacy, input: { ...form, initialTask: "Old private assignment" } });
-    values.set(oldKey, old);
-    expect(await storage.read(own)).toBeUndefined(); expect(await storage.read(other)).toBeUndefined();
-    await storage.clear(other); expect(values.get(oldKey)).toBe(old);
-    const scoped = { ...form, sourceScope: JSON.stringify([own.ownerDigest, "lead", "worker"]), initialTask: "Proven old assignment" };
-    values.set(oldKey, JSON.stringify({ version: 1, identity: legacy, input: scoped }));
-    expect(await storage.read(other)).toBeUndefined(); expect(await storage.read(own)).toEqual(scoped); expect(values.has(oldKey)).toBe(false);
+    const storage = new MobileWorkerStorage(driver);
+    const scoped = { ...form, sourceScope: JSON.stringify([own.ownerDigest, "lead", "worker"]), initialTask: "Private assignment" };
+    await storage.save(own, scoped);
+    expect(await storage.read(other)).toBeUndefined();
+    expect(await storage.read(mobileWorkerFormIdentity(original, "task", "8"))).toBeUndefined();
+    await storage.clear(other);
+    expect(await storage.read(own)).toEqual(scoped);
     await storage.bind(own, scoped, "first");
     const reconnect = mobileWorkerFormIdentity({ ...original, origin: "https://verified-other-route.local" }, "task", "7");
     expect(await storage.read(reconnect)).toEqual(scoped);

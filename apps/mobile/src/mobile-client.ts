@@ -8072,7 +8072,7 @@ export class MobileClient {
     }
   }
 
-  async #persistPending(pending: PendingOperation, change: "add" | "accept" | "remove", epoch?: number, legacyWorkerReceipt?: PendingOperation): Promise<boolean> {
+  async #persistPending(pending: PendingOperation, change: "add" | "accept" | "remove", epoch?: number): Promise<boolean> {
     const ownsView = () => ownsPendingOperation(pending, this.#credential)
       && this.#joinedTask?.source.joined.joinId === pending.taskJoinId;
     const current = () => epoch === undefined || (this.#current(epoch) && ownsView());
@@ -8083,11 +8083,10 @@ export class MobileClient {
     const update = (items: readonly PendingOperation[]): PendingOperation[] => {
       if (change === "remove") return items.filter(item => !matches(item));
       if (change === "accept") return items.map(item => matches(item) ? { ...item, state: "accepted" } : item);
-      const retained = legacyWorkerReceipt ? items.filter(item => item !== legacyWorkerReceipt) : items;
-      return retained.some(matches) ? [...retained] : [...retained, pending];
+      return items.some(matches) ? [...items] : [...items, pending];
     };
     const write = this.#pendingWrite.then(async () => {
-      if (!current() || legacyWorkerReceipt && !this.#allPending.includes(legacyWorkerReceipt)) return false;
+      if (!current()) return false;
       const merged = update(this.#allPending);
       await this.storage.savePending(merged);
       this.#allPending = merged;
@@ -21951,17 +21950,6 @@ export class MobileClient {
     void this.#replayViewedPartnerConversations(credential, epoch);
     await this.#replayOfflineInbox(credential, epoch);
     if (!this.#current(epoch)) return;
-    if (!this.#joinedTask && this.newTaskDrafts) {
-      const forms = this.workerStorage()!;
-      for (const legacy of this.#allPending) {
-        if (legacy.kind !== "collaboration-create" || legacy.collaborationOwnerDigest !== undefined || legacy.connectionId !== credential.connectionId
-          || legacy.taskJoinId !== undefined || !legacy.sessionId || !legacy.sourceGeneration) continue;
-        const owner = mobileWorkerFormIdentity(credential, legacy.sessionId, legacy.sourceGeneration);
-        const confirmed = await forms.confirmsOperation(owner, legacy.operationId).catch(() => false);
-        if (!this.#current(epoch) || credential !== this.#credential || this.#joinedTask) return;
-        if (confirmed) await this.#persistPending({ ...legacy, collaborationOwnerDigest: owner.ownerDigest }, "add", epoch, legacy);
-      }
-    }
     for (const pending of this.#state.pending) {
       if (!this.#current(epoch) || credential !== this.#credential) return;
       if (!ownsPendingOperation(pending, credential) || this.#preparingInteractionReceipts.has(pending)) continue;
