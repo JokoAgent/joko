@@ -44,7 +44,7 @@ import {
   ContextUsageSchema, DeviceKind, DevicePresenceState, DeviceSchema, EntityKind, EntityRefSchema, EntityVersionSchema,
   FileKind, FilePreviewSchema, FileRevisionSchema, TextFilePreviewSchema, TargetSchema, WorkspaceDescriptorSchema, WorkspaceEntrySchema, WorkspaceFileChangeKind, WorkspaceFileChangeSchema,
   WorkspaceSearchMatchSchema, WorkspaceChangeSetSchema, WorkspaceRewindPreviewSchema, WorkspaceRewindResultSchema, RewindSafety, FileChangeKind,
-  JOKO_API_VERSION, NativeEntryKind, NativeSessionBindingSchema, NativeSessionTreeNodeSchema, NativeSessionTreeSchema, OperationSchema,
+  JOKO_API_VERSION, NativeEntryKind, NativeSessionBindingSchema, NativeSessionPlacement, NativeSessionTreeNodeSchema, NativeSessionTreeSchema, OperationSchema,
   ListPartnerSessionsResponseSchema, PartnerSessionRole,
   InputCapabilityOptionsSchema, InputContentSchema, InputMentionRangeSchema, InteractionKind, InteractionSchema, InteractionState, PermissionDecisionKind, PermissionRisk,
   CustomToolPermissionSubjectSchema, PermissionRequestSchema, PermissionSubjectSchema, PlanReviewDecisionKind, ImageThumbnailSchema,
@@ -9717,10 +9717,10 @@ describe("native mobile connection and operation ownership", () => {
           drafts.newTask.saveConversationInput(identity, operationId, input);
           await drafts.newTask.queueFollowUp(identity, operationId, "original-follow-up", input);
         }
-        return create(OperationSchema, { operationId, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
+        return create(OperationSchema, { operationId, mutation, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } } });
       }
-      return create(OperationSchema, { operationId, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId, mutation, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId,
           sessionId: "session", backendId: "backend", targetId: "target" }) } } });
     });
@@ -9776,11 +9776,18 @@ describe("native mobile connection and operation ownership", () => {
         ? { connection: otherConnection, device: otherDevice, snapshot: remoteSnapshot } : { connection, device, snapshot: owner });
       vi.mocked(network.readSession).mockImplementation(async value => value.serverId === remote.serverId ? remoteSnapshot : runtimeControlProjection(session, true));
       vi.mocked(network.getOperation).mockImplementation(async (value, id) => !missingReceipt && value.serverId === credential.serverId && id === operationId
-        ? create(OperationSchema, { operationId: id, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        ? create(OperationSchema, { operationId: id, connectionId: credential.connectionId,
+          mutation: create(OperationMutationSchema, {
+            preconditions: [{ entity: { kind: EntityKind.TARGET, id: session.targetId }, expectedRevision: { value: 3n } }],
+            payload: { case: "createSession", value: { backendId: session.backendId, targetId: session.targetId, displayName: "Original task",
+              nativeStart: { kind: { case: "newSession", value: {} } },
+              model: { model: { providerId: "alpha", modelId: "a" }, effortId: "low", fastMode: false, ultrafastMode: false },
+              permissionMode: PermissionMode.ASK, initialPlacement: NativeSessionPlacement.PROJECT } }
+          }), state: OperationState.SUCCEEDED,
             result: { payload: { case: "session", value: session } } })
         : undefined);
-      vi.mocked(network.submit).mockImplementation(async (value, id) => create(OperationSchema, {
-        operationId: id, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
+      vi.mocked(network.submit).mockImplementation(async (value, id, mutation) => create(OperationSchema, {
+        operationId: id, mutation, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: id,
           sessionId: session.sessionId, backendId: session.backendId, targetId: session.targetId }) } }
       }));
@@ -10071,12 +10078,12 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       if (mutation.payload.case === "createSession") {
         await waiting;
-        return create(OperationSchema, { operationId, connectionId: credential.connectionId,
+        return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId,
           state: fails ? OperationState.FAILED : OperationState.SUCCEEDED,
           ...(fails ? { error: { code: "CREATE_REJECTED", message: "Review the project." } }
             : { result: { payload: { case: "session", value: snapshot.sessions[0]! } } }) });
       }
-      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId, sessionId: "session", backendId: "backend", targetId: "target" }) } } });
     });
     const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `optimistic-${++request}`, undefined, drafts);
@@ -10114,13 +10121,13 @@ describe("native mobile connection and operation ownership", () => {
         drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Second"));
         await drafts.newTask.queueFollowUp(identity, operationId, "follow-up-second", plainTextMobileComposerDraft("Second"));
         drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editor"));
-        return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } } });
       }
       if (failsAt === "first" || operationId === "follow-up-second") return create(OperationSchema, {
-        operationId, connectionId: credential.connectionId, state: OperationState.FAILED,
+        operationId, mutation, connectionId: credential.connectionId, state: OperationState.FAILED,
         error: { code: "INPUT_REJECTED", message: "Input declined." } });
-      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId, sessionId: "session", backendId: "backend", targetId: "target" }) } } });
     });
     const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `optimistic-${++request}`, undefined, drafts);
@@ -10149,10 +10156,10 @@ describe("native mobile connection and operation ownership", () => {
       if (mutation.payload.case === "createSession") {
         drafts.newTask.saveConversationInput(identity, operationId, input);
         await drafts.newTask.queueFollowUp(identity, operationId, "follow-up-files", input);
-        return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } } });
       }
-      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId, sessionId: "session", backendId: "backend", targetId: "target" }) } } });
     });
     const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `optimistic-${++request}`, undefined, drafts, fixture.files);
@@ -10172,12 +10179,12 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.newTask.readSync(identity)).toBeNull();
   });
 
-  it.each(["submit generation", "watch delivery", "cold blob", "later operation", "redacted", "legacy"] as const)(
+  it.each(["submit generation", "watch delivery", "cold blob", "later operation", "redacted", "missing mutation"] as const)(
     "checks the original uploaded follow-up before advancing the retained conversation: %s", async variant => {
       const network = projectedNetwork(attachmentSnapshot), saved = memoryStorage(credential), drafts = memoryDraftStores();
       const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "session" };
       const input = localAttachmentDraft("Original follow-up"), files = attachmentFileFixture();
-      const valid = variant === "redacted" || variant === "legacy";
+      const valid = variant === "redacted";
       let sequence = 0, receipt!: Operation;
       vi.mocked(network.uploadBlob).mockImplementation(async (_credential, source) =>
         committedAttachment(input.attachments.find(item => item.fileName === source.fileName) as MobileLocalComposerAttachment));
@@ -10191,16 +10198,17 @@ describe("native mobile connection and operation ownership", () => {
           await enqueue("original", input);
           if (!valid) await enqueue("later", plainTextMobileComposerDraft("Still queued"));
           drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
-          return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
             result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } } });
         }
-        const accepted = create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        const accepted = create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
             queueItemId: operationId, sessionId: task.sessionId, backendId: "backend", targetId: "target", state: QueueItemState.ACCEPTED
           }) } } });
         if (operationId !== "original") return accepted;
         receipt = accepted;
-        if (variant !== "legacy") {
+        if (variant === "missing mutation") receipt.mutation = undefined;
+        else {
           const projected = clone(OperationMutationSchema, mutation);
           if (projected.payload.case !== "sendInput") throw new Error("Expected follow-up input");
           if (variant === "submit generation") projected.preconditions[0]!.expectedGeneration += 1n;
@@ -10268,11 +10276,11 @@ describe("native mobile connection and operation ownership", () => {
         drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Follow-up"));
         await drafts.newTask.queueFollowUp(identity, operationId, "follow-up-unknown", plainTextMobileComposerDraft("Follow-up"));
         drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Unsent editor"));
-        return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } } });
       }
       if (operationId === "follow-up-unknown") throw new Error("Follow-up response lost");
-      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId, sessionId: "session", backendId: "backend", targetId: "target" }) } } });
     });
     const app = client(network, saved.storage, undefined, undefined, () => `optimistic-${++request}`, undefined, drafts);
@@ -10285,7 +10293,7 @@ describe("native mobile connection and operation ownership", () => {
     await drafts.newTask.flush(identity); app.dispose();
     const recoveredNetwork = fakeNetwork();
     vi.mocked(recoveredNetwork.getOperation).mockImplementation(async (_credential, operationId) => create(OperationSchema, {
-      operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      operationId, mutation: vi.mocked(network.submit).mock.calls.find(call => call[1] === operationId)![2], connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
       result: { payload: { case: "queueItem", value: create(QueueItemSchema, { queueItemId: operationId, sessionId: "session", backendId: "backend", targetId: "target" }) } } }));
     const driver: MobilePlainStorageDriver = { getItem: async key => drafts.values.get(key) ?? null,
       setItem: async (key, value) => { drafts.values.set(key, value); }, removeItem: async key => { drafts.values.delete(key); } };
@@ -10382,14 +10390,14 @@ describe("native mobile connection and operation ownership", () => {
       toBinary(OperationMutationSchema, mutation);
       if (mutation.payload.case === "createSession") {
         return create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } }
         });
       }
       return create(OperationSchema, {
-        operationId,
+        operationId, mutation,
         connectionId: credential.connectionId,
         state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -10435,7 +10443,7 @@ describe("native mobile connection and operation ownership", () => {
       backends: [owner.backends[1]!], targets: owner.targets, workspaces: owner.workspaces }));
     network.listTaskModelGroups = vi.fn(async () => ({ revision: "4", groups: [{ id: "work", name: "Work" }] }));
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => create(OperationSchema, {
-      operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
       result: { payload: mutation.payload.case === "createSession" ? { case: "session", value: routed }
         : { case: "queueItem", value: { queueItemId: "first", sessionId: routed.sessionId, targetId: routed.targetId,
           backendId: routed.backendId, state: QueueItemState.ACCEPTED } } }
@@ -10476,7 +10484,7 @@ describe("native mobile connection and operation ownership", () => {
     network.getServiceOperation = vi.fn(async (_credential, id) => create(OperationSchema, { operationId: id, state: OperationState.SUCCEEDED }));
     vi.mocked(network.submit).mockImplementation(async (_credential, id, mutation) => {
       expect(mutation.payload.case).toBe("createSession");
-      return create(OperationSchema, { operationId: id, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      return create(OperationSchema, { operationId: id, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
         result: { payload: { case: "session", value: snapshot.sessions[0]! } } });
     });
     const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `objective-operation-${++operation}`, undefined, drafts);
@@ -10511,7 +10519,7 @@ describe("native mobile connection and operation ownership", () => {
     } as unknown as MobileCollaborationRpc));
     network.getServiceOperation = vi.fn(async () => undefined);
     vi.mocked(network.submit).mockImplementation(async (_credential, id, mutation) => create(OperationSchema, {
-      operationId: id, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      operationId: id, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
       result: { payload: mutation.payload.case === "createSession" ? { case: "session", value: snapshot.sessions[0]! }
         : { case: "queueItem", value: create(QueueItemSchema, { queueItemId: "first", sessionId: "session", targetId: "target", backendId: "backend" }) } }
     }));
@@ -10830,13 +10838,13 @@ describe("native mobile connection and operation ownership", () => {
     let operation = 0;
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => mutation.payload.case === "createSession"
       ? create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } }
         })
       : create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -10892,7 +10900,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.uploadBlob).mockImplementation(async (_credential, source) =>
       committedAttachment(input.attachments.find(candidate => candidate.fileName === source.fileName)! as MobileLocalComposerAttachment));
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => create(OperationSchema, {
-      operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+      operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
       result: { payload: mutation.payload.case === "createSession"
         ? { case: "session", value: attachmentSnapshot.sessions[0]! }
         : { case: "queueItem", value: create(QueueItemSchema, { queueItemId: "first-input", backendId: "backend", targetId: "target", sessionId: "session", state: QueueItemState.ACCEPTED }) } }
@@ -10951,7 +10959,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       if (mutation.payload.case !== "createSession") throw new Error("first input must not dispatch");
       return create(OperationSchema, {
-        operationId,
+        operationId, mutation,
         connectionId: credential.connectionId,
         state: OperationState.SUCCEEDED,
         result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } }
@@ -10988,13 +10996,13 @@ describe("native mobile connection and operation ownership", () => {
       toBinary(OperationMutationSchema, mutation);
       return mutation.payload.case === "createSession"
         ? create(OperationSchema, {
-            operationId,
+            operationId, mutation,
             connectionId: credential.connectionId,
             state: OperationState.SUCCEEDED,
             result: { payload: { case: "session", value: newTaskMentionSnapshot.sessions[0]! } }
           })
         : create(OperationSchema, {
-            operationId,
+            operationId, mutation,
             connectionId: credential.connectionId,
             state: OperationState.SUCCEEDED,
             result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -11072,13 +11080,13 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) =>
       mutation.payload.case === "createSession"
         ? create(OperationSchema, {
-            operationId,
+            operationId, mutation,
             connectionId: credential.connectionId,
             state: OperationState.SUCCEEDED,
             result: { payload: { case: "session", value: workspacePathSnapshot.sessions[0]! } }
           })
         : create(OperationSchema, {
-            operationId,
+            operationId, mutation,
             connectionId: credential.connectionId,
             state: OperationState.SUCCEEDED,
             result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -11160,7 +11168,7 @@ describe("native mobile connection and operation ownership", () => {
     const network = fakeNetwork();
     const worktree = isolated ? configureNewTaskWorktree(network) : undefined;
     const drafts = memoryDraftStores();
-    vi.mocked(network.submit).mockResolvedValueOnce(create(OperationSchema, {
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, _id, mutation) => create(OperationSchema, { mutation,
       operationId: "operation-create",
       connectionId: credential.connectionId,
       state: OperationState.FAILED,
@@ -11281,7 +11289,7 @@ describe("native mobile connection and operation ownership", () => {
     if (isolated) configureNewTaskWorktree(recoveredNetwork);
     // The creation receipt is visible once. A second read must not turn it into "not dispatched".
     vi.mocked(recoveredNetwork.getOperation).mockImplementationOnce(async (_credential, operationId) => create(OperationSchema, {
-      operationId,
+      operationId, mutation: vi.mocked(firstNetwork.submit).mock.calls[0]![2],
       connectionId: credential.connectionId,
       state: OperationState.SUCCEEDED,
       result: { payload: { case: "session", value: snapshot.sessions[0]! } }
@@ -11289,7 +11297,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(recoveredNetwork.submit).mockImplementation(async (_credential, operationId, mutation) => {
       expect(mutation.payload.case).toBe("sendInput");
       return create(OperationSchema, {
-        operationId,
+        operationId, mutation,
         connectionId: credential.connectionId,
         state: OperationState.SUCCEEDED,
         result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -11475,7 +11483,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       if (mutation.payload.case === "createSession") {
         return create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } }
@@ -11499,7 +11507,7 @@ describe("native mobile connection and operation ownership", () => {
     expect(JSON.stringify(saved.pending())).not.toContain("do not duplicate me");
 
     vi.mocked(network.getOperation).mockImplementation(async (_credential, operationId) => create(OperationSchema, {
-      operationId,
+      operationId, mutation: vi.mocked(network.submit).mock.calls.find(call => call[1] === operationId)![2],
       connectionId: credential.connectionId,
       state: OperationState.SUCCEEDED,
       result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -11519,12 +11527,12 @@ describe("native mobile connection and operation ownership", () => {
   });
 
   it.each(["submit generation", "watch delivery", "session", "duplicate condition", "override", "edit",
-    "image id", "image digest", "legacy", "redacted"] as const)(
+    "image id", "image digest", "missing mutation", "redacted"] as const)(
     "settles only the original prepared first send before allowing follow-ups: %s", async variant => {
       const network = projectedNetwork(attachmentSnapshot), saved = memoryStorage(credential), drafts = memoryDraftStores();
       const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "session" };
       const input = localAttachmentDraft("First"), files = attachmentFileFixture();
-      const valid = variant === "legacy" || variant === "redacted";
+      const valid = variant === "redacted";
       let sequence = 0, receipt!: Operation;
       vi.mocked(network.uploadBlob).mockImplementation(async (_credential, source) =>
         committedAttachment(input.attachments.find(item => item.fileName === source.fileName) as MobileLocalComposerAttachment));
@@ -11536,7 +11544,7 @@ describe("native mobile connection and operation ownership", () => {
             await drafts.newTask.queueFollowUp(identity, operationId, "follow-up", queued);
           }
           drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
-          return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          return create(OperationSchema, { operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
             result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } } });
         }
         const projected = clone(OperationMutationSchema, mutation);
@@ -11554,7 +11562,7 @@ describe("native mobile connection and operation ownership", () => {
           if (content.case === "text" && variant === "redacted") content.value = "[REDACTED]";
         }
         receipt = create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
-          ...(variant === "legacy" ? {} : { mutation: projected }),
+          ...(variant === "missing mutation" ? {} : { mutation: projected }),
           result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
             queueItemId: "first-queue", backendId: "backend", targetId: "target", sessionId: task.sessionId, state: QueueItemState.ACCEPTED
           }) } } });
@@ -11607,7 +11615,7 @@ describe("native mobile connection and operation ownership", () => {
       let sequence = 0;
       vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
         if (mutation.payload.case === "createSession") return create(OperationSchema, {
-          operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          operationId, mutation, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } }
         });
         throw new Error("First send reply lost");
@@ -11638,7 +11646,7 @@ describe("native mobile connection and operation ownership", () => {
       expect(retained?.submission).toMatchObject({ phase: "sending", createOperationId: "original-1", sendOperationId: "original-2" });
       vi.mocked(next.getOperation).mockClear().mockImplementationOnce(async (_credential, operationId) => {
         if (outcome === "found") return create(OperationSchema, {
-          operationId, connectionId: credential.connectionId, state: OperationState.RUNNING
+          operationId, mutation: vi.mocked(network.submit).mock.calls[1]![2], connectionId: credential.connectionId, state: OperationState.RUNNING
         });
         if (outcome !== "other session") cold.newTask.saveConversationInput(identity, "original-1", plainTextMobileComposerDraft("Latest edit"));
         return undefined;
@@ -11694,7 +11702,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       expect(mutation.payload.case).toBe("createSession");
       return create(OperationSchema, {
-        operationId,
+        operationId, mutation,
         connectionId: credential.connectionId,
         state: OperationState.SUCCEEDED,
         result: { payload: { case: "session", value: snapshot.sessions[0]! } }
@@ -11744,13 +11752,13 @@ describe("native mobile connection and operation ownership", () => {
     let operation = 0;
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => mutation.payload.case === "createSession"
       ? create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: snapshot.sessions[0]! } }
         })
       : create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.CONFLICT,
           error: { code: "GENERATION_CONFLICT", message: "The task runtime changed." }
@@ -11779,7 +11787,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       if (mutation.payload.case === "createSession") {
         return create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: newTaskMentionSnapshot.sessions[0]! } }
@@ -11790,7 +11798,7 @@ describe("native mobile connection and operation ownership", () => {
         plainTextMobileComposerDraft("Newer navigation draft")
       );
       return create(OperationSchema, {
-        operationId,
+        operationId, mutation,
         connectionId: credential.connectionId,
         state: OperationState.CONFLICT,
         error: { code: "GENERATION_CONFLICT", message: "The task runtime changed." }
@@ -11822,7 +11830,7 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
       if (mutation.payload.case === "createSession") {
         return create(OperationSchema, {
-          operationId,
+          operationId, mutation,
           connectionId: credential.connectionId,
           state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: newTaskMentionSnapshot.sessions[0]! } }
@@ -11848,7 +11856,7 @@ describe("native mobile connection and operation ownership", () => {
       attachments: recovered.attachments
     });
     vi.mocked(network.getOperation).mockImplementation(async (_credential, operationId) => create(OperationSchema, {
-      operationId,
+      operationId, mutation: vi.mocked(network.submit).mock.calls.find(call => call[1] === operationId)![2],
       connectionId: credential.connectionId,
       state: OperationState.SUCCEEDED,
       result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
@@ -16242,7 +16250,7 @@ describe("native current-task runtime controls", () => {
     app.setForeground(false);
     const restarted = client(network, saved.storage, undefined, undefined, () => "create-with-model", undefined, drafts); await restarted.start();
     await restarted.restoreNewTaskModel("target"); expect(restarted.newTaskModelSelection("target")).toEqual(choice);
-    vi.mocked(network.submit).mockResolvedValueOnce(create(OperationSchema, { operationId: "create-with-model", connectionId: credential.connectionId,
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, _id, mutation) => create(OperationSchema, { mutation, operationId: "create-with-model", connectionId: credential.connectionId,
       state: OperationState.FAILED, error: { code: "CREATE_REJECTED", message: "Controlled refusal" } }));
     await expect(restarted.create("target", "Task", plainTextMobileComposerDraft("input"))).resolves.toMatchObject({ created: false, definitive: true });
     expect(vi.mocked(network.submit).mock.calls[0]?.[2]).toMatchObject({ payload: { case: "createSession", value: {

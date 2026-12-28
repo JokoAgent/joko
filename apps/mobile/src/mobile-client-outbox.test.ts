@@ -46,8 +46,9 @@ function admittedQueue(operationId: string, input?: InputContent) {
     state: QueueItemState.DISPATCHING, version: { generation: nativeGeneration }, input });
 }
 
-function receipt(operationId: string, state = OperationState.SUCCEEDED, input?: InputContent): Operation {
-  return create(OperationSchema, { operationId, connectionId: credential.connectionId, state,
+function receipt(operationId: string, mutation: Parameters<MobileNetwork["submit"]>[2], state = OperationState.SUCCEEDED): Operation {
+  const input = mutation.payload.case === "sendInput" ? mutation.payload.value.input : undefined;
+  return create(OperationSchema, { operationId, connectionId: credential.connectionId, state, mutation: clone(OperationMutationSchema, mutation),
     ...(state === OperationState.SUCCEEDED ? { result: { payload: { case: "queueItem", value: admittedQueue(operationId, input) } } }
       : { error: { message: "Rejected by current task policy" } }) });
 }
@@ -151,9 +152,11 @@ async function fixture(savedCredential = credential) {
       toBinary(OperationMutationSchema, mutation);
       const input = mutation.payload.case === "sendInput" ? mutation.payload.value.input : undefined;
       if (input) publishAccepted(operationId, input);
-      return receipt(operationId, OperationState.SUCCEEDED, input);
+      return receipt(operationId, mutation);
     }),
     getOperation: vi.fn(async (_credential: PairedCredential, _operationId: string): Promise<Operation | undefined> => undefined),
+    readHistory: vi.fn<MobileNetwork["readHistory"]>(async () => ({ events: [] })),
+    readAround: vi.fn<MobileNetwork["readAround"]>(async () => []),
     uploadBlob: vi.fn(async (_credential: PairedCredential, source: Parameters<MobileNetwork["uploadBlob"]>[1]) => create(BlobRefSchema, {
       blobId: `blob-${++sequence}`, fileName: source.fileName, mediaType: source.mediaType,
       byteSize: BigInt(source.byteSize), sha256Hex: source.sha256Hex, disposition: BlobDisposition.ATTACHMENT
@@ -178,7 +181,6 @@ function confirmFirstOnlineSend(f: Awaited<ReturnType<typeof fixture>>, change?:
   const submit = f.network.submit.getMockImplementation()!;
   f.network.submit.mockImplementationOnce(async (owner, operationId, mutation) => {
     const operation = await submit(owner, operationId, mutation);
-    operation.mutation = clone(OperationMutationSchema, mutation);
     const queue = operation.result!.payload;
     if (queue.case !== "queueItem") throw new Error("Missing test queue receipt");
     queue.value.deliveryMode = QueueDeliveryMode.PROMPT;
@@ -733,7 +735,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(await drafts.readDurable({ profileId: credential.profileId, sessionId: "session" })).toEqual(input);
     await expect(client.send(input, { operationId: "duplicate", ordinarySourceKey })).rejects.toThrow("previous input has an unknown result");
     f.failWrite(false);
-    f.network.getOperation.mockResolvedValue(receipt(operationId, OperationState.SUCCEEDED, f.detail.queueItems[0]!.input));
+    f.network.getOperation.mockResolvedValue(receipt(operationId, f.network.submit.mock.calls[0]![2]));
     await client.reconcile();
     expect(f.network.getOperation).toHaveBeenCalledWith(credential, operationId, expect.any(AbortSignal));
     expect(client.state.pending).toEqual([]);
@@ -1055,7 +1057,12 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).toHaveBeenCalledTimes(1);
     const input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "First" } }] });
     f.publishAccepted("lost-result", input);
-    f.network.getOperation.mockResolvedValue(receipt("lost-result", OperationState.SUCCEEDED, input)); await restarted.client.reconcile();
+    const original = receipt("lost-result", f.network.submit.mock.calls[0]![2]);
+    f.network.getOperation.mockResolvedValue({ ...original, mutation: undefined });
+    await restarted.client.reconcile();
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(restarted.client.taskOutboxItems().map(item => item.state)).toEqual(["confirming", "queued"]);
+    f.network.getOperation.mockResolvedValue(original); await restarted.client.reconcile();
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual(["lost-result", "after-result"]);
     await restarted.client.refresh();
     expect(restarted.client.taskOutboxItems()).toEqual([]);
@@ -1064,7 +1071,7 @@ describe("durable ordinary mobile task inputs", () => {
   it("keeps terminal rejection failed until an explicit retry allocates a new operation identity", async () => {
     const f = await fixture(), { client } = f.makeClient(); await client.start();
     await client.send(plainTextMobileComposerDraft("Review this"), { operationId: "rejected-input" });
-    f.network.submit.mockResolvedValueOnce(receipt("rejected-input", OperationState.FAILED));
+    f.network.submit.mockImplementationOnce(async (_owner, id, mutation) => receipt(id, mutation, OperationState.FAILED));
     f.online(); await client.refresh(); await client.reconcile();
     expect(client.taskOutboxItems()[0]).toMatchObject({ state: "failed", attempted: true, operationId: "rejected-input" });
     expect(f.network.submit).toHaveBeenCalledTimes(1);
@@ -1226,8 +1233,7 @@ describe("durable ordinary mobile task inputs", () => {
     await client.retryTaskOutbox(operationId);
     expect(f.network.submit).toHaveBeenCalledOnce();
     expect(client.taskOutboxItems()[0]).toMatchObject({ operationId, attempted: true, failureKind: "not-admitted" });
-    const accepted = receipt(operationId, OperationState.SUCCEEDED, original.payload.value.input);
-    accepted.mutation = original;
+    const accepted = receipt(operationId, original);
     f.network.getOperation.mockResolvedValue(accepted);
     await client.checkTaskOutbox(operationId);
     expect(f.network.submit).toHaveBeenCalledOnce();
@@ -1302,8 +1308,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.blobs.has(f.fileKey(credential.profileId, copiedId))).toBe(false);
   });
 
-  it.each(["original mutation", "legacy receipt"] as const)(
-    "reconciles an uploaded file after a lost response and cold restart only for its own %s", async mode => {
+  it("reconciles an uploaded file after a lost response and cold restart only for its exact submitted mutation", async () => {
     const f = await fixture(), { client } = f.makeClient();
     await client.start();
     const bytes = new TextEncoder().encode("Exact offline file"), sha256Hex = createHash("sha256").update(bytes).digest("hex");
@@ -1332,19 +1337,19 @@ describe("durable ordinary mobile task inputs", () => {
     await resumed.start();
     expect(retained()).toBe(true);
     expect(resumed.taskOutboxItems()[0]).toMatchObject({ operationId, storageIds: [copyId], state: "confirming" });
-    const valid = receipt(operationId, OperationState.SUCCEEDED, input);
-    if (mode === "original mutation") valid.mutation = mutation;
+    const valid = receipt(operationId, mutation);
     const author = create(SharedTaskAuthorSchema, { shareId: "share", shareGeneration: 1n, memberId: "other-member",
       memberGeneration: 3n, sessionId: "session", displayName: "Participant" });
-    for (const mismatch of ["operation author", "queue author", "uploaded blob"] as const) {
+    for (const mismatch of ["operation author", "queue author", "missing mutation", "uploaded blob"] as const) {
       const wrong = clone(OperationSchema, valid), item = wrong.result!.payload;
       if (item.case !== "queueItem") throw new Error("Missing queue receipt.");
       if (mismatch === "operation author") wrong.sharedTaskAuthor = author;
       else if (mismatch === "queue author") item.value.sharedTaskAuthor = author;
+      else if (mismatch === "missing mutation") wrong.mutation = undefined;
       else {
-        const original = wrong.mutation?.payload;
-        const document = original?.case === "sendInput" ? original.value.input : item.value.input;
-        const file = document!.parts.find(part => part.content.case === "file")!.content;
+        const original = wrong.mutation!.payload;
+        if (original.case !== "sendInput") throw new Error("Missing file mutation.");
+        const file = original.value.input!.parts.find(part => part.content.case === "file")!.content;
         if (file.case !== "file") throw new Error("Missing file receipt.");
         file.value.blobId += "-other";
       }
@@ -1517,7 +1522,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(client.taskOutboxItems()[1]?.providerGroupRebalance).toEqual({ suggestionKey, remember: true }); client.dispose();
     const restarted = f.makeClient(); await restarted.client.start();
     expect(restarted.client.taskOutboxItems()[1]?.providerGroupRebalance).toEqual({ suggestionKey, remember: true });
-    f.network.getOperation.mockResolvedValue(receipt("first-unknown")); await restarted.client.reconcile();
+    f.network.getOperation.mockResolvedValue(receipt("first-unknown", f.network.submit.mock.calls[0]![2])); await restarted.client.reconcile();
     const sent = f.network.submit.mock.calls.find(call => call[1] === "second-confirmed")?.[2];
     expect(sent).toMatchObject({ payload: { case: "sendInput", value: { providerGroupRebalance: { suggestionKey, remember: true } } } });
     expect(read).toHaveBeenCalledOnce(); expect(confirm).toHaveBeenCalledOnce();
@@ -1562,28 +1567,22 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.getOperation).not.toHaveBeenCalled();
   });
 
-  it("self-heals a legacy accepted outbox record without a persisted sequence via getOperation once aged out of queueItems", async () => {
-    const f = await fixture();
-    const operationId = "legacy-accepted";
-    const store = new MobileTaskOutboxStore(f.plain);
-    await store.add({
-      id: operationId,
-      operationId,
-      owner: profileFromCredential(credential),
-      sessionId: "session",
-      backendId: "backend",
-      targetId: "target",
-      runtimeGeneration: nativeGeneration.toString(),
-      createdAt: 1_000,
-      deliveryMode: QueueDeliveryMode.PROMPT,
-      permissionMode: PermissionMode.ASK,
-      planMode: false,
-      input: plainTextMobileComposerDraft("Legacy accepted send"),
-      storageIds: [],
-      state: "accepted",
-      attempted: true,
-      queueReceipt: { queueItemId: `queue-${operationId}`, runId: `run-${operationId}` }
-    });
+  it("checks the original online admission on cold restart when a long reply fills the window before user history arrives", async () => {
+    const f = await fixture(), first = f.makeClient();
+    const operationId = "online-before-history";
+    f.online();
+    f.publishHistory(false);
+    await first.client.start();
+    confirmFirstOnlineSend(f);
+    expect(await first.client.send(plainTextMobileComposerDraft("Sent online"), {
+      operationId, ordinarySourceKey: first.client.taskHeaderSourceKey()
+    })).toBe(true);
+    const [record] = first.client.taskOutboxItems();
+    expect(record?.state).toBe("accepted");
+    expect(record?.queueReceipt?.historySequence).toBeUndefined();
+    expect(record?.queueReceipt?.acceptedSequence).toBeUndefined();
+    first.client.dispose();
+    const original = receipt(operationId, f.network.submit.mock.calls[0]![2]);
     const tailInput = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Newer turn" } }] });
     f.detail.queueItems = [];
     f.detail.scope = create(SnapshotScopeSchema, {
@@ -1594,20 +1593,20 @@ describe("durable ordinary mobile task inputs", () => {
       acceptedHistory("later-b", tailInput, 151)
     ];
     f.detail.resumeCursor = create(EventCursorSchema, { opaqueToken: "event-151", generation: serviceEpoch, sequence: 151n });
-    const foreign = receipt(operationId, OperationState.SUCCEEDED, tailInput);
+    const foreign = clone(OperationSchema, original);
     foreign.connectionId = "other-connection";
     f.detail.operations = [foreign];
     f.network.getOperation.mockResolvedValue(foreign);
-    f.online();
 
     const { client } = f.makeClient();
     await client.start();
     expect(f.network.getOperation).toHaveBeenCalledWith(credential, operationId, expect.any(AbortSignal));
     expect(client.taskOutboxItems()[0]?.state).toBe("accepted");
     f.detail.operations = [];
-    f.network.getOperation.mockResolvedValue(receipt(operationId, OperationState.SUCCEEDED, tailInput));
+    f.network.getOperation.mockResolvedValue(original);
     await client.refresh();
     expect(client.taskOutboxItems()).toEqual([]);
+    expect(f.network.submit).toHaveBeenCalledOnce();
     const reloaded = new MobileTaskOutboxStore(f.plain);
     await reloaded.load();
     expect(reloaded.records).toEqual([]);

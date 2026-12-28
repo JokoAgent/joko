@@ -904,7 +904,7 @@ function retainedTaskInputMutation(record: MobileTaskOutboxRecord): OperationMut
       expectedGeneration: BigInt(record.runtimeGeneration) })],
     payload: { case: "sendInput", value: create(SendInputMutationSchema, { sessionId: record.sessionId,
       input: mobileComposerInput(record.input), deliveryMode: record.deliveryMode,
-      ...(record.requireOrdinaryTask ? { requireOrdinaryTask: true } : {}),
+      requireOrdinaryTask: true,
       ...(record.providerGroupRebalance ? { providerGroupRebalance: record.providerGroupRebalance } : {}),
       overrides: create(PerTurnOverridesSchema, { planMode: record.planMode,
         ...([PermissionMode.ASK, PermissionMode.AUTO, PermissionMode.BYPASS_PERMISSIONS].includes(record.permissionMode)
@@ -913,28 +913,10 @@ function retainedTaskInputMutation(record: MobileTaskOutboxRecord): OperationMut
   });
 }
 
-/** Older nodes can omit the operation mutation. Check each original upload
- * against the Queue's canonical image/file order before retiring local bytes. */
-function retainedTaskUploadsMatch(record: MobileTaskOutboxRecord, queued: QueueItem): boolean {
-  if (!queued.input) return false;
-  const expected = mobileComposerInput(record.input);
-  for (const kind of ["image", "file"] as const) {
-    const collect = (input: typeof expected) => input.parts.flatMap(({ content }) =>
-      content.case === kind ? [content.case === "image" ? content.value.blob : content.value] : []);
-    const original = collect(expected), returned = collect(queued.input);
-    if (original.length !== returned.length || original.some((blob, index) => {
-      const current = returned[index];
-      return !blob || !current || blob.blobId !== current.blobId || blob.sha256Hex !== current.sha256Hex
-        || blob.byteSize !== current.byteSize || blob.disposition !== current.disposition;
-    })) return false;
-  }
-  return true;
-}
-
 function matchesRetainedNewTaskSend(operation: Operation, submission: MobileNewTaskSendSubmission): boolean {
   if (operation.operationId !== submission.sendOperationId || operation.connectionId !== submission.connectionId) return false;
   const mutation = operation.mutation;
-  if (!mutation) return true; // Older receipts carry only the operation identity and result.
+  if (!mutation) return false;
   const request = mutation.payload.case === "sendInput" ? mutation.payload.value : undefined;
   const condition = mutation.preconditions[0];
   if (!request?.input || request.sessionId !== submission.sessionId || request.deliveryMode !== QueueDeliveryMode.PROMPT
@@ -13319,11 +13301,9 @@ export class MobileClient {
   }
 
   #matchesNewTaskCreation(operation: Operation, submission: MobileNewTaskCreateSubmission): boolean {
-    // Older receipts can omit the typed request. A present body must match the
-    // approved target revision, worktree intent, model and placement exactly.
     return operation.operationId === submission.createOperationId && operation.connectionId === submission.connectionId
       && this.#credential?.serverId === submission.serverId
-      && (!operation.mutation || equals(OperationMutationSchema, operation.mutation, this.#newTaskCreateMutation(submission)))
+      && !!operation.mutation && equals(OperationMutationSchema, operation.mutation, this.#newTaskCreateMutation(submission))
       && (operation.state !== OperationState.SUCCEEDED || !!this.#createdNewTaskSession(operation, submission));
   }
 
@@ -14326,7 +14306,7 @@ export class MobileClient {
     const credential = this.#credential;
     const signal = this.#abort?.signal;
     if (!credential || signal?.aborted || !mobileTaskOutboxOwnerMatches(record.owner, credential)) return false;
-    if (receipt?.historyEventId && typeof this.network.readAround === "function") {
+    if (receipt?.historyEventId) {
       try {
         const around = await this.network.readAround(credential, record.sessionId, receipt.historyEventId, signal);
         if (!current()) return false;
@@ -14337,30 +14317,25 @@ export class MobileClient {
         if (!current()) return false;
       }
     }
-    if (typeof this.network.readHistory === "function") {
-      let before = taskDetail.timeline[0]?.cursor;
-      for (let pageIndex = 0; pageIndex < 2 && before?.opaqueToken && before.sequence > 0n; pageIndex += 1) {
-        try {
-          const page = await this.network.readHistory(credential, record.sessionId, before, signal);
-          if (!current()) return false;
-          if (page.events.some(event => mobileTaskOutboxHistoryMatches(record, event) || mobileTaskOutboxHistoryDeleted(record, event))) {
-            return true;
-          }
-          before = page.before;
-        } catch {
-          if (!current()) return false;
-          break;
-        }
-      }
-    }
-    if (typeof this.network.getOperation === "function") {
+    let before = taskDetail.timeline[0]?.cursor;
+    for (let pageIndex = 0; pageIndex < 2 && before?.opaqueToken && before.sequence > 0n; pageIndex += 1) {
       try {
-        const operation = await this.network.getOperation(credential, record.operationId, signal);
+        const page = await this.network.readHistory(credential, record.sessionId, before, signal);
         if (!current()) return false;
-        if (operation === undefined ? !snapshotOp : confirmsOriginal(operation)) return true;
+        if (page.events.some(event => mobileTaskOutboxHistoryMatches(record, event) || mobileTaskOutboxHistoryDeleted(record, event))) {
+          return true;
+        }
+        before = page.before;
       } catch {
         if (!current()) return false;
+        break;
       }
+    }
+    try {
+      const operation = await this.network.getOperation(credential, record.operationId, signal);
+      return current() && (operation === undefined ? !snapshotOp : confirmsOriginal(operation));
+    } catch {
+      return false;
     }
     return false;
   }
@@ -14432,8 +14407,7 @@ export class MobileClient {
             record = await store.update(record, { input });
             assert();
             preparingDispatch = true;
-            record = await store.update(record, { state: "confirming", attempted: true, uploadAttachmentId: undefined,
-              requireOrdinaryTask: record.attempted ? record.requireOrdinaryTask : true });
+            record = await store.update(record, { state: "confirming", attempted: true, uploadAttachmentId: undefined });
             this.#publishTaskOutbox();
             assert();
             submitInvoked = true;
@@ -14441,7 +14415,7 @@ export class MobileClient {
           }
           assert();
           if (!operation || operation.operationId !== record.operationId || operation.connectionId !== record.owner.connectionId
-            || operation.sharedTaskAuthor || operation.mutation && !equals(OperationMutationSchema, operation.mutation, retainedTaskInputMutation(record))) {
+            || operation.sharedTaskAuthor || !operation.mutation || !equals(OperationMutationSchema, operation.mutation, retainedTaskInputMutation(record))) {
             blocked.add(record.sessionId); continue;
           }
           if (!isTerminal(operation.state)) { blocked.add(record.sessionId); continue; }
@@ -14451,8 +14425,7 @@ export class MobileClient {
             blocked.add(record.sessionId); continue;
           }
           const queued = operation.result?.payload.case === "queueItem" ? operation.result.payload.value : undefined;
-          if (!queued || !mobileTaskOutboxQueueMatches(record, queued)
-            || !operation.mutation && record.input.attachments.length > 0 && !retainedTaskUploadsMatch(record, queued)) {
+          if (!queued || !mobileTaskOutboxQueueMatches(record, queued)) {
             blocked.add(record.sessionId); continue;
           }
           const session = uniqueValue(this.#state.owner?.sessions ?? [], item => item.sessionId === record.sessionId);
