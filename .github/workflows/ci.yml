@@ -785,7 +785,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-artwork.test.ts src/project-profile.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'serializes project trust'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'serializes project trust|replaces only the reviewed project directories'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/mobile-push-store.test.ts
       - name: Verify task-scoped phone diagnostic consent and the original attachment
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

@@ -4015,6 +4015,97 @@ describe("Connect security and protocol audit", () => {
     }
   });
 
+  it("replaces only the reviewed project directories with the profile and retries only a failed runtime refresh", async () => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "joko-directory-review-")));
+    const store = new OperationalStore(":memory:");
+    const workspaces = new WorkspaceService();
+    const privateRoot = join(directory, "private");
+    const artifacts = new ArtifactStore({ rootDirectory: privateRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [] });
+    const host = new SessionHost(store, artifacts, []);
+    const connections = new ConnectionManager(store);
+    const token = "fixture-directory-owner", secondToken = "fixture-other-owner";
+    const owner = store.createConnection({ id: "phone", name: "Phone", authKeyDigest: digestAuthKey(token) });
+    const second = store.createConnection({ id: "desktop", name: "Desktop", authKeyDigest: digestAuthKey(secondToken) });
+    const application = { ...stubApplication({ store, workspaces, config: { publicOrigin: "https://orchestrator.example.test",
+      dataDirectory: privateRoot } }), connections, sessionHost: host };
+    const transport = createRouterTransport(router => registerConnectServices(router, application));
+    const operations = createClient(contract.OperationService, transport), targets = createClient(contract.TargetService, transport);
+    const targetId = "directory-project";
+    const auth = { headers: { authorization: `Bearer ${token}` } };
+    const other = { headers: { authorization: `Bearer ${secondToken}` } };
+    const root = join(directory, "main"), first = join(directory, "first"), added = join(directory, "second");
+    const workbench = join(directory, "workbench");
+    const readOnly = contract.ExtraDirectoryAccess.READ_ONLY, write = contract.ExtraDirectoryAccess.READ_WRITE;
+    const row = (serverPath: string, access = write) => ({ serverPath, access });
+    const review = () => targets.getProjectDirectoryReview({ targetId, expectedRevision: { value: store.getTarget(targetId).revision } }, auth);
+    const update = (operationId: string, before: contract.GetProjectDirectoryReviewResponse,
+      directories: ReturnType<typeof row>[], name = "Reviewed") => ({ operationId, connectionId: owner.id,
+      mutation: create(contract.OperationMutationSchema, {
+        preconditions: [{ entity: { kind: contract.EntityKind.TARGET, id: targetId }, expectedRevision: before.targetRevision }],
+        payload: { case: "updateTarget", value: { targetId, displayName: name, projectIcon: "text:J", projectNotificationsMuted: true,
+          projectDirectories: { reviewKey: before.reviewKey, directories } } }
+      }) });
+    try {
+      for (const path of [root, first, added, privateRoot, workbench]) mkdirSync(path, { recursive: true });
+      store.upsertBackend({
+        id: "pi", adapterKind: "fixture", instanceGeneration: 0, displayName: "Pi",
+        version: "test", health: "healthy", installationState: "installed", authenticationState: "authenticated",
+        capabilities: new Map([["workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }]]),
+        models: [], tools: [], diagnostics: []
+      });
+      const target = store.upsertTarget({ id: targetId, backendId: "pi", displayName: "Original", workspaceRoot: root, managed: false, trusted: true }, {});
+      await workspaces.register({ id: targetId, root, displayName: "Original", trusted: true });
+      const refresh = vi.spyOn(host, "refreshTargetExtraDirectories").mockResolvedValue();
+      const manager = host.extraDirectories;
+      const before = await review();
+      expect(before).toMatchObject({ targetId, canAdd: true, directories: [], runtimeRefreshPending: false });
+      manager.replaceWorkbenchGrant({ targetId, revision: 1n, directories: [{ path: workbench, addedAt: 1 }], current: () => true });
+      expect(await review()).toEqual(before);
+      await manager.add({ workspaceId: targetId, serverPath: first, access: "read_only" });
+      await expect(operations.submitOperation(update("stale-directory", before, [row(added)]), auth)).rejects.toMatchObject({ code: Code.Aborted });
+      const current = await review();
+      expect(current.directories).toMatchObject([row(first, readOnly)]);
+      const guarded = update("other-review", current, [row(added)]);
+      await expect(operations.submitOperation({ ...guarded, connectionId: second.id }, other)).rejects.toMatchObject({ code: Code.Aborted });
+      const forbidden = update("private-directory", current, [row(privateRoot)]);
+      await expect(operations.submitOperation(forbidden, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      for (const [i, bad] of [[row(first)], [row(added, readOnly)], [row(root)], [row(added), row(added)],
+        [row(join(directory, "missing"))], Array(11).fill(row(added))].entries()) {
+        await expect(operations.submitOperation(update("invalid-directory-" + i, current, bad), auth))
+          .rejects.toMatchObject({ code: Code.InvalidArgument });
+      }
+      expect(store.getTarget(targetId)).toEqual(target);
+      expect(await review()).toEqual(current);
+      expect(refresh).not.toHaveBeenCalled();
+      const directories = [row(added), row(first, readOnly)];
+      const save = update("replace-directories", current, directories);
+      refresh.mockRejectedValueOnce(new Error("Backend offline"));
+      const { operation } = await operations.submitOperation(save, auth);
+      expect(operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(operation?.mutation?.payload.value).not.toHaveProperty("projectDirectories");
+      expect(JSON.stringify(store.getOperation(save.operationId).body)).not.toContain("second");
+      const committed = await review();
+      expect(committed).toMatchObject({ directories, runtimeRefreshPending: true });
+      expect(store.getTarget(targetId)).toMatchObject({ descriptor: { displayName: "Reviewed" }, metadata: { projectIcon: "text:J", projectNotificationsMuted: true } });
+      await operations.submitOperation(save, auth);
+      await operations.submitOperation(save, auth);
+      expect(await review()).toMatchObject({ reviewKey: committed.reviewKey, directories, runtimeRefreshPending: false });
+      expect(refresh).toHaveBeenCalledTimes(2);
+      await expect(operations.submitOperation(update(save.operationId, current, []), auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+      await operations.submitOperation(update("clear-directories", committed, []), auth);
+      expect((await review()).directories).toEqual([]);
+      expect(manager.listForTarget(targetId)).toMatchObject([{ path: workbench }]);
+      await operations.submitOperation(save, auth);
+      expect((await review()).directories).toEqual([]);
+      expect(refresh).toHaveBeenCalledTimes(3);
+    } finally {
+      await host.dispose();
+      await workspaces.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("serializes project trust with rename, archival and deletion and publishes trust only after an authorized commit", async () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-project-trust-"));
     const store = new OperationalStore(":memory:");

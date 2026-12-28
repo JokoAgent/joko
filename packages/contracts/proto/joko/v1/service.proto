@@ -143,6 +143,7 @@ service TargetService {
   rpc ListTargets(ListTargetsRequest) returns (ListTargetsResponse);
   rpc GetTarget(GetTargetRequest) returns (GetTargetResponse);
   rpc GetProjectArtwork(GetProjectArtworkRequest) returns (GetProjectArtworkResponse);
+  rpc GetProjectDirectoryReview(GetProjectDirectoryReviewRequest) returns (GetProjectDirectoryReviewResponse);
   rpc GetProjectArchivePreview(GetProjectArchivePreviewRequest) returns (GetProjectArchivePreviewResponse);
   // Browses directories on the connected Orchestrator node, never the client.
   rpc ListProjectDirectories(ListProjectDirectoriesRequest) returns (ListProjectDirectoriesResponse);
@@ -4450,4 +4451,19 @@ message GetProjectArtworkResponse {
   bytes png = 5;
   // Account artwork requires explicit selection and is never the project default.
   bool candidate = 6;
+}
+
+message GetProjectDirectoryReviewRequest {
+  string target_id = 1;
+  Revision expected_revision = 2;
+}
+
+message GetProjectDirectoryReviewResponse {
+  string target_id = 1;
+  Revision target_revision = 2;
+  // Bound to the current connection, project and ordered grants. Not an authorization.
+  string review_key = 3;
+  repeated ProjectDirectorySpec directories = 4;
+  bool can_add = 5;
+  bool runtime_refresh_pending = 6;
 }

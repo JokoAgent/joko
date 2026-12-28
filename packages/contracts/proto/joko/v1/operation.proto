@@ -688,6 +688,18 @@ message UpdateTargetMutation {
   // An empty string explicitly restores automatic artwork.
   optional string project_icon = 5;
   optional bool project_notifications_muted = 6;
+  // Omit to keep existing grants. An empty reviewed list removes them.
+  ProjectDirectoryReplacement project_directories = 7;
+}
+
+message ProjectDirectoryReplacement {
+  string review_key = 1;
+  repeated ProjectDirectorySpec directories = 2;
+}
+
+message ProjectDirectorySpec {
+  string server_path = 1;
+  ExtraDirectoryAccess access = 2;
 }
 
 message RenameDeviceMutation {

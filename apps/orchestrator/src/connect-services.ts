@@ -606,6 +606,7 @@ import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
+import { prepareReviewedDirectories, projectDirectoryReview, refreshReviewedDirectories } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
@@ -638,6 +639,7 @@ import {
 import type { LocalCodexRuntime, LocalBackendRuntimeSnapshot } from "./local-codex-runtime.js";
 
 export interface ConnectServiceDependencies {
+  readonly privateRoot?: string;
   readonly resolveListOrigin?: (session: StoredSession) => ReturnType<typeof taskListOrigin>;
   readonly extensionCards?: OrchestratorApplication["extensionCards"];
   readonly extensionHostActions?: OrchestratorApplication["extensionHostActions"];
@@ -1519,6 +1521,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     application.registerServiceCleanup?.(() => remoteDesktopCoordinator.close());
   }
   const dependencies: ConnectServiceDependencies = {
+    privateRoot: application.config.dataDirectory,
     resolveListOrigin: session => taskListOrigin(application.store, application.partnerStore, application.partnerSessionTasks, session),
     extensionCards: application.extensionCards,
     extensionHostActions: application.extensionHostActions,
@@ -2540,6 +2543,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       if (existing !== undefined) {
         checkReplay(existing);
+        if (mutation.payload.case === "updateTarget" && mutation.payload.value.projectDirectories && existing.status === "completed") {
+          const targetId = mutation.payload.value.targetId;
+          await dependencies.targetWorkspaceRuntime.run(targetId, async () => {
+            dependencies.connections.fence(authenticated);
+            await refreshReviewedDirectories(dependencies, targetId, request.operationId);
+          });
+        }
         if (existing.status === "started" && request.mutation.payload.case === "consumeProviderAccountReset" && dependencies.providerAccountResets) {
           const resumed = await consumeProviderAccountResetOperation(dependencies, request.operationId, stableConnection(authenticated), request.mutation, existing);
           return { operation: toProtoOperation(dependencies, resumed.record, publicMutation, resumed.outcome, now()) };
@@ -3245,6 +3255,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
         throw new ConnectError("Project not found.", Code.NotFound);
       }
       return { target: toProtoTarget(target) };
+    },
+    getProjectDirectoryReview: (request, context) => {
+      const connection = authenticate(context);
+      const target = requireUndeletedTarget(dependencies.store, request.targetId);
+      if (!request.expectedRevision) throw invalidArgument("expected_revision is required");
+      if (target.revision !== fromProtoRevision(request.expectedRevision, "get_project_directory_review.expected_revision")) {
+        throw new ConnectError("The project changed. Refresh its settings.", Code.Aborted);
+      }
+      return { targetId: target.descriptor.id, targetRevision: toProtoRevision(target.revision),
+        ...projectDirectoryReview(dependencies, connection, target) };
     },
     getProjectArtwork: async (request, context) => {
       const connection = authenticate(context);
@@ -8745,8 +8765,9 @@ export function toProtoOperation(
 
 function publicOperationMutation(mutation: contract.OperationMutation): contract.OperationMutation {
   const payload = mutation.payload;
-  if (payload.case === "updateTarget" && payload.value.projectIcon?.startsWith("data:")) {
-    const { projectIcon: _upload, ...value } = payload.value;
+  if (payload.case === "updateTarget" && (payload.value.projectIcon?.startsWith("data:") || payload.value.projectDirectories)) {
+    const { projectIcon: icon, projectDirectories: _directories, ...rest } = payload.value;
+    const value = { ...rest, ...(icon !== undefined && !icon.startsWith("data:") && { projectIcon: icon }) };
     return { ...mutation, payload: { case: payload.case, value } };
   }
   if (payload.case === "setExtensionSettingsRoutingData") {
@@ -9271,8 +9292,11 @@ function durableOperationBody(
   connection: Pick<ConnectionRecord, "deviceId">,
   mutation: contract.OperationMutation
 ): unknown {
-  if (mutation.payload.case === "updateTarget" && mutation.payload.value.projectIcon?.startsWith("data:")) {
-    return { ...publicOperationMutation(mutation), projectIconHash: operationBodyHash(mutation.payload.value.projectIcon) };
+  if (mutation.payload.case === "updateTarget" && (mutation.payload.value.projectIcon?.startsWith("data:") || mutation.payload.value.projectDirectories)) {
+    const { projectIcon, projectDirectories } = mutation.payload.value;
+    return { ...publicOperationMutation(mutation),
+      ...(projectIcon?.startsWith("data:") && { projectIconHash: operationBodyHash(projectIcon) }),
+      ...(projectDirectories && { projectDirectoriesHash: operationBodyHash(projectDirectories) }) };
   }
   if (mutation.payload.case !== "createDevicePeerTarget") return mutation;
   const input = mutation.payload.value;
@@ -20377,6 +20401,9 @@ async function dispatchMutation(
         requireEntityVersionPrecondition(mutation, contract.EntityKind.TARGET, payload.value.targetId, "update_target");
         const existing = dependencies.store.getTarget(payload.value.targetId);
         assertOrdinaryProjectMutation(existing);
+        if (payload.value.projectDirectories && payload.value.location) throw invalidArgument("Review directories after changing location.");
+        const replace = payload.value.projectDirectories
+          ? await prepareReviewedDirectories(dependencies, connection, existing, payload.value.projectDirectories) : undefined;
         const metadata = projectProfileMetadata(existing.metadata, {
           ...(payload.value.projectIcon !== undefined && { projectIcon: await prepareProjectIcon(payload.value.projectIcon) }),
           ...(payload.value.projectNotificationsMuted !== undefined && { projectNotificationsMuted: payload.value.projectNotificationsMuted })
@@ -20426,6 +20453,7 @@ async function dispatchMutation(
           body: durableOperationBody(connection, mutation),
           commit: (store) => {
             const previous = requireUndeletedTarget(store, descriptor.id);
+            replace?.(operationId);
             const updated = store.upsertTarget(descriptor, {
               ...metadata,
               ...(payload.value.pinned === undefined ? {} : { pinned: payload.value.pinned })
@@ -20442,6 +20470,7 @@ async function dispatchMutation(
             dependencies.sessionHost.adoptTargetDisplayNameChange(existing, current);
           }
         });
+        if (replace) await refreshReviewedDirectories(dependencies, descriptor.id, operationId);
         const current = dependencies.store.getTarget(descriptor.id);
         if (!isTargetDeleted(current)) await registerTargetWorkspace(dependencies, current, { reuseExistingSsh: displayNameOnly });
         return presented(execution);

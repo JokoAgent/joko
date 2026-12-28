@@ -657,6 +657,7 @@ export function toProtoTarget(record: StoredTarget): ProtoTarget {
     projectIcon: stringField(metadata, "projectIcon"),
     projectNotificationsMuted: booleanField(metadata, "projectNotificationsMuted") ?? false,
     projectArtworkAvailable: record.descriptor.trusted && visibleProject(record, true, true),
+    projectDirectoryReviewAvailable: visibleProject(record, true),
     createdAt: toProtoTimestamp(record.createdAt),
     lastActivityAt: toProtoTimestamp(record.updatedAt),
     version: toProtoEntityVersion(record.revision, 0, record.updatedAt),

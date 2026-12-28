@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { capabilityNames, supportedExtraDirectoryAccessModes } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord, type StoredTarget } from "@joko/store";
 import type { ProjectDirectoryInput } from "./extra-directory-manager.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
+import { canonicalProjectDirectory, projectDirectoryRefresh, projectRootConflicts } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata, type ProjectProfilePatch } from "./project-profile.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperProjectServices } from "./session-helper-project-changes.js";
-import { captureLocalProject, localProjectKey, projectIdentity, visibleProject } from "./session-helper-projects.js";
+import { captureLocalProject, localProjectKey, projectIdentity } from "./session-helper-projects.js";
 
 export type ProjectInfoAction = "get_project_info" | "get_project_icon" | "update_project_info";
 type Fields = Readonly<Record<string, unknown>>;
@@ -25,24 +26,12 @@ const record = (value: unknown): value is Fields => !!value && typeof value === 
 const ordinaryText = (value: string, redact: (text: string) => string) =>
   !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) && !containsRecognizedCredential(value) && value === redact(value);
 
-function within(path: string, root: string): boolean {
-  const part = relative(root, path);
-  return !isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep);
-}
-
 function checkNewRoots(services: HelperProjectServices, target: StoredTarget, paths: readonly string[]) {
   if (!paths.length) return;
   if (!target.descriptor.trusted) throw denied();
   const backend = services.store.getBackend(target.descriptor.backendId);
   if (!supportedExtraDirectoryAccessModes(backend.descriptor.capabilities.get(capabilityNames.workspaceExtraDirs)).includes("read_write")) throw unsupported();
-  const protectedRoots = [
-    ...(services.registration?.privateRoot ? [services.registration.privateRoot] : []),
-    ...services.store.listTargets().filter(row => !row.descriptor.remoteWorkspace && !visibleProject(row, true))
-      .map(row => row.descriptor.workspaceRoot),
-    ...services.store.listSessions({ includeArchived: true }).flatMap(({ descriptor }) =>
-      descriptor.worktree && !descriptor.worktree.remote ? [descriptor.worktree.path] : [])
-  ];
-  if (paths.some(path => protectedRoots.some(root => isAbsolute(root) && (within(path, root) || within(root, path))))) throw denied();
+  if (projectRootConflicts(services.store, services.registration?.privateRoot, paths)) throw denied();
 }
 
 function parseDirectories(value: unknown, root: string, redact: (text: string) => string): ProjectDirectoryInput[] {
@@ -51,9 +40,7 @@ function parseDirectories(value: unknown, root: string, redact: (text: string) =
   return value.map(item => {
     if (!record(item) || Object.keys(item).some(key => key !== "path" && key !== "access")) throw invalid("Use only path and access.");
     const { path, access } = item;
-    if (typeof path !== "string" || path.length > 4096 || path.trim() !== path || !ordinaryText(path, redact)
-      || !isAbsolute(path) || path !== resolve(path) || dirname(path) === path || seen.has(localProjectKey(path))
-      || process.platform === "win32" && (!/^[a-z]:\\/iu.test(path) || path.slice(2).includes(":"))
+    if (typeof path !== "string" || !canonicalProjectDirectory(path, redact) || seen.has(localProjectKey(path))
       || (access !== "read" && access !== "write")) throw invalid("Use distinct canonical additional directories with read or write access.");
     seen.add(localProjectKey(path));
     return { path, access: access === "write" ? "read_write" : "read_only" };
@@ -187,7 +174,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     const present = async ({ value, replayed }: ReturnType<typeof execute>) => {
       if (!value.approved) throw denied();
       const receipt = { saved: true, operation_id: id, replayed };
-      const key = "project.directory_refresh";
+      const key = projectDirectoryRefresh;
       if (value.refresh && directories && store.findSetting("target", target.id, key)?.value === id) {
         try {
           await directories.refresh(target.id);
@@ -239,7 +226,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
         checkReviewed();
         const metadata = projectProfileMetadata(before.root.metadata, patch);
         const refresh = replace?.() === true;
-        if (refresh) store.setSetting("target", target.id, "project.directory_refresh", id);
+        if (refresh) store.setSetting("target", target.id, projectDirectoryRefresh, id);
         if (displayName !== target.displayName || operationBodyHash(metadata) !== operationBodyHash(before.root.metadata)) {
           committed = store.upsertTarget({ ...target, displayName }, metadata).revision;
         }

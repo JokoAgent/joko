@@ -219,6 +219,8 @@ message Target {
   optional bool project_notifications_muted = 15;
   // The original service can discover artwork in this trusted project.
   optional bool project_artwork_available = 16;
+  // Only service-local ordinary projects expose atomic directory replacement.
+  optional bool project_directory_review_available = 17;
 }
 
 enum SessionState {
