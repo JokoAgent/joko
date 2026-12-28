@@ -18,6 +18,40 @@ async function fixture(writeSettings?: DesktopWallpaperStoreOptions["writeSettin
   await writeFile(selected, source);
   return { root, directory, store, selected, source };
 }
+it("keeps the approved MP4 private and preserves static or dynamic playback across resets and restarts", async () => {
+  const { root, directory, store, selected } = await fixture();
+  const box = (name: string, ...parts: Buffer[]) => {
+    const bytes = Buffer.concat([Buffer.alloc(8), ...parts]);
+    bytes.writeUInt32BE(bytes.length);
+    bytes.write(name, 4);
+    return bytes;
+  };
+  const header = Buffer.alloc(84);
+  header.writeUInt32BE(1920 * 65536, 76);
+  header.writeUInt32BE(1080 * 65536, 80);
+  const input = join(root, "background.mp4");
+  const data = Buffer.concat([box("ftyp", Buffer.from("isom0000")), box("mdat", Buffer.from("sample")),
+    box("moov", box("mvhd", Buffer.alloc(32)), box("trak", box("tkhd", header),
+      box("mdia", box("hdlr", Buffer.from("00000000vide")), box("minf", box("stbl", box("stsd", Buffer.alloc(16)))))))]);
+  await writeFile(input, data.subarray(0, -1));
+  await expect(store.importFromSelectedFile(input, 1)).rejects.toMatchObject({ code: "INVALID_IMAGE" });
+  await writeFile(input, data);
+  const video = await store.importFromSelectedFile(input, 1);
+  const id = createHash("sha256").update(data).digest("hex");
+  expect(video.customImage).toEqual({ video: true, id, url: `joko-wallpaper://video/${id}.mp4`, width: 1920, height: 1080 });
+  await expect(store.readImage(id)).rejects.toThrow();
+  await store.set({ expectedRevision: 2, motion: "dynamic" });
+  const reopened = new DesktopWallpaperStore({ directory });
+  expect(await reopened.initialize()).toMatchObject({ revision: 3, motion: "dynamic", customImage: video.customImage });
+  await expect(reopened.set({ expectedRevision: 2, motion: "static" })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+  expect(await reopened.reset(3)).toMatchObject({ mode: "none", motion: "static", customImage: video.customImage });
+  expect(Buffer.from(await reopened.readVideo(id))).toEqual(data);
+  expect(await reopened.importFromSelectedFile(selected, 4)).toMatchObject({ mode: "custom", customImage: { width: 30 } });
+  await expect(reopened.readVideo(id)).rejects.toThrow();
+  expect(await readdir(join(directory, "images"))).not.toContain(id + ".mp4");
+  expect(await readFile(input)).toEqual(data);
+});
+
 async function secondImage(root: string): Promise<string> {
   const selected = join(root, "replacement.png");
   await writeFile(selected, await sharp({ create: { width: 12, height: 8, channels: 3, background: "#b1264a" } }).png().toBuffer());

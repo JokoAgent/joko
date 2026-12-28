@@ -2549,7 +2549,8 @@ function requireDesktopWallpaperRevision(value: unknown): number {
 }
 
 function wallpaperEffects(entry: Record<string, unknown>) {
-  const { visibility, blur } = entry;
+  const { visibility, blur, motion } = entry;
+  if (Object.hasOwn(entry, "motion") && motion !== "static" && motion !== "dynamic") throw new TypeError("Wallpaper motion is invalid.");
   if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
     || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
     throw new TypeError("Wallpaper visibility is invalid.");
@@ -2558,6 +2559,7 @@ function wallpaperEffects(entry: Record<string, unknown>) {
     throw new TypeError("Wallpaper blur is invalid.");
   }
   return {
+    ...(Object.hasOwn(entry, "motion") && { motion: motion as "static" | "dynamic" }),
     ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
     ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
   };
@@ -2567,7 +2569,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
@@ -2586,7 +2588,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
 function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper settings are invalid.");
   const entry = value as Record<string, unknown>;
-  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
+  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
     || entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper settings are invalid.");
   const revision = requireDesktopWallpaperRevision(entry["revision"]);
   const maskOpacity = entry["maskOpacity"];
@@ -2597,13 +2599,13 @@ function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings
   if (image !== null) {
     if (typeof image !== "object" || Array.isArray(image)) throw new TypeError("Wallpaper image is invalid.");
     const fields = image as Record<string, unknown>;
-    if (Object.keys(fields).sort().join(",") !== "height,id,url,width" || typeof fields["id"] !== "string"
-      || !/^[a-f0-9]{64}$/u.test(fields["id"]) || fields["url"] !== `joko-wallpaper://image/${fields["id"]}.webp`
-      || !Number.isSafeInteger(fields["width"]) || (fields["width"] as number) < 1 || (fields["width"] as number) > 3840
-      || !Number.isSafeInteger(fields["height"]) || (fields["height"] as number) < 1 || (fields["height"] as number) > 3840) {
+    if (Object.keys(fields).sort().join(",") !== (fields["video"] === true ? "height,id,url,video,width" : "height,id,url,width") || typeof fields["id"] !== "string"
+      || !/^[a-f0-9]{64}$/u.test(fields["id"]) || fields["url"] !== (fields["video"] === true ? `joko-wallpaper://video/${fields["id"]}.mp4` : `joko-wallpaper://image/${fields["id"]}.webp`)
+      || !Number.isSafeInteger(fields["width"]) || (fields["width"] as number) < 1 || (fields["width"] as number) > (fields["video"] ? 8192 : 3840)
+      || !Number.isSafeInteger(fields["height"]) || (fields["height"] as number) < 1 || (fields["height"] as number) > (fields["video"] ? 8192 : 3840)) {
       throw new TypeError("Wallpaper image is invalid.");
     }
-    customImage = Object.freeze({ id: fields["id"], url: fields["url"] as string, width: fields["width"] as number, height: fields["height"] as number });
+    customImage = Object.freeze({ ...(fields["video"] === true && { video: true as const }), id: fields["id"], url: fields["url"] as string, width: fields["width"] as number, height: fields["height"] as number });
   }
   if (entry["mode"] === "custom" && customImage === null) throw new TypeError("Wallpaper image is unavailable.");
   return Object.freeze({ version: 1, revision, mode: entry["mode"], maskOpacity, customImage, ...wallpaperEffects(entry) });

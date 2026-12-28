@@ -1098,9 +1098,11 @@ export interface DesktopWallpaperSettings {
   readonly revision: number;
   readonly mode: "none" | "custom";
   readonly maskOpacity: number;
+  readonly motion?: "static" | "dynamic";
   readonly visibility?: number | null;
   readonly blur?: number | null;
   readonly customImage: {
+    readonly video?: true;
     readonly id: string;
     readonly url: string;
     readonly width: number;
@@ -1112,6 +1114,7 @@ export interface DesktopWallpaperSettingsChange {
   readonly expectedRevision: number;
   readonly mode?: DesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
+  readonly motion?: "static" | "dynamic";
   readonly visibility?: number | null;
   readonly blur?: number | null;
 }
@@ -1126,7 +1129,8 @@ export function requireDesktopWallpaperRevision(value: unknown): number {
 }
 
 export function wallpaperEffects(entry: Record<string, unknown>) {
-  const { visibility, blur } = entry;
+  const { visibility, blur, motion } = entry;
+  if (Object.hasOwn(entry, "motion") && motion !== "static" && motion !== "dynamic") throw new TypeError("Wallpaper motion is invalid.");
   if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
     || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
     throw new TypeError("Wallpaper visibility is invalid.");
@@ -1135,6 +1139,7 @@ export function wallpaperEffects(entry: Record<string, unknown>) {
     throw new TypeError("Wallpaper blur is invalid.");
   }
   return {
+    ...(Object.hasOwn(entry, "motion") && { motion: motion as "static" | "dynamic" }),
     ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
     ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
   };
@@ -1144,7 +1149,7 @@ export function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWall
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];

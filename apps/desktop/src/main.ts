@@ -1206,7 +1206,7 @@ protocol.registerSchemesAsPrivileged([{
   }
 }, {
   scheme: DESKTOP_WALLPAPER_SCHEME,
-  privileges: { standard: true, secure: true }
+  privileges: { standard: true, secure: true, stream: true }
 }, {
   scheme: MCP_APP_SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
@@ -1908,7 +1908,8 @@ function createWindow(): void {
     if (protocol === `${DESKTOP_WALLPAPER_SCHEME}:`) {
       const contents = details.webContents ?? BrowserWindow.getAllWindows()
         .find(candidate => !candidate.isDestroyed() && candidate.webContents.id === details.webContentsId)?.webContents;
-      callback({ cancel: details.resourceType !== "image" || contents === undefined || contents.isDestroyed()
+      const expected = details.url.startsWith("joko-wallpaper://video/") ? "media" : "image";
+      callback({ cancel: details.resourceType !== expected || contents === undefined || contents.isDestroyed()
         || details.frame !== contents.mainFrame || !isTrustedApplicationContents(contents) });
       return;
     }
@@ -10238,7 +10239,7 @@ function registerIpc(): void {
       const owner = trustedApplicationWindowForContents(event.sender);
       if (owner === undefined) throw new Error("Wallpaper import requires its current application window.");
       const selected = await dialog.showOpenDialog(owner, {
-        properties: ["openFile"], filters: [{ name: "PNG / JPEG / WebP", extensions: ["png", "jpg", "jpeg", "webp"] }]
+        properties: ["openFile"], filters: [{ name: "PNG / JPEG / WebP / MP4", extensions: ["png", "jpg", "jpeg", "webp", "mp4"] }]
       });
       return selected.canceled || selected.filePaths.length !== 1 ? undefined : selected.filePaths[0];
     }

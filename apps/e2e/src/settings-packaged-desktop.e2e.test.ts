@@ -1045,11 +1045,11 @@ packagedIt("keeps the native window controls clickable and restores project regi
   await main.evaluate(() => { location.hash = "/settings/appearance"; });
   const wallpaper = main.locator(".wallpaper-settings");
   const none = wallpaper.getByRole("radio", { name: /^(?:None|无)/u });
-  const custom = wallpaper.getByRole("radio", { name: /^(?:Custom image|自选图片)$/u });
-  const choose = wallpaper.getByRole("button", { name: /^(?:Choose image|选择图片)$/u });
+  const custom = wallpaper.getByRole("radio", { name: /^(?:Custom wallpaper|自选壁纸)$/u });
+  const choose = wallpaper.getByRole("button", { name: /^(?:Choose image or video|选择图片或视频)$/u });
   await choose.waitFor({ state: "visible" });
   expect(await none.getAttribute("aria-checked")).toBe("true");
-  const picker = await application.evaluateHandle(({ BrowserWindow, dialog }, { windowId, selectedFile }) => {
+  const replacePicker = (selectedFile: string) => application.evaluateHandle(({ BrowserWindow, dialog }, { windowId, selectedFile }) => {
     const owner = BrowserWindow.fromId(windowId);
     if (!owner) throw new Error("The wallpaper settings window closed before import.");
     const original = dialog.showOpenDialog;
@@ -1061,6 +1061,7 @@ packagedIt("keeps the native window controls clickable and restores project regi
     };
     return restore;
   }, { windowId: frame.id, selectedFile });
+  const picker = await replacePicker(selectedFile);
   try {
     await choose.click();
     await main.locator('.app[data-wallpaper-active="true"]').waitFor({ state: "visible", timeout: 30_000 });
@@ -1133,6 +1134,62 @@ packagedIt("keeps the native window controls clickable and restores project regi
   expect(await none.getAttribute("aria-checked")).toBe("true");
   await openProjects();
   expect(await readMarks()).toEqual(paperMarks);
+
+  const videoFile = join(profilePath, "wallpaper-motion.mp4");
+  const movie = await main.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 90;
+    const ctx = canvas.getContext("2d")!;
+    const stream = canvas.captureStream(12);
+    try {
+      const mimeType = ["video/mp4;codecs=vp9", "video/mp4;codecs=avc1.42001f", "video/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) throw new Error("The packaged renderer cannot record MP4.");
+      const recorder = new MediaRecorder(stream, { mimeType });
+      const chunks: Blob[] = [];
+      const finished = new Promise<void>((resolve, reject) => {
+        recorder.ondataavailable = event => chunks.push(event.data);
+        recorder.onstop = () => resolve();
+        recorder.onerror = () => reject(new Error("Recording the wallpaper sample failed."));
+      });
+      recorder.start();
+      for (let frame = 0; frame < 14; frame++) {
+        ctx.fillStyle = frame % 2 === 0 ? "#145340" : "#593320";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await new Promise(resolve => setTimeout(resolve, 85));
+      }
+      recorder.stop();
+      await finished;
+      return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
+    } finally { stream.getTracks().forEach(track => track.stop()); }
+  });
+  await writeFile(videoFile, Uint8Array.from(movie));
+  await main.evaluate(() => { location.hash = "/settings/appearance"; });
+  const videoPicker = await replacePicker(videoFile);
+  try {
+    await main.emulateMedia({ reducedMotion: "no-preference" });
+    await wallpaper.getByRole("button", { name: /^(?:Replace image|替换图片)$/u }).click();
+    const movieLayer = main.locator(".app-wallpaper-video");
+    await movieLayer.waitFor({ state: "attached" });
+    const playback = wallpaper.getByRole("checkbox", { name: /Play video wallpaper|播放视频壁纸/u });
+    await waitFor(() => movieLayer.evaluate((v: HTMLVideoElement) => [v.videoWidth, v.videoHeight, v.readyState, v.error?.message]),
+      ([width, height, ready]) => width === 160 && height === 90 && Number(ready) >= 2, "the native MP4 wallpaper's first frame");
+    expect(await movieLayer.evaluate((v: HTMLVideoElement) => [v.paused, v.muted, v.loop])).toEqual([true, true, true]);
+    await playback.check();
+    await waitFor(() => movieLayer.evaluate((v: HTMLVideoElement) => !v.paused && v.currentTime > 0),
+      playing => playing, "muted motion after opt-in");
+    await main.emulateMedia({ reducedMotion: "reduce" });
+    await waitFor(() => movieLayer.evaluate((v: HTMLVideoElement) => v.paused), paused => paused, "motion suspension");
+    await playback.uncheck();
+    await wallpaper.getByRole("button", { name: /^(?:Remove video|移除视频)$/u }).click();
+    await movieLayer.waitFor({ state: "detached" });
+    await choose.waitFor({ state: "visible" });
+    expect(await none.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    await videoPicker.evaluate(restore => restore());
+    await videoPicker.dispose();
+    await main.emulateMedia({ reducedMotion: null });
+  }
 });
 
 windowsPackagedIt("restores the saved dark backing and maximization when the Windows application starts cold", { timeout: 180_000 }, async () => {

@@ -119,7 +119,7 @@ class WallpaperSettingsStore {
     for (const operation of this.#pending) {
       if (settings === undefined) break;
       if (operation.kind === "set") settings = { ...settings, ...operation.patch };
-      else if (operation.kind === "reset") settings = { ...settings, mode: "none", maskOpacity: 0.2, visibility: null, blur: null };
+      else if (operation.kind === "reset") settings = { ...settings, mode: "none", maskOpacity: 0.2, visibility: null, blur: null, motion: "static" };
     }
     this.#publish({
       available: true, loading: settings === undefined, busy: this.#pending.length > 0,
@@ -199,6 +199,7 @@ class WallpaperSettingsStore {
   };
   setVisibility = (visibility: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { visibility } });
   setBlur = (blur: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { blur } });
+  setMotion = (motion: "static" | "dynamic"): Promise<void> => this.#enqueue({ kind: "set", patch: { motion } });
   importImage = (): Promise<void> => this.#enqueue({ kind: "import" });
   removeImage = (): Promise<void> => this.#enqueue({ kind: "remove" });
   reset = (): Promise<void> => this.#enqueue({ kind: "reset" });
@@ -211,7 +212,8 @@ function isImportResult(value: unknown): value is JokoDesktopWallpaperImportResu
 }
 
 function wallpaperEffects(entry: Record<string, unknown>) {
-  const { visibility, blur } = entry;
+  const { visibility, blur, motion } = entry;
+  if (Object.hasOwn(entry, "motion") && motion !== "static" && motion !== "dynamic") throw new TypeError("Wallpaper motion is invalid.");
   if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
     || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
     throw new TypeError("Wallpaper visibility is invalid.");
@@ -220,13 +222,14 @@ function wallpaperEffects(entry: Record<string, unknown>) {
     throw new TypeError("Wallpaper blur is invalid.");
   }
   return {
+    ...(Object.hasOwn(entry, "motion") && { motion: motion as "static" | "dynamic" }),
     ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
     ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
   };
 }
 
 export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
-  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
+  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
     || value["version"] !== 1 || !Number.isSafeInteger(value["revision"]) || (value["revision"] as number) < 1
     || (value["mode"] !== "none" && value["mode"] !== "custom")
     || typeof value["maskOpacity"] !== "number" || !Number.isFinite(value["maskOpacity"])
@@ -235,12 +238,12 @@ export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaper
     throw new TypeError("Invalid wallpaper settings.");
   }
   const image = value["customImage"];
-  if (image !== null && (!record(image) || keys(image) !== "height,id,url,width"
+  if (image !== null && (!record(image) || keys(image) !== (image["video"] === true ? "height,id,url,video,width" : "height,id,url,width")
     || typeof image["id"] !== "string" || !/^[a-f0-9]{64}$/u.test(image["id"])
-    || image["url"] !== `joko-wallpaper://image/${image["id"]}.webp`
+    || image["url"] !== (image["video"] === true ? `joko-wallpaper://video/${image["id"]}.mp4` : `joko-wallpaper://image/${image["id"]}.webp`)
     || !Number.isSafeInteger(image["width"]) || !Number.isSafeInteger(image["height"])
-    || (image["width"] as number) < 1 || (image["width"] as number) > 3840
-    || (image["height"] as number) < 1 || (image["height"] as number) > 3840)) {
+    || (image["width"] as number) < 1 || (image["width"] as number) > (image["video"] ? 8192 : 3840)
+    || (image["height"] as number) < 1 || (image["height"] as number) > (image["video"] ? 8192 : 3840))) {
     throw new TypeError("Invalid wallpaper image.");
   }
   if (value["mode"] === "custom" && image === null) throw new TypeError("Missing wallpaper image.");
@@ -248,7 +251,7 @@ export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaper
     version: 1, revision: value["revision"] as number, mode: value["mode"], maskOpacity: value["maskOpacity"],
     ...wallpaperEffects(value),
     customImage: image === null ? null : {
-      id: image["id"] as string, url: image["url"] as string,
+      ...(image["video"] === true && { video: true as const }), id: image["id"] as string, url: image["url"] as string,
       width: image["width"] as number, height: image["height"] as number
     }
   };
@@ -275,6 +278,7 @@ export function useWallpaperSettings() {
     state, reload: store?.reload ?? noOperation, setMode: store?.setMode ?? noOperation,
     setMaskOpacity: store?.setMaskOpacity ?? noOperation, importImage: store?.importImage ?? noOperation,
     setVisibility: store?.setVisibility ?? noOperation, setBlur: store?.setBlur ?? noOperation,
+    setMotion: store?.setMotion ?? noOperation,
     removeImage: store?.removeImage ?? noOperation, reset: store?.reset ?? noOperation
   };
 }

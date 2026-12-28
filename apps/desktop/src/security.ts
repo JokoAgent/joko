@@ -20,7 +20,7 @@ export const DESKTOP_CONTENT_SECURITY_POLICY = [
   "worker-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https: http: joko-wallpaper:",
-  "media-src 'self' data: blob:",
+  "media-src 'self' data: blob: joko-wallpaper:",
   "font-src 'self' data:",
   // CSP cannot express RFC1918/ULA ranges. The main-process webRequest policy
   // below narrows `http:`/`ws:` back to trusted local-network hosts.

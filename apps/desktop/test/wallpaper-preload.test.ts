@@ -53,6 +53,23 @@ function loadPreload() {
 }
 
 describe("actual Desktop wallpaper preload bridge", () => {
+  it("binds motion and MP4 metadata to the native picker without accepting paths or external media", async () => {
+    const f = loadPreload();
+    const customImage = { ...image, video: true, url: `joko-wallpaper://video/${image.id}.mp4` };
+    const result = { ...settings, motion: "dynamic", customImage };
+    f.invoke.mockResolvedValueOnce(result);
+    await expect(f.api.set({ expectedRevision: 3, motion: "dynamic" })).resolves.toEqual(result);
+    expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 3, motion: "dynamic" });
+    for (const data of [{ motion: "auto" }, { motion: "static", file: "x" }]) {
+      await expect(async () => f.api.set({ expectedRevision: 3, ...data })).rejects.toThrow();
+    }
+    expect(f.invoke).toHaveBeenCalledOnce();
+    for (const url of [image.url, "file:///x.mp4", "https://example.org/x.mp4", customImage.url + "?v=1"]) {
+      f.invoke.mockResolvedValueOnce({ ...result, customImage: { ...customImage, url } });
+      await expect(f.api.get()).rejects.toThrow();
+    }
+  });
+
   it("exposes a frozen device-local API and invokes all five exact request channels", async () => {
     const f = loadPreload();
     expect(f.exposed["capabilities"]).toContain("appearance.wallpaper");

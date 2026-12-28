@@ -147,9 +147,11 @@ interface JokoDesktopWallpaperSettings {
   readonly revision: number;
   readonly mode: "none" | "custom";
   readonly maskOpacity: number;
+  readonly motion?: "static" | "dynamic";
   readonly visibility?: number | null;
   readonly blur?: number | null;
   readonly customImage: {
+    readonly video?: true;
     readonly id: string;
     readonly url: string;
     readonly width: number;
@@ -161,6 +163,7 @@ interface JokoDesktopWallpaperSettingsChange {
   readonly expectedRevision: number;
   readonly mode?: JokoDesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
+  readonly motion?: "static" | "dynamic";
   readonly visibility?: number | null;
   readonly blur?: number | null;
 }

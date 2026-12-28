@@ -8,6 +8,7 @@ import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from 
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
 import { useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
+import { WallpaperVideo } from "./components/WallpaperVideo.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
@@ -368,6 +369,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, []);
   const wallpaper = useWallpaperSettings().state.settings;
   const wallpaperActive = wallpaper?.mode === "custom" && wallpaper.customImage !== null;
+  const wallpaperVideo = wallpaperActive && wallpaper.customImage?.video ? wallpaper.customImage : undefined;
   const sessionApplicationWindow = typeof window !== "undefined" && isSessionApplicationWindow(window.location);
   const partnerApplicationWindow = typeof window !== "undefined" && partnerApplicationWindowIdentity(window.location) !== undefined;
   const extensionApplicationWindow = typeof window !== "undefined" && isExtensionApplicationWindow(window.location);
@@ -3560,16 +3562,18 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       ref={appShellRef}
       className={cx("app", shellNavigationOpen && "has-navigation", settingsRoute ? "navigation-hidden" : `navigation-${navigationMode}`, formalFilesMode && "workspace-files-mode", navigationDrag !== undefined && !settingsRoute && "is-navigation-resizing", inspectorAttached && "has-inspector")}
       data-wallpaper-active={wallpaperActive ? "true" : undefined}
+      data-wallpaper-video={wallpaperVideo ? "true" : undefined}
       data-task-visit-history={desktopTaskHistory ? "true" : undefined}
       style={{
         ...(wallpaperActive ? {
-          "--app-wallpaper-image": `url("${wallpaper.customImage!.url}")`,
+          "--app-wallpaper-image": wallpaperVideo ? "none" : `url("${wallpaper.customImage!.url}")`,
           ...wallpaperStyle(wallpaper)
         } : {}),
         "--sidebar-width": `${navigationWidth}px`,
         "--sidebar-expanded-width": `${state.preferences.navigationWidth}px`
       } as CSSProperties}
     >
+      {wallpaperVideo && <WallpaperVideo key={wallpaperVideo.id} url={wallpaperVideo.url} dynamic={wallpaper?.motion === "dynamic"} />}
       {window.jokoDesktop?.capabilities.includes("native.taskStatus") === true && <NativeTaskStatusBridge
         controller={controller}
         ownsProjection={!auxiliaryApplicationWindow}

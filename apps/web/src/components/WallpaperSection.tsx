@@ -4,15 +4,19 @@ import { ImagePlus, RotateCcw } from "lucide-react";
 import type { MessageKey, translate } from "../i18n.js";
 import { useWallpaperSettings, wallpaperVeil } from "../wallpaper-settings.js";
 import { Button, Spinner } from "./ui.js";
+import { useWallpaperPlaybackFailure } from "./WallpaperVideo.js";
 
 export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string }): JSX.Element {
-  const { state, reload, setMode, setMaskOpacity, setVisibility, setBlur, importImage, removeImage, reset } = useWallpaperSettings();
+  const { state, reload, setMode, setMaskOpacity, setVisibility, setBlur, setMotion, importImage, removeImage, reset } = useWallpaperSettings();
   const settings = state.settings;
   const disabled = !state.available || state.loading || state.busy || settings === undefined;
   const slidersDisabled = !settings || state.loading || state.busy && state.operation !== "set";
   const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
   const visible = Math.round(settings?.visibility == null ? 100 - wallpaperVeil(settings?.maskOpacity ?? 0.2, dark) : settings.visibility * 100);
   const image = settings?.customImage;
+  const playbackFailed = useWallpaperPlaybackFailure(image?.video ? image.url : undefined);
+  const defaults = settings?.mode === "none" && settings.maskOpacity === 0.2 && settings.visibility == null
+    && settings.blur == null && settings.motion !== "dynamic";
   const optionsRef = useRef<HTMLDivElement>(null);
   const restoreSelectionFocus = useRef(false);
   useLayoutEffect(() => {
@@ -36,7 +40,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
   return <section className="settings-card settings-card--content wallpaper-settings" aria-label={t("settings.wallpaper.title")} aria-busy={state.loading || state.busy}>
     <div className="wallpaper-settings__heading">
       <div><strong>{t("settings.wallpaper.title")}</strong><p className="muted">{t("settings.wallpaper.body")}</p></div>
-      <Button disabled={disabled || (settings?.mode === "none" && settings.maskOpacity === 0.2)} onClick={() => void reset()}><RotateCcw aria-hidden="true" />{t("settings.wallpaper.reset")}</Button>
+      <Button disabled={disabled || defaults} onClick={() => void reset()}><RotateCcw aria-hidden="true" />{t("settings.wallpaper.reset")}</Button>
     </div>
     {!state.available && <p className="muted" role="status">{t("settings.wallpaper.unavailable")}</p>}
     {state.loading && state.available && <p className="wallpaper-settings__pending" role="status"><Spinner />{t("common.loading")}</p>}
@@ -47,17 +51,29 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
         tabIndex={(settings?.mode ?? "none") === mode ? 0 : -1} disabled={disabled}
         onClick={() => choose(mode)} onKeyDown={moveSelection}
       >
-        <span className="wallpaper-settings__preview" style={mode === "custom" && image != null ? { backgroundImage: `url("${image.url}")` } as CSSProperties : undefined}>
-          {mode === "none" ? t("settings.wallpaper.none") : image == null ? <ImagePlus aria-hidden="true" /> : null}
+        <span className="wallpaper-settings__preview" style={mode === "custom" && image != null && !image.video ? { backgroundImage: `url("${image.url}")` } as CSSProperties : undefined}>
+          {mode === "none" ? t("settings.wallpaper.none") : image == null ? <ImagePlus aria-hidden="true" />
+            : image.video ? <video key={image.id} src={image.url} muted playsInline preload="auto" tabIndex={-1}
+              aria-hidden="true" disablePictureInPicture disableRemotePlayback /> : null}
         </span>
         <strong>{t(mode === "none" ? "settings.wallpaper.none" : "settings.wallpaper.custom")}</strong>
       </button>)}
     </div>
     <div className="wallpaper-settings__actions">
-      <Button disabled={disabled} onClick={() => void importImage()}><ImagePlus aria-hidden="true" />{t(image == null ? "settings.wallpaper.choose" : "settings.wallpaper.replace")}</Button>
-      {image != null && <Button disabled={disabled} onClick={() => void removeImage()}>{t("settings.wallpaper.remove")}</Button>}
+      <Button disabled={disabled} onClick={() => void importImage()}><ImagePlus aria-hidden="true" />{t(image == null ? "settings.wallpaper.choose"
+        : image.video ? "settings.wallpaper.replaceVideo" : "settings.wallpaper.replace")}</Button>
+      {image != null && <Button disabled={disabled} onClick={() => void removeImage()}>{t(image.video ? "settings.wallpaper.removeVideo" : "settings.wallpaper.remove")}</Button>}
       <p className="muted">{t("settings.wallpaper.hint")}</p>
     </div>
+    {image?.video && settings?.mode === "custom" && <>
+      <label className="wallpaper-settings__actions">
+        <input type="checkbox" checked={settings.motion === "dynamic"} disabled={disabled}
+          onChange={event => void setMotion(event.currentTarget.checked ? "dynamic" : "static")} />
+        {t("settings.wallpaper.motion")}
+      </label>
+      <p className="muted">{t("settings.wallpaper.motionHint")}</p>
+      {playbackFailed && <p role="alert">{t("settings.wallpaper.playbackFailed")}</p>}
+    </>}
     <label className="wallpaper-settings__mask">
       <span>{t("settings.wallpaper.mask")}</span>
       <input type="range" min={0} max={1} step={0.05} value={settings?.maskOpacity ?? 0.2}

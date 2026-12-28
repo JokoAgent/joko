@@ -45,7 +45,7 @@ it("exposes the native wallpaper controls through the actual Appearance settings
   expect(section.querySelector("output")?.textContent).toBe("20%");
   expect(button(section, "Replace image")).toBeDefined();
   expect(section.querySelector<HTMLElement>(".wallpaper-settings__preview[style]")?.style.backgroundImage).toContain(image.url);
-  await click(section, "Custom image");
+  await click(section, "Custom wallpaper");
   expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 2, mode: "custom" });
   expect(native.api.import).not.toHaveBeenCalled();
 });
@@ -64,11 +64,11 @@ it("keeps native cancellation and import failure on the confirmed image while bu
   expect(section.getAttribute("aria-busy")).toBe("true");
   expect(button(section, "Remove image").disabled).toBe(true);
   await act(async () => selected.resolve({ cancelled: true }));
-  expect(radio(section, "Custom image").getAttribute("aria-checked")).toBe("true");
+  expect(radio(section, "Custom wallpaper").getAttribute("aria-checked")).toBe("true");
   expect(section.querySelector('[role="alert"]')).toBeNull();
   native.api.import.mockRejectedValueOnce(new Error("safe import failure"));
   await click(section, "Replace image");
-  expect(section.querySelector('[role="alert"]')?.textContent).toContain("The last saved image is kept.");
+  expect(section.querySelector('[role="alert"]')?.textContent).toContain("The last saved wallpaper is kept.");
   expect(section.querySelector<HTMLElement>(".wallpaper-settings__preview[style]")?.style.backgroundImage).toContain(image.url);
   await click(section, "Retry");
   expect(section.querySelector('[role="alert"]')).toBeNull();
@@ -78,15 +78,15 @@ it("imports, replaces and removes using only the current native revision and res
   const native = installNative(settings(1, "none", 0.2, null));
   const view = await render(<WallpaperSection t={t} />);
   const section = wallpaper(view.host);
-  await click(section, "Custom image");
+  await click(section, "Custom wallpaper");
   expect(native.api.import).toHaveBeenCalledWith(1);
-  expect(radio(section, "Custom image").getAttribute("aria-checked")).toBe("true");
+  expect(radio(section, "Custom wallpaper").getAttribute("aria-checked")).toBe("true");
   await click(section, "Replace image");
   expect(native.api.import).toHaveBeenLastCalledWith(2);
   await click(section, "Remove image");
   expect(native.api.remove).toHaveBeenCalledWith(3);
   expect(radio(section, "None").getAttribute("aria-checked")).toBe("true");
-  expect(button(section, "Choose image")).toBeDefined();
+  expect(button(section, "Choose image or video")).toBeDefined();
   expect([...section.querySelectorAll<HTMLElement>(".wallpaper-settings__preview")].every((preview) => preview.style.backgroundImage === "")).toBe(true);
 });
 
@@ -152,7 +152,7 @@ it("shows an initial read failure and explicitly retries without enabling writes
   native.api.get.mockResolvedValueOnce({ ...settings(1), maskOpacity: 0.63 });
   const view = await render(<WallpaperSection t={t} />);
   const section = wallpaper(view.host);
-  expect(button(section, "Choose image").disabled).toBe(true);
+  expect(button(section, "Choose image or video").disabled).toBe(true);
   expect(section.querySelector('[role="alert"]')?.textContent).toContain("Could not load wallpaper settings.");
   await click(section, "Retry");
   expect(button(section, "Replace image").disabled).toBe(false);
@@ -185,8 +185,50 @@ it("makes the browser limitation explicit without creating a browser file picker
   Reflect.deleteProperty(window, "jokoDesktop");
   const view = await render(<WallpaperSection t={t} />);
   expect(wallpaper(view.host).textContent).toContain("native image picker");
-  expect(button(wallpaper(view.host), "Choose image").disabled).toBe(true);
+  expect(button(wallpaper(view.host), "Choose image or video").disabled).toBe(true);
   expect(view.host.querySelector('input[type="file"]')).toBeNull();
+});
+
+it("plays approved video on request, pauses while hidden or reduced, and removes it across the shared canvas", async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => media);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const video = { ...image, video: true as const, url: `joko-wallpaper://video/${imageId}.mp4` };
+  const native = installNative(settings(1, "custom", 0.2, video));
+  const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
+  const section = wallpaper(view.host);
+  const canvas = required(view.host.querySelector<HTMLVideoElement>(".app-wallpaper-video"));
+  const toggle = required(section.querySelector<HTMLInputElement>('input[type="checkbox"]'));
+  expect(canvas.src).toBe(video.url);
+  expect(canvas.loop).toBe(true);
+  expect(toggle.checked).toBe(false);
+  expect(play).not.toHaveBeenCalled();
+  await act(async () => toggle.click());
+  expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 1, motion: "dynamic" });
+  expect(canvas.muted).toBe(true);
+  expect(play).toHaveBeenCalledOnce();
+  pause.mockClear();
+  hidden.mockReturnValue(true);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(pause).toHaveBeenCalledOnce();
+  media.matches = true;
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(play).toHaveBeenCalledOnce();
+  media.matches = false;
+  await act(async () => { media.dispatchEvent(new Event("change")); });
+  expect(play).toHaveBeenCalledTimes(2);
+  canvas.currentTime = 3;
+  await act(async () => toggle.click());
+  expect(canvas.currentTime).toBe(0);
+  await act(async () => { canvas.dispatchEvent(new Event("error")); });
+  expect(section.textContent).toContain("This video could not play.");
+  await click(section, "Remove video");
+  expect(native.api.remove).toHaveBeenCalledWith(3);
+  expect(view.host.querySelector(".app-wallpaper-video")).toBeNull();
+  expect(section.textContent).not.toContain("This video could not play.");
 });
 
 it.each([

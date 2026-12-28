@@ -2,6 +2,29 @@ import { describe, expect, it } from "vitest";
 import { createDesktopWallpaperProtocolHandler } from "./wallpaper-protocol.js";
 
 const id = "a".repeat(64), url = `joko-wallpaper://image/${id}.webp`;
+it("serves only the current private video, supports media byte ranges and checks the owner after reading", async () => {
+  const target = `joko-wallpaper://video/${id}.mp4`;
+  let current = true;
+  const handler = createDesktopWallpaperProtocolHandler({
+    readImage: async () => { throw new Error("not an image"); },
+    readVideo: async value => {
+      if (value !== id) current = false;
+      return new Uint8Array([0, 1, 2, 3, 4]);
+    }
+  }, () => { if (!current) throw new Error("retired"); });
+  for (const range of ["bytes=2-4", "bytes=-3", "bytes=2-", "bytes=2-999"]) {
+    const response = await handler(new Request(target, { headers: { range } }));
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(response.headers.get("content-range")).toBe("bytes 2-4/5");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([2, 3, 4]));
+  }
+  for (const range of ["bytes=5-", "bytes=2-1", "bytes=-0", "bytes=1-2,3-4"]) {
+    expect((await handler(new Request(target, { headers: { range } }))).status).toBe(416);
+  }
+  expect((await handler(new Request(target + "?file=1"))).status).toBe(403);
+  expect((await handler(new Request(target.replace(id, "b".repeat(64))))).status).toBe(404);
+});
 describe("Desktop wallpaper protocol", () => {
   it("serves only the exact owned image and HEAD without a body", async () => {
     const bytes = new Uint8Array([1, 2, 3]); let reads = 0;
