@@ -2,6 +2,8 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LocalState } from "./local-state.js";
 import { executePluginAppearance } from "./plugin-appearance.js";
+import { currentWallpaper } from "./wallpaper-settings.js";
+import { pluginWallpaperSource } from "./plugin-wallpaper.js";
 
 beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -95,7 +97,7 @@ it("commits decoded font bytes with the matching role and forgets them on a manu
   const publish = vi.fn();
   const reference = "asset:reading";
   const bytes = new Uint8Array([0, 1, 2, 3]).buffer;
-  const read = vi.fn(async () => ({ bytes, sha256: "c".repeat(64) }));
+  const read = vi.fn(async () => ({ bytes, mediaType: "font/ttf", sha256: "c".repeat(64) }));
   vi.stubGlobal("FontFace", class { async load() { return this; } });
   const execute = (command: unknown, owner = source) => executePluginAppearance(local, publish,
     ["uiFont", "bodyFont", "codeFont"], command, async () => true, () => true, false, { source: owner, read });
@@ -122,7 +124,7 @@ it("rejects malformed, undecodable or withdrawn resources before any part of the
   const local = await LocalState.open(), publish = vi.fn();
   const before = await local.readPluginAppearance(() => {});
   const source = { node: "a", extensionId: "test", generation: "one" };
-  const read = vi.fn(async () => ({ bytes: new ArrayBuffer(16), sha256: "a".repeat(64) }));
+  const read = vi.fn(async () => ({ bytes: new ArrayBuffer(16), mediaType: "font/ttf", sha256: "a".repeat(64) }));
   const execute = (font: unknown, authorize = async () => true) =>
     executePluginAppearance(local, publish, ["bodyFont", "reading"], { patch: { reading: { maxWidth: 450 }, bodyFont: font } },
       authorize, () => true, false, { source, read });
@@ -158,6 +160,48 @@ it("does not commit after withdrawal or over another document's newer appearance
   expect(await apply(true)).toMatchObject({ ok: false });
   expect((await other.readRendererSettings("appearance", () => {})).value).toMatchObject({ uiSize: 18 });
   expect(publish).not.toHaveBeenCalled();
+});
+
+it("resolves approved wallpaper resources before writing effects and keeps private media out of the reply", async () => {
+  const local = await LocalState.open();
+  const id = "b".repeat(64), posterId = "c".repeat(64);
+  const source = { node: "managed", extensionId: "test", generation: "one" };
+  const initial = { version: 1, revision: 1, mode: "none", maskOpacity: 0.2, customImage: null } as const;
+  const video = { video: true, id, url: `joko-wallpaper://video/${id}.mp4`, width: 640, height: 480 } as const;
+  const saved = { ...initial, revision: 2, mode: "custom", motion: "dynamic", customImage: video,
+    plugin: { source: pluginWallpaperSource(source), posterId } } as const;
+  const set = vi.fn(async () => saved);
+  const wallpaper = { get: async () => initial, set, import: vi.fn(), reset: vi.fn(), remove: vi.fn(), onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", "appearance.wallpaperPresets"], wallpaper } });
+  const read = vi.fn(async (_field: string, ref: string) => {
+    if (ref === "asset:missing") throw new Error("not declared");
+    const movie = ref === "asset:movie";
+    return { bytes: new Uint8Array([movie ? 1 : 2]).buffer, mediaType: movie ? "video/mp4" : "image/png", sha256: movie ? id : posterId };
+  });
+  const publish = vi.fn();
+  const execute = (patch: unknown, authorize = async () => true) =>
+    executePluginAppearance(local, publish, ["wallpaper", "uiFont"], { patch }, authorize, () => true, true, { source, read });
+  const resource = "asset:movie", fallbackResource = "asset:poster";
+  for (const patch of [{ fallbackResource }, { resource, mode: "custom" }, { resource: "file:///private" },
+    { resource, fallbackResource: "https://example.com/image" }, { pluginMedia: null }]) {
+    expect(await execute({ wallpaper: patch })).toEqual({ ok: false, errorCode: "INVALID_REQUEST" });
+  }
+  expect(read).not.toHaveBeenCalled();
+  expect(await execute({ wallpaper: { resource, fallbackResource: resource } })).toEqual({ ok: false, errorCode: "RESOURCE_TYPE" });
+  expect(await execute({ uiFont: { size: 19 }, wallpaper: { resource, fallbackResource: "asset:missing" } }))
+    .toEqual({ ok: false, errorCode: "RESOURCE_UNAVAILABLE" });
+  let calls = 0;
+  expect(await execute({ wallpaper: { resource } }, async () => ++calls === 1)).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+  expect(set).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+  const reply = await execute({ wallpaper: { resource, fallbackResource, motion: "dynamic" } });
+  expect(reply).toMatchObject({ ok: true, result: { values: { wallpaper: { mode: "custom", motion: "dynamic" } } } });
+  expect(JSON.stringify(reply)).not.toContain(id);
+  expect(JSON.stringify(reply)).not.toContain(posterId);
+  expect(set.mock.calls).toEqual([[{ expectedRevision: 1, mode: "custom", motion: "dynamic",
+    pluginMedia: { source: saved.plugin.source, bytes: new Uint8Array([1]), poster: new Uint8Array([2]) } }]]);
+  expect(currentWallpaper(saved)).toEqual(video);
+  expect(currentWallpaper({ ...saved, motion: "static" })).toEqual({ id: posterId, url: `joko-wallpaper://image/${posterId}.webp` });
 });
 
 it("limits wallpaper to local Desktop controls, uses the native revision and resets without deleting the user's image", async () => {

@@ -15,14 +15,21 @@ export function pluginAppearanceSource(profile: ConnectionProfile, extensionId: 
     generation: JSON.stringify([owner.resourceId, owner.resourceRevision.toString(), owner.discoveredRevision]) };
 }
 
-export function fontAuthorization(state: ControllerState, role: FontRole, font: PluginFont) {
+export function approvedAppearanceSources(state: ControllerState, role: FontRole | "wallpaper") {
   const profile = state.activeProfile;
   if (state.connectionState !== "connected" || state.sessionAccess?.role === "guest" || !profile
-    || savedConnectionProfileKey(profile) !== font.node || !state.snapshot.extensionCatalogRevision) return "inactive";
-  const entry = state.snapshot.extensions.find(item => item.id === font.extensionId);
-  return entry?.owner.kind === "resource" && entry.installed && entry.enabled && entry.hostUi && entry.setup.state === "ready"
-    && sameAppearanceSource(font, pluginAppearanceSource(profile, entry.id, entry.owner))
-    && entry.permissions.some(grant => grant.id === extensionAppearancePermission(role) && grant.granted) ? "active" : "revoked";
+    || !state.snapshot.extensionCatalogRevision) return;
+  return state.snapshot.extensions.flatMap(entry =>
+    entry.owner.kind === "resource" && entry.installed && entry.enabled && entry.hostUi && entry.setup.state === "ready"
+      && entry.permissions.some(grant => grant.id === extensionAppearancePermission(role) && grant.granted)
+      ? [pluginAppearanceSource(profile, entry.id, entry.owner)] : []);
+}
+
+export function fontAuthorization(state: ControllerState, role: FontRole, font: PluginFont) {
+  if (!state.activeProfile || savedConnectionProfileKey(state.activeProfile) !== font.node) return "inactive";
+  const allowed = approvedAppearanceSources(state, role);
+  if (!allowed) return "inactive";
+  return allowed.some(entry => sameAppearanceSource(font, entry)) ? "active" : "revoked";
 }
 
 export function usePluginFonts(state: ControllerState, local: LocalState | undefined,

@@ -54,6 +54,22 @@ function loadPreload(platform = "win32") {
 }
 
 describe("actual Desktop wallpaper preload bridge", () => {
+  it("admits only plugin media bytes on input and opaque owned IDs on readback", async () => {
+    const f = loadPreload();
+    const source = "e".repeat(64), posterId = "c".repeat(64);
+    const media = { source, bytes: Uint8Array.of(1, 2), poster: Uint8Array.of(3) };
+    const change = { expectedRevision: 3, mode: "custom", pluginMedia: media };
+    f.invoke.mockResolvedValueOnce({ ...settings, plugin: { source, posterId } });
+    expect((await f.api.set(change)).plugin).toEqual({ source, posterId });
+    expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.wallpaperSet, change);
+    for (const pluginMedia of [{ ...media, path: "x" }, { ...media, bytes: [] }, { ...media, source: "../x" }, { ...media, poster: new Uint8Array() }]) {
+      await expect(async () => f.api.set({ ...change, pluginMedia })).rejects.toThrow();
+    }
+    expect(f.invoke).toHaveBeenCalledOnce();
+    f.invoke.mockResolvedValueOnce({ ...settings, plugin: { source, posterId: "file:///x" } });
+    await expect(f.api.get()).rejects.toThrow();
+  });
+
   it("accepts only typed playlist changes and rejects unowned IDs and local paths on readback", async () => {
     const f = loadPreload();
     const entry = { key: image.id, name: "private.png" };

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, lstatSync, realpathSync, renameSync } from "node:fs";
 import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { emptyWallpaperPlaylist, isWallpaperMode, parseWallpaperPlaylist, parseWallpaperPlaylistAction,
+import { emptyWallpaperPlaylist, isWallpaperMode, parsePluginWallpaperOwner, parseWallpaperPlaylist, parseWallpaperPlaylistAction,
   type WallpaperPlaylist, type WallpaperPlaylistAction, type WallpaperPlaylistItem } from "@joko/contracts";
 import { changePlaylist } from "./wallpaper-playlist.js";
 import { parseDesktopWallpaperSettingsChange, wallpaperEffects, type DesktopWallpaperSettings, type DesktopWallpaperSettingsChange } from "./channels.js";
@@ -12,6 +12,7 @@ import { DesktopWallpaperError, WALLPAPER_MAXIMUM_BYTES, assertStoredWallpaperIm
 
 type Image = NonNullable<DesktopWallpaperSettings["customImage"]>;
 interface PersistedSettings { readonly version: 1; readonly revision: number; readonly mode: DesktopWallpaperSettings["mode"];
+  readonly plugin?: import("@joko/contracts").PluginWallpaperOwner;
   readonly playlist?: WallpaperPlaylist;
   readonly appIcon?: DesktopWallpaperSettings["appIcon"];
   readonly visibility?: number | null; readonly blur?: number | null; readonly motion?: "static" | "dynamic";
@@ -57,24 +58,46 @@ export class DesktopWallpaperStore {
       try { parsed = parseDesktopWallpaperSettingsChange(change); }
       catch { throw new DesktopWallpaperError("UNAVAILABLE"); }
       if (parsed.appIcon !== undefined && !this.#dockAvailable) throw new DesktopWallpaperError("UNAVAILABLE");
-      if (parsed.mode === "custom" && this.#value.customImage === null) throw new DesktopWallpaperError("UNAVAILABLE");
-      const { expectedRevision: _, ...patch } = parsed;
-      return this.#commit({ ...persisted(this.#value, patch.mode !== undefined), ...patch }, assertCurrent);
+      const { expectedRevision: _, pluginMedia, ...patch } = parsed;
+      const base = persisted(this.#value, patch.mode !== undefined);
+      if (pluginMedia === null) {
+        if (!base.plugin || Object.keys(patch).length) throw new DesktopWallpaperError("UNAVAILABLE");
+        return this.#commit(withoutPlugin(base), assertCurrent);
+      }
+      if (pluginMedia) {
+        if (patch.mode !== "custom" || patch.appIcon !== undefined) throw new DesktopWallpaperError("UNAVAILABLE");
+        try {
+          const customImage = await this.#ingestBytes(pluginMedia.bytes, assertCurrent);
+          const poster = pluginMedia.poster && await this.#ingestBytes(pluginMedia.poster, assertCurrent, false);
+          return await this.#commit({ ...base, ...patch, customImage, plugin: {
+            source: pluginMedia.source, ...(poster && { posterId: poster.id })
+          } }, assertCurrent);
+        } catch (error) {
+          await this.#collectUnusedImages().catch(() => undefined);
+          throw error;
+        }
+      }
+      if (patch.mode === "custom" && !base.customImage) throw new DesktopWallpaperError("UNAVAILABLE");
+      const next = patch.mode !== undefined && patch.mode !== "custom" ? withoutPlugin(base) : base;
+      return this.#commit({ ...next, ...patch }, assertCurrent);
     });
   }
   importFromSelectedFile(path: string, expectedRevision: number, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
     return this.#enqueue(async () => {
       await this.#admit(expectedRevision, assertCurrent);
       const customImage = await this.#ingest(path, assertCurrent);
-      return this.#commit({ ...persisted(this.#value, true), mode: "custom", customImage }, assertCurrent);
+      return this.#commit({ ...withoutPlugin(persisted(this.#value, true)), mode: "custom", customImage }, assertCurrent);
     });
   }
   async #ingest(path: string, assertCurrent: () => void): Promise<NonNullable<PersistedSettings["customImage"]>> {
     let selected: Uint8Array;
     try { selected = await readRegularFileSnapshot(path, WALLPAPER_VIDEO_MAXIMUM_BYTES); }
     catch { throw new DesktopWallpaperError("INVALID_IMAGE"); }
+    return this.#ingestBytes(selected, assertCurrent);
+  }
+  async #ingestBytes(selected: Uint8Array, assertCurrent: () => void, allowVideo = true): Promise<NonNullable<PersistedSettings["customImage"]>> {
     assertCurrent();
-    const video = wallpaperVideoSize(selected);
+    const video = allowVideo && wallpaperVideoSize(selected);
     const image = video ? { ...video, bytes: selected } : await prepareWallpaperImage(selected);
     assertCurrent(); await this.#assertDirectories(); assertCurrent();
     const id = hash(image.bytes), destination = join(this.#mediaDirectory, id + (video ? ".mp4" : ".webp"));
@@ -108,16 +131,17 @@ export class DesktopWallpaperStore {
   }
   remove(expectedRevision: number, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
     return this.#enqueue(async () => { await this.#admit(expectedRevision, assertCurrent);
-      return this.#commit({ ...persisted(this.#value, true), mode: "none", customImage: null }, assertCurrent); });
+      return this.#commit({ ...withoutPlugin(persisted(this.#value, true)), mode: "none", customImage: null }, assertCurrent); });
   }
   reset(expectedRevision: number, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
     return this.#enqueue(async () => { await this.#admit(expectedRevision, assertCurrent);
-      return this.#commit({ ...persisted(this.#value, true), mode: "none", maskOpacity: 0.2, visibility: null, blur: null,
+      return this.#commit({ ...withoutPlugin(persisted(this.#value, true)), mode: "none", maskOpacity: 0.2, visibility: null, blur: null,
         ...(this.#value.motion && { motion: "static" as const }) }, assertCurrent); });
   }
   #canRead(id: string, video: boolean): boolean {
     const { customImage, playlist } = this.#value;
     return this.#initialized && (customImage?.id === id && !!customImage.video === video
+      || !video && this.#value.plugin?.posterId === id
       || playlist?.current === id && playlist.entries.some(item => item.key === id && !!item.video === video));
   }
   async readImage(id: string): Promise<Uint8Array> {
@@ -155,6 +179,11 @@ export class DesktopWallpaperStore {
     const bytes = await readPrivateFile(this.#settingsPath); await this.#assertDirectories();
     if (bytes !== undefined) {
       const parsed = parseSettings(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      if (parsed.plugin?.posterId) {
+        const id = parsed.plugin.posterId;
+        const poster = await readRegularFileSnapshot(join(this.#mediaDirectory, id + ".webp"), WALLPAPER_MAXIMUM_BYTES);
+        if (hash(poster) !== id || !isWebp(poster)) throw new DesktopWallpaperError("UNAVAILABLE");
+      }
       if (parsed.customImage?.video) {
         const { id, width, height } = parsed.customImage;
         const bytes = await readRegularFileSnapshot(join(this.#mediaDirectory, `${id}.mp4`), WALLPAPER_VIDEO_MAXIMUM_BYTES);
@@ -220,7 +249,7 @@ export class DesktopWallpaperStore {
     const playlist = new Set(this.#value.playlist?.entries.map(item => item.key));
     for (const name of await readdir(this.#mediaDirectory)) {
       const match = /^([a-f0-9]{64})\.(webp|mp4)$/u.exec(name);
-      if (!match || match[1] === this.#value.customImage?.id || playlist.has(match[1]!)) continue;
+      if (!match || match[1] === this.#value.customImage?.id || match[1] === this.#value.plugin?.posterId || playlist.has(match[1]!)) continue;
       const path = join(this.#mediaDirectory, name);
       const before = await lstat(path);
       if (!before.isFile() || before.isSymbolicLink()) continue;
@@ -251,7 +280,7 @@ export async function writeWallpaperSettings(path: string, bytes: Uint8Array, be
   } finally { await handle?.close(); await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
 }
 function parseSettings(value: unknown): PersistedSettings {
-  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur", "motion", "appIcon", "playlist"])) throw new DesktopWallpaperError("UNAVAILABLE");
+  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur", "motion", "appIcon", "playlist", "plugin"])) throw new DesktopWallpaperError("UNAVAILABLE");
   const record = value as Record<string, unknown>;
   if (record["version"] !== 1 || !Number.isSafeInteger(record["revision"]) || (record["revision"] as number) < 1
     || !isWallpaperMode(record["mode"]) || !validOpacity(record["maskOpacity"])) throw new DesktopWallpaperError("UNAVAILABLE");
@@ -259,12 +288,18 @@ function parseSettings(value: unknown): PersistedSettings {
   const validSize = (value: number) => image?.video === true ? Number.isSafeInteger(value) && value >= 1 && value <= 8192 : validDimension(value);
   if (image !== null && (!exactKeys(image, ["id", "width", "height"], ["video"]) || !validWallpaperImageId(image.id)
     || Object.hasOwn(image, "video") && image.video !== true || !validSize(image.width) || !validSize(image.height))) throw new DesktopWallpaperError("UNAVAILABLE");
+  if (Object.hasOwn(record, "plugin") && record["mode"] !== "custom") throw new DesktopWallpaperError("UNAVAILABLE");
   if (record["mode"] === "custom" && image === null) throw new DesktopWallpaperError("UNAVAILABLE");
   return { version: 1, revision: record["revision"] as number, mode: record["mode"], ...wallpaperEffects(record),
+    ...(Object.hasOwn(record, "plugin") && { plugin: parsePluginWallpaperOwner(record["plugin"]) }),
     ...(Object.hasOwn(record, "playlist") && { playlist: parseWallpaperPlaylist(record["playlist"]) }),
     maskOpacity: record["maskOpacity"] as number, customImage: image === null ? null : {
       id: image.id, width: image.width, height: image.height, ...(image.video && { video: true as const })
     } };
+}
+function withoutPlugin(settings: PersistedSettings): PersistedSettings {
+  const { plugin, ...rest } = settings;
+  return plugin ? { ...rest, mode: "none", customImage: null } : settings;
 }
 function projection(record: PersistedSettings): DesktopWallpaperSettings {
   return Object.freeze({ ...record, customImage: record.customImage === null ? null

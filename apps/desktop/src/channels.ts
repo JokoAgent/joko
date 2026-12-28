@@ -1,4 +1,4 @@
-import { isWallpaperMode } from "@joko/contracts";
+import { isWallpaperMode, parsePluginWallpaperInput } from "@joko/contracts";
 
 export const DESKTOP_CHANNELS = {
   windowMinimize: "joko:window:minimize",
@@ -1098,6 +1098,7 @@ export interface DesktopMainWindowCloseSettingsChange {
 }
 
 export interface DesktopWallpaperSettings {
+  readonly plugin?: import("@joko/contracts").PluginWallpaperOwner;
   readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
@@ -1117,6 +1118,7 @@ export interface DesktopWallpaperSettings {
 }
 
 export interface DesktopWallpaperSettingsChange {
+  readonly pluginMedia?: import("@joko/contracts").PluginWallpaperInput | null;
   readonly expectedRevision: number;
   readonly mode?: DesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
@@ -1159,7 +1161,7 @@ export function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWall
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon", "pluginMedia"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && !isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
@@ -1169,6 +1171,7 @@ export function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWall
   }
   return {
     expectedRevision,
+    ...(Object.hasOwn(entry, "pluginMedia") && { pluginMedia: parsePluginWallpaperInput(entry["pluginMedia"]) }),
     ...(Object.hasOwn(entry, "mode") ? { mode: entry["mode"] as DesktopWallpaperSettings["mode"] } : {}),
     ...(Object.hasOwn(entry, "maskOpacity") ? { maskOpacity: maskOpacity as number } : {}),
     ...wallpaperEffects(entry)

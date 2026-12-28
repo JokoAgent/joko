@@ -143,6 +143,7 @@ interface JokoDesktopLoginItemState {
 }
 
 interface JokoDesktopWallpaperSettings {
+  readonly plugin?: import("@joko/contracts").PluginWallpaperOwner;
   readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
@@ -162,6 +163,7 @@ interface JokoDesktopWallpaperSettings {
 }
 
 interface JokoDesktopWallpaperSettingsChange {
+  readonly pluginMedia?: import("@joko/contracts").PluginWallpaperInput | null;
   readonly expectedRevision: number;
   readonly mode?: JokoDesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;

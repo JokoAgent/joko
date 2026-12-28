@@ -1,4 +1,4 @@
-import { isWallpaperMode, isWallpaperPreset, parseWallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
+import { parsePluginWallpaperOwner, isWallpaperMode, isWallpaperPreset, parseWallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 type WallpaperApi = NonNullable<JokoDesktopApi["wallpaper"]>;
@@ -239,7 +239,7 @@ function wallpaperEffects(entry: Record<string, unknown>) {
 }
 
 export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
-  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
+  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist" && key !== "plugin").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
     || value["version"] !== 1 || !Number.isSafeInteger(value["revision"]) || (value["revision"] as number) < 1
     || !isWallpaperMode(value["mode"])
     || typeof value["maskOpacity"] !== "number" || !Number.isFinite(value["maskOpacity"])
@@ -256,10 +256,12 @@ export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaper
     || (image["height"] as number) < 1 || (image["height"] as number) > (image["video"] ? 8192 : 3840))) {
     throw new TypeError("Invalid wallpaper image.");
   }
+  if (Object.hasOwn(value, "plugin") && value["mode"] !== "custom") throw new TypeError("Invalid plugin wallpaper.");
   if (value["mode"] === "custom" && image === null) throw new TypeError("Missing wallpaper image.");
   return {
     version: 1, revision: value["revision"] as number, mode: value["mode"], maskOpacity: value["maskOpacity"],
     ...wallpaperEffects(value),
+    ...(Object.hasOwn(value, "plugin") && { plugin: parsePluginWallpaperOwner(value["plugin"]) }),
     ...(Object.hasOwn(value, "playlist") && { playlist: parseWallpaperPlaylist(value["playlist"]) }),
     customImage: image === null ? null : {
       ...(image["video"] === true && { video: true as const }), id: image["id"] as string, url: image["url"] as string,
@@ -310,7 +312,14 @@ export function currentWallpaper(settings?: JokoDesktopWallpaperSettings):
   const entry = list?.current && list.entries.find(item => item.key === list.current);
   const selection = entry ? entry.key : settings?.mode;
   if (isWallpaperPreset(selection)) return { id: selection, preset: selection };
-  if (!entry) return settings?.mode === "custom" ? settings.customImage ?? undefined : undefined;
+  if (!entry) {
+    if (settings?.mode !== "custom") return;
+    if (settings.plugin?.posterId && settings.customImage?.video && settings.motion !== "dynamic") {
+      const id = settings.plugin.posterId;
+      return { id, url: `joko-wallpaper://image/${id}.webp` };
+    }
+    return settings.customImage ?? undefined;
+  }
   return { id: entry.key, video: entry.video,
     url: entry.video ? `joko-wallpaper://video/${entry.key}.mp4` : `joko-wallpaper://image/${entry.key}.webp` };
 }

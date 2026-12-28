@@ -10,6 +10,46 @@ export function isWallpaperMode(value: unknown): value is WallpaperPreset | "non
   return value === "none" || value === "custom" || isWallpaperPreset(value);
 }
 
+/** Bytes travel only on the trusted renderer-to-main channel. Persisted
+ * ownership contains opaque identifiers, never the package path or payload. */
+export interface PluginWallpaperInput {
+  readonly source: string;
+  readonly bytes: Uint8Array;
+  readonly poster?: Uint8Array;
+}
+export interface PluginWallpaperOwner {
+  readonly source: string;
+  readonly posterId?: string;
+}
+
+function assetDigest(value: unknown): string {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) throw new TypeError("Invalid wallpaper identity.");
+  return value;
+}
+
+function wallpaperBytes(value: unknown, limit: number): Uint8Array {
+  if (!(value instanceof Uint8Array) || !value.byteLength || value.byteLength > limit || !(value.buffer instanceof ArrayBuffer)) {
+    throw new TypeError("Invalid wallpaper bytes.");
+  }
+  return value;
+}
+
+export function parsePluginWallpaperInput(value: unknown): PluginWallpaperInput | null {
+  if (value === null) return null;
+  const item = record(value);
+  const poster = Object.hasOwn(item, "poster");
+  keys(item, poster ? "bytes,poster,source" : "bytes,source");
+  return { source: assetDigest(item.source), bytes: wallpaperBytes(item.bytes, 100 * 1024 * 1024),
+    ...(poster && { poster: wallpaperBytes(item.poster, 20 * 1024 * 1024) }) };
+}
+
+export function parsePluginWallpaperOwner(value: unknown): PluginWallpaperOwner {
+  const item = record(value);
+  const poster = Object.hasOwn(item, "posterId");
+  keys(item, poster ? "posterId,source" : "source");
+  return { source: assetDigest(item.source), ...(poster && { posterId: assetDigest(item.posterId) }) };
+}
+
 export interface WallpaperPlaylistItem {
   readonly key: string;
   readonly name: string;

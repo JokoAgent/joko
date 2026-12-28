@@ -38,8 +38,7 @@ it("preserves the Dock choice across wallpaper resets and restarts only on suppo
   expect(await store.initialize()).not.toHaveProperty("appIcon");
 });
 
-it("keeps the approved MP4 private and preserves static or dynamic playback across resets and restarts", async () => {
-  const { root, directory, store, selected } = await fixture();
+function videoFixture() {
   const box = (name: string, ...parts: Buffer[]) => {
     const bytes = Buffer.concat([Buffer.alloc(8), ...parts]);
     bytes.writeUInt32BE(bytes.length);
@@ -49,10 +48,15 @@ it("keeps the approved MP4 private and preserves static or dynamic playback acro
   const header = Buffer.alloc(84);
   header.writeUInt32BE(1920 * 65536, 76);
   header.writeUInt32BE(1080 * 65536, 80);
-  const input = join(root, "background.mp4");
-  const data = Buffer.concat([box("ftyp", Buffer.from("isom0000")), box("mdat", Buffer.from("sample")),
+  return Buffer.concat([box("ftyp", Buffer.from("isom0000")), box("mdat", Buffer.from("sample")),
     box("moov", box("mvhd", Buffer.alloc(32)), box("trak", box("tkhd", header),
       box("mdia", box("hdlr", Buffer.from("00000000vide")), box("minf", box("stbl", box("stsd", Buffer.alloc(16)))))))]);
+}
+
+it("keeps the approved MP4 private and preserves static or dynamic playback across resets and restarts", async () => {
+  const { root, directory, store, selected } = await fixture();
+  const input = join(root, "background.mp4");
+  const data = videoFixture();
   await writeFile(input, data.subarray(0, -1));
   await expect(store.importFromSelectedFile(input, 1)).rejects.toMatchObject({ code: "INVALID_IMAGE" });
   await writeFile(input, data);
@@ -89,6 +93,47 @@ async function secondImage(root: string): Promise<string> {
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
 describe("Desktop wallpaper store", () => {
+  it("publishes the video and poster together and retires only the original plugin media", async () => {
+    const { directory, store, source, root } = await fixture();
+    const pluginMedia = { source: "a".repeat(64), bytes: videoFixture(), poster: source };
+    const installed = await store.set({ expectedRevision: 1, mode: "custom", motion: "dynamic", pluginMedia });
+    expect(installed.plugin?.source).toBe(pluginMedia.source);
+    const video = installed.customImage!.id, poster = installed.plugin!.posterId!;
+    expect(Buffer.from(await store.readVideo(video))).toEqual(pluginMedia.bytes);
+    expect((await sharp(await store.readImage(poster)).metadata()).format).toBe("webp");
+    const reopened = new DesktopWallpaperStore({ directory });
+    expect(await reopened.initialize()).toEqual(installed);
+    await expect(reopened.set({ expectedRevision: 1, pluginMedia: null })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    const list = await reopened.playlist(2, { type: "add", id: "ember" }, [], () => {});
+    const released = await reopened.set({ expectedRevision: 3, pluginMedia: null });
+    expect(released).toMatchObject({ customImage: null, mode: "none", playlist: list.playlist });
+    expect(released.plugin).toBeUndefined();
+    await expect(reopened.readVideo(video)).rejects.toThrow();
+    await expect(reopened.readImage(poster)).rejects.toThrow();
+    expect(await readdir(join(directory, "images"))).toEqual([]);
+    await reopened.set({ expectedRevision: 4, mode: "custom", pluginMedia });
+    const chosen = await reopened.importFromSelectedFile(await secondImage(root), 5);
+    expect(chosen.plugin).toBeUndefined();
+    await expect(reopened.set({ expectedRevision: 6, pluginMedia: null })).rejects.toThrow();
+    expect(reopened.get()).toEqual(chosen);
+    expect(await readdir(join(directory, "images"))).toEqual([chosen.customImage!.id + ".webp"]);
+  });
+
+  it("preserves the prior wallpaper on failed poster, revision, or owner checks", async () => {
+    const { directory, store, selected } = await fixture();
+    const first = await store.importFromSelectedFile(selected, 1);
+    const pluginMedia = { source: "a".repeat(64), bytes: videoFixture() };
+    for (const poster of [Buffer.from("bad"), videoFixture()]) {
+      await expect(store.set({ expectedRevision: 2, mode: "custom", pluginMedia: { ...pluginMedia, poster } })).rejects.toThrow();
+    }
+    let reads = 0;
+    await expect(store.set({ expectedRevision: 2, mode: "custom", pluginMedia }, () => {
+      if (++reads > 5) throw new Error("Owner retired.");
+    })).rejects.toThrow();
+    expect(store.get()).toEqual(first);
+    expect(await readdir(join(directory, "images"))).toEqual([first.customImage!.id + ".webp"]);
+  });
+
   it("retains the single wallpaper throughout a deduplicated playlist, across launch and removal", async () => {
     const { directory, store, selected, root, source } = await fixture();
     const another = await secondImage(root);

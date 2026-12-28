@@ -3,9 +3,10 @@ import {
   type RendererAppearance, type RendererSnapshot
 } from "@joko/contracts";
 import {
-  isReading, isTextFont, isPluginFontReference, pluginFontFamily, sameAppearanceSource, withoutPluginFonts,
+  isReading, isTextFont, isAppearanceResourceReference, pluginFontFamily, sameAppearanceSource, withoutPluginFonts,
   type AppearanceTypography, type FontRole, type PluginAppearanceSource, type PluginFontFiles
 } from "./appearance-typography.js";
+import { pluginWallpaperSource } from "./plugin-wallpaper.js";
 import type { ExtensionMainViewSurfaceView } from "./model.js";
 import type { LocalState, UiPreferences } from "./local-state.js";
 import { currentWallpaperApi, normalizeWallpaperSettings } from "./wallpaper-settings.js";
@@ -16,7 +17,7 @@ export type PluginAppearanceRequest = (surface: ExtensionMainViewSurfaceView, co
 
 interface AppearanceResources {
   source: PluginAppearanceSource;
-  read(field: FontRole, reference: string): Promise<{ bytes: ArrayBuffer; sha256: string }>;
+  read(field: FontRole | "wallpaper", reference: string): Promise<{ bytes: ArrayBuffer; sha256: string; mediaType: string }>;
 }
 
 const failure = (errorCode: string) => ({ ok: false as const, errorCode });
@@ -84,6 +85,7 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
   let typography = { ...original };
   const resources = new Map<FontRole, string>();
   let wallpaper: WallpaperPatch | undefined;
+  let media: { reference: string; poster?: string } | undefined;
   if ("reset" in command) {
     if ("patch" in command || !Array.isArray(reset) || !reset.length || new Set(reset).size !== reset.length) return invalid;
     for (const name of reset) {
@@ -106,7 +108,13 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
       if (field === "wallpaper") {
         if (!record(value) || !Object.keys(value).length) return invalid;
         if (!before) return unavailable;
-        wallpaper = wallpaperPatch(value, before, base);
+        if ("resource" in value) {
+          const { resource, fallbackResource, ...effects } = value;
+          if (!isAppearanceResourceReference(resource) || "mode" in effects
+            || "fallbackResource" in value && !isAppearanceResourceReference(fallbackResource)) return invalid;
+          media = { reference: resource, ...(typeof fallbackResource === "string" && { poster: fallbackResource }) };
+          wallpaper = wallpaperPatch(effects, before, base);
+        } else wallpaper = wallpaperPatch(value, before, base);
         if (!wallpaper) return invalid;
         continue;
       }
@@ -117,7 +125,7 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
       }
       if (record(value) && "resource" in value) {
         const { resource, ...traits } = value;
-        if ("family" in traits || !isPluginFontReference(resource)) return invalid;
+        if ("family" in traits || !isAppearanceResourceReference(resource)) return invalid;
         resources.set(field, resource);
         if (!Object.keys(traits).length) continue;
         value = traits;
@@ -139,7 +147,7 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
       }
     }
   }
-  return { ok: true as const, next, typography, wallpaper, resources };
+  return { ok: true as const, next, typography, wallpaper, resources, media };
 }
 
 /** The installed view can only affect the approved preferences of its host.
@@ -171,7 +179,7 @@ export async function executePluginAppearance(local: AppearanceOwner, publish: (
     const change = edit(before.value, before.defaults, typography, fields, command, previous);
     if (!change.ok) return change;
     const files: PluginFontFiles = {};
-    if (change.resources.size) {
+    if (change.resources.size || change.media) {
       if (!assets) return unavailable;
       try {
         for (const [role, reference] of change.resources) {
@@ -182,6 +190,18 @@ export async function executePluginAppearance(local: AppearanceOwner, publish: (
           check();
           files[role] = bytes;
           change.typography.fonts = { ...change.typography.fonts, [role]: font };
+        }
+        if (change.media && change.wallpaper) {
+          const { reference, poster } = change.media;
+          const primary = await assets.read("wallpaper", reference);
+          check();
+          const still = poster === reference ? primary : poster && await assets.read("wallpaper", poster);
+          check();
+          if (still && !still.mediaType.startsWith("image/")) return failure("RESOURCE_TYPE");
+          change.wallpaper = { ...change.wallpaper, mode: "custom", pluginMedia: {
+            source: pluginWallpaperSource(assets.source), bytes: new Uint8Array(primary.bytes),
+            ...(still && { poster: new Uint8Array(still.bytes) })
+          } };
         }
       } catch { return failure("RESOURCE_UNAVAILABLE"); }
       if (!await authorize()) return unavailable;

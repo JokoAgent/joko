@@ -8,6 +8,7 @@ import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from 
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
 import { hasPresetMotion, presetBackground } from "./wallpaper-presets.js";
+import { usePluginWallpaper } from "./plugin-wallpaper.js";
 import { currentWallpaper, useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
 import { WallpaperVideo } from "./components/WallpaperVideo.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
@@ -369,7 +370,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     receive(); window.addEventListener('hashchange', receive);
     return () => window.removeEventListener('hashchange', receive);
   }, []);
-  const wallpaper = useWallpaperSettings().state.settings;
+  const wallpaper = usePluginWallpaper(controller.state, useWallpaperSettings().state.settings);
   const selectedWallpaper = currentWallpaper(wallpaper);
   const wallpaperActive = !!wallpaper && !!selectedWallpaper;
   const wallpaperVideo = selectedWallpaper?.video ? selectedWallpaper : undefined;
@@ -3573,7 +3574,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       style={{
         ...(wallpaperActive ? {
           "--app-wallpaper-image": selectedWallpaper.preset ? presetBackground(selectedWallpaper.preset)
-            : wallpaperVideo ? "none" : `url("${selectedWallpaper.url}")`,
+            : !wallpaperVideo ? `url("${selectedWallpaper.url}")`
+              : wallpaper.plugin?.posterId && !wallpaper.playlist?.current
+                ? `url("joko-wallpaper://image/${wallpaper.plugin.posterId}.webp")` : "none",
           ...wallpaperStyle(wallpaper)
         } : {}),
         "--sidebar-width": `${navigationWidth}px`,

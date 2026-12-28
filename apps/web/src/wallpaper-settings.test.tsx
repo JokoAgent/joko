@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
+import { extensionAppearancePermission } from "@joko/contracts";
+import { pluginWallpaperSource } from "./plugin-wallpaper.js";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppWithController } from "./App.js";
@@ -368,6 +370,37 @@ it.each([
   await act(async () => view.root.unmount());
   roots.splice(roots.indexOf(view.root), 1);
   expect(native.listenerCount()).toBe(0);
+});
+
+it("hides plugin media while unbound and retires it only on a confirmed change in the managed catalog", async () => {
+  const plugin = { source: pluginWallpaperSource({ node: "managed", extensionId: "test",
+    generation: JSON.stringify(["package", "3", "snapshot"]) }) };
+  const native = installNative({ ...settings(7), plugin });
+  const base = controller();
+  const element = (managedLocal: boolean, revision: bigint, enabled: boolean, guest = false) => {
+    const entry = { id: "test", owner: { kind: "resource", resourceId: "package", resourceRevision: 3n,
+      discoveredRevision: "snapshot" }, installed: true, enabled, setup: { state: "ready" }, hostUi: {},
+      permissions: [{ id: extensionAppearancePermission("wallpaper"), granted: true }] };
+    const state = { ...base.state, activeProfile: { ...base.state.activeProfile!, managedLocal },
+      snapshot: { ...base.state.snapshot, extensionCatalogRevision: revision, extensions: [entry] },
+      ...(guest && { sessionAccess: { role: "guest" } }) } as unknown as ControllerState;
+    return <AppWithController controller={{ ...base, state }} />;
+  };
+  const view = await render(element(true, 0n, false));
+  const canvas = () => required(view.host.querySelector<HTMLElement>(".app")).style.getPropertyValue("--app-wallpaper-image");
+  expect(canvas()).toBe("");
+  await act(async () => view.root.render(element(true, 1n, true)));
+  expect(canvas()).toContain(image.url);
+  await act(async () => view.root.render(element(false, 2n, false)));
+  expect(canvas()).toBe("");
+  await act(async () => view.root.render(element(true, 2n, false, true)));
+  expect(native.api.set).not.toHaveBeenCalled();
+  await act(async () => view.root.render(element(true, 2n, false)));
+  expect(canvas()).toBe("");
+  expect(native.api.set.mock.calls).toEqual([[{ expectedRevision: 7, pluginMedia: null }]]);
+  await act(async () => native.publish(settings(8)));
+  expect(canvas()).toContain(image.url);
+  expect(native.api.set).toHaveBeenCalledTimes(1);
 });
 
 function settings(revision: number, mode: JokoDesktopWallpaperSettings["mode"] = "custom", maskOpacity = 0.2, customImage: JokoDesktopWallpaperSettings["customImage"] = image): JokoDesktopWallpaperSettings {

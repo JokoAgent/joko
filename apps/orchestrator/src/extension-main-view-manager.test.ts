@@ -53,7 +53,11 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
   const acquireInstalledPackage = vi.fn(async (): Promise<PiInstalledPackageLease> => ({
     resource: {} as PiInstalledPackageLease["resource"],
     snapshotTo: async (destination) => {
-      if (options.font) await writeFile(join(destination, "mono.ttf"), options.font);
+      if (options.font) {
+        await writeFile(join(destination, "mono.ttf"), options.font);
+        await writeFile(join(destination, "poster.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+        await writeFile(join(destination, "movie.mp4"), Buffer.from("000000106674797069736f6d00000000", "hex"));
+      }
       await mkdir(join(destination, "extensions"), { recursive: true });
       await mkdir(join(destination, "ui", "review"), { recursive: true });
       await writeFile(join(destination, "package.json"), JSON.stringify({
@@ -72,7 +76,9 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
                 appearance: { fields: ["uiFont", "bodyFont", "wallpaper"], resources: [
                   { id: "mono", kind: "font", path: "mono.ttf" },
                   { id: "bad", kind: "font", path: "ui/review/app.js" },
-                  { id: "image", kind: "image", path: "mono.ttf" }
+                  { id: "image", kind: "image", path: "mono.ttf" },
+                  { id: "poster", kind: "image", path: "poster.png" },
+                  { id: "movie", kind: "video", path: "movie.mp4" }
                 ] }
               } }),
               ...(surfaceTaskView === undefined ? {} : { taskView: surfaceTaskView }),
@@ -142,6 +148,9 @@ describe("ExtensionMainViewManager", () => {
       await expect(read("uiFont")).rejects.toThrow();
       await expect(read("wallpaper")).rejects.toThrow();
       await expect(read("wallpaper", "asset:image")).rejects.toThrow();
+      await expect(read("wallpaper", "asset:poster")).resolves.toMatchObject({ mediaType: "image/png" });
+      await expect(read("wallpaper", "asset:movie")).resolves.toMatchObject({ mediaType: "video/mp4" });
+      await expect(read("bodyFont", "asset:movie")).rejects.toThrow();
       for (const ref of ["asset:bad", "asset:missing", "asset:../package/mono.ttf", "mono.ttf", "file:///private"]) {
         await expect(read("bodyFont", ref)).rejects.toThrow();
       }

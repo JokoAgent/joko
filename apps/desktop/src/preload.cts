@@ -2582,7 +2582,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon", "pluginMedia"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && !wallpaperContract.isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
@@ -2592,6 +2592,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
   }
   return Object.freeze({
     expectedRevision,
+    ...(Object.hasOwn(entry, "pluginMedia") && { pluginMedia: wallpaperContract.parsePluginWallpaperInput(entry["pluginMedia"]) }),
     ...(Object.hasOwn(entry, "mode") ? { mode: entry["mode"] as DesktopWallpaperSettings["mode"] } : {}),
     ...(Object.hasOwn(entry, "maskOpacity") ? { maskOpacity: maskOpacity as number } : {}),
     ...wallpaperEffects(entry)
@@ -2601,7 +2602,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
 function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper settings are invalid.");
   const entry = value as Record<string, unknown>;
-  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
+  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist" && key !== "plugin").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
     || !wallpaperContract.isWallpaperMode(entry["mode"])) throw new TypeError("Wallpaper settings are invalid.");
   const revision = requireDesktopWallpaperRevision(entry["revision"]);
   const maskOpacity = entry["maskOpacity"];
@@ -2620,8 +2621,10 @@ function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings
     }
     customImage = Object.freeze({ ...(fields["video"] === true && { video: true as const }), id: fields["id"], url: fields["url"] as string, width: fields["width"] as number, height: fields["height"] as number });
   }
+  if (Object.hasOwn(entry, "plugin") && entry["mode"] !== "custom") throw new TypeError("Invalid plugin wallpaper.");
   if (entry["mode"] === "custom" && customImage === null) throw new TypeError("Wallpaper image is unavailable.");
   return Object.freeze({ version: 1, revision, mode: entry["mode"], maskOpacity, customImage, ...wallpaperEffects(entry),
+    ...(Object.hasOwn(entry, "plugin") && { plugin: wallpaperContract.parsePluginWallpaperOwner(entry["plugin"]) }),
     ...(Object.hasOwn(entry, "playlist") && { playlist: wallpaperContract.parseWallpaperPlaylist(entry.playlist) }) });
 }
 

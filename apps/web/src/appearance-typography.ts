@@ -32,7 +32,7 @@ export interface PluginFont extends PluginAppearanceSource {
 
 export type PluginFontFiles = Partial<Record<FontRole, ArrayBuffer>>;
 
-export function isPluginFontReference(value: unknown): value is string {
+export function isAppearanceResourceReference(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("asset:") && isExtensionAppearanceAssetId(value.slice(6));
 }
 
@@ -81,7 +81,7 @@ export function isAppearanceTypography(value: unknown): value is AppearanceTypog
     if (key === "fonts") return section(part) && Object.entries(part).every(([role, font]) =>
       fontRoles.some(name => name === role) && section(font) && Object.keys(font).length === 5
       && typeof font.node === "string" && typeof font.generation === "string" && typeof font.extensionId === "string"
-      && isPluginFontReference(font.reference) && typeof font.sha256 === "string" && /^[0-9a-f]{64}$/u.test(font.sha256));
+      && isAppearanceResourceReference(font.reference) && typeof font.sha256 === "string" && /^[0-9a-f]{64}$/u.test(font.sha256));
     if (key === "reading") return isReading(part);
     if (key === "bodyFont") return isTextFont(key, part);
     // UI and code families and sizes belong to the ordinary font controls.

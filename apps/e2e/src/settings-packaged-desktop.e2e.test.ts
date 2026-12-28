@@ -1318,6 +1318,29 @@ packagedIt("keeps the native window controls clickable and restores project regi
     await main.emulateMedia({ reducedMotion: null });
   }
 
+  // Send the recorded clip and screenshot through the isolated preload, not a file picker.
+  const media = await main.evaluate(async ({ movie, png }) => {
+    type Settings = { revision: number; mode: string; customImage: { video?: boolean } | null;
+      plugin?: { source: string; posterId?: string } };
+    const api = (window as unknown as { jokoDesktop: { wallpaper: {
+      get(): Promise<Settings>;
+      set(input: { expectedRevision: number; mode?: string;
+        pluginMedia: { source: string; bytes: Uint8Array; poster: Uint8Array } | null }): Promise<Settings>;
+    } } }).jokoDesktop.wallpaper;
+    const source = "e".repeat(64);
+    const before = await api.get();
+    const saved = await api.set({ expectedRevision: before.revision, mode: "custom",
+      pluginMedia: { source, bytes: Uint8Array.from(movie), poster: Uint8Array.from(png) } });
+    const still = new Image();
+    still.src = `joko-wallpaper://image/${saved.plugin?.posterId}.webp`;
+    await still.decode();
+    const removed = await api.set({ expectedRevision: saved.revision, pluginMedia: null });
+    return { source: saved.plugin?.source, video: saved.customImage?.video, size: [still.naturalWidth, still.naturalHeight],
+      mode: removed.mode, image: removed.customImage, released: !removed.plugin, revisions: removed.revision - before.revision };
+  }, { movie, png: [...png] });
+  expect(media).toEqual({ source: "e".repeat(64), video: true, size: [png.readUInt32BE(16), png.readUInt32BE(20)],
+    mode: "none", image: null, released: true, revisions: 2 });
+
   const pluginVisibility = (command: { visible?: boolean; windowControls?: boolean }) =>
     main.evaluate(cmd => (window as unknown as {
       jokoDesktop: { window: { pluginVisibility(input: typeof cmd): Promise<boolean> } }
