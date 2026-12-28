@@ -521,7 +521,12 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     ready.on("line", value => events.push(value));
     // Both holes must reach the second window. The accepted area still snaps
     // to the full window, never to the partial shape or the prior selection.
-    for (const [x, y, size] of [[250, 300, [320, 240]], [470, 300, [400, 300]], [250, 470, [400, 300]]] as const) {
+    // A client with asymmetric shadow margins must snap to its visible area.
+    // Malformed extents must leave the entire original rectangle selectable.
+    for (const [x, y, size] of [
+      [250, 300, [320, 240]], [470, 300, [400, 300]], [250, 470, [400, 300]],
+      [700, 360, [228, 144]], [700, 530, [240, 160]]
+    ] as const) {
       await button.click();
       const capture = await getCapture();
       await capture.locator('[data-mode="screen"] #capture').waitFor();

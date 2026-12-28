@@ -556,13 +556,13 @@ class Connection {
     return *value != XCB_NONE;
   }
 
- private:
   xcb_atom_t Atom(const char* name) {
     const auto cookie = xcb_intern_atom(connection_, true, static_cast<std::uint16_t>(std::strlen(name)), name);
     const auto reply = ReadReply<xcb_intern_atom_reply_t>(cookie.sequence);
     return reply ? reply->atom : XCB_NONE;
   }
 
+ private:
   Deadline deadline_;
   xcb_connection_t* connection_ = nullptr;
   ServerIdentity server_{};
@@ -1101,7 +1101,9 @@ struct ShapeReader {
   bool input = false;
   uint32_t remaining = 8192;
 
-  explicit ShapeReader(Connection& connection) {
+  const xcb_atom_t frame_extents;
+
+  explicit ShapeReader(Connection& connection) : frame_extents(connection.Atom("_GTK_FRAME_EXTENTS")) {
     const auto* extension = xcb_get_extension_data(connection.get(), &xcb_shape_id);
     if (!extension || !extension->present) return;
     const auto cookie = xcb_shape_query_version(connection.get());
@@ -1109,6 +1111,27 @@ struct ShapeReader {
     if (!version || version->major_version < 1) return;
     bounding = true;
     input = version->major_version > 1 || version->minor_version >= 1;
+  }
+
+  // A client-drawn frame may include transparent resize margins in the X
+  // window. Trim only the selection, never the child origin, shape origin,
+  // or frozen server geometry used to authorize a scroll.
+  void visible_bounds(Connection& connection, xcb_window_t window, int& x, int& y, int& width, int& height) const {
+    if (!frame_extents) return;
+    const auto request = xcb_get_property(connection.get(), false, window, frame_extents, XCB_ATOM_CARDINAL, 0, 4);
+    const auto reply = connection.ReadReply<xcb_get_property_reply_t>(request.sequence);
+    if (!reply || reply->type != XCB_ATOM_CARDINAL || reply->format != 32 || reply->value_len != 4 ||
+        reply->bytes_after || reply->length != 4 || xcb_get_property_value_length(reply.get()) != 16) return;
+    uint32_t edges[4];
+    std::memcpy(edges, xcb_get_property_value(reply.get()), sizeof(edges));
+    for (auto edge : edges) if (edge > 1024) return;
+    const int horizontal = static_cast<int>(edges[0] + edges[1]);
+    const int vertical = static_cast<int>(edges[2] + edges[3]);
+    if (width - horizontal < 3 || height - vertical < 3) return;
+    x += static_cast<int>(edges[0]);
+    y += static_cast<int>(edges[2]);
+    width -= horizontal;
+    height -= vertical;
   }
 
   // -1 is the ordinary rectangular window. A region with zero rectangles
@@ -1222,7 +1245,10 @@ void CaptureTree(Connection& connection, CaptureLayout& layout, ShapeReader& sha
     std::vector<double> mask{static_cast<double>(parent_index), -1, -1};
     if (!shapes.append(connection, window, left + border, top + border, *bounds, false, mask) ||
         !shapes.append(connection, window, left + border, top + border, *bounds, true, mask)) continue;
-    if (!layout.add(depth != 0, left, top, bounds->width + 2 * border, bounds->height + 2 * border)) continue;
+    int visible_x = left, visible_y = top;
+    int width = bounds->width + 2 * border, height = bounds->height + 2 * border;
+    shapes.visible_bounds(connection, window, visible_x, visible_y, width, height);
+    if (!layout.add(depth != 0, visible_x, visible_y, width, height)) continue;
     if (!depth) {
       layout.regions.emplace_back();
       layout.owners.push_back({window, 0, double(left), double(top), double(bounds->width + 2 * border),

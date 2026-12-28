@@ -1,4 +1,4 @@
-// Private Xvfb fixture. Keep two undecorated windows stacked until stdin closes.
+// Private Xvfb fixture. Keep shaped and client-decorated windows alive until stdin closes.
 #include <stdio.h>
 #include <stdlib.h>
 #include <poll.h>
@@ -30,6 +30,18 @@ int main(void) {
       XCB_CLIP_ORDERING_UNSORTED, top, 0, 0, 1, &bounding));
   check(connection, xcb_shape_rectangles_checked(connection, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT,
       XCB_CLIP_ORDERING_UNSORTED, top, 0, 0, 1, &input));
+  const char name[] = "_GTK_FRAME_EXTENTS";
+  xcb_intern_atom_reply_t* atom = xcb_intern_atom_reply(connection,
+      xcb_intern_atom(connection, 0, sizeof(name) - 1, name), NULL);
+  if (!atom || !atom->atom) return 3;
+  xcb_window_t frame = show(connection, screen, 660, 300, 240, 160, screen->white_pixel);
+  xcb_window_t invalid = show(connection, screen, 660, 480, 240, 160, screen->black_pixel);
+  const uint32_t extents[] = {7, 5, 13, 3}, overflow[] = {UINT32_MAX, 10, 0, 0};
+  check(connection, xcb_change_property_checked(connection, XCB_PROP_MODE_REPLACE, frame,
+      atom->atom, XCB_ATOM_CARDINAL, 32, 4, extents));
+  check(connection, xcb_change_property_checked(connection, XCB_PROP_MODE_REPLACE, invalid,
+      atom->atom, XCB_ATOM_CARDINAL, 32, 4, overflow));
+  free(atom);
   puts("ready");
   fflush(stdout);
   struct pollfd watch[] = {{0, POLLIN, 0}, {xcb_get_file_descriptor(connection), POLLIN, 0}};
