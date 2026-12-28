@@ -259,7 +259,13 @@ export function WorkspaceFilesRoute({
     activeSystemPreview.current?.abort.abort();
     activeSystemPreview.current = undefined;
   }, []);
-  const systemPreviewShortcut = profile?.managedLocal === true && workspace.trusted && target.trusted
+  // A local watcher always finishes startup with RESYNC, which invalidates any
+  // open native preview. Advertise the shortcut only once that barrier has
+  // refreshed the tree for this connection, including after a reconnect.
+  const canWatchFiles = backend.capabilities.get("workspace.files.watch")?.supported === true;
+  const [previewWatchOwner, setPreviewWatchOwner] = useState<string>();
+  const systemPreviewShortcut = (!canWatchFiles || previewWatchOwner === previewOwnerKey)
+    && profile?.managedLocal === true && workspace.trusted && target.trusted
     && workspace.remoteWorkspace === undefined && target.remoteWorkspace === undefined && typeof window !== "undefined"
     ? nativeWorkspaceSystemPreviewShortcut(window.jokoDesktop) : undefined;
   useLayoutEffect(() => retireSystemPreview, [fileRouteOwner, retireSystemPreview, selectedPath, systemPreviewShortcut]);
@@ -278,7 +284,6 @@ export function WorkspaceFilesRoute({
   };
   const fileNavigationRevision = useRef(0);
   const canWrite = backend.capabilities.get("workspace.files.write")?.supported === true;
-  const canWatchFiles = backend.capabilities.get("workspace.files.watch")?.supported === true;
   const workdirSessions = useMemo(
     () => workspaceSessions(sessions, target.workspaceId, controller.state.snapshot.targets),
     [controller.state.snapshot.targets, sessions, target.workspaceId]
@@ -458,6 +463,7 @@ export function WorkspaceFilesRoute({
   navigateFileRef.current = navigateFile;
 
   useEffect(() => {
+    setPreviewWatchOwner(undefined);
     if (!canWatchFiles) return;
     const abort = new AbortController();
     let lastSequence = 0n;
@@ -489,6 +495,7 @@ export function WorkspaceFilesRoute({
             retryDelay = 250;
             await invalidate(change);
             if (abort.signal.aborted) return;
+            if (change.kind === "resync") setPreviewWatchOwner(previewOwnerKey);
             applyWorkspaceFileChangeToRoute({
               change,
               workspaceId: workspace.id,
@@ -502,12 +509,14 @@ export function WorkspaceFilesRoute({
           }
           if (abort.signal.aborted) return;
           // A clean stream close has the same cache semantics as a disconnect.
+          setPreviewWatchOwner(undefined);
           await invalidate({ kind: "resync" });
         } catch {
           if (abort.signal.aborted) return;
           // The next server subscription also starts with a durable RESYNC,
           // but invalidate immediately so a disconnected client never treats
           // cached directory/search/preview state as authoritative.
+          setPreviewWatchOwner(undefined);
           await invalidate({ kind: "resync" });
         }
         await abortableWorkspaceWatchDelay(retryDelay, abort.signal);
@@ -516,7 +525,7 @@ export function WorkspaceFilesRoute({
     };
     void consume();
     return () => abort.abort();
-  }, [canWatchFiles, retireSystemPreview, workspace.id]);
+  }, [canWatchFiles, previewOwnerKey, retireSystemPreview, workspace.id]);
 
   useEffect(() => {
     if (route.file !== undefined) return;

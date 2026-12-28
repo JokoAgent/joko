@@ -7,12 +7,16 @@ import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type TargetView, type WorkspaceFilePreviewView, type WorkspaceView } from "../model.js";
 import { WorkspaceFilesRoute, type WorkspaceFilesRouteProps } from "./WorkspaceFilesRoute.js";
+import type { WorkspaceFilesSidebarProps } from "./WorkspaceFilesSidebar.js";
 import type { WorkspaceFileBodyProps } from "./WorkspaceFileBody.js";
 
 vi.mock("./WorkspaceFileBody.js", () => ({ WorkspaceFileBody: (props: WorkspaceFileBodyProps) => <div data-testid="preview" data-writable={String(props.canWrite)}>
   {props.error ?? props.preview?.text ?? (props.loading ? "loading" : "empty")}
 </div> }));
-vi.mock("./WorkspaceFilesSidebar.js", () => ({ WorkspaceFilesSidebar: () => <div /> }));
+vi.mock("./WorkspaceFilesSidebar.js", () => ({ WorkspaceFilesSidebar: ({ systemPreview }: WorkspaceFilesSidebarProps) =>
+  <button data-testid="system-preview" disabled={!systemPreview} onClick={() => systemPreview?.open("other.txt", "meta:file")}>
+    {systemPreview?.shortcut}
+  </button> }));
 
 const roots: Root[] = [];
 beforeEach(() => {
@@ -22,6 +26,35 @@ beforeEach(() => {
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe("Files route immediate text and background verification", () => {
+  it("only offers native preview after watcher startup and retires it at the next resync", async () => {
+    const open = vi.fn(async (_input: { requestId: string }) => ({ status: "previewed" }));
+    const cancel = vi.fn(async () => {});
+    vi.stubGlobal("jokoDesktop", { platform: "win32", capabilities: ["files.openWorkspaceSource", "files.systemWorkspacePreview"],
+      openWorkspaceFileSource: open, cancelWorkspaceFileSource: cancel });
+    const first = deferred<void>(), next = deferred<void>();
+    const controller = owner(1, async () => preview("observed"));
+    Object.assign(controller.state, { activeProfile: { managedLocal: true, serverId: "server", id: "local" } });
+    controller.watchWorkspaceFileChanges = async function* (_scope, signal) {
+      for (const [index, gate] of [first, next].entries()) {
+        await gate.promise;
+        yield { workspaceId: workspace.id, kind: "resync", observedAt: index, streamRevision: "epoch", sequence: BigInt(index + 1) };
+      }
+      await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+    };
+    const watched = { ...backend, capabilities: new Map(backend.capabilities).set("workspace.files.watch",
+      { name: "workspace.files.watch", supported: true, options: [] }) };
+    const { host } = await render(controller, watched);
+    const button = () => host.querySelector<HTMLButtonElement>("[data-testid=system-preview]")!;
+    expect(button().disabled).toBe(true);
+    await act(async () => first.resolve());
+    expect(button().textContent).toBe("Alt+P");
+    await act(async () => button().click());
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ action: "preview", path: "other.txt", revision: "meta:file" }));
+    expect(cancel).not.toHaveBeenCalled();
+    await act(async () => next.resolve());
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(open.mock.calls[0]![0].requestId);
+  });
+
   it("shows warm text without a loading frame and keeps it read-only until the fresh result arrives", async () => {
     const read = deferred<WorkspaceFilePreviewView>(), controller = owner(1, () => read.promise, preview("cached"));
     const { host } = await render(controller);
@@ -74,6 +107,6 @@ const backend: BackendView = { id: "backend", name: "Backend", version: "1", hea
 const workspace: WorkspaceView = { id: "preview-workspace", targetId: "target", name: "Project", kind: "userProject", serverPath: "C:/project", trusted: true, dirty: false, entries: [] };
 const navigation = { open: true, mode: "expanded", width: 320, onCloseDrawer: vi.fn(), onHide: vi.fn(), onCollapse: vi.fn(), onExpand: vi.fn(), onResizePointerDown: vi.fn(),
   onResizePointerMove: vi.fn(), onResizePointerUp: vi.fn(), onResizePointerCancel: vi.fn(), onResizeKeyDown: vi.fn(), onResetWidth: vi.fn(), onDisconnect: vi.fn() } as WorkspaceFilesRouteProps["navigation"];
-function view(controller: AppController) { return <WorkspaceFilesRoute controller={controller} route={{ kind: "files", sessionId: session.id, file: "src/a.ts" }}
-  session={session} target={target} backend={backend} workspace={workspace} sessions={[session]} chatPane={null} t={key => key} onError={vi.fn()} onArchiveSession={vi.fn()} navigation={navigation} />; }
-async function render(controller: AppController) { const host = document.body.appendChild(document.createElement("div")), root = createRoot(host); roots.push(root); await act(async () => root.render(view(controller))); return { host, root }; }
+function view(controller: AppController, currentBackend = backend) { return <WorkspaceFilesRoute controller={controller} route={{ kind: "files", sessionId: session.id, file: "src/a.ts" }}
+  session={session} target={target} backend={currentBackend} workspace={workspace} sessions={[session]} chatPane={null} t={key => key} onError={vi.fn()} onArchiveSession={vi.fn()} navigation={navigation} />; }
+async function render(controller: AppController, currentBackend = backend) { const host = document.body.appendChild(document.createElement("div")), root = createRoot(host); roots.push(root); await act(async () => root.render(view(controller, currentBackend))); return { host, root }; }
