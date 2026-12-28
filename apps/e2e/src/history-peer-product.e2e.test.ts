@@ -12,7 +12,7 @@ import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, Operation
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
-import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit";
+import { makeWindowsDirectoryPrivate, serveProjectGit, writePrivateFixture } from "@joko/testkit";
 import { expect, it, vi } from "vitest";
 
 import type { PairedClient } from "./connect-clients.js";
@@ -815,6 +815,7 @@ it("sends a bounded ordinary Pi handoff to another computer with its original so
 it("registers and allocates local projects from the approved Pi task without granting trust", { timeout: 120_000 }, async () => {
   const replies: { ok: boolean; data?: { projects?: { working_dir: string; trusted: boolean }[] } }[] = [];
   let directory = "";
+  let origin: Awaited<ReturnType<typeof serveProjectGit>> | undefined;
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
@@ -822,29 +823,36 @@ it("registers and allocates local projects from the approved Pi task without gra
       switch (replies.length) {
         case 0: return tool("create_project", { working_dir: directory, name: "Existing folder", icon: "text:EF:blue" });
         case 1: return tool("create_project", { name: "project" });
-        case 2: return tool("list_projects", {});
-        default: return { kind: "text", text: "The two projects are available for separate trust review." };
+        case 2: return tool("create_project", { repository_url: origin!.url });
+        case 3: return tool("list_projects", {});
+        default: return { kind: "text", text: "The three projects are available for separate trust review." };
       }
     } });
   try {
     const root = await realpath(fixture.rootDirectory);
     directory = join(root, "project");
     const allocated = join(root, "project-2");
+    const imported = join(root, "example");
+    origin = await serveProjectGit(root);
     await mkdir(directory);
     const owner = authorizeDesktop(fixture, "Original owner");
     const caller = await createTask(owner, "Review project registration");
     const { store, workspaces } = fixture.application;
     const original = store.getSession(caller).descriptor;
     const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-      sendInputMutation(caller, BigInt(original.binding.generation), "Register this directory and allocate a new project with the same folder name.")));
+      sendInputMutation(caller, BigInt(original.binding.generation), "Register this directory, allocate a new project with the same folder name and clone the selected repository.")));
     const answered = new Set<string>();
-    for (const path of [directory, allocated]) {
+    for (const path of [directory, allocated, imported]) {
       const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         request => !!request && !answered.has(request.id), "the separate local registration approval", 35_000);
       expect(open!.payload).toMatchObject({ kind: "permission", toolName: "create_project", summary: expect.stringContaining(path) });
       if (path === directory) expect(open!.payload).toMatchObject({ summary: expect.stringContaining("text:EF:blue") });
       expect(store.listTargets().some(row => row.descriptor.workspaceRoot === path)).toBe(false);
-      if (path === allocated) await expect(realpath(allocated)).rejects.toMatchObject({ code: "ENOENT" });
+      if (path !== directory) await expect(realpath(path)).rejects.toMatchObject({ code: "ENOENT" });
+      if (path === imported) {
+        expect(open!.payload).toMatchObject({ summary: expect.stringContaining(origin.url) });
+        expect(origin.requests).toEqual([]);
+      }
       answered.add(open!.id);
       expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
         connectionId: owner.connectionId, generation: BigInt(open!.generation), interactionId: open!.id,
@@ -854,18 +862,21 @@ it("registers and allocates local projects from the approved Pi task without gra
     expect(replies).toMatchObject([
       { ok: true, data: { project_path: directory, device: "local" } },
       { ok: true, data: { project_path: allocated, device: "local" } },
+      { ok: true, data: { project_path: imported, device: "local" } },
       { ok: true }
     ]);
-    for (const path of [directory, allocated]) {
+    for (const path of [directory, allocated, imported]) {
       expect(await realpath(path)).toBe(path);
-      expect(replies[2]!.data!.projects).toContainEqual(expect.objectContaining({ working_dir: path, trusted: false }));
+      expect(replies[3]!.data!.projects).toContainEqual(expect.objectContaining({ working_dir: path, trusted: false }));
       expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root: path, trusted: false }));
       if (path === directory) {
         expect(store.listTargets().find(row => row.descriptor.workspaceRoot === path)?.metadata).toMatchObject({ projectIcon: "text:EF:blue" });
       }
     }
+    expect(await readFile(join(imported, "version.txt"), "utf8")).toBe("second");
+    expect(origin.requests).toContain("POST /example.git/git-upload-pack");
     expect(store.getSession(caller).descriptor).toMatchObject({ targetId: original.targetId, binding: original.binding });
-  } finally { await fixture.close(); }
+  } finally { await origin?.close(); await fixture.close(); }
 });
 
 it("saves a project profile and its ordered roots through the current Pi owner and rereads the same project after a new turn",

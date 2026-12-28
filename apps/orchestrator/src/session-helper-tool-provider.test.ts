@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -9,6 +10,7 @@ import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMes
   type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
+import { serveProjectGit } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
@@ -1772,6 +1774,65 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(existsSync(join(roots.base, "Failed"))).toBe(false);
     expect(store.listTargets()).toHaveLength(originalCount + 2);
   });
+
+  it("clones one approved project from the task computer and replays the original result without another download", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const register = vi.fn(async (_value: unknown) => {});
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(),
+      registration: { privateRoot: join(roots.base, "private"), validate: async () => {}, register, unregister: vi.fn() },
+      revoke: () => () => {}, publish: vi.fn(), redact: text => text });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const call = (id: string, args: Record<string, unknown>) => callNested(provider, "create_project", args, {
+      ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" },
+      requestIdentity: id.repeat(64), effectIdentity: "a".repeat(64)
+    });
+    const origin = await serveProjectGit(roots.base);
+    try {
+      const repository_url = origin.url;
+      const path = join(roots.base, "example");
+      const directory = join(roots.base, "selected");
+      mkdirSync(directory);
+      for (const address of ["ext::helper", "file:///local", "https://user:pw@invalid.test/repo"]) {
+        expect(errorData(await call("0", { repository_url: address }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+      }
+      expect(errorData(await call("0", { repository_url, working_dir: roots.a }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+      expect(approve).not.toHaveBeenCalled();
+      approve.mockResolvedValueOnce(false);
+      expect(errorData(await call("1", { repository_url }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+      expect(errorData(await call("1", { repository_url }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+      expect(approve).toHaveBeenCalledOnce();
+      expect(approve.mock.calls[0]![0]).toMatchObject({ tool: "create_project", risk: "high", connectionId: connection.id,
+        summary: expect.stringContaining(repository_url) });
+      expect(approve.mock.calls[0]![0].summary).toContain(path);
+      expect(existsSync(path)).toBe(false);
+      approve.mockImplementationOnce(async () => { writeFileSync(join(directory, "user.txt"), "keep"); return true; });
+      expect(errorData(await call("2", { repository_url, working_dir: directory }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+      expect(errorData(await call("3", { repository_url, working_dir: directory }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+      expect(readFileSync(join(directory, "user.txt"), "utf8")).toBe("keep");
+      expect(origin.requests).toEqual([]);
+      expect(approve).toHaveBeenCalledTimes(2);
+      expect(register).not.toHaveBeenCalled();
+      const result = resultData(await call("4", { repository_url }));
+      expect(result).toMatchObject({ project_path: path, project_key: "local:" + path, replayed: false });
+      expect(readFileSync(join(path, "version.txt"), "utf8")).toBe("second");
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: path, windowsHide: true, encoding: "utf8" }).trim();
+      expect(git("rev-list", "--count", "HEAD")).toBe("2");
+      expect(git("remote", "get-url", "origin")).toBe(origin.url);
+      expect(origin.requests).toContain("POST /example.git/git-upload-pack");
+      const requests = origin.requests.slice();
+      expect(resultData(await call("4", { repository_url }))).toMatchObject({ project_path: path, replayed: true });
+      expect(register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: path, displayName: "example", trusted: false }));
+      expect(approve).toHaveBeenCalledTimes(3);
+      expect(origin.requests).toEqual(requests);
+      const saved = store.findOperation("helper-create-project-" + "4".repeat(64));
+      expect(saved).toMatchObject({ kind: "register_project" });
+      expect(JSON.stringify(saved, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(repository_url);
+    } finally { await origin.close(); }
+  }, 30_000);
 
   it("creates an untrusted project and its profile only after separate directory approval and verifies the reviewed roots on commit", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");

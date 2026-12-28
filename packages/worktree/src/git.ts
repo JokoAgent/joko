@@ -26,6 +26,11 @@ export interface GitRunOptions {
   /** Optional inactivity budget within the existing whole-operation deadline. */
   readonly idleTimeoutMs?: number;
   readonly environment?: Readonly<Record<string, string>>;
+  /** Use only the caller's allowlisted environment for an external transfer. */
+  readonly inheritEnvironment?: false;
+  /** Consume progress without buffering a long transfer's diagnostic stream.
+   * Return true only if this chunk represents activity for the idle timer. */
+  readonly consumeStderr?: (chunk: Buffer) => boolean;
   readonly indexFile?: string;
   readonly objectDirectory?: string;
   readonly input?: string;
@@ -57,7 +62,7 @@ export class GitCommandError extends WorktreeServiceError {
 export async function runGit(
   args: readonly string[],
   cwd: string | undefined,
-  control: WorktreeOperationControl,
+  control: Pick<WorktreeOperationControl, "signal" | "check" | "remaining">,
   options: GitRunOptions = {}
 ): Promise<GitResult> {
   control.check();
@@ -74,7 +79,7 @@ export async function runGit(
     throw new WorktreeServiceError("INVALID_ARGUMENT", "The Git inactivity budget is invalid.");
   }
   const environment: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...(options.inheritEnvironment === false ? {} : process.env),
     LC_ALL: "C",
     ...options.environment
   };
@@ -194,7 +199,7 @@ export async function runGit(
     const resetIdleTimer = (): void => {
       if (options.idleTimeoutMs === undefined || settled || terminationError !== undefined) return;
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => terminate(new WorktreeServiceError("OPERATION_TIMEOUT", "Git stopped reporting progress.")), options.idleTimeoutMs);
+      idleTimer = setTimeout(() => terminate(new WorktreeServiceError("OPERATION_TIMEOUT", "Git stopped reporting progress.", { stalled: true })), options.idleTimeoutMs);
       idleTimer.unref();
     };
     const timeoutTimer = setTimeout(() => {
@@ -244,7 +249,12 @@ export async function runGit(
         }
       })();
     });
-    stderrStream.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    stderrStream.on("data", (chunk: Buffer) => {
+      if (settled || terminationError) return;
+      if (!options.consumeStderr) { collect(stderr, chunk); return; }
+      try { if (options.consumeStderr(chunk)) resetIdleTimer(); }
+      catch { terminate(new WorktreeServiceError("GIT_FAILED", "Git progress delivery failed.")); }
+    });
     child.once("error", (error) => finish(() => reject(spawnError(error))));
     child.once("close", (code) => {
       if (settled) { confirmLateExit?.(); return; }

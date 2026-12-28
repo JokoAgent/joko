@@ -1,4 +1,6 @@
 export * from "./errors.js";
+export { cloneProjectRepository, assertEmptyCloneDirectory, ProjectCloneError, type ProjectCloneProgress,
+  type ProjectCloneRequest, type ProjectCloneFailure, type ProjectClonePhase } from "./project-clone.js";
 export * from "./credential-paths.js";
 export type { ProjectSnapshotOperation, ProjectSnapshotPage, ProjectSnapshotItem } from "./project-snapshot.js";
 export * from "./service.js";

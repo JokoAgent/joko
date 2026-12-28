@@ -705,8 +705,9 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "create_project",
     "control",
-    "With owner approval, add or restore an existing local directory or omit working_dir to allocate a numbered folder under projects_root. Set name, a project icon or null for automatic artwork, and up to ten disjoint additional directories in this call. Omit directories to keep existing grants. Use [] to clear, keep existing access and use write for new entries. Additional access and project trust require approval. Use the returned project_key with get_project_info.",
+    "With owner approval, add or restore an existing local directory or omit working_dir to allocate a numbered folder under projects_root. Set repository_url to clone a repository into a new or empty unregistered directory using Git on the task computer. Never include credentials. Set name, a project icon or null for automatic artwork, and up to ten disjoint additional directories in this call. Omit directories to keep existing grants. Use [] to clear, keep existing access and use write for new entries. Additional access and project trust require approval. Use the returned project_key with get_project_info.",
     objectSchema({ working_dir: { type: "string", minLength: 1, maxLength: 4096 },
+      repository_url: { type: "string", minLength: 1, maxLength: 4096 },
       icon: { type: ["string", "null"], maxLength: 300_000 },
       directories: { type: "array", maxItems: 10, items: objectSchema({
         path: { type: "string", minLength: 1, maxLength: 4096 }, access: { type: "string", enum: ["read", "write"], default: "write" }
@@ -1834,7 +1835,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         assertKeys(input, readOnly ? ["device", "project_key"] :
           name === "update_project_info" ? ["device", "project_key", "field", "value"] :
           name === "rename_project" ? ["working_dir", "name"] :
-          name === "create_project" ? ["working_dir", "device", "name", "icon", "directories"] : ["working_dir"]);
+          name === "create_project" ? ["working_dir", "device", "name", "icon", "directories", "repository_url"] : ["working_dir"]);
         if (input["device"] !== undefined && input["device"] !== "local") {
           throw new SessionHelperError("INVALID_ARGS", "Choose a project on the task computer.");
         }

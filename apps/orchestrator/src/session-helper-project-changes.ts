@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
+import { parseProjectRepository } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { BridgeToolCallContext } from "./mcp-router.js";
@@ -70,6 +71,12 @@ export class HelperProjectChanges {
       throw new SessionHelperError("INVALID_ARGS", "Use a public name of up to 80 characters.");
     }
     const id = "helper-" + tool.replace("_", "-") + "-" + requestIdentity;
+    const source = options["repository_url"];
+    const repository = typeof source === "string" ? parseProjectRepository(source) : undefined;
+    if (source !== undefined && (tool !== "create_project" || typeof source !== "string" || !repository
+      || containsRecognizedCredential(source) || containsRecognizedCredential(repository.url) || redact(repository.url) !== repository.url)) {
+      throw new SessionHelperError("INVALID_ARGS", "Use a Git repository address without credentials.");
+    }
     const creationProfile = {
       ...(name !== undefined && { name }),
       ...(Object.hasOwn(options, "icon") && { icon: options.icon }),
@@ -78,6 +85,7 @@ export class HelperProjectChanges {
     const existing = tool === "create_project" ? store.findOperation(id) : undefined;
     const fresh = tool === "create_project" && (existing ? existing.kind === "register_project" : typeof path !== "string" ||
       !store.listTargets().some(row => visibleProject(row, true) && key(row.descriptor.workspaceRoot) === key(path)));
+    if (repository && !fresh) throw new SessionHelperError("PRECONDITION_FAILED", "Choose an empty directory outside existing project registrations.");
     if (tool === "create_project" && !fresh && typeof path === "string" && Object.keys(creationProfile).length) {
       return projectInfoAction(this.services, this.#pending, tool,
         { project_key: "local:" + path, field: "profile", value: creationProfile }, context, owner, signal);
@@ -93,7 +101,7 @@ export class HelperProjectChanges {
         if (fresh) {
           if (!this.services.registration) throw new SessionHelperError("HOST_NOT_READY", "Project registration is unavailable.");
           return await registerProject(this.services.registration, { store, approve, check, connection, signal: current,
-            profile: creationProfile, directories: this.services.directories?.manager,
+            profile: creationProfile, repository, directories: this.services.directories?.manager,
             path: typeof path === "string" ? path : undefined, name: typeof name === "string" ? name.trim() : undefined,
             id, input, effectIdentity, sessionId: context.sessionId, generation: context.generation, redact });
         }
