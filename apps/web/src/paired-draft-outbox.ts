@@ -53,11 +53,10 @@ export async function flushPairedDraftOutbox(
     | "pendingNewComposerClear" | "finishNewComposerClear">,
   profile: ConnectionProfile, signal: AbortSignal,
   current: (row: PendingPairedDraft) => boolean, open: (row: PendingPairedDraft) => PairedDraftPort | undefined,
-  newComposer?: { current(row: PairedNewDraftOrigin): boolean; open(): PairedDraftPort | undefined },
-  afterUpgrade?: (ms: number) => void
+  newComposer?: { current(row: PairedNewDraftOrigin): boolean; open(): PairedDraftPort | undefined }
 ): Promise<boolean> {
   let retry = false;
-  const retryable = (error: unknown) => pairedDraftReplayFailure(error, afterUpgrade) === "retry";
+  const retryable = (error: unknown) => pairedDraftReplayFailure(error) === "retry";
   for (const row of await local.listPendingPairedDrafts(profile)) {
     if (signal.aborted) break;
     if (!current(row)) continue;
@@ -95,9 +94,9 @@ export async function flushPairedDraftOutbox(
         }
       } catch (error) {
         if (signal.aborted) return retry;
-        const action = pairedDraftReplayFailure(error, afterUpgrade);
+        const action = pairedDraftReplayFailure(error);
         if (action === "retry") retry = true;
-        else if (action === "stop" && await active()) await local.finishNewComposerClear(profile, clear.operationId);
+        else if (await active()) await local.finishNewComposerClear(profile, clear.operationId);
       }
     }
     try {

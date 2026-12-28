@@ -17843,7 +17843,7 @@ export class MobileClient {
   openNewComposerDraft(key: string, signal: AbortSignal, bindingCurrent?: () => boolean): import("@joko/connection-transport").PairedDraftBinding | undefined {
     const credential = this.#credential, owner = this.#abort, drafts = this.newTaskDrafts;
     if (!credential || !owner || !drafts || this.newComposerOwnerKey() !== key) return;
-    const port = this.network.newComposerDraft?.(credential, AbortSignal.any([signal, owner.signal]), owner.signal);
+    const port = this.network.newComposerDraft?.(credential, AbortSignal.any([signal, owner.signal]));
     const pin = JSON.stringify([mobileCredentialKey(credential), credential.endpointPublicKey ?? ""]);
     const current = () => !owner.signal.aborted && this.#credential === credential && this.#activeProfileId === credential.profileId
       && (bindingCurrent?.() ?? true);
@@ -17865,7 +17865,7 @@ export class MobileClient {
       target.targetId, target.backendId, entityVersionKey(target.version), target.workspaceId, backend.entityVersion?.generation.toString() ?? ""]);
   }
 
-  async replayPairedNewTaskDraft(signal: AbortSignal, afterUpgrade?: (ms: number) => void): Promise<boolean> {
+  async replayPairedNewTaskDraft(signal: AbortSignal): Promise<boolean> {
     const owner = this.newComposerOwnerKey(), credential = this.#credential, controller = this.#abort;
     const drafts = this.newTaskDrafts, files = this.attachmentFiles;
     if (!owner || !credential || !controller || !drafts || !files) return false;
@@ -17885,7 +17885,7 @@ export class MobileClient {
         await drafts.settlePairedNewTaskDraft(edit);
       }
     } catch (error) {
-      return !request.aborted && (current() ? pairedDraftReplayFailure(error, afterUpgrade) === "retry" : this.newComposerOwnerKey() !== owner);
+      return !request.aborted && (current() ? pairedDraftReplayFailure(error) === "retry" : this.newComposerOwnerKey() !== owner);
     }
     return false;
   }
@@ -17894,7 +17894,7 @@ export class MobileClient {
     const credential = this.#credential, task = this.#selectedSession(), owner = this.#abort;
     if (!credential || !owner || !this.#foreground || this.#joinedTask || this.#state.status !== "connected"
       || this.taskHeaderSourceKey() !== key || task?.sessionId !== id || !task.composerDraftSync || !task.nativeBinding) return;
-    return this.network.pairedDraft?.(credential, id, task.nativeBinding.runtimeGeneration, AbortSignal.any([signal, owner.signal]), owner.signal);
+    return this.network.pairedDraft?.(credential, id, task.nativeBinding.runtimeGeneration, AbortSignal.any([signal, owner.signal]));
   }
 
   pairedTaskDraftReplayOwner(identity: MobileComposerDraftIdentity): string | undefined {
@@ -17903,7 +17903,7 @@ export class MobileClient {
     return credential?.profileId === identity.profileId ? pairedTaskDraftOwner(credential, this.#selectedSession()) : undefined;
   }
 
-  async replayPairedTaskDrafts(openEditorId: string | undefined, signal: AbortSignal, afterUpgrade?: (ms: number) => void): Promise<boolean> {
+  async replayPairedTaskDrafts(openEditorId: string | undefined, signal: AbortSignal): Promise<boolean> {
     const credential = this.#credential, controller = this.#abort, drafts = this.composerDrafts, files = this.attachmentFiles;
     const owner = this.#automationOwnerKey(), network = this.network;
     if (!credential || !controller || !owner || !drafts || !files || !network.pairedDraft || this.#joinedTask) return false;
@@ -17920,13 +17920,13 @@ export class MobileClient {
       try {
         const draft = edit.draft && await encodeMobileDraft(edit.draft, identity.profileId, files, request);
         if (!current()) continue;
-        const port = network.pairedDraft(credential, identity.sessionId, session.nativeBinding!.runtimeGeneration, request, controller.signal);
+        const port = network.pairedDraft(credential, identity.sessionId, session.nativeBinding!.runtimeGeneration, request);
         const published = await publishPairedDraftEdit(identity.sessionId, draft, { ...port,
           checkpoint: next => drafts.pairedDraftCheckpoint(identity, next, edit.replayOwner, current)
         }, current, bytes => bytesToHex(sha256(bytes)));
         if (published && current()) await drafts.settlePairedTaskDraft(edit);
       } catch (error) {
-        if (current() && pairedDraftReplayFailure(error, afterUpgrade) === "retry") retry = true;
+        if (current() && pairedDraftReplayFailure(error) === "retry") retry = true;
       }
     }
     return retry || !request.aborted && !active();

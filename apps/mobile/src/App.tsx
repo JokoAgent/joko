@@ -797,15 +797,13 @@ export function App() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = 1000;
     const run = () => {
-      let upgradeDelay: number | undefined;
-      const afterUpgrade = (ms: number) => { upgradeDelay = Math.min(upgradeDelay ?? ms, ms); };
       const again = (retry: boolean) => {
-        if ((!retry && upgradeDelay === undefined) || lifetime.signal.aborted) return;
-        timer = setTimeout(run, retry ? delay : upgradeDelay);
+        if (!retry || lifetime.signal.aborted) return;
+        timer = setTimeout(run, delay);
         delay = Math.min(delay * 2, 15_000);
       };
-      const task = client.replayPairedTaskDrafts?.(openEditorId, lifetime.signal, afterUpgrade);
-      const newTask = page === "new" ? undefined : client.replayPairedNewTaskDraft?.(lifetime.signal, afterUpgrade);
+      const task = client.replayPairedTaskDrafts?.(openEditorId, lifetime.signal);
+      const newTask = page === "new" ? undefined : client.replayPairedNewTaskDraft?.(lifetime.signal);
       void Promise.allSettled([task, newTask]).then(results => again(results.some(result => result.status === "rejected" || result.value)));
     };
     run();

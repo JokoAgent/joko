@@ -1,11 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
-import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes, pairedDraftHasIndexedMentions,
-  pairedDraftHasLiteralFileQuotePaths,
-  pairedDraftHasLiteralWorkspaceMentionPaths,
-  pairedDraftHasPartnerQuotes,
-  pairedDraftHasImageMarks,
-  pairedDraftHasRouteReferences,
+import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes,
   type ComposerDraftPatch, type ComposerDraftState, type ComposerDraftSummary, type PairedComposerDraft } from "@joko/contracts";
 
 export interface DraftCheckpoint {
@@ -16,7 +11,7 @@ export interface DraftCheckpoint {
 export interface PairedDraftPort {
   read(includeDraft: boolean): Promise<ComposerDraftState>;
   write(expectedRevision: bigint, draft?: PairedComposerDraft): Promise<ComposerDraftState>;
-  writePatch?(expectedRevision: bigint, patch: ComposerDraftPatch): Promise<ComposerDraftState>;
+  writePatch(expectedRevision: bigint, patch: ComposerDraftPatch): Promise<ComposerDraftState>;
 }
 export interface PairedDraftBinding extends PairedDraftPort {
   checkpoint(next?: DraftCheckpoint): Promise<DraftCheckpoint | undefined>;
@@ -34,68 +29,34 @@ export function shouldRecordDraftCheckpoint(prior: DraftCheckpoint | undefined, 
   return incoming > previous || (incoming === previous && prior.pending === undefined && next.pending !== undefined);
 }
 
-const DRAFT_UPGRADE_DELAY = 15 * 60_000;
-class DraftCapabilityPending extends LocalOnlyDraft {}
-class DraftMethodPending extends ConnectError {
-  constructor(readonly remaining: number) { super("Paired draft method unavailable", Code.Unimplemented); }
-}
-// A Transport or the connection's lifetime signal, never a saved credential or a task ID.
-const missingMethods = new WeakMap<object, Partial<Record<"read" | "write", number>>>();
-
-function draftUpgradeDelay(error: unknown): number | undefined {
-  // ConnectError implements structural instanceof for all subclasses.
-  if (error instanceof DraftMethodPending && typeof error.remaining === "number") return error.remaining;
-  if (error instanceof DraftCapabilityPending || ConnectError.from(error).code === Code.Unimplemented) return DRAFT_UPGRADE_DELAY;
-  return undefined;
-}
-
-export function pairedDraftReplayFailure(error: unknown, afterUpgrade?: (ms: number) => void): "retry" | "upgrade" | "stop" {
-  const delay = draftUpgradeDelay(error);
-  if (delay !== undefined) { afterUpgrade?.(delay); return "upgrade"; }
+export function pairedDraftReplayFailure(error: unknown): "retry" | "stop" {
   return error instanceof LocalOnlyDraft || [Code.PermissionDenied, Code.Unauthenticated, Code.NotFound,
     Code.FailedPrecondition, Code.InvalidArgument].includes(ConnectError.from(error).code) ? "stop" : "retry";
 }
 
-export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal, connection: object = transport): PairedDraftPort {
-  return composerDraftRpcPort(transport, { sessionId, generation }, signal, connection);
+export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort {
+  return composerDraftRpcPort(transport, { sessionId, generation }, signal);
 }
 
-export function newComposerDraftPort(transport: Transport, serverId: string, signal: AbortSignal, connection: object = transport): PairedDraftPort {
-  return composerDraftRpcPort(transport, { newComposer: { serverId } }, signal, connection);
+export function newComposerDraftPort(transport: Transport, serverId: string, signal: AbortSignal): PairedDraftPort {
+  return composerDraftRpcPort(transport, { newComposer: { serverId } }, signal);
 }
 
 function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; generation: bigint } | { newComposer: { serverId: string } },
-  signal: AbortSignal, connection: object): PairedDraftPort {
+  signal: AbortSignal): PairedDraftPort {
   const client = createClient(ComposerDraftService, transport);
-  const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true,
-    supportsIndexedMentions: true, supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
-    supportsPartnerQuotes: true, supportsRouteReferences: true, supportsImageMarks: true };
-  async function call(method: "read" | "write", rpc: () => Promise<{ state?: ComposerDraftState }>) {
+  async function call(rpc: () => Promise<{ state?: ComposerDraftState }>) {
     signal.throwIfAborted();
-    const recorded = missingMethods.get(connection)?.[method];
-    if (recorded !== undefined) {
-      const age = Date.now() - recorded;
-      if (age >= 0 && age < DRAFT_UPGRADE_DELAY) throw new DraftMethodPending(DRAFT_UPGRADE_DELAY - age);
-    }
-    let state: ComposerDraftState | undefined;
-    try {
-      ({ state } = await rpc());
-    } catch (error) {
-      if (!signal.aborted && ConnectError.from(error).code === Code.Unimplemented)
-        missingMethods.set(connection, { ...missingMethods.get(connection), [method]: Date.now() });
-      throw error;
-    }
+    const { state } = await rpc();
     signal.throwIfAborted();
-    const cached = missingMethods.get(connection);
-    if (cached) delete cached[method];
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
     return state;
   }
   return {
-    read: includeDraft => call("read", () => client.getComposerDraft({ ...editor, includeDraft, includeFileDigests: !includeDraft }, { signal })),
-    writePatch: (expectedRevision, patch) => call("write", () => client.writeComposerDraft({ ...editor, expectedRevision,
+    read: includeDraft => call(() => client.getComposerDraft({ ...scope, includeDraft, includeFileDigests: !includeDraft }, { signal })),
+    writePatch: (expectedRevision, patch) => call(() => client.writeComposerDraft({ ...scope, expectedRevision,
       change: { case: "patch", value: patch } }, { signal })),
-    write: (expectedRevision, draft) => call("write", () => client.writeComposerDraft({ ...editor, expectedRevision,
+    write: (expectedRevision, draft) => call(() => client.writeComposerDraft({ ...scope, expectedRevision,
       change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal }))
   };
 }
@@ -127,11 +88,10 @@ export async function publishPairedDraftEdit(
   if (direction === "pull" || direction === "conflict") return false;
   let receipt = head;
   if (direction === "push") {
-    assertNodeSupportsPairedDraftReferences(head, draft);
     await binding.checkpoint({ revision: head.revision.toString(), digest: head.digest, pending: digest });
     if (!await current()) return false;
-    const patch = binding.writePatch && draft && pairedDraftPatch(draft, digest, head.fileDigests, hash);
-    receipt = patch && binding.writePatch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, draft);
+    const patch = draft && pairedDraftPatch(draft, digest, head.fileDigests, hash);
+    receipt = patch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, draft);
     if (receipt.revision !== head.revision + 1n || receipt.digest !== digest) throw new Error("Draft acknowledgement changed.");
   }
   if (!await current()) return false;
@@ -304,11 +264,9 @@ export function watchPairedDraftPresence(
         } catch (error) {
           if (signal.aborted) return;
           const code = ConnectError.from(error).code;
-          if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+          if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
             publish(new Set<string>(), false);
-            if (code !== Code.Unimplemented || signal.aborted) return;
-            await sleep(DRAFT_UPGRADE_DELAY, false);
-            continue;
+            return;
           }
           nextDelay = errorDelay;
           errorDelay = Math.min(errorDelay * 2, 15_000);
@@ -345,11 +303,9 @@ export function watchPairedDraftPresence(
       } catch (error) {
         if (signal.aborted) return;
         const code = ConnectError.from(error).code;
-        if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+        if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
           publish(new Set<string>(), false);
-          if (code !== Code.Unimplemented || signal.aborted) return;
-          await sleep(DRAFT_UPGRADE_DELAY, false);
-          continue;
+          return;
         }
       }
       if (signal.aborted) return;
@@ -387,7 +343,6 @@ export function followPairedDraft(options: {
     if (busy || stopped || signal.aborted) return;
     if (!current()) { schedule(1000); return; }
     busy = true;
-    let upgrade: number | undefined;
     try {
       binding ??= await options.open(signal);
       if (!binding) { stopped = true; return; }
@@ -414,11 +369,10 @@ export function followPairedDraft(options: {
         return;
       }
       if (direction === "push") {
-        assertNodeSupportsPairedDraftReferences(head, local.draft);
         await binding.checkpoint({ ...receipt, pending: local.digest });
         if (!current()) return;
-        const patch = binding.writePatch && local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);
-        const ack = patch && binding.writePatch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, local.draft);
+        const patch = local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);
+        const ack = patch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, local.draft);
         if (ack.revision !== head.revision + 1n || ack.digest !== local.digest) throw new Error("Draft acknowledgement changed.");
         await binding.checkpoint({ revision: ack.revision.toString(), digest: ack.digest });
       } else if (direction === "pull") {
@@ -438,10 +392,7 @@ export function followPairedDraft(options: {
     } catch (error) {
       if (!current()) return;
       const code = ConnectError.from(error).code;
-      upgrade = draftUpgradeDelay(error);
-      if (upgrade !== undefined) {
-        options.notify(error instanceof LocalOnlyDraft ? { kind: "local" } : undefined);
-      } else if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
+      if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
         stopped = true;
         options.notify();
       } else if (error instanceof LocalOnlyDraft) {
@@ -450,26 +401,9 @@ export function followPairedDraft(options: {
       } else options.notify({ kind: "waiting" });
     } finally {
       busy = false;
-      if (!signal.aborted && !stopped) schedule(upgrade ?? (choice ? 0 : 3000));
+      if (!signal.aborted && !stopped) schedule(choice ? 0 : 3000);
     }
   }
   schedule(550);
   return () => { lifetime.abort(); clearTimeout(timer); };
-}
-
-export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState, draft?: PairedComposerDraft): void {
-  if (draft && !node.supportsImageMarks && pairedDraftHasImageMarks(draft)) {
-    throw new DraftCapabilityPending("This node cannot keep image marks in paired drafts.");
-  }
-  if (draft && (draft.sessionMentions.length && !node.supportsSessionMentions
-    || draft.artifactMentions.length && !node.supportsArtifactMentions
-    || draft.workspaceMentions.length && !node.supportsWorkspaceMentions
-    || draft.resourceMentions.length && !node.supportsResourceMentions
-    || !node.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
-    || !node.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft)
-    || !node.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft)
-    || !node.supportsPartnerQuotes && pairedDraftHasPartnerQuotes(draft)
-    || !node.supportsRouteReferences && pairedDraftHasRouteReferences(draft))) {
-    throw new DraftCapabilityPending("This node cannot keep structured references in paired drafts.");
-  }
 }

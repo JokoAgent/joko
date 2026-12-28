@@ -10,7 +10,6 @@ import {
   ComposerDraftStateSchema,
   ComposerDraftSummarySchema,
   ListComposerDraftsResponseSchema,
-  LocalOnlyDraft,
   PairedComposerDraftSchema,
   SubscribeComposerDraftsResponseSchema,
   composerDraftFileDigest,
@@ -18,7 +17,6 @@ import {
 } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
-  assertNodeSupportsPairedDraftReferences,
   followPairedDraft,
   listPairedDraftSummaries,
   pairedDraftDirection,
@@ -39,7 +37,7 @@ describe("paired composer reconciliation", () => {
     const head = create(ComposerDraftStateSchema, { revision: 4n, digest: "old" });
     const checkpoint = vi.fn().mockResolvedValue({ ...base, pending: digest });
     const write = vi.fn().mockResolvedValue(create(ComposerDraftStateSchema, { revision: 6n }));
-    const open = async () => ({ read: async () => head, write, checkpoint });
+    const open = async () => ({ read: async () => head, write, writePatch: vi.fn(), checkpoint });
     const clear = prepareNewComposerClear(open, async () => draft, hash);
     await clear();
     expect(write).not.toHaveBeenCalled();
@@ -72,21 +70,22 @@ describe("paired composer reconciliation", () => {
   });
 });
 
-it("leaves a legacy node's local draft alone and rechecks the missing method after fifteen minutes", async () => {
+it("leaves a local draft intact during an outage and resumes after the next successful read", async () => {
   vi.useFakeTimers();
-  const read = vi.fn().mockRejectedValue(new ConnectError("old service", Code.Unimplemented));
-  const encode = vi.fn(), install = vi.fn(), write = vi.fn(), checkpoint = vi.fn();
-  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, checkpoint }),
-    digest: () => "", encode, install, notify: () => undefined });
+  const read = vi.fn().mockRejectedValue(new ConnectError("offline", Code.Unavailable));
+  const encode = vi.fn(), install = vi.fn(), write = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, writePatch: vi.fn(), checkpoint }),
+    digest: () => "", encode, install, notify });
   try {
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(550);
+    expect(notify).toHaveBeenCalledWith({ kind: "waiting" });
     expect(read).toHaveBeenCalledTimes(1);
     expect(encode).not.toHaveBeenCalled();
     expect(checkpoint).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
     read.mockResolvedValue(create(ComposerDraftStateSchema));
-    await vi.advanceTimersByTimeAsync(15 * 60_000 - 10_000 + 549);
+    await vi.advanceTimersByTimeAsync(2999);
     expect(read).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(read).toHaveBeenCalledTimes(2);
@@ -95,34 +94,26 @@ it("leaves a legacy node's local draft alone and rechecks the missing method aft
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it("shares missing draft methods across editors only until expiry or a new connection", async () => {
-  vi.useFakeTimers();
+it("isolates failed reads between tasks on the same connection", async () => {
   let probes = 0;
   const transport = createRouterTransport(router => router.service(ComposerDraftService, {
     getComposerDraft: () => {
-      if (++probes === 1) throw new ConnectError("legacy", Code.Unimplemented);
+      if (++probes === 1) throw new ConnectError("forbidden", Code.PermissionDenied);
       return { state: create(ComposerDraftStateSchema, { revision: 4n }) };
     }
   }));
-  const read = (id: string, peer = transport) => pairedDraftPort(peer, id, 1n, new AbortController().signal).read(false);
-  try {
-    await expect(read("one")).rejects.toMatchObject({ code: Code.Unimplemented });
-    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
-    await expect(read("two")).rejects.toMatchObject({ code: Code.Unimplemented });
-    expect(probes).toBe(1);
-    await expect(read("two", { ...transport })).resolves.toMatchObject({ revision: 4n });
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(read("one")).resolves.toMatchObject({ revision: 4n });
-    expect(probes).toBe(3);
-  } finally { vi.useRealTimers(); }
+  const read = (id: string) => pairedDraftPort(transport, id, 1n, new AbortController().signal).read(false);
+  await expect(read("one")).rejects.toMatchObject({ code: Code.PermissionDenied });
+  await expect(read("two")).resolves.toMatchObject({ revision: 4n });
+  expect(probes).toBe(2);
 });
 
-it("recovers unopened draft badges after a node upgrade but never polls after revocation", async () => {
+it("recovers unopened draft badges after a network interruption and stops polling after revocation", async () => {
   vi.useFakeTimers();
   let probes = 0;
   const transport = createRouterTransport(router => router.service(ComposerDraftService, {
     listComposerDrafts: () => {
-      if (++probes === 1) throw new ConnectError("legacy", Code.Unimplemented);
+      if (++probes === 1) throw new ConnectError("offline", Code.Unavailable);
       if (probes === 2) return { drafts: [{ sessionId: "unopened", hasDraft: true }] };
       throw new ConnectError("revoked", Code.PermissionDenied);
     }
@@ -130,17 +121,17 @@ it("recovers unopened draft badges after a node upgrade but never polls after re
   const seen: string[][] = [];
   const stop = watchPairedDraftPresence(transport, { mode: "poll", onChange: state => seen.push([...state.sessionIds]) });
   try {
-    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+    await vi.advanceTimersByTimeAsync(999);
     expect(probes).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
-    expect(seen).toEqual([[], ["unopened"]]);
-    await vi.advanceTimersByTimeAsync(16 * 60_000);
-    expect(seen).toEqual([[], ["unopened"], []]);
+    expect(seen).toEqual([["unopened"]]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(seen).toEqual([["unopened"], []]);
     expect(probes).toBe(3);
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it.each(["session", "artifact", "workspace", "resource", "indexed", "literalQuote", "literalWorkspace"] as const)("retains local %s references until the node advertises lossless support", async kind => {
+it.each(["session", "artifact", "workspace", "resource", "indexed", "literalQuote", "literalWorkspace"] as const)("sends %s references with their complete identity in one revision", async kind => {
   vi.useFakeTimers();
   const position = { label: "Earlier task", start: 0, end: 13 };
   const mentions = {
@@ -159,36 +150,37 @@ it.each(["session", "artifact", "workspace", "resource", "indexed", "literalQuot
     { value: { case: "text", value: "@Earlier task" } }],
     ...mentions[kind] });
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-  const read = vi.fn(async () => create(ComposerDraftStateSchema, { supportsSessionMentions: kind === "indexed",
-    supportsWorkspaceMentions: kind === "literalWorkspace", supportsLiteralFileQuotePaths: kind === "literalWorkspace" }));
-  const write = vi.fn(), install = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();
-  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, checkpoint }),
+  const digest = hash(pairedDraftBytes("s", draft));
+  const read = vi.fn(async () => create(ComposerDraftStateSchema));
+  const write = vi.fn(async () => create(ComposerDraftStateSchema, { revision: 1n, digest }));
+  const install = vi.fn(), checkpoint = vi.fn(), notify = vi.fn();
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, writePatch: vi.fn(), checkpoint }),
     digest: hash, encode: async () => draft, install, notify });
   try {
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(550);
     expect(read).toHaveBeenCalledOnce();
-    expect(notify).toHaveBeenCalledWith({ kind: "local" });
-    expect(checkpoint.mock.calls).toEqual([[]]);
-    expect(write).not.toHaveBeenCalled();
+    expect(write.mock.calls).toEqual([[0n, draft]]);
+    expect(checkpoint).toHaveBeenLastCalledWith({ revision: "1", digest });
+    expect(notify).not.toHaveBeenCalledWith({ kind: "local" });
     expect(install).not.toHaveBeenCalled();
   } finally { stop(); vi.useRealTimers(); }
 });
 
-it.each([true, false])("reconciles an attachment edit with an editor reporting file digests: %s", async supportsPatch => {
+it.each([true, false])("reuses an attachment only when a previous file digest matches: %s", async matchingFile => {
   vi.useFakeTimers();
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "latest" } }],
     files: [{ name: "notes.txt", mediaType: "text/plain", data: Uint8Array.of(65) }] });
   const old = "a".repeat(64), next = hash(pairedDraftBytes("s", draft));
   const head = create(ComposerDraftStateSchema, { revision: 3n, digest: old,
-    fileDigests: supportsPatch ? [composerDraftFileDigest(draft.files[0]!, hash)] : [] });
+    fileDigests: [matchingFile ? composerDraftFileDigest(draft.files[0]!, hash) : "f".repeat(64)] });
   const ack = create(ComposerDraftStateSchema, { revision: 4n, digest: next });
   const write = vi.fn(async () => ack), writePatch = vi.fn(async () => ack);
   const stop = followPairedDraft({ sessionId: "s", current: () => true, digest: hash, encode: async () => draft, install: vi.fn(), notify: vi.fn(),
     open: async () => ({ read: async () => head, write, writePatch, checkpoint: async () => ({ revision: "3", digest: old }) }) });
   try {
     await vi.advanceTimersByTimeAsync(550);
-    if (supportsPatch) {
+    if (matchingFile) {
       expect(writePatch).toHaveBeenCalledWith(3n, expect.objectContaining({ expectedDigest: next,
         files: [expect.objectContaining({ source: { case: "previousIndex", value: 0 } })] }));
       expect(write).not.toHaveBeenCalled();
@@ -205,7 +197,7 @@ it("discards a reply after switching editors", async () => {
   function headState() { return create(ComposerDraftStateSchema, { revision: 1n, digest: "a".repeat(64) }); }
   const install = vi.fn(), encode = vi.fn();
   const stop = followPairedDraft({ sessionId: "s", current: () => true, digest: () => "", install, encode, notify: () => undefined,
-    open: async () => ({ read: () => new Promise(done => { resolve = done; }), write: vi.fn(), checkpoint: vi.fn() }) });
+    open: async () => ({ read: () => new Promise(done => { resolve = done; }), write: vi.fn(), writePatch: vi.fn(), checkpoint: vi.fn() }) });
   try {
     await vi.advanceTimersByTimeAsync(550);
     stop();
@@ -350,17 +342,23 @@ it("watchPairedDraftPresence polls cleanly when window lacks DOM event listeners
   }
 });
 
-it("keeps a cropped image pending without uploading its source to a node that cannot preserve marks", () => {
+it("binds the image digest to the crop and its original source bytes", () => {
   const draft = create(PairedComposerDraftSchema, { files: [{ name: "out.png", mediaType: "image/png", data: Uint8Array.of(1),
     annotation: { sourceName: "in.png", sourceMediaType: "image/png", sourceData: Uint8Array.of(2),
       strokes: [{ kind: "crop", points: [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }] }] } }] });
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema), draft)).toThrow(LocalOnlyDraft);
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsImageMarks: true }), draft)).not.toThrow();
-  draft.files[0]!.annotation!.strokes[0]!.kind = undefined;
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema), draft)).not.toThrow();
+  const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const file = draft.files[0]!;
+  const digest = composerDraftFileDigest(file, hash);
+  expect(pairedDraftPatch(draft, hash(pairedDraftBytes("s", draft)), [digest], hash)?.files[0]?.source)
+    .toEqual({ case: "previousIndex", value: 0 });
+  file.annotation!.strokes[0]!.points[0]!.x = 0.3;
+  expect(composerDraftFileDigest(file, hash)).not.toBe(digest);
+  file.annotation!.strokes[0]!.points[0]!.x = 0.1;
+  file.annotation!.sourceData[0] = 3;
+  expect(composerDraftFileDigest(file, hash)).not.toBe(digest);
 });
 
-it("gates Partner quotes and route references by node capability and preserves quotes in attachment patches", () => {
+it("preserves Partner quotes and route references in attachment patches", () => {
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const file = create(ComposerDraftFileSchema, { name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(65) });
   const partnerDraft = create(PairedComposerDraftSchema, {
@@ -377,14 +375,9 @@ it("gates Partner quotes and route references by node capability and preserves q
       kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
     }) } }]
   });
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsPartnerQuotes: false }), partnerDraft))
-    .toThrow(LocalOnlyDraft);
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsPartnerQuotes: true }), partnerDraft))
-    .not.toThrow();
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsRouteReferences: false }), routeDraft))
-    .toThrow(LocalOnlyDraft);
-  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsRouteReferences: true }), routeDraft))
-    .not.toThrow();
+  routeDraft.files.push(file);
+  expect(pairedDraftPatch(routeDraft, hash(pairedDraftBytes("s", routeDraft)), [composerDraftFileDigest(file, hash)], hash)?.spans)
+    .toEqual(routeDraft.spans);
 
   const patch = pairedDraftPatch(partnerDraft, hash(pairedDraftBytes("partner-1", partnerDraft)), [composerDraftFileDigest(file, hash)], hash);
   expect(patch?.replyQuote).toEqual(partnerDraft.replyQuote);

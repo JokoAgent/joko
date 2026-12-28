@@ -1453,7 +1453,7 @@ it("keeps following successive paired drafts in the mounted task through a short
     return acknowledged;
   });
   const write = vi.fn();
-  const openPairedDraft = vi.fn(async () => ({ read, write, checkpoint }));
+  const openPairedDraft = vi.fn(async () => ({ read, write, writePatch: vi.fn(), checkpoint }));
   await view.render({ ...baseSession, composerDraftSync: true }, { ...view.api, openPairedDraft });
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(read).toHaveBeenCalledWith(true);

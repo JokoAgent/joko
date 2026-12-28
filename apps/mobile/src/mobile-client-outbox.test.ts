@@ -221,23 +221,21 @@ describe("durable ordinary mobile task inputs", () => {
       if (loseReceipt) { loseReceipt = false; throw new ConnectError("response lost", Code.Unavailable); }
       return remote;
     });
-    f.network.pairedDraft.mockImplementation(() => ({ read: async () => remote, write }));
+    f.network.pairedDraft.mockImplementation(() => ({ read: async () => remote, write, writePatch: vi.fn() }));
     f.online();
     const { client, drafts } = f.makeClient();
     await client.start();
     const signal = new AbortController().signal;
     await expect(client.replayPairedTaskDrafts(identity.sessionId, signal)).resolves.toBe(false);
     expect(write).not.toHaveBeenCalled();
-    const afterUpgrade = vi.fn();
     f.network.pairedDraft.mockImplementationOnce(() => ({
-      read: async () => { throw new ConnectError("legacy", Code.Unimplemented); }, write
+      read: async () => { throw new ConnectError("offline", Code.Unavailable); }, write, writePatch: vi.fn()
     }));
-    await expect(client.replayPairedTaskDrafts(undefined, signal, afterUpgrade)).resolves.toBe(false);
-    expect(afterUpgrade).toHaveBeenCalledWith(15 * 60_000);
+    await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(true);
     expect(write).not.toHaveBeenCalled();
     await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(true);
-    expect(f.network.pairedDraft.mock.calls[0]?.[4]).toBeInstanceOf(AbortSignal);
-    expect(f.network.pairedDraft.mock.calls[0]?.[4]).toBe(f.network.pairedDraft.mock.calls[1]?.[4]);
+    expect(f.network.pairedDraft.mock.calls[0]?.[3]).toBeInstanceOf(AbortSignal);
+    expect(f.network.pairedDraft.mock.calls[1]?.[3]).toBeInstanceOf(AbortSignal);
     expect(f.network.pairedDraft.mock.calls[0]?.slice(0, 3)).toEqual([expect.objectContaining(credential), identity.sessionId, nativeGeneration]);
     expect(remote.draft?.spans).toMatchObject([{ value: { case: "text", value: "Draft saved before reconnect" } }]);
     await expect(client.replayPairedTaskDrafts(undefined, signal)).resolves.toBe(false);
@@ -287,7 +285,7 @@ describe("durable ordinary mobile task inputs", () => {
       if (loseReceipt) { loseReceipt = false; throw new ConnectError("response lost", Code.Unavailable); }
       return remote;
     });
-    f.network.newComposerDraft.mockImplementation(() => ({ read, write }));
+    f.network.newComposerDraft.mockImplementation(() => ({ read, write, writePatch: vi.fn() }));
     f.online();
     const { client, newTaskDrafts } = f.makeClient();
     await client.start();

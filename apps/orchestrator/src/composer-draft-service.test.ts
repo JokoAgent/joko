@@ -49,10 +49,8 @@ it.each(["/original/work", "C:\\original\\work"])("keeps literal file quotation 
     const body = create(PairedComposerDraftSchema, { spans: ["notes\\draft.md", "notes/draft.md"].map((sourcePath, index) => ({
       value: { case: "fileQuote" as const, value: { sourceSessionId: "source-task", sourcePath, excerpt: `Distinct source ${index}`, startLine: 3 } }
     })) });
-    const request = { sessionId: "destination-task", generation: 1n, supportsLiteralFileQuotePaths: true };
+    const request = { sessionId: "destination-task", generation: 1n };
     const save = { ...request, expectedRevision: 0n, change: { case: "save" as const, value: body } };
-    await expect(client.writeComposerDraft({ ...save, supportsLiteralFileQuotePaths: false }, web))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     if (!workspaceRoot.startsWith("/")) {
       await expect(client.writeComposerDraft(save, web)).rejects.toMatchObject({ code: Code.InvalidArgument });
       expect((await client.getComposerDraft({ ...request, includeDraft: true }, mobile)).state?.revision).toBe(0n);
@@ -60,11 +58,9 @@ it.each(["/original/work", "C:\\original\\work"])("keeps literal file quotation 
     }
     expect((await client.writeComposerDraft(save, web)).state?.revision).toBe(1n);
     expect((await client.getComposerDraft({ ...request, includeDraft: true }, mobile)).state)
-      .toMatchObject({ supportsLiteralFileQuotePaths: true, draft: body, revision: 1n });
-    const legacy = { ...request, supportsLiteralFileQuotePaths: false };
-    await expect(client.getComposerDraft({ ...legacy, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      .toMatchObject({ draft: body, revision: 1n });
+    await expect(client.writeComposerDraft({ ...request, expectedRevision: 0n, change: { case: "clear", value: true } }, mobile))
+      .rejects.toMatchObject({ code: Code.Aborted });
     canReadSource = false;
     await expect(client.getComposerDraft({ ...request, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
     expect((await client.writeComposerDraft({ ...request, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile)).state?.revision).toBe(2n);
@@ -210,25 +206,21 @@ it("keeps task mentions in saved and patched drafts and rechecks the original ta
     for (const scope of scopes) {
       await client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "save", value: body } }, web);
       const { state } = await client.getComposerDraft({ ...scope, includeDraft: true, includeFileDigests: true }, mobile);
-      expect(state).toMatchObject({ draft: body, revision: 1n, supportsSessionMentions: true, supportsIndexedMentions: true });
+      expect(state).toMatchObject({ draft: body, revision: 1n });
       const edited = create(PairedComposerDraftSchema, { sessionMentions: body.sessionMentions.map(mention => ({ ...mention, textSpanIndex: 1 })), files: body.files,
         spans: [{ value: { case: "pastedText", value: "kept separately" } }, { value: { case: "text", value: "@Earlier task, continue" } }] });
       const patch = pairedDraftPatch(edited, hash(pairedDraftBytes(scope.sessionId, edited)), state!.fileDigests, hash);
       expect(patch?.files[0]?.source).toEqual({ case: "previousIndex", value: 0 });
       expect(patch?.sessionMentions).toEqual(edited.sessionMentions);
-      const capable = { ...scope, supportsIndexedMentions: true };
       sourceShared = false;
       await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
-      await expect(client.writeComposerDraft({ ...capable, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
+      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
         .rejects.toMatchObject({ code: Code.PermissionDenied });
       sourceShared = true;
-      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile))
-        .rejects.toMatchObject({ code: Code.FailedPrecondition });
-      await client.writeComposerDraft({ ...capable, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile);
-      await expect(client.getComposerDraft({ ...scope, includeDraft: true }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 2n, change: { case: "clear", value: true } }, web))
-        .rejects.toMatchObject({ code: Code.FailedPrecondition });
-      expect((await client.getComposerDraft({ ...capable, includeDraft: true }, web)).state).toMatchObject({ draft: edited, revision: 2n });
+      await client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "patch", value: patch! } }, mobile);
+      await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "clear", value: true } }, web))
+        .rejects.toMatchObject({ code: Code.Aborted });
+      expect((await client.getComposerDraft({ ...scope, includeDraft: true }, web)).state).toMatchObject({ draft: edited, revision: 2n });
     }
   } finally { store.close(); }
 });
@@ -258,21 +250,19 @@ it.each(["task", "new composer"] as const)("keeps only visible, original artifac
       router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "node-1",
         sessionHost: { ...noRuntimeResources, canSyncComposerDraft: session => session.descriptor.id !== "original" || originalVisible } }))));
     const scope = editor === "task" ? { sessionId: "destination", generation: 1n } : { newComposer: { serverId: "node-1" } };
-    const supported = { ...scope, supportsArtifactMentions: true };
     const body = create(PairedComposerDraftSchema, {
       spans: [{ value: { case: "text", value: "@Findings" } }],
       artifactMentions: [{ sourceSessionId: "original", artifactId: "artifact", label: "Findings", start: 0, end: 9 }],
       files: [{ name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(42) }]
     });
     const mismatched = create(PairedComposerDraftSchema, { ...body, artifactMentions: [{ ...body.artifactMentions[0]!, sourceSessionId: "other" }] });
-    await expect(client.writeComposerDraft({ ...supported, expectedRevision: 0n, change: { case: "save", value: mismatched } }, web))
+    await expect(client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "save", value: mismatched } }, web))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
-    await client.writeComposerDraft({ ...supported, expectedRevision: 0n, change: { case: "save", value: body } }, web);
-    await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await expect(client.writeComposerDraft({ ...scope, expectedRevision: 1n, change: { case: "clear", value: true } }, mobile))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
-    const { state } = await client.getComposerDraft({ ...supported, includeDraft: true, includeFileDigests: true }, mobile);
-    expect(state).toMatchObject({ draft: body, revision: 1n, supportsArtifactMentions: true });
+    await client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "save", value: body } }, web);
+    await expect(client.writeComposerDraft({ ...scope, expectedRevision: 0n, change: { case: "clear", value: true } }, mobile))
+      .rejects.toMatchObject({ code: Code.Aborted });
+    const { state } = await client.getComposerDraft({ ...scope, includeDraft: true, includeFileDigests: true }, mobile);
+    expect(state).toMatchObject({ draft: body, revision: 1n });
     const edited = create(PairedComposerDraftSchema, { artifactMentions: body.artifactMentions, files: body.files,
       spans: [{ value: { case: "text", value: "@Findings, continue" } }] });
     const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -280,13 +270,13 @@ it.each(["task", "new composer"] as const)("keeps only visible, original artifac
     expect(patch.artifactMentions).toEqual(body.artifactMentions);
     expect(patch.files[0]?.source).toEqual({ case: "previousIndex", value: 0 });
     originalVisible = false;
-    await expect(client.getComposerDraft({ ...supported, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getComposerDraft({ ...scope, includeDraft: true }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
     originalVisible = true;
-    const request = { ...supported, expectedRevision: 1n, change: { case: "patch" as const, value: patch } };
+    const request = { ...scope, expectedRevision: 1n, change: { case: "patch" as const, value: patch } };
     await client.writeComposerDraft(request, mobile);
-    expect((await client.getComposerDraft({ ...supported, includeDraft: true }, web)).state?.draft).toEqual(edited);
+    expect((await client.getComposerDraft({ ...scope, includeDraft: true }, web)).state?.draft).toEqual(edited);
     store.deleteArtifact("artifact");
-    await expect(client.getComposerDraft({ ...supported, includeDraft: true }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getComposerDraft({ ...scope, includeDraft: true }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(client.writeComposerDraft({ ...request, expectedRevision: 2n }, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
   } finally { store.close(); }
 });
@@ -311,39 +301,32 @@ it.each(["task", "new composer"] as const)("keeps workspace references within th
         sessionHost: { ...noRuntimeResources, canSyncComposerDraft: () => true } }))));
     const auth = { headers: { authorization: `Bearer ${editorKey}` } };
     const scope = editor === "task" ? { sessionId: "task", generation: 1n } : { newComposer: { serverId: "node-1" } };
-    const supported = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true };
     const make = (workspaceId: string, directory = false) => create(PairedComposerDraftSchema, {
       spans: [{ value: { case: "text", value: "@guide.md:3–5" } }],
       workspaceMentions: [{ workspaceId, relativePath: "docs/guide.md", label: "guide.md", directory,
         lineRange: { startLine: 3, endLine: 5 }, start: 0, end: 13 }]
     });
-    const save = (workspaceId: string, directory?: boolean) => client.writeComposerDraft({ ...supported,
+    const save = (workspaceId: string, directory?: boolean) => client.writeComposerDraft({ ...scope,
       expectedRevision: 0n, change: { case: "save", value: make(workspaceId, directory) } }, auth);
     await expect(save(editor === "task" ? "workspace-other" : "workspace-private")).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(save("workspace-original", true)).rejects.toMatchObject({ code: Code.InvalidArgument });
     await save("workspace-original");
-    await expect(client.writeComposerDraft({ ...scope, supportsArtifactMentions: true, expectedRevision: 1n,
-      change: { case: "clear", value: true } }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    const { state } = await client.getComposerDraft({ ...supported, includeDraft: true }, auth);
-    expect(state).toMatchObject({ revision: 1n, supportsWorkspaceMentions: true, draft: make("workspace-original") });
+    const { state } = await client.getComposerDraft({ ...scope, includeDraft: true }, auth);
+    expect(state).toMatchObject({ revision: 1n, draft: make("workspace-original") });
     const literal = make("workspace-original");
     literal.workspaceMentions[0]!.relativePath = "docs\\guide.md";
-    const newer = { ...supported, supportsLiteralWorkspaceMentionPaths: true };
-    const saveLiteral = client.writeComposerDraft({ ...newer, expectedRevision: 1n,
+    const saveLiteral = client.writeComposerDraft({ ...scope, expectedRevision: 1n,
       change: { case: "save", value: literal } }, auth);
     if (process.platform === "win32") {
       await expect(saveLiteral).rejects.toMatchObject({ code: Code.InvalidArgument });
     } else {
       await saveLiteral;
-      await expect(client.getComposerDraft({ ...supported, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-      await expect(client.writeComposerDraft({ ...supported, expectedRevision: 2n,
-        change: { case: "clear", value: true } }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-      expect((await client.getComposerDraft({ ...newer, includeDraft: true }, auth)).state).toMatchObject({
-        revision: 2n, supportsLiteralWorkspaceMentionPaths: true, draft: literal
+      expect((await client.getComposerDraft({ ...scope, includeDraft: true }, auth)).state).toMatchObject({
+        revision: 2n, draft: literal
       });
     }
     store.upsertTarget({ ...project, trusted: false }, { workspaceId: "workspace-original" });
-    await expect(client.getComposerDraft({ ...newer, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getComposerDraft({ ...scope, includeDraft: true }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
   } finally { store.close(); }
 });
 
@@ -372,19 +355,17 @@ it("keeps resource references on their original live task and fences retirement"
         canSyncComposerDraftResource: (session, mention) => active && session.descriptor.id === "task" && mention.reference === "release"
           && mention.discoveredRevision === "sha256:original" && mention.resourceVersion === "9007199254740993" && mention.runtimeGeneration === 1
       } }))));
-    const scope = { generation: 1n, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true };
+    const scope = { generation: 1n };
     const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "@Release" } }],
       resourceMentions: [{ resourceId: "release", discoveredRevision: "sha256:original", resourceVersion: 9007199254740993n,
         runtimeGeneration: 1n, label: "Release", start: 0, end: 8 }] });
     const change = { case: "save" as const, value: body };
     await expect(client.writeComposerDraft({ ...scope, sessionId: "other", expectedRevision: 0n, change }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
-    await expect(client.writeComposerDraft({ newComposer: { serverId: "node-1" }, supportsResourceMentions: true, expectedRevision: 0n, change }, web))
+    await expect(client.writeComposerDraft({ newComposer: { serverId: "node-1" }, expectedRevision: 0n, change }, web))
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     await client.writeComposerDraft({ ...scope, sessionId: "task", expectedRevision: 0n, change }, web);
-    await expect(client.getComposerDraft({ ...scope, supportsResourceMentions: false, sessionId: "task", includeDraft: true }, mobile))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     const read = { ...scope, sessionId: "task", includeDraft: true };
-    expect((await client.getComposerDraft(read, mobile)).state).toMatchObject({ supportsResourceMentions: true, revision: 1n, draft: body });
+    expect((await client.getComposerDraft(read, mobile)).state).toMatchObject({ revision: 1n, draft: body });
     active = false;
     await expect(client.getComposerDraft(read, mobile)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(client.writeComposerDraft({ ...scope, sessionId: "task", expectedRevision: 1n, change }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
@@ -526,28 +507,24 @@ it("validates cross-session selections, file quotes, annotated images, and strea
     await expect(afterRevoke).rejects.toMatchObject({ code: Code.PermissionDenied });
     abort.abort();
 
-    const imageScope = { sessionId: "task-a", generation: 1n, supportsImageMarks: true };
+    const imageScope = { sessionId: "task-a", generation: 1n };
     const corners = [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }];
     const marked = create(PairedComposerDraftSchema, { files: [{ name: "crop.png", mediaType: "image/png", data: Uint8Array.of(1, 2),
       annotation: { sourceName: "original.png", sourceMediaType: "image/png", sourceData: Uint8Array.of(3, 4), strokes: [
         { kind: "rect", filled: true, ink: "yellow", points: corners }, { kind: "crop", fitted: true, points: corners }
       ] } }] });
-    const legacy = { ...imageScope, supportsImageMarks: false };
-    await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 2n, change: { case: "save", value: marked } }, auth(web.authKey)))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     const invalid = create(PairedComposerDraftSchema, { files: [{ name: marked.files[0]!.name, mediaType: "image/png", data: marked.files[0]!.data, annotation: {
       sourceName: marked.files[0]!.annotation!.sourceName, sourceMediaType: marked.files[0]!.annotation!.sourceMediaType,
       sourceData: marked.files[0]!.annotation!.sourceData, strokes: [{ kind: "crop", points: corners }, { kind: "crop", points: corners }] } }] });
     await expect(client.writeComposerDraft({ ...imageScope, expectedRevision: 2n, change: { case: "save", value: invalid } }, auth(web.authKey)))
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     await client.writeComposerDraft({ ...imageScope, expectedRevision: 2n, change: { case: "save", value: marked } }, auth(web.authKey));
-    await expect(client.getComposerDraft({ ...legacy, includeDraft: true }, auth(web.authKey))).rejects.toMatchObject({ code: Code.FailedPrecondition });
     for (const change of [{ case: "clear", value: true }, { case: "save", value: richDraft }] as const) {
-      await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 3n, change }, auth(web.authKey)))
-        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(client.writeComposerDraft({ ...imageScope, expectedRevision: 2n, change }, auth(web.authKey)))
+        .rejects.toMatchObject({ code: Code.Aborted });
     }
     const currentDraft = (await client.getComposerDraft({ ...imageScope, includeDraft: true }, auth(web.authKey))).state;
-    expect(currentDraft).toMatchObject({ revision: 3n, supportsImageMarks: true, draft: marked });
+    expect(currentDraft).toMatchObject({ revision: 3n, draft: marked });
 
     // 30-day TTL expiration clears stale drafts on list.
     now += 31 * 24 * 60 * 60 * 1000;
@@ -558,7 +535,7 @@ it("validates cross-session selections, file quotes, annotated images, and strea
   } finally { store.close(); }
 });
 
-it("verifies Partner reply/todo quotes, route references, attachment patches, isolation, and legacy protection", async () => {
+it("verifies Partner reply/todo quotes, route references, attachment patches, isolation, and stale writes", async () => {
   const store = new OperationalStore(":memory:");
   try {
     store.upsertBackend({ id: "pi", displayName: "Pi", version: "fixture", health: "healthy", adapterKind: "fixture",
@@ -655,7 +632,7 @@ it("verifies Partner reply/todo quotes, route references, attachment patches, is
         }
       }))));
 
-    // 1. Route references (session, project, workspace directory) on an ordinary task + legacy client protection.
+    // 1. Route references (session, project, workspace directory) on an ordinary task.
     const routeDraft = create(PairedComposerDraftSchema, {
       spans: [
         { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
@@ -671,18 +648,13 @@ it("verifies Partner reply/todo quotes, route references, attachment patches, is
         }) } }
       ]
     });
-    const ordScope = { sessionId: "task-ord", generation: 1n, supportsRouteReferences: true };
-    await expect(client.writeComposerDraft({ ...ordScope, supportsRouteReferences: false, expectedRevision: 0n,
-      change: { case: "save", value: routeDraft } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const ordScope = { sessionId: "task-ord", generation: 1n };
     expect((await client.writeComposerDraft({ ...ordScope, expectedRevision: 0n,
       change: { case: "save", value: routeDraft } }, web)).state?.revision).toBe(1n);
     expect((await client.getComposerDraft({ ...ordScope, includeDraft: true }, mobile)).state)
-      .toMatchObject({ revision: 1n, supportsRouteReferences: true, supportsPartnerQuotes: true, draft: routeDraft });
-    // Legacy client without supportsRouteReferences cannot read or overwrite/clear the saved route reference draft.
-    await expect(client.getComposerDraft({ ...ordScope, supportsRouteReferences: false, includeDraft: true }, mobile))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await expect(client.writeComposerDraft({ ...ordScope, supportsRouteReferences: false, expectedRevision: 1n,
-      change: { case: "clear", value: true } }, mobile)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      .toMatchObject({ revision: 1n, draft: routeDraft });
+    await expect(client.writeComposerDraft({ ...ordScope, expectedRevision: 0n,
+      change: { case: "clear", value: true } }, mobile)).rejects.toMatchObject({ code: Code.Aborted });
 
     // Ordinary tasks cannot reference Partner private conversations, Partner home targets, untrusted projects, or foreign workspaces.
     for (const [label, badRef] of [
@@ -697,7 +669,7 @@ it("verifies Partner reply/todo quotes, route references, attachment patches, is
     }
     // NewComposerScope rejects workspace directory route references and Partner quotes.
     await expect(client.writeComposerDraft({
-      newComposer: { serverId: "node-1" }, expectedRevision: 0n, supportsRouteReferences: true,
+      newComposer: { serverId: "node-1" }, expectedRevision: 0n,
       change: { case: "save", value: create(PairedComposerDraftSchema, {
         spans: [{ value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
           kind: "path", targetId: "proj-ordinary", relativePath: "src", directory: true
@@ -716,13 +688,10 @@ it("verifies Partner reply/todo quotes, route references, attachment patches, is
         partnerId: "partner-1", todoId: "todo-1", revision: 3n, title: "Prepare release"
       })
     });
-    const partnerScope = { sessionId: "partner-canonical", generation: 2n, supportsPartnerQuotes: true };
+    const partnerScope = { sessionId: "partner-canonical", generation: 2n };
     // Ordinary task cannot write Partner quotes.
-    await expect(client.writeComposerDraft({ sessionId: "task-ord", generation: 1n, expectedRevision: 1n, supportsPartnerQuotes: true, supportsRouteReferences: true,
+    await expect(client.writeComposerDraft({ sessionId: "task-ord", generation: 1n, expectedRevision: 1n,
       change: { case: "save", value: partnerDraft } }, web)).rejects.toMatchObject({ code: Code.PermissionDenied });
-    // Legacy client cannot write Partner quotes.
-    await expect(client.writeComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, expectedRevision: 0n,
-      change: { case: "save", value: partnerDraft } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     // Whisper/private origin messages cannot be quoted in public Partner replies.
     const privateQuoteDraft = create(PairedComposerDraftSchema, {
       replyQuote: create(ComposerDraftPartnerReplyQuoteSchema, {
@@ -748,11 +717,8 @@ it("verifies Partner reply/todo quotes, route references, attachment patches, is
       change: { case: "patch", value: patch! } }, mobile)).state?.revision).toBe(2n);
     expect((await client.getComposerDraft({ ...partnerScope, includeDraft: true }, web)).state?.draft).toEqual(updatedPartnerDraft);
 
-    // Legacy client without supportsPartnerQuotes cannot read or clear the Partner draft.
-    await expect(client.getComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, includeDraft: true }, web))
-      .rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await expect(client.writeComposerDraft({ ...partnerScope, supportsPartnerQuotes: false, expectedRevision: 2n,
-      change: { case: "clear", value: true } }, web)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...partnerScope, expectedRevision: 1n,
+      change: { case: "clear", value: true } }, web)).rejects.toMatchObject({ code: Code.Aborted });
 
     // Stale Todo revision or deleted Todo fails precondition on read; pausing Partner denies access; clear still succeeds when active.
     todoRevision = 4;

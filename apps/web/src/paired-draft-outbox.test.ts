@@ -49,7 +49,7 @@ it("replays only an edited new form after reopening storage and reconciles a los
     head = receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!)));
     throw new Error("receipt lost");
   });
-  const port = { read: async () => head, write };
+  const port = { writePatch: vi.fn(), read: async () => head, write };
   expect(await replay(local, port)).toBe(true);
   expect(await local.pendingNewComposerDraft(profile)).toBeDefined();
   expect(await replay(local, port)).toBe(false);
@@ -59,18 +59,17 @@ it("replays only an edited new form after reopening storage and reconciles a los
   expect(await local.readNewSessionDraft(scope)).toMatchObject({ text: "typed offline", modelId: "private-setting" });
 });
 
-it("keeps the original sent draft clear for the upgrade probe without marking it as acknowledged", async () => {
+it("keeps the original sent draft clear pending until the node confirms it", async () => {
   const local = await LocalState.open();
   await local.saveProfile(profile, "paired");
   const submitted = "e".repeat(64), operationId = "original";
   vi.spyOn(local, "pendingNewComposerClear").mockResolvedValue({ origin, operationId, submitted, base: { revision: "5", digest: submitted } });
   const finish = vi.spyOn(local, "finishNewComposerClear").mockResolvedValue(undefined);
-  const read = vi.fn(async () => receipt(5n, submitted)).mockRejectedValueOnce(new ConnectError("legacy", Code.Unimplemented));
-  const write = vi.fn(async () => receipt(6n, "")), afterUpgrade = vi.fn();
+  const read = vi.fn(async () => receipt(5n, submitted)).mockRejectedValueOnce(new ConnectError("offline", Code.Unavailable));
+  const write = vi.fn(async () => receipt(6n, ""));
   const flush = () => flushPairedDraftOutbox(local, profile, new AbortController().signal, () => false, () => undefined,
-    { current: () => true, open: () => ({ read, write }) }, afterUpgrade);
-  expect(await flush()).toBe(false);
-  expect(afterUpgrade).toHaveBeenCalledWith(15 * 60_000);
+    { current: () => true, open: () => ({ read, write, writePatch: vi.fn() }) });
+  expect(await flush()).toBe(true);
   expect(write).not.toHaveBeenCalled();
   expect(finish).not.toHaveBeenCalled();
   expect(await flush()).toBe(false);
@@ -78,7 +77,7 @@ it("keeps the original sent draft clear for the upgrade probe without marking it
   expect(finish).toHaveBeenCalledExactlyOnceWith(profile, operationId);
 });
 
-it("keeps a saved task mention pending on an older node and publishes its identity after upgrade", async () => {
+it("publishes the original task mention and keeps the editor text after acknowledgement", async () => {
   const first = await LocalState.open();
   await first.saveProfile(profile, "paired");
   const token = '@"Earlier task"';
@@ -92,12 +91,9 @@ it("keeps a saved task mention pending on an older node and publishes its identi
     expect(body?.sessionMentions).toMatchObject([{ sessionId: "source-task", label: "Earlier task", start: 0, end: 13 }]);
     return receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!)));
   });
-  const port = { read: async () => head, write };
-  expect(await replay(local, port)).toBe(false);
-  expect(write).not.toHaveBeenCalled();
+  const port = { writePatch: vi.fn(), read: async () => head, write };
   expect(await local.newComposerCheckpoint(profile)).toBeUndefined();
   expect((await local.pendingNewComposerDraft(profile))?.draft.mentions).toMatchObject([{ reference: "source-task" }]);
-  head.supportsSessionMentions = true;
   expect(await replay(local, port)).toBe(false);
   expect(write).toHaveBeenCalledOnce();
   expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
@@ -114,7 +110,7 @@ it("retains a newer empty-input tombstone when the previous new-form acknowledge
     if (revision === 0n) await local.saveNewSessionDraft(scope, form(""), origin);
     return head;
   });
-  const port = { read: async () => head, write };
+  const port = { writePatch: vi.fn(), read: async () => head, write };
   await replay(local, port);
   expect((await local.pendingNewComposerDraft(profile))?.draft.text).toBe("");
   await replay(local, port);
@@ -134,7 +130,7 @@ it("rechecks the saved form after checkpointing and sends only the newer edit fr
     return prior;
   });
   const port = {
-    read: async () => receipt(0n, ""),
+    read: async () => receipt(0n, ""), writePatch: vi.fn(),
     write: vi.fn(async (revision: bigint, body?: PairedComposerDraft) =>
       receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!))))
   };
@@ -164,7 +160,7 @@ it.each(["newer", "pending", "different", "settled"] as const)(
       });
       return receipt(revision + 1n, digest);
     });
-    expect(await replay(local, { read: async () => receipt(0n, ""), write })).toBe(false);
+    expect(await replay(local, { writePatch: vi.fn(), read: async () => receipt(0n, ""), write })).toBe(false);
     expect(write).toHaveBeenCalledTimes(1);
     const checkpoint = await local.newComposerCheckpoint(profile);
     expect(checkpoint?.revision).toBe(change === "newer" ? "2" : "1");
@@ -178,7 +174,7 @@ it("does not revive a submitted form or push on conflict, a live editor, or a re
   const local = await LocalState.open();
   await local.saveProfile(profile, "paired");
   await local.saveNewSessionDraft(scope, form("offline"), origin);
-  const port = { read: vi.fn(async () => receipt(2n, "b".repeat(64))), write: vi.fn() };
+  const port = { writePatch: vi.fn(), read: vi.fn(async () => receipt(2n, "b".repeat(64))), write: vi.fn() };
   await replay(local, port, () => false);
   expect(port.read).not.toHaveBeenCalled();
   await replay(local, port);
@@ -210,7 +206,7 @@ it("rechecks the original trusted project, workspace and backend generation befo
   await local.saveNewSessionDraft(scope, form("original project"), origin);
   let live: AppSnapshot = { ...snapshot, targets: [] };
   const active = () => newDraftOriginCurrent(origin, live);
-  const port = { read: vi.fn(async () => {
+  const port = { writePatch: vi.fn(), read: vi.fn(async () => {
     live = { ...snapshot, targets: [{ ...target, revision: 5n, workspaceId: "replacement" }] };
     return receipt(0n, "");
   }), write: vi.fn() };
@@ -232,7 +228,7 @@ it("replays an offline edit from a fresh database connection without the origina
   await first.saveDraft(profile.serverId, profile.id, "s", draft("saved before closing"), "application", task);
   const local = await LocalState.open();
   let head = receipt(0n, "");
-  const port = { read: async () => head, write: vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
+  const port = { writePatch: vi.fn(), read: async () => head, write: vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
     expect(body?.spans[0]?.value.value).toBe("saved before closing");
     head = receipt(revision + 1n, sha256HexSync(pairedDraftBytes("s", body!)));
     throw new Error("response lost");
@@ -254,7 +250,7 @@ it("leaves conflicts to the editor and retires only the exact pending revision",
   await save("offline");
   await local.pairedDraftCheckpoint(profile, "s", 1n, "application", { revision: "1", digest: "a".repeat(64) });
   const [first] = await local.listPendingPairedDrafts(profile);
-  const port = { read: vi.fn(async () => receipt(2n, "b".repeat(64))), write: vi.fn() };
+  const port = { writePatch: vi.fn(), read: vi.fn(async () => receipt(2n, "b".repeat(64))), write: vi.fn() };
   const flush = () => flushPairedDraftOutbox(local, profile, new AbortController().signal, () => true, () => port);
   await flush();
   expect(port.write).not.toHaveBeenCalled();

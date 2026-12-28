@@ -12,7 +12,7 @@ export const nativePairedRouteEdit = "Verified native draft";
 export function nativeMobileDraftFixture(fixture: OrchestratorE2eFixture, manager: Pick<PairedClient, "clients">, sessionId: string) {
   const { store } = fixture.application;
   const { binding, targetId } = store.getSession(sessionId).descriptor;
-  const scope = { sessionId, generation: BigInt(binding.generation), supportsRouteReferences: true };
+  const scope = { sessionId, generation: BigInt(binding.generation) };
   const rpc = manager.clients.composerDraft;
   const read = async () => (await rpc.getComposerDraft({ ...scope, includeDraft: true })).state;
   const runsAtStart = store.listRuns({ sessionId }).map(run => run.descriptor.id);

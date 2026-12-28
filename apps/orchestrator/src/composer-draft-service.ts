@@ -11,12 +11,6 @@ import {
   composerDraftFileDigest,
   pairedDraftBytes,
   pairedDraftFileCount,
-  pairedDraftHasIndexedMentions,
-  pairedDraftHasLiteralFileQuotePaths,
-  pairedDraftHasLiteralWorkspaceMentionPaths,
-  pairedDraftHasPartnerQuotes,
-  pairedDraftHasImageMarks,
-  pairedDraftHasRouteReferences,
   type ComposerDraftSummary,
   type GetComposerDraftRequest,
   type ListComposerDraftsResponse,
@@ -170,7 +164,7 @@ export function composerDraftService(
           return (typeof meta?.workspaceId === "string" && meta.workspaceId.trim() !== "" ? meta.workspaceId : id) === workspaceId;
         });
       if (!permitted) throw new ConnectError("The original draft workspace is unavailable.", Code.PermissionDenied);
-      if (process.platform === "win32" && pairedDraftHasLiteralWorkspaceMentionPaths(draft)) {
+      if (process.platform === "win32" && draft.workspaceMentions.some(mention => mention.relativePath.includes("\\"))) {
         throw new ConnectError("A literal backslash requires the original POSIX workspace.", Code.InvalidArgument);
       }
     }
@@ -231,22 +225,6 @@ export function composerDraftService(
       }
     }
   };
-  const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean;
-    supportsIndexedMentions: boolean; supportsLiteralFileQuotePaths: boolean; supportsLiteralWorkspaceMentionPaths: boolean;
-    supportsPartnerQuotes: boolean; supportsRouteReferences: boolean; supportsImageMarks: boolean },
-    draft?: PairedComposerDraft) => {
-    if (draft && !editor.supportsImageMarks && pairedDraftHasImageMarks(draft)) {
-      throw new ConnectError("Update this editor before changing a draft with image marks.", Code.FailedPrecondition);
-    }
-    if (draft && (draft.artifactMentions.length && !editor.supportsArtifactMentions || draft.workspaceMentions.length && !editor.supportsWorkspaceMentions
-      || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
-      || !editor.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft)
-      || !editor.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft)
-      || !editor.supportsPartnerQuotes && pairedDraftHasPartnerQuotes(draft)
-      || !editor.supportsRouteReferences && pairedDraftHasRouteReferences(draft))) {
-      throw new ConnectError("This editor cannot keep structured references in paired drafts.", Code.FailedPrecondition);
-    }
-  };
   const toSummary = (record: ComposerDraftSummaryRecord, generation: bigint): ComposerDraftSummary =>
     create(ComposerDraftSummarySchema, {
       sessionId: record.sessionId ?? "",
@@ -277,7 +255,6 @@ export function composerDraftService(
       const { owner } = authorize(context, request);
       const { body, revision, writerDeviceId, digest: headDigest } = store.readComposerDraft(owner, request.includeDraft);
       const draft = body && fromBinary(PairedComposerDraftSchema, body);
-      assertEditorReferenceSupport(request, draft);
       if (draft) references(owner, draft);
       let hashes = fileDigests.get(headDigest);
       if (request.includeFileDigests && headDigest && !hashes) {
@@ -290,22 +267,15 @@ export function composerDraftService(
           fileDigests.set(headDigest, hashes);
         }
       }
-      return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
-        supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true,
-        supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
-        supportsPartnerQuotes: true, supportsRouteReferences: true, supportsImageMarks: true,
+      return { state: { revision, digest: headDigest, writerDeviceId, draft,
         fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const { owner, deviceId } = authorize(context, request);
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
-      const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions
-        || !request.supportsResourceMentions || !request.supportsIndexedMentions || !request.supportsLiteralFileQuotePaths
-        || !request.supportsLiteralWorkspaceMentionPaths || !request.supportsPartnerQuotes || !request.supportsRouteReferences || !request.supportsImageMarks;
-      const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
+      const base = request.change.case === "patch" ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);
-      assertEditorReferenceSupport(request, previous);
       let body: Uint8Array | undefined;
       let draft = request.change.case === "save" ? request.change.value : undefined;
       if (request.change.case === "patch") {
@@ -325,7 +295,6 @@ export function composerDraftService(
           ...(patch.voiceDictation === true ? { voiceDictation: true } : {}) });
       }
       if (draft) {
-        assertEditorReferenceSupport(request, draft);
         try { body = pairedDraftBytes(typeof owner === "string" ? owner : undefined, draft); }
         catch (error) {
           if (error instanceof LocalOnlyDraft) throw new ConnectError(error.message, Code.InvalidArgument);

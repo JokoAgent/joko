@@ -1111,7 +1111,7 @@ it("follows consecutive paired updates through a slow phone save and an outstand
   const saving = new Promise<void>(resolve => { resumeSave = resolve; });
   const releasing = new Promise<void>(resolve => { release = resolve; });
   const write = vi.fn(), checkpoint = vi.fn(receipt);
-  openNewComposerDraft.mockReturnValue({ read: async () => head, checkpoint, write });
+  openNewComposerDraft.mockReturnValue({ writePatch: vi.fn(), read: async () => head, checkpoint, write });
   removePairedFile.mockReturnValueOnce(releasing);
   const save = vi.spyOn(newTaskDrafts.driver, "setItem").mockImplementationOnce(async (key, value) => {
     await saving;
@@ -1159,7 +1159,7 @@ it("pushes the selected phone copy from the ordinary new form without creating a
   const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "Phone input" } }] });
   const digest = createHash("sha256").update(pairedDraftBytes(undefined, body)).digest("hex");
   const write = vi.fn(async () => create(ComposerDraftStateSchema, { revision: 5n, digest }));
-  openNewComposerDraft.mockReturnValue({ read: async () => create(ComposerDraftStateSchema, { revision: 4n, digest: "a".repeat(64) }),
+  openNewComposerDraft.mockReturnValue({ writePatch: vi.fn(), read: async () => create(ComposerDraftStateSchema, { revision: 4n, digest: "a".repeat(64) }),
     checkpoint: async () => undefined, write });
   onTestFinished(() => { openNewComposerDraft.mockReset(); });
   const identity = { profileId: "profile" };
@@ -1757,8 +1757,8 @@ describe("actual Home navigation hosts", () => {
     let reply!: (value: typeof first) => void;
     const pending = new Promise<typeof first>(resolve => { reply = resolve; });
     const write = vi.fn();
-    openPairedDraft.mockReturnValueOnce({ read: async full => full ? pending : first, write })
-      .mockReturnValue({ read: async () => second, write });
+    openPairedDraft.mockReturnValueOnce({ read: async full => full ? pending : first, write, writePatch: vi.fn() })
+      .mockReturnValue({ read: async () => second, write, writePatch: vi.fn() });
     onTestFinished(() => { openPairedDraft.mockReset(); });
     const snapshot = create(SnapshotSchema, { ...state.owner!, sessions: state.owner!.sessions.map(item =>
       item.sessionId === identity.sessionId ? create(SessionSchema, { ...item, composerDraftSync: true }) : item) });
@@ -2985,16 +2985,16 @@ describe("actual Home navigation hosts", () => {
 });
 
 describe("actual Task Home navigation composition", () => {
-  it("rechecks a closed draft at the node upgrade deadline and retires the timer on opening the editor", async () => {
-    const pending = async (_signal: AbortSignal, afterUpgrade?: (ms: number) => void) => { afterUpgrade?.(700); return false; };
+  it("retries a closed draft after an outage and retires the timer on opening the editor", async () => {
+    const pending = async () => true;
     replayPairedNewTaskDraft.mockImplementationOnce(pending).mockImplementationOnce(pending);
     await act(async () => root.render(createElement(App)));
-    await act(async () => { await vi.advanceTimersByTimeAsync(699); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
     expect(replayPairedNewTaskDraft).toHaveBeenCalledOnce();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
     await press(message("common.new"));
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
     expect(replayPairedNewTaskDraft.mock.calls[1]![0].aborted).toBe(true);
   });

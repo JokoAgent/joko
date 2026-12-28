@@ -171,7 +171,7 @@ describe("new-task native draft recovery", () => {
     const write = vi.fn();
     api.openNewComposerDraft = async () => ({
       read: async full => create(ComposerDraftStateSchema, { revision: 1n, digest, draft: full ? body : undefined }),
-      checkpoint: async () => undefined, write
+      checkpoint: async () => undefined, write, writePatch: vi.fn()
     });
     const submit = vi.fn(async () => undefined);
     const { container } = await renderPage(api, submit);

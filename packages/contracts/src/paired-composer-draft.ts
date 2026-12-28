@@ -1,7 +1,7 @@
 import { create, equals, toBinary } from "@bufbuild/protobuf";
 import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema,
   type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
-import { isStyledImageMark, normalizeImageMarks } from "./image-marks.js";
+import { normalizeImageMarks } from "./image-marks.js";
 import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 
 export const pairedDraftFileCount = 20;
@@ -124,24 +124,8 @@ export function pairedDraftHasIndexedMentions(body: PairedComposerDraft): boolea
     .some(mentions => mentions.some(mention => mention.textSpanIndex !== undefined));
 }
 
-export function pairedDraftHasLiteralFileQuotePaths(body: PairedComposerDraft): boolean {
-  return body.spans.some(({ value }) => value.case === "fileQuote" && value.value.sourcePath.includes("\\"));
-}
-
-export function pairedDraftHasLiteralWorkspaceMentionPaths(body: PairedComposerDraft): boolean {
-  return body.workspaceMentions.some(mention => mention.relativePath.includes("\\"));
-}
-
 export function pairedDraftHasPartnerQuotes(body: PairedComposerDraft): boolean {
   return body.replyQuote !== undefined || body.todoQuote !== undefined;
-}
-
-export function pairedDraftHasImageMarks(body: PairedComposerDraft): boolean {
-  return body.files.some(file => file.annotation?.strokes.some(isStyledImageMark));
-}
-
-export function pairedDraftHasRouteReferences(body: PairedComposerDraft): boolean {
-  return body.spans.some(({ value }) => value.case === "routeReference");
 }
 
 export function pairedDraftInlineMentions(body: PairedComposerDraft) {

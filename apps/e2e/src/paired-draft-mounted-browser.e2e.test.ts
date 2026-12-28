@@ -80,7 +80,7 @@ mounted("keeps consecutive paired revisions, clears and structured route referen
       });
       await page.keyboard.insertText(" verified from Web");
       const readRouteEdit = async () => {
-        const { state } = await mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true, supportsRouteReferences: true });
+        const { state } = await mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true });
         return { revision: state?.revision, spans: state?.draft?.spans };
       };
       await expect.poll(readRouteEdit, { timeout: 15_000 }).toEqual({ revision: routes.revision + 1n,
