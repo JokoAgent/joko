@@ -75,6 +75,40 @@ describe("RemoteDesktopCoordinator", () => {
     expect(fake.actions()).toEqual(["getRemoteDesktopCapabilities"]);
   });
 
+  it("treats a late approval after the single 47 second consent deadline as unknown without retrying", async () => {
+    const fake = new FakeDevicePeerOwner();
+    const coordinator = fakeCoordinator(fake).coordinator;
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(delay => {
+      const expiry = new AbortController();
+      setTimeout(() => expiry.abort(), delay);
+      return expiry.signal;
+    });
+    try {
+      let prompted!: () => void;
+      const prompt = new Promise<void>(resolve => { prompted = resolve; });
+      fake.dispatchHandler = async (_authority, input) => {
+        if (input.action === "getRemoteDesktopCapabilities") return completed(result("remoteDesktopCapabilities",
+          create(contract.RemoteDesktopCapabilitiesSchema, { protocolVersion: 1, platform: "win32", consentAvailable: true,
+            permissions: { screenRecording: contract.RemoteDesktopPermissionStatus.GRANTED, accessibility: contract.RemoteDesktopPermissionStatus.GRANTED } })));
+        prompted();
+        await new Promise<void>(resolve => input.signal!.addEventListener("abort", () => resolve(), { once: true }));
+        return completed(result("remoteDesktopConsent", create(contract.RemoteDesktopConsentResultSchema, {
+          status: contract.RemoteDesktopConsentStatus.ENABLED
+        })));
+      };
+      const pending = coordinator.requestConsent(connection, identity, "Check this window", signal);
+      await prompt;
+      await vi.advanceTimersByTimeAsync(46_999);
+      expect(fake.calls[1]?.input.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.calls[1]?.input.signal?.aborted).toBe(true);
+      await expect(pending).resolves.toBe(contract.RemoteDesktopConsentStatus.OUTCOME_UNKNOWN);
+      expect(fake.actions()).toEqual(["getRemoteDesktopCapabilities", "requestRemoteDesktopConsent"]);
+      expect(fake.captures).toHaveLength(1);
+    } finally { timeout.mockRestore(); vi.useRealTimers(); await coordinator.close(); }
+  });
+
   it("routes an explicit consent request to the original desktop and returns its decision without starting a lease", async () => {
     const fake = new FakeDevicePeerOwner();
     const coordinator = fakeCoordinator(fake).coordinator;

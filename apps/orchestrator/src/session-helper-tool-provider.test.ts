@@ -129,6 +129,13 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(control.tools.every((tool) => typeof tool["input_schema"] === "object")).toBe(true);
   });
 
+  it("discloses the 47 second wait and no automatic retry at the remote control discovery entry", async () => {
+    const { provider } = fixture();
+    expect(resultData(await provider.callTool("list_tools", { name: "request_remote_control" }, undefined, context())))
+      .toMatchObject({ tool: { name: "request_remote_control", read_only: false,
+        description: expect.stringMatching(/47 seconds.*unknown response grants no permission.*Do not retry/u) } });
+  });
+
   it("scans, starts, and reports external session imports only for ordinary local owner tasks", async () => {
     const { store, hostState } = fixture();
     const scan = vi.fn(async () => ({
