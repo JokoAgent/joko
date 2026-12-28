@@ -156,6 +156,7 @@ import { HostedBackgroundCommandContinuations } from "./hosted-background-comman
 import type { ArtifactStore } from "./artifact-store.js";
 import { resolveStoredArtifactSource, validateLocalArtifactSource } from "./artifact-source.js";
 import { ExtraDirectoryManager } from "./extra-directory-manager.js";
+import type { SshProjectDirectories } from "./ssh-project-directories.js";
 import { TIMED_EXTENSION_INTERACTION_EXPIRED_REASON } from "./interaction-expiry.js";
 import {
   EXTENSION_STATUSES_SETTING_KEY,
@@ -1563,6 +1564,7 @@ export class SessionHost {
     adapters: readonly BackendAdapter[],
     options: {
       readonly workspaceCapture?: WorkspaceRunCapture;
+      readonly sshProjectDirectories?: SshProjectDirectories;
       /** Private best-effort bootstrap, after exact ordinary local project admission. */
       readonly prepareProjectGit?: (input: { readonly workspaceRoot: string; readonly assertCurrent: () => void }) => Promise<void>;
       readonly partnerLearning?: PartnerLearningHostPort;
@@ -1764,7 +1766,7 @@ export class SessionHost {
       throw new Error("Backend retirement timeout must be a positive safe integer.");
     }
     this.#backendRetirementTimeoutMs = backendRetirementTimeoutMs;
-    this.extraDirectories = new ExtraDirectoryManager(store);
+    this.extraDirectories = new ExtraDirectoryManager(store, options.sshProjectDirectories);
     this.#initialBackendDescriptorsAlreadyPublished = options.backendDescriptorsAlreadyPublished ?? false;
     for (const descriptor of options.backendDescriptors ?? []) {
       if (this.#initialBackendDescriptors.has(descriptor.id)) {
@@ -21357,6 +21359,9 @@ export class SessionHost {
       ...(runtimePolicy === "review_read_only" || appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
       extraDirectories,
       ...(extraDirectoriesSupported ? {
+        ...(target.remoteWorkspace?.kind === "ssh" && this.extraDirectories.ssh ? {
+          validateSshExtraDirectories: (directories: readonly ApprovedDirectory[], active: AbortSignal) => this.extraDirectories.validateSsh(target, directories, active)
+        } : {}),
         assertExtraDirectoriesCurrent: (directories: readonly ApprovedDirectory[]) => this.assertNativeExtraDirectoriesCurrent(target, directories)
       } : {}),
       ...(binding === undefined ? {} : { binding }),

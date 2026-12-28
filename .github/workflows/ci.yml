@@ -788,6 +788,10 @@ jobs:
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/project-creation.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/project-clone.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-artwork.test.ts src/project-profile.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extra-directory-manager.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'installs the broker, sends secrets'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'installs SSH project grants'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'routes a remote Target through its exact runtime'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'serializes project trust|replaces only the reviewed project directories|reviewed project import|reviewed project creation'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/mobile-push-store.test.ts
       - name: Verify task-scoped phone diagnostic consent and the original attachment

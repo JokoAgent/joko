@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import type { ModelTokenPrices, PermissionMode, PolicySubjectKind, ProviderModel } from "@joko/core";
 import { isSameOriginModelEndpoint, providerRouteReferencePricing } from "@joko/core";
 import { piError } from "./errors.js";
@@ -375,7 +375,7 @@ export async function provisionManagedCatalog(
   return { models: coreModels, keylessEnvironment, secretEnvironmentNames: [...secretEnvironmentNames].sort() };
 }
 
-export async function writeRuntimeControl(path: string, control: Omit<PiRuntimeControl, "writtenAt">): Promise<void> {
+export async function writeRuntimeControl(path: string, control: Omit<PiRuntimeControl, "writtenAt">, ssh = false): Promise<void> {
   if (!Number.isSafeInteger(control.generation) || control.generation < 0) {
     throw piError("PI_CONTROL_INVALID_GENERATION", "Pi runtime control generation must be a non-negative safe integer", "provision");
   }
@@ -393,13 +393,14 @@ export async function writeRuntimeControl(path: string, control: Omit<PiRuntimeC
   }
   const seenRoots = new Set<string>();
   for (const root of control.approvedRoots) {
-    if (!isAbsolute(root.path) || resolve(root.path) !== root.path) {
+    if (ssh ? !posix.isAbsolute(root.path) || posix.resolve(root.path) !== root.path || root.path === "/"
+      || /[\p{C}\\]/u.test(root.path) : !isAbsolute(root.path) || resolve(root.path) !== root.path) {
       throw piError("PI_CONTROL_INVALID_ROOT", "Pi runtime control contains a non-canonical approved root", "provision");
     }
     if (root.access !== "read_only" && root.access !== "read_write") {
       throw piError("PI_CONTROL_INVALID_ROOT_ACCESS", "Pi runtime control contains an invalid root access level", "provision");
     }
-    const key = process.platform === "win32" ? root.path.toLowerCase() : root.path;
+    const key = !ssh && process.platform === "win32" ? root.path.toLowerCase() : root.path;
     if (seenRoots.has(key)) throw piError("PI_CONTROL_DUPLICATE_ROOT", "Pi runtime control contains a duplicate approved root", "provision");
     seenRoots.add(key);
   }

@@ -4658,10 +4658,23 @@ describe("ClaudeCodeAdapter", () => {
     expect(remoteRuntime.listOptions).toEqual([expect.objectContaining({ dir: "/srv/project" })]);
     expect(localRuntime.listOptions).toEqual([]);
 
+    const extraDirectories = [{ id: "ssh-extra", path: "/opt/Other", access: "read_write" as const }];
+    const unreviewed = { ...contextFor(undefined, { target: remoteTarget }).context, extraDirectories };
+    await expect(adapter.createSession(createInput({ target: remoteTarget }), unreviewed)).rejects.toMatchObject({
+      publicError: { code: "REMOTE_EXTRA_DIRECTORIES_UNSUPPORTED" }
+    });
+    const validateSshExtraDirectories = vi.fn(async () => undefined);
+    const assertExtraDirectoriesCurrent = vi.fn();
     const binding = await adapter.createSession(
       createInput({ target: remoteTarget }),
-      contextFor(undefined, { target: remoteTarget }).context
+      { ...unreviewed, validateSshExtraDirectories, assertExtraDirectoriesCurrent }
     );
+    expect(validateSshExtraDirectories).toHaveBeenCalledWith(extraDirectories, unreviewed.signal);
+    expect(assertExtraDirectoriesCurrent).toHaveBeenCalledWith(extraDirectories);
+    expect(remoteRuntime.queries[0]!.params.options.additionalDirectories).toEqual(["/opt/Other"]);
+    validateSshExtraDirectories.mockRejectedValueOnce(new Error("Host changed"));
+    await expect(adapter.setExtraDirectories(extraDirectories, { ...unreviewed, binding,
+      validateSshExtraDirectories, assertExtraDirectoriesCurrent })).rejects.toThrow("Host changed");
     expect(remoteRuntime.queries[0]!.params.options.cwd).toBe("/srv/project");
     expect(localRuntime.queries).toEqual([]);
     const rejected = contextFor(binding, { target: remoteTarget, operationId: "remote-file" });

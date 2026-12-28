@@ -511,6 +511,16 @@ describe("RemotePiProcessFactory", () => {
 
     const remoteControl = bootstrap.env.JOKO_PI_CONTROL_FILE!;
     const remoteRetryControl = bootstrap.env.JOKO_PI_SILENT_ENCRYPTED_RETRY_CONTROL_FILE!;
+    const retired = AbortSignal.abort(new Error("SSH project retired"));
+    await expect(mapped.flushRuntimeControl!(retired)).rejects.toThrow("SSH project retired");
+    for (const approvedRoots of [[{ path: "/srv/Docs", access: "read_write" }], []]) {
+      const replacement = control + ".replacement";
+      await writeFile(replacement, JSON.stringify({ generation: 1, approvedRoots }), { mode: 0o600 });
+      await rename(replacement, control);
+      await mapped.flushRuntimeControl!(new AbortController().signal);
+      expect(JSON.parse(files.text(remoteControl))).toMatchObject({ generation: 1, approvedRoots });
+      expect(await files.stat(remoteControl)).toMatchObject({ mode: 0o600 });
+    }
     expect(JSON.parse(files.text(remoteRetryControl))).toMatchObject({ format: 1, generation: 1, enabled: false });
     for (const [index, enabled] of [true, false, true].entries()) {
       const temporary = `${retryControl}.${index}.tmp`;

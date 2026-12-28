@@ -1327,7 +1327,7 @@ interface RemoteBridgeAttachment {
   readonly process: RemoteProcessHandle;
   readonly processes: RemoteProcessTransportPort;
   readonly files: RemoteFileTransportPort;
-  readonly watchers: readonly Pick<FSWatcher, "close">[];
+  readonly watchers: readonly RuntimeWatcher[];
   readonly reverseForward?: RemoteReverseForwardHandle;
   readonly brokerSourcePath: string;
   readonly brokerRoot: string;
@@ -2474,6 +2474,14 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     return true;
   }
 
+  async flushRuntimeControl(signal: AbortSignal) {
+    const attachment = this.#attachment;
+    const control = attachment?.watchers.find(watcher => watcher.control);
+    if (!attachment || !control || this.#settled) throw new Error("Remote runtime control is unavailable.");
+    await control.flush(signal);
+    if (this.#attachment !== attachment || this.#settled) throw new Error("The original Remote Pi attachment changed.");
+  }
+
   #bind(attachment: RemoteBridgeAttachment): void {
     if (this.#settled) {
       void attachment.reverseForward?.close().catch(() => undefined);
@@ -3239,12 +3247,17 @@ async function verifyRemoteAssetSnapshot(
   }
 }
 
+interface RuntimeWatcher extends Pick<FSWatcher, "close"> {
+  readonly control: boolean;
+  flush(signal: AbortSignal): Promise<void>;
+}
+
 function watchRuntimeFiles(
   files: RemoteFileTransportPort,
   environment: Readonly<NodeJS.ProcessEnv>,
   pathMap: ReadonlyMap<string, string>,
   childRuntimeGeneration: number
-): readonly Pick<FSWatcher, "close">[] {
+): readonly RuntimeWatcher[] {
   const paths = [
     environment["JOKO_PI_CONTROL_FILE"],
     environment["JOKO_PI_SILENT_ENCRYPTED_RETRY_CONTROL_FILE"]
@@ -3254,18 +3267,27 @@ function watchRuntimeFiles(
     const name = basename(local);
     const lifetime = new AbortController();
     let tail = Promise.resolve();
+    // Both scheduled copies and explicit acknowledgements use the same
+    // queue. An older copy must never finish after an acknowledged removal.
+    const flush = (signal: AbortSignal) => {
+      const active = AbortSignal.any([signal, lifetime.signal]);
+      const pending = tail.then(async () => {
+        active.throwIfAborted();
+        const content = await runtimeControlContent(local, childRuntimeGeneration);
+        active.throwIfAborted();
+        await files.write({ path: remote, content, mode: 0o600, atomic: true, signal: active });
+        active.throwIfAborted();
+      });
+      tail = pending.catch(() => undefined);
+      return pending;
+    };
     // The control writer atomically replaces the file, so follow its name in the parent directory.
     const watcher = watch(dirname(local), { persistent: false, signal: lifetime.signal }, (_event, filename) => {
       if (filename !== null && filename !== name) return;
-      tail = tail.then(async () => {
-        if (lifetime.signal.aborted) return;
-        const content = await runtimeControlContent(local, childRuntimeGeneration);
-        lifetime.signal.throwIfAborted();
-        await files.write({ path: remote, content, mode: 0o600, atomic: true, signal: lifetime.signal });
-      }).catch(() => undefined);
+      void flush(lifetime.signal);
     });
     watcher.once("error", () => lifetime.abort());
-    return { close: () => lifetime.abort() };
+    return { close: () => lifetime.abort(), control: local === environment["JOKO_PI_CONTROL_FILE"], flush };
   });
 }
 

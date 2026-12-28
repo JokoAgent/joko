@@ -1534,7 +1534,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (this.#sessions.has(context.sessionId)) {
       throw claudeCodeError("SESSION_ALREADY_ATTACHED", "This product Session already has a native runtime.", "session");
     }
-    const extraDirectories = await this.#validateExtraDirectories(context.extraDirectories ?? [], context.target);
+    const extraDirectories = await this.#validateExtraDirectories(context.extraDirectories ?? [], context);
     if (input.nativeStart?.kind === "attach") {
       const binding = await this.resolveNativeSessionReference(
         input.nativeStart.nativeReference,
@@ -1606,7 +1606,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const runtime = await this.#startRuntime(resumedBinding, context, {
       resume: true,
       permissionMode: "ask",
-      additionalDirectories: await this.#validateExtraDirectories(context.extraDirectories ?? [], context.target),
+      additionalDirectories: await this.#validateExtraDirectories(context.extraDirectories ?? [], context),
       appendSystemPrompt: context.appendSystemPrompt,
       runtimePolicy
     });
@@ -3860,7 +3860,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   ): Promise<void> {
     const runtime = this.#requireRuntime(context);
     this.#assertStandardRuntime(runtime, "change additional directories");
-    const validated = await this.#validateExtraDirectories(directories, runtime.target);
+    const validated = await this.#validateExtraDirectories(directories, context);
     this.#assertCurrent(runtime, context, context.binding);
     context.signal.throwIfAborted();
     context.assertExtraDirectoriesCurrent?.(validated);
@@ -3873,7 +3873,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (!(error instanceof JokoError) || error.publicError.code !== "SESSION_BUSY"
         || !runtime.additionalDirectories.every(previous => validated.some(next =>
           next.id === previous.id && next.access === previous.access
-          && canonicalPathKey(next.path) === canonicalPathKey(previous.path)))) throw error;
+          && (runtime.remote ? next.path === previous.path : canonicalPathKey(next.path) === canonicalPathKey(previous.path))))) throw error;
       context.assertExtraDirectoriesCurrent?.(runtime.additionalDirectories);
       runtime.pendingAdditionalDirectories = validated;
       return;
@@ -7756,9 +7756,17 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
 
   async #validateExtraDirectories(
     directories: readonly ApprovedDirectory[],
-    target: TargetDescriptor
+    context: AdapterContext
   ): Promise<readonly ApprovedDirectory[]> {
+    const { target } = context;
     if (target.remoteWorkspace !== undefined && directories.length > 0) {
+      if (target.remoteWorkspace.kind === "ssh" && context.validateSshExtraDirectories && context.assertExtraDirectoriesCurrent
+        && directories.every(row => row.access === "read_write" && normalizedAbsoluteRemotePath(row.path, "posix"))
+        && new Set(directories.map(row => row.path)).size === directories.length) {
+        await context.validateSshExtraDirectories(directories, context.signal);
+        context.assertExtraDirectoriesCurrent(directories);
+        return directories.map(row => ({ ...row }));
+      }
       throw claudeCodeError(
         "REMOTE_EXTRA_DIRECTORIES_UNSUPPORTED",
         "Remote additional directories require their own Host-bound authority.",

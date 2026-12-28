@@ -1165,6 +1165,42 @@ describe("PiBackendAdapter", () => {
     }
   });
 
+  it("installs SSH project grants only after checking the Host and confirms their remote removal", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-ssh-roots-"));
+    let file = "";
+    const flushRuntimeControl = vi.fn(async (_signal: AbortSignal) => undefined);
+    const validateSshExtraDirectories = vi.fn(async () => undefined), assertExtraDirectoriesCurrent = vi.fn();
+    const adapter = createPiAdapter({ agentHome: home, sessionRoot: home, versionProbe: async () => "pi 99.1.0-remote",
+      validateRemoteWorkspace: async () => undefined, includeManagedSubagentTools: () => false,
+      processFactory: spec => {
+        file = spec.env.JOKO_PI_CONTROL_FILE!;
+        return Object.assign(new ScriptedPiProcess(spec), { flushRuntimeControl }) as unknown as PiProcessHandle;
+      } });
+    const target: TargetDescriptor = { id: "ssh-roots", backendId: "pi", displayName: "Remote", workspaceRoot: home,
+      managed: false, trusted: true, remoteWorkspace: { kind: "ssh", hostTargetId: "source", hostId: "host", workspaceRoot: "/project" } };
+    const extraDirectories = ["/opt/Docs", "/opt/docs"].map(path => ({ id: path, path, access: "read_write" as const }));
+    const input = { target, fastMode: false, permissionMode: "ask" as const };
+    const original = { ...makeContext(target, []), extraDirectories };
+    try {
+      await expect(adapter.createSession(input, original)).rejects.toMatchObject({ publicError: { code: "PI_REMOTE_DIRECTORY_UNAVAILABLE" } });
+      expect(file).toBe("");
+      const context = { ...original, validateSshExtraDirectories, assertExtraDirectoriesCurrent };
+      const binding = await adapter.createSession(input, context);
+      expect(validateSshExtraDirectories).toHaveBeenCalledWith(extraDirectories, context.signal);
+      expect(assertExtraDirectoriesCurrent).toHaveBeenCalledWith(extraDirectories);
+      const roots = async () => JSON.parse(await readFile(file, "utf8")).approvedRoots;
+      expect(await roots()).toEqual(extraDirectories.map(({ path, access }) => ({ path, access })));
+      validateSshExtraDirectories.mockRejectedValueOnce(new Error("Host changed"));
+      await expect(adapter.setExtraDirectories([extraDirectories[0]!], { ...context, binding })).rejects.toThrow("Host changed");
+      expect(await roots()).toHaveLength(2);
+      await adapter.setExtraDirectories([], { ...context, binding });
+      expect(await roots()).toEqual([]);
+      expect(flushRuntimeControl).toHaveBeenCalledOnce();
+      flushRuntimeControl.mockRejectedValueOnce(new Error("Host offline"));
+      await expect(adapter.setExtraDirectories(extraDirectories, { ...context, binding })).rejects.toThrow("Host offline");
+    } finally { await adapter.dispose(); }
+  });
+
   it.each([false, true])("scopes remote navigation lifecycle to replacement boundaries with empty source %s", async (empty) => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-remote-navigation-"));
     const root = { id: "root-user", parentId: null, type: "message", timestamp: new Date(0).toISOString(),

@@ -2663,10 +2663,7 @@ export class PiBackendAdapter implements
         if (directories.length > 0) throw piError("PI_REVIEW_POLICY_IMMUTABLE", "Reviewer runtime cannot add filesystem roots", "dispatch");
         return;
       }
-      const approvedRoots = context.target.remoteWorkspace === undefined
-        ? await validateApprovedDirectories(directories, context.target.workspaceRoot)
-        : await this.#options.validateRemoteHomeDirectories?.(context, directories) ?? [];
-      if (context.target.remoteWorkspace !== undefined && directories.length > 0 && approvedRoots.length !== directories.length) throw piError("PI_REMOTE_DIRECTORY_UNAVAILABLE", "The execution computer cannot confirm these directory grants", "dispatch");
+      const approvedRoots = await approvedDirectories(this.#options, context, directories);
       const nextControl = {
         ...currentControl,
         policyGeneration: currentControl.policyGeneration + 1,
@@ -2675,6 +2672,10 @@ export class PiBackendAdapter implements
       };
       context.assertExtraDirectoriesCurrent?.(directories);
       await this.#applyRuntimeControl(runtime, nextControl);
+      if (context.target.remoteWorkspace?.kind === "ssh") {
+        await runtime.transport.flushRuntimeControl(context.signal);
+        context.assertExtraDirectoriesCurrent?.(directories);
+      }
     });
   }
 
@@ -5560,13 +5561,11 @@ export class PiBackendAdapter implements
       fastMode: profile.initialFastMode,
       ...(profile.initialFastMode && profile.providerId !== undefined && profile.modelId !== undefined
         ? { fastModeRoute: { providerId: profile.providerId, modelId: profile.modelId } } : {}),
-      approvedRoots: hosted ? [] : context.target.remoteWorkspace === undefined
-        ? await validateApprovedDirectories(context.extraDirectories ?? [], context.target.workspaceRoot)
-        : await options.validateRemoteHomeDirectories?.(context, context.extraDirectories ?? []) ?? [],
+      approvedRoots: hosted ? [] : await approvedDirectories(options, context, context.extraDirectories ?? []),
       runtimePolicy: profile.runtimePolicy,
       writtenAt: new Date().toISOString()
     };
-    await writeRuntimeControl(controlPath, runtimeControlForWrite(control));
+    await writeRuntimeControl(controlPath, runtimeControlForWrite(control), sshLaunch);
     await writeSilentEncryptedRetryControl(
       silentEncryptedRetryControlPath,
       context.generation,
@@ -5881,6 +5880,7 @@ export class PiBackendAdapter implements
       assertLaunchCurrent?.();
       // Recheck the route immediately before handing staged credentials to the launcher.
       this.#assertProviderAuthenticationNotRevoked(options, profile.providerId);
+      if (sshLaunch && !hosted) context.assertExtraDirectoriesCurrent?.(context.extraDirectories ?? []);
       const process = await this.#processFactory({
         command: configuredBundle === undefined ? this.#command : globalThis.process.execPath,
         args,
@@ -6679,7 +6679,7 @@ export class PiBackendAdapter implements
   }
 
   async #applyRuntimeControl(runtime: PiRuntime, control: PiRuntimeControl, context?: AdapterContext): Promise<void> {
-    await writeRuntimeControl(runtime.controlPath, runtimeControlForWrite(control));
+    await writeRuntimeControl(runtime.controlPath, runtimeControlForWrite(control), runtime.context.target.remoteWorkspace?.kind === "ssh");
     runtime.control = await readControl(runtime.controlPath, runtime.transport.generation);
     if (context !== undefined) {
       runtime.context = context;
@@ -8594,6 +8594,21 @@ function runtimeControlForWrite(control: PiRuntimeControl): Omit<PiRuntimeContro
     approvedRoots: control.approvedRoots,
     runtimePolicy: control.runtimePolicy
   };
+}
+
+async function approvedDirectories(options: Pick<PiAdapterOptions, "validateRemoteHomeDirectories">,
+  context: AdapterContext, directories: readonly ApprovedDirectory[]) {
+  const remote = context.target.remoteWorkspace;
+  if (!remote) return validateApprovedDirectories(directories, context.target.workspaceRoot);
+  if (remote.kind === "ssh" && context.validateSshExtraDirectories && context.assertExtraDirectoriesCurrent) {
+    await context.validateSshExtraDirectories(directories, context.signal);
+    context.assertExtraDirectoriesCurrent(directories);
+    return directories.map(({ path, access }) => ({ path, access }));
+  }
+  const confirmed = remote.kind === "device_peer" ? await options.validateRemoteHomeDirectories?.(context, directories) ?? [] : [];
+  if (directories.length && confirmed.length !== directories.length) throw piError("PI_REMOTE_DIRECTORY_UNAVAILABLE",
+    "The execution computer cannot confirm these directory grants", "dispatch");
+  return confirmed;
 }
 
 async function validateApprovedDirectories(

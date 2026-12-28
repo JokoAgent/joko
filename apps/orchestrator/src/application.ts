@@ -384,6 +384,7 @@ import { reserveManagedLinkspanResourceCredentials } from "./linkspan-resource-m
 import { reserveIrohRelayLeaseCredentials } from "./linkspan-iroh-lease.js";
 import { RemoteHostRegistry } from "./remote-host-registry.js";
 import { RemoteExecutionRouter } from "./remote-execution-router.js";
+import { SshProjectDirectories } from "./ssh-project-directories.js";
 import {
   RemoteBackendRuntimeSetupManager,
   createRemoteClaudeRuntimeSetupProvider,
@@ -2656,6 +2657,7 @@ export async function createOrchestratorApplication(
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
+    sshProjectDirectories: new SshProjectDirectories(store, remoteHosts, remoteExecution),
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     observeSleepDecision: sleepAware.observe,

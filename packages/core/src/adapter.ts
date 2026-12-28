@@ -133,6 +133,8 @@ export interface AdapterContext {
   readonly extraDirectories?: readonly ApprovedDirectory[];
   /** Recheck the exact approvals held by a native runtime before using them. */
   readonly assertExtraDirectoriesCurrent?: (directories: readonly ApprovedDirectory[]) => void;
+  /** Revalidate these exact remote grants on this SSH execution Host before installing them. */
+  readonly validateSshExtraDirectories?: (directories: readonly ApprovedDirectory[], signal: AbortSignal) => Promise<void>;
   /** Current service-owned ordered policy authority for this Backend/Target/workspace. */
   readonly policySnapshot?: PolicySnapshot;
   /** Queue-private grants for cross-task Artifact mentions in this invocation.

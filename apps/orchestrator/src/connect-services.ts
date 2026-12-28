@@ -607,7 +607,7 @@ import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
 import { ProjectImports } from "./project-imports.js";
-import { prepareReviewedDirectories, projectDirectoryReview, refreshReviewedDirectories } from "./project-directory-review.js";
+import { prepareReviewedDirectories, projectDirectoryReview, projectDirectoryRefresh, refreshReviewedDirectories } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
@@ -20458,7 +20458,7 @@ async function dispatchMutation(
         assertOrdinaryProjectMutation(existing);
         if (payload.value.projectDirectories && payload.value.location) throw invalidArgument("Review directories after changing location.");
         const replace = payload.value.projectDirectories
-          ? await prepareReviewedDirectories(dependencies, connection, existing, payload.value.projectDirectories) : undefined;
+          ? await prepareReviewedDirectories(dependencies, connection, existing, payload.value.projectDirectories, creationSignal) : undefined;
         const metadata = projectProfileMetadata(existing.metadata, {
           ...(payload.value.projectIcon !== undefined && { projectIcon: await prepareProjectIcon(payload.value.projectIcon) }),
           ...(payload.value.projectNotificationsMuted !== undefined && { projectNotificationsMuted: payload.value.projectNotificationsMuted })
@@ -20496,11 +20496,13 @@ async function dispatchMutation(
           descriptor = { ...descriptor, displayName: payload.value.displayName };
         }
         const sshNameOnly = existing.descriptor.remoteWorkspace?.kind === "ssh"
-          && payload.value.location === undefined && payload.value.pinned === undefined
+          && payload.value.location === undefined && payload.value.pinned === undefined && !replace
           && payload.value.projectIcon === undefined && payload.value.projectNotificationsMuted === undefined
           && descriptor.displayName !== existing.descriptor.displayName;
         const renameBackend = sshNameOnly ? dependencies.store.getBackend(existing.descriptor.backendId).descriptor.adapterKind : undefined;
         const displayNameOnly = renameBackend === "codex";
+        const relocated = payload.value.location !== undefined &&
+          operationBodyHash(existing.descriptor.remoteWorkspace ?? null) !== operationBodyHash(descriptor.remoteWorkspace ?? null);
         const execution = await host.mutate({
           operationId,
           connection,
@@ -20509,6 +20511,10 @@ async function dispatchMutation(
           commit: (store) => {
             const previous = requireUndeletedTarget(store, descriptor.id);
             replace?.(operationId);
+            if (relocated) {
+              dependencies.sessionHost.extraDirectories.retireProjectDirectories(descriptor.id);
+              store.deleteSetting("target", descriptor.id, projectDirectoryRefresh);
+            }
             const updated = store.upsertTarget(descriptor, {
               ...metadata,
               ...(payload.value.pinned === undefined ? {} : { pinned: payload.value.pinned })

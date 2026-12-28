@@ -7,7 +7,7 @@ import { operationBodyHash, type ConnectionRecord, type StoredTarget } from "@jo
 import type { ProjectDirectoryInput } from "./extra-directory-manager.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
-import { canonicalProjectDirectory, projectDirectoriesOverlap, projectDirectoryRefresh, projectRootConflicts } from "./project-directory-review.js";
+import { projectDirectoryRules, projectDirectoryRefresh, projectRootConflicts } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata, type ProjectProfilePatch } from "./project-profile.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
@@ -33,21 +33,24 @@ function checkNewRoots(services: HelperProjectServices, target: StoredTarget, pa
   if (!target.descriptor.trusted) throw denied();
   const backend = services.store.getBackend(target.descriptor.backendId);
   if (!supportedExtraDirectoryAccessModes(backend.descriptor.capabilities.get(capabilityNames.workspaceExtraDirs)).includes("read_write")) throw unsupported();
-  if (projectRootConflicts(services.store, services.registration?.privateRoot, paths)) throw denied();
+  if (target.descriptor.remoteWorkspace?.kind === "ssh") {
+    if (!services.directories?.manager.projectSnapshot(target.descriptor.id).canAdd) throw unsupported();
+  } else if (projectRootConflicts(services.store, services.registration?.privateRoot, paths)) throw denied();
 }
 
-function parseDirectories(value: unknown, root: string, redact: (text: string) => string, create: boolean): ProjectDirectoryInput[] {
+function parseDirectories(value: unknown, root: string, redact: (text: string) => string, create: boolean, ssh: boolean): ProjectDirectoryInput[] {
   if (!Array.isArray(value) || value.length > 10) throw invalid("Use an array of up to ten additional directories.");
-  const seen = new Set([localProjectKey(root)]);
+  const rules = projectDirectoryRules(ssh);
+  const seen = new Set([rules.key(root)]);
   const parsed = value.map<ProjectDirectoryInput>(item => {
     if (!record(item) || Object.keys(item).some(key => key !== "path" && key !== "access")) throw invalid("Use only path and access.");
     const { path, access = create ? "write" : undefined } = item;
-    if (typeof path !== "string" || !canonicalProjectDirectory(path, redact) || seen.has(localProjectKey(path))
+    if (typeof path !== "string" || !rules.canonical(path, redact) || seen.has(rules.key(path))
       || (access !== "read" && access !== "write")) throw invalid("Use distinct canonical additional directories with read or write access.");
-    seen.add(localProjectKey(path));
+    seen.add(rules.key(path));
     return { path, access: access === "write" ? "read_write" : "read_only" };
   });
-  if (projectDirectoriesOverlap(root, parsed)) throw invalid("Project directories must not overlap.");
+  if (rules.overlap(root, parsed)) throw invalid("Project directories must not overlap.");
   return parsed;
 }
 
@@ -78,7 +81,7 @@ export async function parseProjectChange(field: unknown, value: unknown, path: s
     ...(icon !== undefined && { projectIcon: icon }),
     ...(typeof profile.notificationsMuted === "boolean" && { projectNotificationsMuted: profile.notificationsMuted })
   };
-  return { name, patch, directories: Object.hasOwn(profile, "directories") ? parseDirectories(profile.directories, path, redact, create) : undefined };
+  return { name, patch, directories: Object.hasOwn(profile, "directories") ? parseDirectories(profile.directories, path, redact, create, ssh) : undefined };
 }
 
 export function describeProjectChange(zh: boolean, path: string, change: Awaited<ReturnType<typeof parseProjectChange>>,
@@ -153,7 +156,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       return { icon: { ...icon, source: redact(icon.source) } };
     } finally { detach(); }
   }
-  const snapshot = hostId ? undefined : directories?.manager.projectSnapshot(target.id);
+  const snapshot = hostId && !directories?.manager.ssh ? undefined : directories?.manager.projectSnapshot(target.id);
   const rows = snapshot?.records ?? [];
   if (action === "get_project_info") {
     const metadata = record(before.root.metadata) ? before.root.metadata : {};
@@ -162,7 +165,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       name: target.displayName === ((hostId ? posix.basename(path) : basename(path)) || path) ? null : redact(target.displayName),
       icon: typeof metadata.projectIcon === "string" ? metadata.projectIcon : null,
       directories: rows.map(row => ({ path: redact(row.path), access: row.access === "read_write" ? "write" : "read" })),
-      directories_supported: !!snapshot && (modes.length > 0 || rows.length > 0),
+      directories_supported: !!snapshot && (snapshot.canAdd && modes.length > 0 || rows.length > 0),
       notifications_muted: metadata.projectNotificationsMuted === true } };
   }
   const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
@@ -196,7 +199,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     };
     check();
     if (store.findOperation(id)) return await present(execute(() => { throw changed(); }));
-    if (hostId && record(args.value) && Object.hasOwn(args.value, "directories")) throw unsupported();
+    if (hostId && !snapshot && record(args.value) && Object.hasOwn(args.value, "directories")) throw unsupported();
     const change = await parseProjectChange(args.field, args.value, path, redact, restore, !!hostId);
     const { name, patch, directories: next } = change;
     check();
@@ -204,7 +207,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     if (next) {
       if (!directories || !snapshot) throw unsupported();
       for (const row of next) {
-        const previous = rows.find(item => localProjectKey(item.path) === localProjectKey(row.path));
+        const previous = rows.find(item => hostId ? item.path === row.path : localProjectKey(item.path) === localProjectKey(row.path));
         if (previous ? previous.access !== row.access || previous.path !== row.path : row.access !== "read_write") {
           throw invalid("Keep existing access unchanged and use write for new project directories.");
         }
@@ -232,7 +235,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       if (restore && (await realpath(path).catch(() => undefined) !== path || !(await stat(path).catch(() => undefined))?.isDirectory())) {
         throw changed();
       }
-      const replace = next && directories && snapshot ? await directories.manager.prepareProjectReplacement(target.id, snapshot.stamp, next, checkReviewed)
+      const replace = next && directories && snapshot ? await directories.manager.prepareProjectReplacement(target.id, snapshot.stamp, next, checkReviewed, active)
         .catch(() => { checkReviewed(); throw changed(); }) : undefined;
       checkReviewed();
       const displayName = name ?? target.displayName;

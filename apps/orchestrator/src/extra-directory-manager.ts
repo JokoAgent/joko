@@ -3,8 +3,9 @@ import { lstatSync, realpathSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, resolve, posix, win32 } from "node:path";
 
-import { JokoError, type ApprovedDirectory } from "@joko/core";
+import { JokoError, type ApprovedDirectory, type TargetDescriptor } from "@joko/core";
 import type { OperationalStore, SettingRecord, StoredTarget } from "@joko/store";
+import { sshDirectorySetting, type SshProjectDirectories } from "./ssh-project-directories.js";
 
 const SETTING_PREFIX = "extra_directory.";
 const PROJECT_ORDER = "project.directory_order";
@@ -47,7 +48,7 @@ export class ExtraDirectoryManager {
     readonly records: readonly { readonly record: ExtraDirectoryRecord; readonly current: (() => boolean) | undefined }[];
     readonly current: () => boolean;
   }>();
-  constructor(private readonly store: OperationalStore) {}
+  constructor(private readonly store: OperationalStore, readonly ssh?: SshProjectDirectories) {}
 
   /** Derived runtime projection of the Partner workbench's single durable
    * grant. It never creates a second approval record or consumes the ordinary
@@ -79,8 +80,12 @@ export class ExtraDirectoryManager {
     readonly access: ExtraDirectoryAccess;
   }, assertCurrent?: () => void): Promise<ExtraDirectoryRecord> {
     const target = this.requireWorkspace(input.workspaceId);
+    if (target.descriptor.remoteWorkspace) throw directoryError("EXTRA_DIRECTORY_REMOTE_REVIEW_REQUIRED",
+      "A remote project cannot add a service-node path.", "Review the directories on the project computer.");
     const canonicalPath = await canonicalDirectory(input.serverPath);
     assertCurrent?.();
+    if (this.requireWorkspace(input.workspaceId).revision !== target.revision) throw directoryError("PROJECT_DIRECTORY_CHANGED",
+      "The workspace changed.", "Review the workspace before adding a directory.");
     const existing = this.#ordinary().filter((entry) => entry.targetId === target.descriptor.id);
     const duplicate = existing.find((entry) => samePath(entry.path, canonicalPath));
     if (duplicate !== undefined) {
@@ -145,6 +150,12 @@ export class ExtraDirectoryManager {
 
   list(): readonly ExtraDirectoryRecord[] {
     const byId = new Map(this.#ordinary().map((entry) => [entry.id, entry]));
+    if (this.ssh) for (const setting of this.store.listSettings("target")) {
+      if (setting.key !== sshDirectorySetting) continue;
+      const target = this.store.findTarget(setting.scopeId);
+      if (target?.descriptor.remoteWorkspace?.kind !== "ssh") continue;
+      for (const entry of this.ssh.snapshot(target, workspaceIdForTarget(target)).records) byId.set(entry.id, entry);
+    }
     for (const grant of this.#workbenchGrants.values()) {
       if (!grant.current()) continue;
       for (const { record, current } of grant.records) if (!current || current()) byId.set(record.id, record);
@@ -161,7 +172,7 @@ export class ExtraDirectoryManager {
     }
     const rank = (row: ExtraDirectoryRecord) => ranks.get(row.targetId + ":" + row.id) ?? MAX_EXTRA_DIRECTORIES;
     return settings
-      .filter((setting) => setting.key.startsWith(SETTING_PREFIX))
+      .filter((setting) => setting.key.startsWith(SETTING_PREFIX) && !this.store.findTarget(setting.scopeId)?.descriptor.remoteWorkspace)
       .map(parseSetting)
       .filter((value): value is ExtraDirectoryRecord => value !== undefined)
       .sort((left, right) => left.workspaceId.localeCompare(right.workspaceId) || rank(left) - rank(right) || left.path.localeCompare(right.path));
@@ -170,11 +181,21 @@ export class ExtraDirectoryManager {
   // Only ordinary approvals are editable here. Keep task selections and the
   // workbench projection out of the list and the compare-and-swap stamp.
   projectSnapshot(targetId: string) {
+    const target = this.store.getTarget(targetId);
+    if (target.descriptor.remoteWorkspace?.kind === "ssh" && this.ssh) return this.ssh.snapshot(target, workspaceIdForTarget(target));
     const records = this.#ordinary(targetId);
     const order = this.store.findSetting("target", targetId, PROJECT_ORDER);
-    const stamp = JSON.stringify([this.store.getTarget(targetId).revision.toString(), order?.revision.toString(),
+    const stamp = JSON.stringify([target.revision.toString(), order?.revision.toString(),
       ...records.map(entry => [entry.id, entry.revision.toString()])]);
-    return { records, stamp };
+    return { records, stamp, canAdd: !target.descriptor.remoteWorkspace };
+  }
+
+  retireProjectDirectories(targetId: string) {
+    for (const setting of this.store.listSettings("target", targetId)) {
+      if (setting.key === sshDirectorySetting || setting.key === PROJECT_ORDER || setting.key.startsWith(SETTING_PREFIX)) {
+        this.store.deleteSetting("target", targetId, setting.key);
+      }
+    }
   }
 
   /** Initial approvals are separate from trust in the new project. Capture
@@ -222,11 +243,14 @@ export class ExtraDirectoryManager {
   /** Resolve paths after explicit approval. Invoke the returned closure inside
    * the same store transaction as the target and operation receipt. */
   async prepareProjectReplacement(targetId: string, expectedStamp: string, directories: readonly ProjectDirectoryInput[],
-    assertCurrent: () => void): Promise<() => boolean> {
+    assertCurrent: () => void, signal = new AbortController().signal): Promise<() => boolean> {
     const invalid = () => directoryError("PROJECT_DIRECTORY_CHANGED", "The reviewed project directories changed.",
       "Review the current project and use only canonical additional directories.");
     assertCurrent();
     const target = this.store.getTarget(targetId);
+    if (target.descriptor.remoteWorkspace?.kind === "ssh" && this.ssh) {
+      return this.ssh.prepare(target, workspaceIdForTarget(target), expectedStamp, directories, assertCurrent, signal);
+    }
     const current = this.projectSnapshot(targetId);
     if (target.descriptor.remoteWorkspace || target.descriptor.managed || expectedStamp !== current.stamp || directories.length > 10) throw invalid();
     const idFor = (path: string) => stableDirectoryId(targetId, path);
@@ -281,13 +305,29 @@ export class ExtraDirectoryManager {
     return [...byId.values()];
   }
 
+  #native(targetId: string) {
+    if (this.store.findTarget(targetId)?.descriptor.remoteWorkspace?.kind !== "ssh") return this.listForTarget(targetId);
+    const snapshot = this.projectSnapshot(targetId);
+    return snapshot.canAdd ? snapshot.records : [];
+  }
+
+  async validateSsh(target: TargetDescriptor, directories: readonly ApprovedDirectory[], signal: AbortSignal) {
+    if (!this.ssh || target.remoteWorkspace?.kind !== "ssh") throw new Error("Missing SSH directory authority.");
+    await this.ssh.validate(target, workspaceIdForTarget(this.store.getTarget(target.id)), directories, signal,
+      () => this.assertCurrent(target.id, directories));
+  }
+
   assertCurrent(targetId: string, directories: readonly ApprovedDirectory[]): void {
     if (directories.length === 0) return;
-    const current = new Map(this.listForTarget(targetId).map((entry) => [entry.id, entry]));
+    const ssh = this.store.findTarget(targetId)?.descriptor.remoteWorkspace?.kind === "ssh";
+    const current = new Map(this.#native(targetId).map((entry) => [entry.id, entry]));
     const workbench = this.#workbenchGrants.get(targetId)?.records;
     for (const directory of directories) {
       const entry = current.get(directory.id);
-      if (entry && samePath(entry.path, directory.path) && entry.access === directory.access) {
+      if (entry && (ssh ? entry.path === directory.path : samePath(entry.path, directory.path)) && entry.access === directory.access) {
+        // SSH uses a fresh random approval ID on every regrant. Reordering
+        // the other entries never changes this grant's identity.
+        if (ssh) continue;
         // A Workbench revision covers the whole project list. Its per-project
         // approval time remains stable when a different project changes.
         const sameApproval = workbench?.some(({ record }) => record === entry)
@@ -305,7 +345,7 @@ export class ExtraDirectoryManager {
   }
 
   resolveSelection(targetId: string, ids: readonly string[] | undefined): readonly ExtraDirectoryRecord[] {
-    const available = this.listForTarget(targetId);
+    const available = this.#native(targetId);
     if (ids === undefined) return available;
     const byId = new Map(available.map((entry) => [entry.id, entry]));
     const seen = new Set<string>();

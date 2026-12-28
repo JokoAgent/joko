@@ -20,6 +20,8 @@ export interface PiProcessSpec {
 }
 
 export interface PiProcessHandle {
+  /** Confirm the control file reached the still-attached execution computer. */
+  flushRuntimeControl?(signal: AbortSignal): Promise<void>;
   readonly stdin: Writable;
   readonly stdout: Readable;
   readonly stderr: Readable;
@@ -226,6 +228,15 @@ export class PiRpcTransport {
 
   get pid(): number | undefined {
     return this.#process.pid;
+  }
+
+  async flushRuntimeControl(signal: AbortSignal): Promise<void> {
+    if (this.closed || !this.#process.flushRuntimeControl) throw new Error("Remote runtime control is unavailable.");
+    const active = AbortSignal.any([signal, AbortSignal.timeout(this.#requestTimeoutMs)]);
+    active.throwIfAborted();
+    await this.#process.flushRuntimeControl(active);
+    active.throwIfAborted();
+    if (this.closed) throw new Error("Remote runtime retired during control synchronization.");
   }
 
   get closed(): boolean {

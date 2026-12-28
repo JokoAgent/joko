@@ -8,6 +8,7 @@ import { operationBodyHash, type ConnectionRecord, type OperationalStore, type S
 import type { ConnectServiceDependencies } from "./connect-services.js";
 import type { ProjectDirectoryInput } from "./extra-directory-manager.js";
 import { localProjectKey, visibleProject } from "./session-helper-projects.js";
+import { canonicalSshDirectory, sshDirectoriesOverlap } from "./ssh-project-directories.js";
 
 export const projectDirectoryRefresh = "project.directory_refresh";
 type Dependencies = Pick<ConnectServiceDependencies, "store" | "sessionHost" | "connections" | "credentials" | "privateRoot">;
@@ -43,13 +44,18 @@ export function canonicalProjectDirectory(path: string, redact: (text: string) =
     && (process.platform !== "win32" || /^[a-z]:\\/iu.test(path) && !path.slice(2).includes(":"));
 }
 
+export function projectDirectoryRules(ssh: boolean) {
+  return ssh ? { key: (path: string) => path, canonical: canonicalSshDirectory, overlap: sshDirectoriesOverlap }
+    : { key: localProjectKey, canonical: canonicalProjectDirectory, overlap: projectDirectoriesOverlap };
+}
+
 export function projectDirectoryReview(deps: Dependencies, connection: ConnectionRecord, target: StoredTarget) {
   const { store, sessionHost } = deps;
   const { id, backendId, trusted } = target.descriptor;
-  if (!visibleProject(target, true)) throw new ConnectError("Choose a local project.", Code.PermissionDenied);
-  const { stamp, records } = sessionHost.extraDirectories.projectSnapshot(id);
+  if (!visibleProject(target, true, !!sessionHost.extraDirectories.ssh)) throw new ConnectError("Choose a registered project.", Code.PermissionDenied);
+  const { stamp, records, canAdd: available } = sessionHost.extraDirectories.projectSnapshot(id);
   const backend = store.getBackend(backendId);
-  const canAdd = trusted && supportedExtraDirectoryAccessModes(
+  const canAdd = trusted && available && supportedExtraDirectoryAccessModes(
     backend.descriptor.capabilities.get(capabilityNames.workspaceExtraDirs)).includes("read_write");
   const runtimeRefreshPending = !!store.findSetting("target", id, projectDirectoryRefresh);
   const reviewKey = operationBodyHash({ targetId: id, stamp, connection: connection.id, backendId, canAdd });
@@ -61,38 +67,41 @@ export function projectDirectoryReview(deps: Dependencies, connection: Connectio
 }
 
 export async function prepareReviewedDirectories(deps: Dependencies, connection: ConnectionRecord, target: StoredTarget,
-  request: ProjectDirectoryReplacement) {
+  request: ProjectDirectoryReplacement, signal?: AbortSignal) {
   const { store, sessionHost, credentials } = deps;
   const id = target.descriptor.id;
   const { stamp, records } = sessionHost.extraDirectories.projectSnapshot(id);
   if (!request.reviewKey || request.$unknown?.length || request.directories.length > 10) throw invalid();
   const added: string[] = [];
-  const seen = new Set([localProjectKey(target.descriptor.workspaceRoot)]);
+  const ssh = target.descriptor.remoteWorkspace?.kind === "ssh";
+  const root = target.descriptor.remoteWorkspace?.workspaceRoot ?? target.descriptor.workspaceRoot;
+  const rules = projectDirectoryRules(ssh);
+  const seen = new Set([rules.key(root)]);
   const check = () => {
     deps.connections.fence(connection);
     const current = store.getTarget(id);
     if (current.revision !== target.revision) throw changed();
     const review = projectDirectoryReview(deps, connection, current);
     if (request.reviewKey !== review.reviewKey) throw changed();
-    if (added.length && (!review.canAdd || projectRootConflicts(store, deps.privateRoot, added))) {
+    if (added.length && (!review.canAdd || !ssh && projectRootConflicts(store, deps.privateRoot, added))) {
       throw new ConnectError("This project cannot add the selected directories.", Code.PermissionDenied);
     }
   };
   check();
   const next = request.directories.map<ProjectDirectoryInput>(row => {
     const path = row.serverPath, access = extraDirectoryAccessMode(row.access);
-    if (row.$unknown?.length || !access || !canonicalProjectDirectory(path, text => credentials?.redactText(text) ?? text)) throw invalid();
-    const key = localProjectKey(path);
+    if (row.$unknown?.length || !access || !rules.canonical(path, text => credentials?.redactText(text) ?? text)) throw invalid();
+    const key = rules.key(path);
     if (seen.has(key)) throw invalid();
     seen.add(key);
-    const previous = records.find(record => localProjectKey(record.path) === key);
+    const previous = records.find(record => rules.key(record.path) === key);
     if (previous ? previous.access !== access || previous.path !== path : access !== "read_write") throw invalid();
     if (!previous) added.push(path);
     return { path, access };
   });
   check();
-  if (projectDirectoriesOverlap(target.descriptor.workspaceRoot, next)) throw invalid();
-  const replace = await sessionHost.extraDirectories.prepareProjectReplacement(id, stamp, next, check)
+  if (rules.overlap(root, next)) throw invalid();
+  const replace = await sessionHost.extraDirectories.prepareProjectReplacement(id, stamp, next, check, signal)
     .catch(() => { check(); throw invalid(); });
   check();
   return (operationId: string) => {

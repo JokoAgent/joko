@@ -18,6 +18,8 @@ import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { ExtraDirectoryManager } from "./extra-directory-manager.js";
+import { SshProjectDirectories } from "./ssh-project-directories.js";
+import type { RemoteFileAuthority } from "./remote-execution-router.js";
 import { peerModelPage, remoteModelDirectory, validModelPage } from "./task-control-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
@@ -2043,6 +2045,56 @@ describe("SessionHelperToolBridgeProvider", () => {
     store.upsertTarget({ ...target, id: "duplicate", remoteWorkspace: { ...binding, hostTargetId: "target-b" } });
     expect(errorData(await read())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(errorData(await write("6", "Wrong", "name"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  });
+
+  it("approves SSH project roots before the first Host probe and rechecks the exact authority before committing the profile", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "ssh-dirs", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const backend = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }) });
+    const remoteWorkspace = { kind: "ssh", hostTargetId: "target-a", hostId: "host", workspaceRoot: "/project" } as const;
+    const target = { ...store.getTarget("target-b").descriptor, id: "ssh-target", displayName: "Original", remoteWorkspace };
+    store.upsertTarget(target, { workspaceId: "ssh-project" });
+    const key = "remote:host:/project";
+    let revision = 2n;
+    const refresh = vi.fn(), realpath = vi.fn(async (path: string) => path);
+    const files = vi.fn(async () => ({ files: { realpath, stat: async () => ({ kind: "directory" }) },
+      assertCurrent: vi.fn() } as unknown as RemoteFileAuthority));
+    const manager = new ExtraDirectoryManager(store, new SshProjectDirectories(store, { get: () => ({
+      id: "host", revision, targetId: "target-a", ownerId: "owner", user: "person", port: 22, hostname: "build", source: "manual",
+      autoConnect: false, autoConnectRevision: 1n, authenticationMode: "system_agent", createdAt: 1, updatedAt: 2,
+      trust: { algorithm: "test", fingerprint: "key", pinnedAt: 1 }, status: { state: "ready", changedAt: 1 }
+    }) }, { files }));
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(), revoke: () => () => {},
+      directories: { manager, refresh }, ssh: { publish: vi.fn(), hostRevision: () => revision }, publish: vi.fn(), redact: text => text });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "ssh-input", runId: "current", attemptId: "attempt" }, effectIdentity: "b".repeat(64) };
+    const read = async () => resultData(await callNested(provider, "get_project_info", { project_key: key }, input));
+    const directories = [{ path: "/opt/A", access: "write" }, { path: "/opt/a", access: "write" }];
+    const write = (request: string, rows = directories) => callNested(provider, "update_project_info",
+      { project_key: key, field: "profile", value: { name: "Project A", directories: rows } }, { ...input, requestIdentity: request.repeat(64) });
+    expect(await read()).toMatchObject({ project: { name: "Original", directories: [], directories_supported: true } });
+    expect(errorData(await write("1", [{ path: "/project/child", access: "write" }]))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await write("2"))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(files).not.toHaveBeenCalled();
+    expect(approve.mock.calls[0]?.[0]).toMatchObject({ connectionId: connection.id, risk: "high", summary: expect.stringContaining("/opt/a") });
+    realpath.mockImplementationOnce(async path => { revision++; return path; });
+    expect(errorData(await write("3"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(await read()).toMatchObject({ project: { name: "Original", directories: [] } });
+    expect(resultData(await write("4"))).toMatchObject({ saved: true, replayed: false });
+    expect(resultData(await write("4"))).toMatchObject({ saved: true, replayed: true });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(await read()).toMatchObject({ project: { name: "Project A", directories } });
+    expect(files).toHaveBeenCalledTimes(2);
+    expect(files).toHaveBeenCalledWith(remoteWorkspace, expect.any(AbortSignal));
+    expect(resultData(await write("5", []))).toMatchObject({ saved: true });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(manager.list()).toEqual([]);
   });
 
   it("reads and edits a reviewed local profile atomically and preserves existing roots, task choices and workbench grants", async () => {
