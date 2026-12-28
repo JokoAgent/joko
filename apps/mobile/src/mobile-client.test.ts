@@ -10757,7 +10757,7 @@ describe("native mobile connection and operation ownership", () => {
         assert(signal); return [{ $typeName: "joko.v1.CollaborationGoalAccess", goal: tree.goal, role: CollaborationSessionRole.LEAD }];
       }, get: async () => clone(CollaborationGoalTreeSchema, tree)
     } as unknown as MobileCollaborationRpc));
-    const readControl = vi.fn(async () => create(TaskShareRuntimeControlSchema, { generation: 23n, workerTargetSupported: true }));
+    const readControl = vi.fn(async () => create(TaskShareRuntimeControlSchema, { generation: 23n }));
     network.getSessionRuntimeControl = readControl;
     const app = client(network, memoryStorage(credential).storage); await app.start(); await app.select("session");
     const api = app.taskCollaborationApi()!, signal = new AbortController().signal, view = await api.load(signal);
@@ -10771,8 +10771,8 @@ describe("native mobile connection and operation ownership", () => {
     }
     expect(readControl).not.toHaveBeenCalled();
     tree.workers[0] = worker;
-    readControl.mockResolvedValueOnce(create(TaskShareRuntimeControlSchema, { generation: 23n }));
-    await expect(change()).rejects.toThrow("Update the host");
+    readControl.mockResolvedValueOnce(create(TaskShareRuntimeControlSchema, { generation: 23n, handoffState: "unknown" }));
+    await expect(change()).rejects.toThrow("Recover the previous model source handoff");
     expect(network.submit).not.toHaveBeenCalled();
     await expect(change()).resolves.toMatchObject({ role: "lead" });
     expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "setSessionRuntime", value: {

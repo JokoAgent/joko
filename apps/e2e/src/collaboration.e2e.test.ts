@@ -490,7 +490,7 @@ describe("Collaboration Goal production chain", () => {
     const idleSession = required(idleWorker.sessionId, "idle Worker Session");
     const readRuntime = async () => required((await paired.clients.session.getSessionRuntimeControl({ sessionId: idleSession })).control, "Worker runtime");
     const originalRuntime = await readRuntime();
-    expect(originalRuntime.workerTargetSupported).toBe(true);
+    expect(originalRuntime.effective).toMatchObject({ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID });
     const stale = await submit(paired.clients.operation, paired.connectionId, create(OperationMutationSchema, {
       payload: { case: "setSessionRuntime", value: { sessionId: idleSession, expectedRuntimeGeneration: originalRuntime.generation,
         backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effort: "off", fastMode: false,

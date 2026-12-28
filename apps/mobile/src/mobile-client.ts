@@ -16730,7 +16730,6 @@ export class MobileClient {
           }
           const control = await this.network.getSessionRuntimeControl!(credential, exact.sessionId, request);
           assert(request);
-          if (!control.workerTargetSupported) throw new Error("Update the host before changing a Worker runtime.");
           if (control.handoffState === "unknown") {
             throw new Error("Recover the previous model source handoff before changing this worker runtime.");
           }

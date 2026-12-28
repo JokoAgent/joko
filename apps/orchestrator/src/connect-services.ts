@@ -3436,7 +3436,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const control = dependencies.sessionHost.getSessionRuntimeControl(request.sessionId);
       const handoff = request.handoffEventId === undefined ? undefined : new SessionRuntimeHandoffStore(dependencies.store)
         .inspect(request.sessionId, strictDerivationIdentity(request.handoffEventId, "handoff_event_id"));
-      return { control: { generation: BigInt(control.generation), workerTargetSupported: true, baseline: toProtoRuntimeProfile(control.baseline),
+      return { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline),
         effective: toProtoRuntimeProfile(control.effective),
         ...(control.pending ? { pending: toProtoRuntimeProfile(control.pending.profile), pendingGeneration: BigInt(control.pending.generation) } : {}),
         handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) },

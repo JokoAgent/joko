@@ -32,7 +32,6 @@ export function createSessionRuntimeGateway(port: SessionRuntimeGatewayPort) {
       const control = await createClient(SessionService, scope.transport).getSessionRuntimeControl({ sessionId }, { signal: scope.signal });
       scope.assertCurrent();
       if (!control.control || control.control.handoffState === "unknown") throw new Error("The previous runtime handoff needs to be recovered.");
-      if (selection.workerTarget && !control.control.workerTargetSupported) throw new Error("Update the host before changing a Worker runtime.");
       await port.submit({ case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, { sessionId,
         ...(selection.workerTarget && { workerTarget: selection.workerTarget }),
         expectedRuntimeGeneration: control.control.generation, backendId: selection.backendId,

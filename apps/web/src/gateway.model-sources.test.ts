@@ -4,13 +4,13 @@ import * as contract from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
-function fixture(workerTargetSupported = false) {
+function fixture() {
   const payloads: contract.OperationMutation["payload"][] = [];
   let generation = 23n, unknown = false, reject = false;
   const transport = { unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
     let value: unknown;
     if (method.localName === "getSnapshot") value = { snapshot: { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } } };
-    else if (method.localName === "getSessionRuntimeControl") value = { control: { generation, workerTargetSupported, handoffState: unknown ? "unknown" : "pending",
+    else if (method.localName === "getSessionRuntimeControl") value = { control: { generation, handoffState: unknown ? "unknown" : "pending",
       effective: { backendId: "current", providerId: "account", modelId: "same-name", fastMode: false },
       pending: { backendId: "opaque-source", providerId: "account", modelId: "same-name", fastMode: true } } };
     else if (method.localName === "submitOperation") {
@@ -37,19 +37,17 @@ it("reads the real runtime-control generation and submits a complete exact sourc
     expect(rejected?.case === "setSessionRuntime" && rejected.value.effort).toBeUndefined();
   } finally { f.gateway.disconnect(); }
 });
-it.each([false, true])("never drops Worker preconditions when host support is %s", async supported => {
-  const f = fixture(supported); await f.gateway.connect({ snapshotOnly: true });
+it("always sends the full Worker identity and rejects an unresolved native effect", async () => {
+  const f = fixture(); await f.gateway.connect({ snapshotOnly: true });
   const workerTarget = { goalId: "team", leadSessionId: "lead", expectedGoalRevision: { value: 5n },
     workerId: "worker", expectedWorkerRevision: { value: 7n }, expectedSessionGeneration: 11n };
   try {
-    const change = f.gateway.setRuntimeModel!("task", { workerTarget, backendId: "opaque-source", providerId: "account", modelId: "model", fastMode: false });
-    if (supported) {
-      await change;
-      expect(f.payloads).toMatchObject([{ case: "setSessionRuntime", value: { sessionId: "task", expectedRuntimeGeneration: 23n, workerTarget } }]);
-    } else {
-      await expect(change).rejects.toThrow("Update the host");
-      expect(f.payloads).toEqual([]);
-    }
+    const change = () => f.gateway.setRuntimeModel!("task", { workerTarget, backendId: "opaque-source", providerId: "account", modelId: "model", fastMode: false });
+    await change();
+    expect(f.payloads).toMatchObject([{ case: "setSessionRuntime", value: { sessionId: "task", expectedRuntimeGeneration: 23n, workerTarget } }]);
+    f.unknown();
+    await expect(change()).rejects.toThrow("recovered");
+    expect(f.payloads).toHaveLength(1);
   } finally { f.gateway.disconnect(); }
 });
 it("refuses to overwrite an unknown handoff before sending any mutation", async () => {
