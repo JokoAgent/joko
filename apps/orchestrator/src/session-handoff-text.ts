@@ -189,6 +189,7 @@ function failedPathHint(line: string): string | undefined {
   for (const [token] of line.matchAll(/\S+/gu)) {
     let end = 0;
     for (const match of token.matchAll(/\.(?:test|spec)(?=\.\w)/gu)) {
+      if (match.index === 0) continue;
       end = match.index + 6;
       while (end < token.length && /\w/u.test(token[end]!)) end++;
     }
@@ -227,10 +228,10 @@ function isFailedOutcome(outcome: string | undefined): boolean {
   return true;
 }
 
-function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
+function extractWorkState(messages: HandoffSourceMessage[], crossBackend: boolean): WorkState {
   const files = new Set<string>();
   const commands: Array<{ command: string; outcome?: string }> = [];
-  const commandByToolUseId = new Map<string, number>();
+  const commandByToolUseId = new Map<string, { index: number; powerShell: boolean }>();
   const failedPaths: string[] = [];
   for (const msg of messages) {
     const objectContent = objectRecord(msg.content);
@@ -247,14 +248,15 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
         const key = ledgerToolCallKey(msg, objectContent);
-        if (key !== undefined) commandByToolUseId.set(key, index);
+        if (key !== undefined) commandByToolUseId.set(key, { index, powerShell: name.toLowerCase() === "powershell" });
       }
       continue;
     }
     if (msg.role !== 'tool_result') continue;
     const key = ledgerToolCallKey(msg, objectContent);
-    const index = key === undefined ? undefined : commandByToolUseId.get(key);
-    if (index === undefined) continue;
+    const command = key === undefined ? undefined : commandByToolUseId.get(key);
+    if (!command) continue;
+    const { index } = command;
     const outcomeSource =
       objectContent ??
       (typeof msg.content === 'string' ? { fullText: msg.content } : undefined);
@@ -267,7 +269,11 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
         typeof msg.content === 'string'
           ? msg.content
           : extractPlainText(outcomeSource.fullText ?? outcomeSource.output ?? outcomeSource);
-      const hints = extractFailedPathHints(rawText);
+      // The adapter's failure bit is authoritative. Strip a complete native
+      // wrapper only for path extraction, leaving the recorded result intact.
+      const hints = extractFailedPathHints(crossBackend && command.powerShell && objectContent?.isError === true
+        && rawText.startsWith("<tool_use_error>") && rawText.endsWith("</tool_use_error>")
+        ? rawText.slice("<tool_use_error>".length, -"</tool_use_error>".length) : rawText);
       if (hints.length > 0) failedPaths.push(...hints);
       else failedPaths.push(`${commands[index]!.command} → ${outcome}`);
     }
@@ -482,7 +488,7 @@ export function buildSessionHandoff(
   const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
   const budget = handoffBudget(opts);
   const footer = handoffFooter(opts.sessionId, providerClosedTurn);
-  const work = extractWorkState(opts.workStateMessages ?? messages);
+  const work = extractWorkState(opts.workStateMessages ?? messages, opts.crossBackend === true);
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   const result = (handoff: string, handoffCoverage: RuntimeHandoffMetrics["handoffCoverage"]) => ({
     handoff, handoffMetrics: { handoffCoverage, workLedgerCount, handoffTokens: estimateSessionHandoffTokens(handoff) },

@@ -89,6 +89,25 @@ describe("work ledger in Session handoff", () => {
     expect(ledger.split("Failed attempts:\n")[1]).toBe("- chosen/path.ts\n- src/a.test.spec.ts\n- test/cli.spec.mjs");
   });
 
+  it.each(["full", "delta"] as const)("extracts failed PowerShell paths without tags or bare suffixes in a %s handoff", mode => {
+    const command = (at: number, output: string, isError: boolean) => [
+      historyEvent(at, "run", { type: "tool_start", callId: String(at), name: "PowerShell", input: '{"command":"pnpm test"}' }),
+      historyEvent(at + 1, "run", { type: "tool_result", callId: String(at), name: "PowerShell", output, isError })
+    ];
+    const failure = "<tool_use_error>FAIL src\\or\0der.ts</tool_use_error>";
+    const messages = sessionHandoffMessages([
+      ...command(1, failure, true),
+      ...command(3, "kind .spec.ts src\\read.spec.ts:1\r\nkind .test.ts src\\copy.test.test.ts:2", true),
+      ...command(5, "<tool_use_error>FAIL example.ts</tool_use_error>", false),
+      ...command(7, failure, true)
+    ]);
+    const note = buildSessionHandoffText(messages, { ...handoffOptions, mode, crossBackend: true, includeToolResults: false });
+    expect(note.split("Failed attempts:\n")[1]?.split("\n\n")[0]).toBe(
+      "- src\\order.ts\n- src\\read.spec.ts\n- src\\copy.test.test.ts\n- src\\order.ts"
+    );
+    expect(note).not.toMatch(/tool_use_error|example\.ts|\0/u);
+  });
+
   it("drops NUL before media elision, tool serialization, excerpting and budgeting without changing layout", () => {
     const output = "before\0\0after\n\t\x1b[31mred\x1b[0m";
     const history = [
