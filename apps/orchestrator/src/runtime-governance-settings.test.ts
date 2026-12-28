@@ -43,15 +43,15 @@ describe("RuntimeGovernanceSettingsRepository", () => {
       expect(owner.setClaudeCompactionPct(undefined).overrides).toEqual({});
     } finally { store.close(); }
   });
-  it("recovers explicit default choices and recognizes only observable overrides in pre-existing v1 rows", () => {
+  it("persists an explicit default alongside a changed limit and resets both after restart", () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-portable-settings-"));
     directories.push(directory);
     const path = join(directory, "operations.sqlite");
     let store = new OperationalStore(path);
     try {
-      store.setSetting("service", "orchestrator", AGENT_RESOURCE_SETTING_KEY,
-        { format: 1, maxConcurrentCommands: 8, processPriority: "normal", capToolchainThreads: false });
       let repository = new RuntimeGovernanceSettingsRepository({ store });
+      expect(repository.agentResourceSnapshot().overrides).toEqual({});
+      repository.updateAgentResource({ maxConcurrentCommands: 8 });
       expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8 });
       repository.updateAgentResource({ capToolchainThreads: false });
       store.close(); store = new OperationalStore(path);
@@ -116,21 +116,16 @@ describe("RuntimeGovernanceSettingsRepository", () => {
     store.close();
   });
 
-  it("decodes legacy v1 collaboration settings rows that omit defaultWorkerPermissionMode", () => {
+  it.each([
+    { overrideKeys: ["workerSoftLimit", "workerHardLimit"] },
+    { defaultWorkerPermissionMode: null }
+  ])("rejects an incomplete collaboration snapshot without guessing omitted choices", fields => {
     const store = new OperationalStore(":memory:");
     try {
       store.setSetting("service", "orchestrator", COLLABORATION_SETTING_KEY, {
-        format: 1,
-        workerSoftLimit: 4,
-        workerHardLimit: 9,
-        workerIdleReleaseMinutes: 0,
-        overrideKeys: ["workerSoftLimit", "workerHardLimit"]
+        format: 1, workerSoftLimit: 4, workerHardLimit: 9, workerIdleReleaseMinutes: 0, ...fields
       });
-      const repository = new RuntimeGovernanceSettingsRepository({ store });
-      expect(repository.collaborationSnapshot()).toMatchObject({
-        value: { workerSoftLimit: 4, workerHardLimit: 9, workerIdleReleaseMinutes: 0, defaultWorkerPermissionMode: null },
-        overrides: { workerSoftLimit: 4, workerHardLimit: 9 }
-      });
+      expect(() => new RuntimeGovernanceSettingsRepository({ store })).toThrow(/defaultWorkerPermissionMode|current exact shape|override fields/iu);
     } finally { store.close(); }
   });
 

@@ -206,7 +206,7 @@ export class RuntimeGovernanceSettingsRepository {
   }
 
   importClaudeCompactionPct(pct: number) {
-    // A previous client may have explicitly chosen the current default.
+    // A transferred explicit choice also counts when it equals the default.
     return this.#write(compactionGroup, { claudeCodeAutoCompactPct: validateCompactionPct(pct) });
   }
 
@@ -226,15 +226,13 @@ export class RuntimeGovernanceSettingsRepository {
     const value = group.decode(record.value);
     const keys = Object.keys(group.defaults) as (keyof T & string)[];
     const changed = keys.filter(key => value[key] !== group.defaults[key]);
-    // Older v1 records only recorded effective values.
     const stored = isRecord(record.value) ? record.value["overrideKeys"] : undefined;
-    if (stored !== undefined && (!Array.isArray(stored) || new Set(stored).size !== stored.length
-      || stored.some(key => !keys.includes(key)) || changed.some(key => !stored.includes(key)))) {
+    if (!Array.isArray(stored) || new Set(stored).size !== stored.length
+      || stored.some(key => !keys.includes(key)) || changed.some(key => !stored.includes(key))) {
       throw new Error(`Stored override fields are invalid for ${group.key}.`);
     }
-    const explicit = new Set(stored ?? changed);
     const overrides: Partial<T> = {};
-    for (const key of keys) if (explicit.has(key)) overrides[key] = value[key];
+    for (const key of keys) if (stored.includes(key)) overrides[key] = value[key];
     return { value, overrides, revision: record.revision, updatedAt: record.updatedAt };
   }
 
@@ -283,9 +281,7 @@ function decodeCollaboration(value: unknown): CollaborationSettings {
     workerSoftLimit: value["workerSoftLimit"],
     workerHardLimit: value["workerHardLimit"],
     workerIdleReleaseMinutes: value["workerIdleReleaseMinutes"],
-    defaultWorkerPermissionMode: value["defaultWorkerPermissionMode"] === undefined
-      ? null
-      : value["defaultWorkerPermissionMode"]
+    defaultWorkerPermissionMode: value["defaultWorkerPermissionMode"]
   } as CollaborationSettings);
 }
 

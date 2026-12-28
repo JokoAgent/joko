@@ -18,7 +18,7 @@ describe("runtime governance settings", () => {
     })).toThrow(RuntimeGovernanceSettingsError);
     expect(() => validateCollaborationSettings({
       workerSoftLimit: 8,
-      workerHardLimit: 7,
+      workerHardLimit: 7, defaultWorkerPermissionMode: null,
       workerIdleReleaseMinutes: 0
     })).toThrow(/workerHardLimit/u);
     expect(() => validateCollaborationSettings({
@@ -39,10 +39,14 @@ describe("runtime governance settings", () => {
       defaultWorkerPermissionMode: "auto"
     });
     expect(validateCollaborationSettings({
-      workerSoftLimit: 5,
-      workerHardLimit: 8,
-      workerIdleReleaseMinutes: 0
+      workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0, defaultWorkerPermissionMode: null
     })).toEqual(DEFAULT_COLLABORATION_SETTINGS);
+    expect(() => validateCollaborationSettings({
+      workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0
+    } as never)).toThrow(/current exact shape/u);
+    expect(() => validateCollaborationSettings({
+      ...DEFAULT_COLLABORATION_SETTINGS, defaultWorkerPermissionMode: undefined
+    } as never)).toThrow(/defaultWorkerPermissionMode/u);
     expect(() => validateAgentResourceSettings({
       maxConcurrentCommands: 0,
       processPriority: "normal",

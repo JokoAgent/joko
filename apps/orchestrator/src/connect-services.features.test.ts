@@ -6389,7 +6389,7 @@ describe("Connect typed feature boundaries", () => {
         resetCollaboration,
         updateGitSafety,
         resetGitSafety,
-        collaboration: () => ({ workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 })
+        collaboration: () => ({ workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0, defaultWorkerPermissionMode: null })
       },
       gitSafety: { cleanupAll }
     }));

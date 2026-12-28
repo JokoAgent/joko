@@ -514,7 +514,7 @@ export class CollaborationGoalManager {
     const defaultPermissionMode = this.#projectPermission(plan.targetId);
     const projectFingerprint = operationBodyHash({
       version: 1, lead: describe(leadTargetId), project, defaultPermissionMode,
-      savedPermission: this.#readSettings().defaultWorkerPermissionMode ?? null,
+      savedPermission: this.#readSettings().defaultWorkerPermissionMode,
       root: plan.projectRoot, directory: plan.realDirectory, checkout: plan.worktreeRoot ?? null,
       sourceRef: plan.sourceRef ?? null, commit: plan.sourceCommit ?? null
     });

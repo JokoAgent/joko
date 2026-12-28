@@ -5,7 +5,7 @@ import { createWorkerCapacityController, WorkerHardLimitError } from "./worker-c
 describe("worker capacity controller", () => {
   it("returns a soft warning and hard-rejects before a worker starts", async () => {
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 0 }),
+      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 0, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: () => undefined,
       idFactory: (() => { let id = 0; return () => `lease-${++id}`; })()
     });
@@ -19,7 +19,7 @@ describe("worker capacity controller", () => {
     let now = 1_000;
     const released = vi.fn(async () => undefined);
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 2, workerIdleReleaseMinutes: 1 }),
+      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 2, workerIdleReleaseMinutes: 1, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: released,
       now: () => now,
       idFactory: () => "lease-one"
@@ -36,7 +36,7 @@ describe("worker capacity controller", () => {
   it("keeps capacity occupied when idle shutdown cannot be confirmed", async () => {
     let now = 1_000;
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 1, workerIdleReleaseMinutes: 1 }),
+      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 1, workerIdleReleaseMinutes: 1, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: async () => { throw new Error("still running"); },
       now: () => now,
       idFactory: () => "lease-one"
@@ -53,7 +53,7 @@ describe("worker capacity controller", () => {
     let now = 1_000, id = 0;
     const release = vi.fn(async () => {});
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1 }),
+      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: release, now: () => now, idFactory: () => `lease-${++id}`
     });
     try {
@@ -72,7 +72,7 @@ describe("worker capacity controller", () => {
   it("restores durable workers beyond a lowered limit and blocks only new admission", async () => {
     const ids = ["restored-1", "restored-2", "new"];
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 1, workerIdleReleaseMinutes: 10 }),
+      readSettings: () => ({ workerSoftLimit: 1, workerHardLimit: 1, workerIdleReleaseMinutes: 10, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: () => undefined,
       now: () => 10_000,
       idFactory: () => ids.shift()!
@@ -102,7 +102,7 @@ describe("worker capacity controller", () => {
     let finishRelease!: () => void;
     const releasing = new Promise<void>((resolve) => { finishRelease = resolve; });
     const controller = createWorkerCapacityController({
-      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1 }),
+      readSettings: () => ({ workerSoftLimit: 2, workerHardLimit: 2, workerIdleReleaseMinutes: 1, defaultWorkerPermissionMode: null }),
       releaseIdleWorker: async () => { await releasing; },
       now: () => now,
       idFactory: (() => { let id = 0; return () => `lease-${++id}`; })()

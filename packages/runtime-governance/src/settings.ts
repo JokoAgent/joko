@@ -17,7 +17,7 @@ export interface CollaborationSettings {
   readonly workerSoftLimit: number;
   readonly workerHardLimit: number;
   readonly workerIdleReleaseMinutes: number;
-  readonly defaultWorkerPermissionMode?: DefaultWorkerPermissionMode | null;
+  readonly defaultWorkerPermissionMode: DefaultWorkerPermissionMode | null;
 }
 
 export const DEFAULT_AGENT_RESOURCE_SETTINGS: AgentResourceSettings = Object.freeze({
@@ -59,12 +59,7 @@ export function validateAgentResourceSettings(value: AgentResourceSettings): Age
 
 export function validateCollaborationSettings(value: CollaborationSettings): CollaborationSettings {
   if (!isRecord(value)) throw new RuntimeGovernanceSettingsError("collaboration", "Collaboration settings are required.");
-  requireKeysInSet(
-    value,
-    ["workerSoftLimit", "workerHardLimit", "workerIdleReleaseMinutes"],
-    ["defaultWorkerPermissionMode"],
-    "collaboration"
-  );
+  requireExactKeys(value, Object.keys(DEFAULT_COLLABORATION_SETTINGS), "collaboration");
   const soft = requiredInteger(value.workerSoftLimit, "workerSoftLimit", 1, MAX_WORKERS);
   return {
     workerSoftLimit: soft,
@@ -75,7 +70,7 @@ export function validateCollaborationSettings(value: CollaborationSettings): Col
       0,
       MAX_WORKER_IDLE_RELEASE_MINUTES
     ),
-    defaultWorkerPermissionMode: optionalDefaultWorkerPermissionMode(value.defaultWorkerPermissionMode)
+    defaultWorkerPermissionMode: workerPermissionMode(value.defaultWorkerPermissionMode)
   };
 }
 
@@ -115,8 +110,8 @@ function requiredBoolean(value: unknown, field: string): boolean {
   return value;
 }
 
-function optionalDefaultWorkerPermissionMode(value: unknown): DefaultWorkerPermissionMode | null {
-  if (value === undefined || value === null) return null;
+function workerPermissionMode(value: unknown): DefaultWorkerPermissionMode | null {
+  if (value === null) return null;
   if (typeof value === "string" && (DEFAULT_WORKER_PERMISSION_MODES as readonly string[]).includes(value)) {
     return value as DefaultWorkerPermissionMode;
   }
@@ -129,19 +124,6 @@ function optionalDefaultWorkerPermissionMode(value: unknown): DefaultWorkerPermi
 function requireExactKeys(value: Record<string, unknown>, keys: readonly string[], field: string): void {
   const expected = new Set(keys);
   if (Object.keys(value).length !== expected.size || Object.keys(value).some((key) => !expected.has(key))) {
-    throw new RuntimeGovernanceSettingsError(field, `${field} settings must use the current exact shape.`);
-  }
-}
-
-function requireKeysInSet(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[],
-  field: string
-): void {
-  const allowed = new Set([...required, ...optional]);
-  const actual = Object.keys(value);
-  if (required.some((key) => !Object.hasOwn(value, key)) || actual.some((key) => !allowed.has(key))) {
     throw new RuntimeGovernanceSettingsError(field, `${field} settings must use the current exact shape.`);
   }
 }
