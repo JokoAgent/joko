@@ -64,7 +64,7 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
     || signals.codexErrorInfo === "serverOverloaded" || signals.codexErrorInfo === "server_overloaded" || signals.sdkError === "server_overloaded"
     || signals.errorStatus === 529
     || /\bat capacity\b|\bcurrently overloaded\b|\bserver[ _](?:is[ _])?overloaded\b|\boverloaded_error\b/iu.test(message)) return change("overload");
-  if (["RATE_LIMITED", "QUOTA_EXCEEDED", "BILLING_ERROR"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
+  if (["RATE_LIMITED", "QUOTA_EXCEEDED", "REQUEST_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
     || signals.sdkError === "billing_error" || signals.codexErrorInfo === "usageLimitExceeded" || signals.errorStatus === 402
     || signals.errorStatus === 429 || /rate.?limit|usage.?limit|quota|too\s*many\s*requests|insufficient[_ ](?:credit|balance)|billing.{0,20}(?:exhaust|deplet)/iu.test(message)) return change("usage-limit");
   if (code === "AUTH_REQUIRED" || signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401

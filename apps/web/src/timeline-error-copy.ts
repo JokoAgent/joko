@@ -219,6 +219,7 @@ const PUBLISHED_ERROR_CODES = {
   ],
   usage: [
     "QUOTA_EXCEEDED",
+    "REQUEST_BUDGET_EXCEEDED",
     "CLAUDE_CODE_BUDGET_LIMIT",
     "CODEX_RATE_LIMITED"
   ],
@@ -471,6 +472,15 @@ const KIND_BY_CODE = new Map<string, Exclude<TimelineErrorKind, "unknown">>(
 );
 
 export function timelineErrorCopy(code: string): TimelineErrorCopy {
+  if (code === "REQUEST_BUDGET_EXCEEDED") return {
+    ...COPY_BY_KIND.usage,
+    titleKey: "timeline.errorRequestBudgetTitle",
+    titleFallback: "Request budget exceeded",
+    messageKey: "timeline.errorRequestBudgetMessage",
+    messageFallback: "This request exceeds the available budget.",
+    recoveryKey: "timeline.errorRequestBudgetRecovery",
+    recoveryFallback: "Reduce the request, adjust the budget, or choose another available model."
+  };
   if (code === "CODEX_MODEL_ACCESS_DENIED" || code === "CLAUDE_CODE_MODEL_ACCESS_DENIED") return {
     ...COPY_BY_KIND.model,
     messageKey: "timeline.errorModelDenied",

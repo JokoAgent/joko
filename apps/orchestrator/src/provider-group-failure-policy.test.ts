@@ -12,7 +12,7 @@ it.each(["PI_REQUEST_BODY_LIMIT", "PI_INPUT_ITEM_LIMIT"])("keeps a Pi request li
 
 it.each([
   ["UPSTREAM_OVERLOADED", "overload"], ["SERVER_OVERLOADED", "overload"], ["RATE_LIMITED", "usage-limit"], ["QUOTA_EXCEEDED", "usage-limit"],
-  ["BILLING_ERROR", "usage-limit"], ["AUTH_REQUIRED", "auth"]
+  ["BILLING_ERROR", "usage-limit"], ["REQUEST_BUDGET_EXCEEDED", "usage-limit"], ["AUTH_REQUIRED", "auth"]
 ])("retains the cooldown for public Adapter error %s after its native text is redacted", (code, cause) => {
   expect(decideProviderGroupFailure({ code, message: "The service could not complete the request." }, "run"))
     .toMatchObject({ action: "switch", cause, cool: true });

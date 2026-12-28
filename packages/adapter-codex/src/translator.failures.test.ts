@@ -28,6 +28,30 @@ const failures: readonly [string, JsonValue, string][] = [
 ];
 
 describe("native failure signals at the public event boundary", () => {
+  it("binds a normalized request budget to the final native limit and the exact root attempt", () => {
+    const translator = new CodexEventTranslator();
+    const evidence = { requestBudgetId: (thread: string, turn: string) => thread === "thread" && turn === "original" ? "private-id" : undefined };
+    const limit = { responseTooManyFailedAttempts: { httpStatusCode: 429 } };
+    for (const [turnId, info, message, code] of [
+      ["original", "usageLimitExceeded", "private", "REQUEST_BUDGET_EXCEEDED"],
+      ["original", limit, "failure, request id: private-id", "REQUEST_BUDGET_EXCEEDED"],
+      ["original", limit, "failure, request id: stale", "RATE_LIMITED"],
+      ["original", limit, "private", "RATE_LIMITED"],
+      ["original", "unauthorized", "private", "AUTH_REQUIRED"],
+      ["later", "usageLimitExceeded", "private", "QUOTA_EXCEEDED"],
+      ["later", limit, "failure, request id: private-id", "RATE_LIMITED"]
+    ] as const) {
+      const state = createTranslatorState("thread");
+      state.activeTurnId = turnId;
+      const error = { message, codexErrorInfo: info };
+      const notice = (willRetry: boolean) => translator.translate("error", { threadId: "thread", turnId, error, willRetry }, state, evidence);
+      expect(JSON.stringify(notice(true))).not.toContain("REQUEST_BUDGET_EXCEEDED");
+      const result = translator.translate("turn/completed", { threadId: "thread", turn: { id: turnId, status: "failed", items: [], error } }, state, evidence);
+      expect(result[0]).toMatchObject({ type: "error", terminal: true, error: { code, ...(code === "REQUEST_BUDGET_EXCEEDED" ? { retryable: false } : {}) } });
+      expect(JSON.stringify(result)).not.toContain("private");
+    }
+  });
+
   it("uses only the active root request to distinguish quota exhaustion from a retryable 429", () => {
     const translator = new CodexEventTranslator();
     const evidence = { hasUpstreamQuotaExceeded: (thread: string, turn: string) => thread === "thread" && turn === "original" };

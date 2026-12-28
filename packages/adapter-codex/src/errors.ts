@@ -64,8 +64,19 @@ export function codexModelRejection(status: number | undefined, ...diagnostics: 
   return;
 }
 
-/** Only the category crosses the public boundary, including the untagged rejection from older servers. */
-export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof" | "quota"): PublicError {
+/** Only the active normalized request can convert a native limit into a budget error. */
+export function isCodexRequestBudgetRejection(error: unknown, budgetId: string | undefined): boolean {
+  if (!budgetId) return false;
+  const tag = nativeTurnErrorTag(error);
+  if (tag === "usageLimitExceeded") return true;
+  if (tag !== "responseTooManyFailedAttempts") return false;
+  const record = objectRecord(error), info = objectRecord(record?.["codexErrorInfo"]);
+  return objectRecord(info?.[tag])?.["httpStatusCode"] === 429
+    && typeof record?.["message"] === "string" && record["message"].endsWith(", request id: " + budgetId);
+}
+
+/** Only the category crosses the public boundary. */
+export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof" | "quota" | "budget"): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
   const tag = nativeTurnErrorTag(error);
   const details = variant !== undefined && tag !== undefined ? objectRecord(variant[tag]) : undefined;
@@ -84,6 +95,7 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     && record?.["message"] === "stream disconnected before completion: stream closed before response.completed";
   const providerQuota = observed === "quota" && (status === 429 || tag === "usageLimitExceeded" || tag === "rateLimitExceeded");
   const code = isCodexPolicyRejection(error) ? "CONTENT_POLICY"
+    : observed === "budget" ? "REQUEST_BUDGET_EXCEEDED"
     : providerQuota || tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
@@ -109,6 +121,7 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     CODEX_MODEL_UNAVAILABLE: "The selected model is unavailable on this connection.",
     QUOTA_EXCEEDED: providerQuota ? "The model provider quota is exhausted." : "The active Codex account reached its usage limit.",
     SESSION_BUDGET_EXCEEDED: "The Codex task reached its session budget.",
+    REQUEST_BUDGET_EXCEEDED: "This request exceeds the available budget.",
     BILLING_ERROR: "The Codex account requires billing attention.",
     RATE_LIMITED: "The Codex provider temporarily limited requests.",
     UPSTREAM_OVERLOADED: "The Codex model service is temporarily busy.",
@@ -122,9 +135,10 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     code,
     message: messages[code],
     phase: "stream",
-    retryable: !providerQuota && !changeModel && !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
+    retryable: !providerQuota && !changeModel && !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "REQUEST_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
     stateMayHaveChanged: true,
     recovery: code === "QUOTA_EXCEEDED" && providerQuota ? "Check the provider quota or choose another available model."
+      : code === "REQUEST_BUDGET_EXCEEDED" ? "Reduce the request, adjust the budget, or choose another available model."
       : changeModel ? "Choose an available model and retry the original input."
       : code === "AUTH_REQUIRED"
       ? "Sign in to the Codex account and explicitly retry the queued input."

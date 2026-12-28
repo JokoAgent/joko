@@ -88,7 +88,7 @@ import {
 } from "@joko/core";
 import { AppServerHost, type AppServerHostOptions, type HostSubscription } from "./host.js";
 import { nativeSummaryKey, nativeSummaryProvider, SUMMARY_HOST_PREFIX, SUMMARY_PROVIDER, type NativeSummaryProcess } from "./native-summary-provider.js";
-import { adapterError, isAmbiguousDispatchFailure, publicNativeTurnError, RpcRemoteFault, TransportFault } from "./errors.js";
+import { adapterError, isAmbiguousDispatchFailure, isCodexRequestBudgetRejection, publicNativeTurnError, RpcRemoteFault, TransportFault } from "./errors.js";
 import { codexRejectedTurnBackoff, codexRejectedTurnKind, isRejectedTurnRetryClientId,
   rejectedTurnRetryClientId, type CodexRejectedTurnKind } from "./rejected-turn-retry.js";
 import {
@@ -5720,6 +5720,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               : this.#translator.translate(method, params, runtime.state, {
                 hasUpstreamServerError: runtime.managedOperation?.lease?.hasUpstreamServerError,
                 hasUpstreamQuotaExceeded: runtime.managedOperation?.lease?.hasUpstreamQuotaExceeded,
+                requestBudgetId: runtime.managedOperation?.lease?.requestBudgetId,
                 hasUpstreamStreamInterruption: runtime.managedOperation?.lease?.hasUpstreamStreamInterruption,
                 observeNativeReconnect: !runtime.remote && runtime.runtimePolicy === "standard"
                   && runtime.pendingTurnStart === undefined && runtime.yieldContinuation === undefined
@@ -6381,10 +6382,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (method === "turn/started" && retry.startingNativeTurn && retry.turnId === undefined) retry.turnId = turnId;
     if (method === "error" && runtime.state.terminalTurnIds.has(turnId) && codexRejectedTurnKind(params["error"])) return "hold-error";
     if (retry.turnId !== turnId) return undefined;
-    const quotaExceeded = (method === "error" || method === "turn/completed")
-      && runtime.managedOperation?.lease?.hasUpstreamQuotaExceeded?.(runtime.threadId, turnId);
+    const lease = runtime.managedOperation?.lease;
+    const limitConfirmed = (error: unknown) => lease?.hasUpstreamQuotaExceeded?.(runtime.threadId, turnId)
+      || isCodexRequestBudgetRejection(error, lease?.requestBudgetId?.(runtime.threadId, turnId));
     if (method === "error" && (params["willRetry"] === false || params["willRetry"] === undefined)) {
-      const kind = codexRejectedTurnKind(params["error"], quotaExceeded);
+      const kind = codexRejectedTurnKind(params["error"], limitConfirmed(params["error"]));
       if (kind && retry.confirmed && !retry.unsafe && (retry.kind === undefined || retry.kind === kind)) {
         retry.failure = kind;
         return "hold-error";
@@ -6397,7 +6399,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         return undefined;
       }
       const turn = parseTurn(params["turn"]);
-      const kind = codexRejectedTurnKind(turn.error, quotaExceeded);
+      const kind = codexRejectedTurnKind(turn.error, limitConfirmed(turn.error));
       const backoff = kind === undefined ? undefined : codexRejectedTurnBackoff(kind, retry.attempts + 1);
       if (turn.status === "failed" && kind && retry.failure === kind
         && turn.items.every(item => item.type === "userMessage") && !runtime.nativeTasks.hasActiveTasks()

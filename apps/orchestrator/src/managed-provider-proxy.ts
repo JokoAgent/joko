@@ -1078,12 +1078,13 @@ export class ManagedProviderProxy {
 interface ResponsesIdentity {
   readonly threadId: string;
   readonly turnId: string;
-  observation?: { readonly kind: "server_error" | "eof" | "completed" | "quota"; readonly at: number };
+  observation?: { readonly kind: "server_error" | "eof" | "completed" | "quota"; readonly at: number }
+    | { readonly kind: "budget"; readonly at: number; readonly requestId: string };
   completion?: Pick<ProviderInferenceRoute, "providerId" | "modelId" | "generationId">;
 }
 
 interface ResponsesAttempt {
-  readonly observe: (signal: Parameters<ManagedResponsesObserver>[0] | "quota") => void;
+  readonly observe: (signal: Parameters<ManagedResponsesObserver>[0] | "quota" | { readonly budgetId: string }) => void;
   readonly end: () => void;
 }
 
@@ -1104,7 +1105,9 @@ class ManagedResponsesAttempts {
         if (settled || identity === undefined || this.#latest !== identity) return;
         if (signal === "created" && !started) { started = true; return; }
         settled = true;
-        if (signal === "server_error" || signal === "quota" || (signal === "eof" && started)) {
+        if (typeof signal === "object") {
+          identity.observation = { kind: "budget", requestId: signal.budgetId, at: performance.now() };
+        } else if (signal === "server_error" || signal === "quota" || (signal === "eof" && started)) {
           identity.observation = { kind: signal, at: performance.now() };
         } else if (signal === "completed" && started) {
           identity.observation = { kind: signal, at: performance.now() };
@@ -1121,14 +1124,18 @@ class ManagedResponsesAttempts {
       if (latest?.observation === undefined || latest.threadId !== threadId || latest.turnId !== turnId
         || performance.now() - latest.observation.at > 30_000) return undefined;
       try { assertCurrent(); } catch { return undefined; }
-      return latest.observation.kind;
+      return latest.observation;
     };
     return {
       release,
-      completedResponse: (threadId, turnId) => observed(threadId, turnId) === "completed" ? this.#latest?.completion : undefined,
-      hasUpstreamServerError: (threadId, turnId) => observed(threadId, turnId) === "server_error",
-      hasUpstreamQuotaExceeded: (threadId, turnId) => observed(threadId, turnId) === "quota",
-      hasUpstreamStreamInterruption: (threadId, turnId) => observed(threadId, turnId) === "eof"
+      completedResponse: (threadId, turnId) => observed(threadId, turnId)?.kind === "completed" ? this.#latest?.completion : undefined,
+      hasUpstreamServerError: (threadId, turnId) => observed(threadId, turnId)?.kind === "server_error",
+      hasUpstreamQuotaExceeded: (threadId, turnId) => observed(threadId, turnId)?.kind === "quota",
+      requestBudgetId: (threadId, turnId) => {
+        const receipt = observed(threadId, turnId);
+        return receipt?.kind === "budget" ? receipt.requestId : undefined;
+      },
+      hasUpstreamStreamInterruption: (threadId, turnId) => observed(threadId, turnId)?.kind === "eof"
     };
   }
 }
@@ -1371,6 +1378,7 @@ async function writeUpstreamFailure(
 ): Promise<void> {
   const upstreamStatus = upstream.status;
   let billing = upstreamStatus === 402;
+  let requestBudget = false;
   const recognizedStatus = upstreamStatus >= 400 && upstreamStatus <= 599;
   let error: { type: string; code?: string; message: string } | undefined;
   if (recognizedStatus && upstream.body !== null) {
@@ -1389,6 +1397,12 @@ async function writeUpstreamFailure(
         if (upstreamStatus === 429) {
           const limit = providerLimitKind(root);
           billing = limit === "billing" || limit === "budget";
+          if (limit === "budget" && !anthropic && endpoint.pathname.endsWith("/responses")
+            && upstream.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/json") {
+            requestBudget = true;
+            error = { type: "insufficient_quota", code: "insufficient_quota", message: "This request exceeds the available budget." };
+            break;
+          }
         }
         if (anthropic && (upstreamStatus === 400 || upstreamStatus === 403)
           && !isProviderRefusalError(root) && isProviderModelAccessDenied(upstreamStatus, text)) {
@@ -1414,7 +1428,14 @@ async function writeUpstreamFailure(
   }
   signal.throwIfAborted();
   assertCurrent();
-  if (error?.code === "insufficient_quota") attempt?.observe("quota");
+  if (requestBudget) {
+    // The native runtime understands insufficient_quota. Correlate any final
+    // HTTP error locally without handing it the gateway's private request ID.
+    const budgetId = randomUUID();
+    response.setHeader("x-request-id", budgetId);
+    response.setHeader("x-should-retry", "false");
+    attempt?.observe({ budgetId });
+  } else if (error?.code === "insufficient_quota") attempt?.observe("quota");
   if (account && [401, 402, 429, 529].includes(upstreamStatus)) {
     const delay = parseRetryAfterMs(upstream.headers.get("retry-after"), Date.now());
     account.providers.observeKeyRejection(account.route,

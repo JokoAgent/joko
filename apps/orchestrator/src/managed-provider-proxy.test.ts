@@ -1399,6 +1399,33 @@ describe("Managed Provider native proxy", () => {
     return { adapter, profile, target };
   }
 
+  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server without replaying a rejected gateway budget", async () => {
+    const f = await fixture();
+    const { adapter, target } = await installedCodex(f);
+    const events: EventPayload[] = [];
+    const selection = { providerId: f.owner.providerId, modelId: f.owner.modelId };
+    const context: AdapterContext = {
+      sessionId: f.owner.sessionId, generation: f.owner.sessionGeneration, backendInstanceGeneration: 3, target,
+      modelSelection: selection, operationId: "create", signal: new AbortController().signal,
+      emit: async event => { events.push(event); }, requestInteraction: async () => ({ kind: "cancelled" }),
+      artifactCapacityBytes: 1_024, storeArtifact: async () => { throw new Error("Unexpected output artifact."); }
+    };
+    try {
+      const binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context);
+      f.reject(429, JSON.stringify({ type: "budget_exceeded", code: "429", message: "private account details" }));
+      await adapter.send({ disposition: "prompt", text: "Check budget", images: [], files: [], mentions: [] },
+        { ...context, binding, operationId: "budget" });
+      await vi.waitFor(() => expect(events.filter(event => event.type === "done")).toEqual([{ type: "done", outcome: "failed" }]),
+        { timeout: 20_000 });
+      expect(events.filter(event => event.type === "error" && event.terminal)).toMatchObject([
+        { error: { code: "REQUEST_BUDGET_EXCEEDED", retryable: false } }
+      ]);
+      expect(events.some(event => event.type === "retry")).toBe(false);
+      expect(JSON.stringify(events)).not.toContain("private account details");
+      expect(f.received).toHaveLength(1);
+    } finally { await adapter.dispose(); await f.dispose(); }
+  }, 60_000);
+
   it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server with local audio on the declared Responses model", async () => {
     const f = await fixture("audio");
     const { adapter, target } = await installedCodex(f);
@@ -1868,6 +1895,60 @@ describe("Managed Provider native proxy", () => {
       await f.write(1n, "replacement-private-key");
       expect(account()?.retryAt).toBeUndefined();
       expect(account()?.holdGeneration).not.toBe(before.holdGeneration);
+    } finally { await f.dispose(); }
+  });
+
+  it.each(["ordinary", "smart"] as const)("preserves bounded upstream error categories for the current %s Responses budget", async route => {
+    const f = await fixture();
+    try {
+      const binding = route === "ordinary" ? await f.port.prepare(f.owner) : await f.port.prepareSmartRouting!({
+        ...f.owner, nativeProviderId: "openai", rootProviderId: f.owner.providerId, rootModelId: f.owner.modelId,
+        routes: [{ providerId: "openai", modelId: "native-worker", revision: "native-catalog", native: true }],
+        revision: "smart-catalog"
+      });
+      if ("bindRoot" in binding) binding.bindRoot({ threadId: "thread", providerId: f.owner.providerId, modelId: f.owner.modelId });
+      const lease = await binding.activate({ operationId: "budget", signal: new AbortController().signal, assertCurrent() {} });
+      try {
+        const ids = new Set<string>();
+        for (const [status, payload, budget] of [
+          [429, { type: "budget_exceeded", code: "429", budget: { scope: "private" } }, true],
+          [429, { code: "insufficient_balance_error" }, true],
+          [429, { error: { type: "insufficient_balance_error" } }, true],
+          [429, { error: { code: "budget_exceeded" } }, true],
+          [429, { error: { code: "rate_limit_exceeded", type: "budget_exceeded" } }, false],
+          [429, { type: "rate_limit_error", code: "budget_exceeded" }, false],
+          [429, { type: "budget_exceeded", error: { type: "rate_limit_exceeded" } }, false],
+          [429, { message: "private budget_exceeded" }, false],
+          [429, { type: "budget_exceeded", detail: "x".repeat(33_000) }, false],
+          [503, { code: "budget_exceeded" }, false]
+        ] as const) {
+          f.reject(status, JSON.stringify(payload));
+          const response = await fetch(binding.baseUrl + "/responses", {
+            method: "POST",
+            headers: {
+              [route === "smart" ? "x-joko-provider-proxy-token" : "authorization"]: route === "smart" ? f.token : "Bearer " + f.token,
+              "thread-id": "thread", "content-type": "application/json",
+              "x-codex-turn-metadata": JSON.stringify({ thread_id: "thread", turn_id: "turn", request_kind: "turn" })
+            },
+            body: JSON.stringify({ model: "model", input: "fixture" })
+          });
+          expect(response.status).toBe(status);
+          const body = await response.json();
+          expect(body).toMatchObject({ error: budget ? { code: "insufficient_quota" } : { type: "api_error" } });
+          expect(JSON.stringify(body)).not.toContain("private");
+          const requestId = response.headers.get("x-request-id");
+          if (budget) {
+            expect(response.headers.get("x-should-retry")).toBe("false");
+            expect(requestId).toBeTruthy();
+            expect(ids.has(requestId!)).toBe(false);
+            ids.add(requestId!);
+          } else expect(requestId).toBeNull();
+          expect(lease.requestBudgetId?.("thread", "turn")).toBe(requestId ?? undefined);
+          expect(lease.requestBudgetId?.("thread", "other")).toBeUndefined();
+          expect(lease.requestBudgetId?.("other", "turn")).toBeUndefined();
+          expect(lease.hasUpstreamQuotaExceeded?.("thread", "turn")).toBe(false);
+        }
+      } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }
   });
 

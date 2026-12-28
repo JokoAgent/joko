@@ -20,7 +20,7 @@ import {
 } from "@joko/core";
 import { hasAudioWebmTracks, WEBM_PREFIX_LIMIT } from "./local-audio.js";
 import { prepareWorkspaceDirectoryReference } from "@joko/runtime-governance";
-import { adapterError, nativeTurnErrorTag, publicNativeTurnError } from "./errors.js";
+import { adapterError, isCodexRequestBudgetRejection, nativeTurnErrorTag, publicNativeTurnError } from "./errors.js";
 import {
   commandApprovalAvailability,
   isJsonObject,
@@ -435,15 +435,16 @@ function unsupportedMention(): Error {
   });
 }
 
-type ManagedResponsesEvidence = Pick<ManagedProviderOperationLease, "hasUpstreamServerError" | "hasUpstreamStreamInterruption" | "hasUpstreamQuotaExceeded">;
+type ManagedResponsesEvidence = Pick<ManagedProviderOperationLease, "hasUpstreamServerError" | "hasUpstreamStreamInterruption" | "hasUpstreamQuotaExceeded" | "requestBudgetId">;
 
 function observedResponseFailure(
-  state: TranslatorState, threadId: unknown, turnId: unknown, evidence: ManagedResponsesEvidence
-): "server_error" | "eof" | "quota" | undefined {
+  state: TranslatorState, threadId: unknown, turnId: unknown, evidence: ManagedResponsesEvidence, error: unknown
+): "server_error" | "eof" | "quota" | "budget" | undefined {
   if (typeof threadId !== "string" || threadId !== state.threadId
     || typeof turnId !== "string" || turnId !== state.activeTurnId) return undefined;
   if (evidence.hasUpstreamServerError?.(threadId, turnId)) return "server_error";
   if (evidence.hasUpstreamQuotaExceeded?.(threadId, turnId)) return "quota";
+  if (isCodexRequestBudgetRejection(error, evidence.requestBudgetId?.(threadId, turnId))) return "budget";
   return evidence.hasUpstreamStreamInterruption?.(threadId, turnId) ? "eof" : undefined;
 }
 
@@ -470,7 +471,7 @@ export class CodexEventTranslator {
           return [];
         }
         const failure = turn.status === "failed" ? publicNativeTurnError(turn.error,
-          observedResponseFailure(state, record["threadId"], turn.id, options)) : undefined;
+          observedResponseFailure(state, record["threadId"], turn.id, options, turn.error)) : undefined;
         const sampling = options.observeNativeReconnect && turn.status !== "completed"
           && record["threadId"] === state.threadId && samplingStreamFailure(turn.error, failure?.code)
           ? failSamplingItems(state, turn.id) : [];
@@ -584,7 +585,7 @@ export class CodexEventTranslator {
       case "error": {
         const record = objectValue(params, "Codex error");
         const error = publicNativeTurnError(record["error"], record["willRetry"] === false || record["willRetry"] === undefined
-          ? observedResponseFailure(state, record["threadId"], record["turnId"], options) : undefined);
+          ? observedResponseFailure(state, record["threadId"], record["turnId"], options, record["error"]) : undefined);
         if (options.observeNativeReconnect && record["willRetry"] === true && error.code === "NETWORK_ERROR") {
           const progress = codexReconnectProgress(record["error"]);
           if (progress !== undefined) {

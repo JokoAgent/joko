@@ -38,6 +38,8 @@ export interface ManagedProviderOperationLease {
   readonly hasUpstreamServerError?: (threadId: string, turnId: string) => boolean;
   /** A provider-specific quota refusal on this root request excludes an outer rate-limit retry. */
   readonly hasUpstreamQuotaExceeded?: (threadId: string, turnId: string) => boolean;
+  /** Local correlation ID for a normalized Responses budget rejection, scoped to the latest root request. */
+  readonly requestBudgetId?: (threadId: string, turnId: string) => string | undefined;
   /** A completed root Responses request may corroborate a successful native turn. */
   readonly completedResponse?: (threadId: string, turnId: string) => {
     readonly providerId: string; readonly modelId: string; readonly generationId: string;

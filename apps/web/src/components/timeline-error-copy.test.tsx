@@ -16,6 +16,16 @@ afterEach(async () => {
 });
 
 describe("classified timeline failure UX", () => {
+  it.each(["en", "zh-CN"] as const)("identifies a request budget separately from an account limit (%s)", async locale => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ErrorBlock item={errorItem("REQUEST_BUDGET_EXCEEDED", "diagnostic")} locale={locale}
+      t={(key, values) => translate(locale, key, values)} />));
+    expect(container.querySelector(".timeline-error__message")?.textContent).toContain(locale === "en" ? "This request" : "本次请求");
+    expect(container.querySelector(".timeline-error__recovery")?.textContent).toContain(translate(locale, "timeline.errorRequestBudgetRecovery"));
+  });
+
   it.each(["en", "zh-CN"] as const)("distinguishes model access from a missing sign-in (%s)", async locale => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
