@@ -171,7 +171,7 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
     const controller = {
       state: { effectiveLocale: "en", snapshot, activeProfile: { id: "local", serverId: "owner" } },
       providerGroups: { taskModels: { list: async () => ({ config: { revision: 19n, groups: [{ groupId: "review", name: "Review group" }] } }) } },
-      listCollaborationGoals: vi.fn(async () => [{ goal: initialTree.goal, role: "lead" as const }]),
+      listCollaborationGoals: vi.fn(async () => [initialTree.goal]),
       getCollaborationGoal,
       setRuntimeModel,
       setModel: vi.fn()
