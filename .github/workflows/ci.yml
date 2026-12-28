@@ -494,13 +494,13 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/collaboration-connect-service.test.ts src/set-worker-runtime.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts|initializes Worker drafts from Orchestrator|starts a Worker in ask mode|retries the selected computer and project'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkerDispatchFooter.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileCollaborationMessageCard.test.tsx
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-roster.test.ts src/mobile-partner-roster.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-roster.test.ts src/mobile-partner-roster.test.ts src/mobile-partner-creation.test.ts src/mobile-partner-avatar.test.ts src/MobilePartnerProfileSheet.test.tsx
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-session-tasks.test.ts src/partner-session-task-group-publisher.test.ts -t 'settles safety policy refusals|keeps refusal receipts|persists multipart terminal output|releases completion notification ownership'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts src/connect-services.audit.test.ts -t 'admits only an authored Partner starter|authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond|keeps imported history when'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts src/partner-package-reader.test.ts src/connect-services.audit.test.ts -t 'uses a distinct gallery portrait|validates a portrait before persisting|surfaces avatar preparation failure|admits only an authored Partner starter|authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond|keeps imported history when'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts src/paired-worker-reply-access.test.ts src/paired-worker-partner.test.ts src/paired-worker-archive-guard.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate|filters hidden project membership"
@@ -812,7 +812,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts src/partner-group-quotes.test.ts src/partner-network-companion.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerNetwork.test.tsx src/components/PartnerDelegationInlineCard.test.tsx src/provider-presets.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerAvatarPicker.test.tsx src/components/PartnerNetwork.test.tsx src/components/PartnerDelegationInlineCard.test.tsx src/provider-presets.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-inbox-clear.test.ts src/mobile-partner-working.test.ts src/mobile-task-header-state.test.ts src/MobilePartnerNetworkScreen.test.tsx src/App.home-navigation.test.tsx src/mobile-incoming-share.test.ts src/mobile-incoming-share-destinations.test.ts src/native-incoming-share-boundary.test.mjs src/native-android-incoming-share-boundary.test.mjs src/use-mobile-voice-input.test.tsx
       - name: Verify paired subscription choices and the first model group request
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
@@ -987,7 +987,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-failure-projection.test.ts
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-failure-projection.test.ts src/partner-portrait.test.ts src/partner-import-editor.test.ts
           pnpm --filter @joko/web --filter @joko/mobile -r --no-bail exec vitest run --reporter=verbose partner-network-outbox.test.ts partner-network-entry-journal.test.ts PartnerNetwork.test.tsx MobilePartnerNetworkScreen.test.tsx mobile-automation-authoring.test.ts DesktopVoiceConversation.lifecycle.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/conversation-and-schedule.log"
       - name: Check input generation after a cold task catalog loads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
@@ -996,7 +996,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/sources.test.ts src/automation-monitor.test.ts src/session-import/directory-probe.test.ts src/session-import/session-import.test.ts src/session-import/source-files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/sources.test.ts src/recovery.test.ts src/automation-monitor.test.ts src/session-import/directory-probe.test.ts src/session-import/session-import.test.ts src/session-import/source-files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/external-session-import.test.ts src/session-helper-tool-provider.test.ts src/history-peer.test.ts src/task-control-peer.test.ts src/local-provider-import.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'counts metered models|keeps missing and mixed currency|explicit controller grant from pairing'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'provisions an imported history handoff once|adopts only the original paired history fork|passes the exact formal Pi source|forks an offline execution backend|generation-bound message fork'
@@ -1011,7 +1011,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts -t 'marks only host-written Codex imports'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps both history-import markers|projects only complete imported Codex replies'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts -t 'keeps both history-import markers|keeps imported Codex question replies'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'binds a paginated import portrait|serializes import deletion|keeps imported tools on the local home|checks the source monitor'
       - name: Verify message rewind ownership across native replacement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
@@ -1106,7 +1106,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-update-runtime.test.ts src/mobile-update-controller.test.ts src/mobile-collaboration.test.ts src/MobileCollaborationSheet.test.tsx src/mobile-offline-cache.test.ts src/mobile-history-disk-storage.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile.log"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'cold-reads only the original paired execution receipt' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-worker-receipt.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/connection-storage.test.ts -t 'cold-reads only the original paired execution receipt|requires the submitting connection digest|enables new-task collaboration before the first input' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-worker-receipt.log"
       - name: Check edited file bytes, sheet column windows and refreshed usage periods
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -1176,7 +1176,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileTaskDerivationSheet.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'restricts a retained fork suggestion|recovers a selected computer and model'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/connection-storage.test.ts -t 'restricts a retained fork suggestion|recovers a selected computer and model|recovers the original fork after|keeps a confirmed branch|one execution boundary on fork receipts|round-trips task-control receipts'
       - name: Verify atomic runtime adoption and original consumption receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
