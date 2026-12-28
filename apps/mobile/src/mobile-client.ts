@@ -16577,7 +16577,7 @@ export class MobileClient {
   newTaskWorkerExecution(targetId: string): MobileWorkerDiscovery | undefined { return this.#draftWorkerExecution(targetId); }
   #draftWorkerExecution(targetId: string, session?: { id: string; generation: bigint }): MobileWorkerDiscovery | undefined {
     const preview = this.network.previewWorkerExecution, key = this.newTaskCollaborationOwnerKey(targetId), credential = this.#credential, owner = this.#state.owner;
-    if (!preview || !key || !credential || !owner || !this.network.getPairedWorkerOperation) return;
+    if (!preview || !key || !credential || !owner) return;
     const target = uniqueValue(owner.targets, item => item.targetId === targetId);
     const backend = uniqueValue(owner.backends, item => item.backendId === target?.backendId);
     if (!target?.version?.revision || !backend?.entityVersion) return;
@@ -16756,7 +16756,7 @@ export class MobileClient {
       initialTargetId: session.targetId, writable: !session.archived && session.state !== SessionState.CLOSING,
       restore: async signal => { const request = requestSignal(signal); assert(request); const value = await storage?.read(identity); assert(request); return value; },
       load: signal => load(requestSignal(signal)),
-      ...(rpc.devices && rpc.projects && rpc.managePaired && this.network.getPairedWorkerOperation ? {
+      ...(rpc.devices && rpc.projects && rpc.managePaired ? {
         devices: async (shown, signal) => { const request = requestSignal(signal); assert(request);
           if (shown.role === "ordinary") return this.#draftWorkerExecution(session.targetId, { id: session.sessionId, generation })?.devices(request) ?? [];
           lead(shown); return rpc.devices!(shown.tree!.goal!, request); },
@@ -16877,13 +16877,8 @@ export class MobileClient {
   }
   async #submitPairedWorker(key: string, command: ManagePairedWorkerRequest, manage: (request: ManagePairedWorkerRequest, signal: AbortSignal) => Promise<unknown>, signal: AbortSignal): Promise<void> {
     this.#assertCollaborationOwner(key, signal);
-    const epoch = this.#epoch, credential = this.#ready(), read = this.network.getPairedWorkerOperation;
-    if (!read) throw new Error("The original Worker receipt service is unavailable.");
-    const original = mobilePairedOperation(command, credential), lookup = { goalId: command.goalId, callerLeadSessionId: command.callerLeadSessionId,
-      operationId: command.operationId, requestDigest: original.requestDigest };
-    // Older services cannot read this ledger. Confirm the method before issuing a write.
-    if (await read.call(this.network, credential, lookup, signal)) throw new Error("The Worker operation identity is already in use.");
-    this.#assertCollaborationOwner(key, signal);
+    const epoch = this.#epoch, credential = this.#ready();
+    const original = mobilePairedOperation(command, credential);
     const pending: PendingOperation = { kind: "collaboration-paired", sessionId: command.callerLeadSessionId, pairedOperation: original,
       operationId: command.operationId, connectionId: credential.connectionId, sourceGeneration: this.#selectedSession()!.nativeBinding!.runtimeGeneration.toString(), state: "unknown" };
     this.#set({ pending: [...this.#state.pending, pending] });
@@ -16906,7 +16901,7 @@ export class MobileClient {
     const original = pending.pairedOperation;
     if (!original || !pending.sessionId || !pending.sourceGeneration || this.#joinedTask || !ownsPendingOperation(pending, credential)
       || !this.#current(epoch) || credential !== this.#credential || signal?.aborted) return "pending";
-    const result = await this.network.getPairedWorkerOperation?.(credential, { operationId: pending.operationId, goalId: original.goalId,
+    const result = await this.network.getPairedWorkerOperation(credential, { operationId: pending.operationId, goalId: original.goalId,
       callerLeadSessionId: pending.sessionId, requestDigest: original.requestDigest }, signal);
     if (!result || !this.#current(epoch) || credential !== this.#credential) return "pending";
     const outcome = mobilePairedOutcome(result, pending.operationId, original);

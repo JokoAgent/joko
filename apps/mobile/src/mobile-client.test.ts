@@ -1156,7 +1156,8 @@ function fakeNetwork(): MobileNetwork {
     waitOperation: vi.fn(async (_credential, operationId) => create(OperationSchema, {
       operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED
     })),
-    getOperation: vi.fn(async () => undefined)
+    getOperation: vi.fn(async () => undefined),
+    getPairedWorkerOperation: vi.fn(async () => undefined)
   };
 }
 
@@ -10595,6 +10596,8 @@ describe("native mobile connection and operation ownership", () => {
       workingDirectory: "/trusted/worker", permissionMode: PermissionMode.ASK, model: { providerId: "provider-E", modelId: "model-E", effortId: "high", fastMode: "ultrafast" as const } };
     await expect(api.create(await api.load(signal), form, signal)).rejects.toThrow("Check the original Worker operation");
     expect(manage).toHaveBeenCalledOnce();
+    expect(network.getPairedWorkerOperation).toHaveBeenCalledOnce();
+    expect(manage.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(network.getPairedWorkerOperation).mock.invocationCallOrder[0]!);
     const original = manage.mock.calls[0]![0];
     expect(original.command).toMatchObject({ case: "openInDirectory", value: { workingDirectory: "/trusted/worker", open: { device, project: { serverId: "E",
       backendId: "backend-E", backendGeneration: 9n, modelId: "model-E", effort: "high", ultrafastMode: true } } } });

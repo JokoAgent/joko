@@ -268,7 +268,7 @@ export interface MobileNetwork {
     assertCurrent: (signal: AbortSignal) => void): MobileObjectiveRpc;
   getServiceOperation?(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation | undefined>;
   previewWorkerExecution?(credential: PairedCredential, lead: CollaborationDraftLead, device: DevicePeerRouteIdentity | undefined, signal: AbortSignal): Promise<ListCollaborationExecutionTargetsResponse>;
-  getPairedWorkerOperation?(credential: PairedCredential, original: { goalId: string; callerLeadSessionId: string; operationId: string; requestDigest: string },
+  getPairedWorkerOperation(credential: PairedCredential, original: { goalId: string; callerLeadSessionId: string; operationId: string; requestDigest: string },
     signal?: AbortSignal): Promise<GetPairedWorkerOperationResponse | undefined>;
   collaborationRpc?(credential: PairedCredential, sessionId: string, generation: bigint,
     assertCurrent: (signal: AbortSignal) => void): MobileCollaborationRpc;
