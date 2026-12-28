@@ -1,7 +1,8 @@
 import type { PixelBounds as Bounds } from "./region-capture-geometry.js";
 
 type Point = { x: number; y: number };
-type WindowRegion = { bounds: Bounds; children: readonly Bounds[] };
+type HitRegion = { parent: number; bounding?: readonly Bounds[]; input?: readonly Bounds[] };
+type WindowRegion = { bounds: Bounds; children: readonly Bounds[]; regions?: readonly HitRegion[] };
 type Elements = { index: number; children: readonly Bounds[]; preferred?: Bounds };
 type Inspect = (x: number, y: number) => Promise<Elements | undefined>;
 
@@ -11,6 +12,23 @@ const same = (a: Bounds, b: Bounds) =>
   a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
 const contains = (rect: Bounds, point: Point) => point.x >= rect.left && point.x < rect.right
   && point.y >= rect.top && point.y < rect.bottom;
+const hit = (bounds: Bounds, region: HitRegion | undefined, point: Point) => contains(bounds, point)
+  && (!region?.bounding || region.bounding.some(rect => contains(rect, point)))
+  && (!region?.input || region.input.some(rect => contains(rect, point)));
+
+// X11 siblings are in front-to-back, depth-first order. Once a sibling
+// accepts the point, only its descendants may refine the chosen rectangle.
+function hitChildren(window: WindowRegion, point: Point) {
+  const { regions, children } = window;
+  if (!regions) return children;
+  let parent = 0;
+  return children.filter((bounds, index) => {
+    const region = regions[index + 1];
+    if (region?.parent !== parent || !hit(bounds, region, point)) return false;
+    parent = index + 1;
+    return true;
+  });
+}
 
 export class WindowSelection {
   private candidates: Bounds[] = [];
@@ -45,7 +63,7 @@ export class WindowSelection {
 
   move(point: Point, inspect = true) {
     if (point.x === this.point?.x && point.y === this.point.y) return false;
-    const index = this.windows.findIndex(candidate => contains(candidate.bounds, point));
+    const index = this.windows.findIndex(candidate => hit(candidate.bounds, candidate.regions?.[0], point));
     if (this.windowIndex !== index) {
       this.clear();
       this.windowIndex = index;
@@ -65,7 +83,7 @@ export class WindowSelection {
         this.pending = undefined;
         const result = await this.inspect(point.x, point.y).catch(() => undefined);
         if (this.point !== point) continue;
-        const index = this.windows.findIndex(candidate => contains(candidate.bounds, point));
+        const index = this.windowIndex;
         this.hit = result?.index === index ? result : undefined;
         if (this.update(point, index)) this.paint?.();
       }
@@ -74,7 +92,7 @@ export class WindowSelection {
 
   private update(point: Point, index: number) {
     const top = this.windows[index];
-    const choices = top ? [...[...top.children, ...(this.hit?.children ?? [])]
+    const choices = top ? [...[...hitChildren(top, point), ...(this.hit?.children ?? [])]
       .filter(rect => contains(rect, point)).sort((a, b) => area(a) - area(b)), top.bounds, full]
       : [full];
     const unique = choices.filter((rect, i) => !choices.slice(0, i).some(candidate => same(candidate, rect)));

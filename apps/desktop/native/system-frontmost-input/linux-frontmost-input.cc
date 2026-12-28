@@ -6,6 +6,7 @@
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
 #include <xcb/res.h>
+#include <xcb/shape.h>
 // The generated C header contains members named with this C++ keyword.
 #define explicit explicit_field
 #include <xcb/xkb.h>
@@ -1095,10 +1096,55 @@ napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
   });
 }
 
+struct ShapeReader {
+  bool bounding = false;
+  bool input = false;
+  uint32_t remaining = 8192;
+
+  explicit ShapeReader(Connection& connection) {
+    const auto* extension = xcb_get_extension_data(connection.get(), &xcb_shape_id);
+    if (!extension || !extension->present) return;
+    const auto cookie = xcb_shape_query_version(connection.get());
+    const auto version = connection.ReadReply<xcb_shape_query_version_reply_t>(cookie.sequence);
+    if (!version || version->major_version < 1) return;
+    bounding = true;
+    input = version->major_version > 1 || version->minor_version >= 1;
+  }
+
+  // -1 is the ordinary rectangular window. A region with zero rectangles
+  // is deliberately empty, for example an always-on-top click-through HUD.
+  bool append(Connection& connection, xcb_window_t window, int x, int y, const xcb_get_geometry_reply_t& bounds,
+              bool is_input, std::vector<double>& mask) {
+    if (!(is_input ? input : bounding)) return true;
+    const auto cookie = xcb_shape_get_rectangles(connection.get(), window,
+        is_input ? XCB_SHAPE_SK_INPUT : XCB_SHAPE_SK_BOUNDING);
+    const auto shape = connection.ReadReply<xcb_shape_get_rectangles_reply_t>(cookie.sequence);
+    if (!shape) return connection.Healthy();
+    const uint32_t count = shape->rectangles_len;
+    if (count == 0 || count > 4096 || shape->length != count * 2) return false;
+    const auto* rects = xcb_shape_get_rectangles_rectangles(shape.get());
+    const int border = bounds.border_width;
+    if (count == 1 && rects->x <= -border && rects->y <= -border &&
+        rects->x + rects->width >= bounds.width + border &&
+        rects->y + rects->height >= bounds.height + border) return true;
+    if (count > remaining) return false;
+    remaining -= count;
+    mask[is_input ? 2 : 1] = count;
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto& rect = rects[i];
+      mask.push_back(x + rect.x);
+      mask.push_back(y + rect.y);
+      mask.push_back(rect.width);
+      mask.push_back(rect.height);
+    }
+    return true;
+  }
+};
+
 // XQueryTree orders siblings from back to front. Frame windows can have a
 // client child, so use the root stack and keep children inside their parent.
-void CaptureTree(Connection& connection, CaptureLayout& layout, xcb_window_t parent,
-                 int x, int y, unsigned depth, unsigned& budget) {
+void CaptureTree(Connection& connection, CaptureLayout& layout, ShapeReader& shapes, xcb_window_t parent,
+                 int x, int y, int parent_index, unsigned depth, unsigned& budget) {
   if (!connection.Healthy() || depth > 4 || !budget || layout.full()) return;
   const auto cookie = xcb_query_tree(connection.get(), parent);
   const auto tree = connection.ReadReply<xcb_query_tree_reply_t>(cookie.sequence);
@@ -1113,10 +1159,16 @@ void CaptureTree(Connection& connection, CaptureLayout& layout, xcb_window_t par
     if (!bounds || bounds->root != connection.root()) continue;
     const int left = x + bounds->x, top = y + bounds->y;
     const int border = bounds->border_width;
+    std::vector<double> mask{static_cast<double>(parent_index), -1, -1};
+    if (!shapes.append(connection, window, left + border, top + border, *bounds, false, mask) ||
+        !shapes.append(connection, window, left + border, top + border, *bounds, true, mask)) continue;
     if (!layout.add(depth != 0, left, top, bounds->width + 2 * border, bounds->height + 2 * border)) continue;
+    if (!depth) layout.regions.emplace_back();
+    const int index = static_cast<int>(layout.regions.back().size());
+    layout.regions.back().push_back(std::move(mask));
     unsigned subtree = std::min(budget, 128u);
     const unsigned available = subtree;
-    CaptureTree(connection, layout, window, left + border, top + border, depth + 1, subtree);
+    CaptureTree(connection, layout, shapes, window, left + border, top + border, index, depth + 1, subtree);
     budget -= available - subtree;
   }
 }
@@ -1125,7 +1177,8 @@ void SampleLayout(CaptureLayout& layout) {
   Connection connection(Clock::now() + kCaptureTimeout);
   if (!connection.OpenDisplay()) return;
   unsigned budget = 4096;
-  CaptureTree(connection, layout, connection.root(), 0, 0, 0, budget);
+  ShapeReader shapes(connection);
+  CaptureTree(connection, layout, shapes, connection.root(), 0, 0, -1, 0, budget);
 }
 
 void DestroyOwner(void* data) {

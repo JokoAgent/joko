@@ -19,6 +19,9 @@ struct LayoutOwner {
 
 struct CaptureLayout {
   std::vector<std::vector<double>> windows;
+  // X11 only. Each window has a parallel tree of parent indices and two
+  // rectangle lists. Empty input and bounding shapes pass through to the back.
+  std::vector<std::vector<std::vector<double>>> regions;
   std::vector<LayoutOwner> owners;
   size_t size = 0;
   bool full() const { return windows.size() >= 256 || size >= 2048; }
@@ -96,17 +99,31 @@ napi_value CaptureElements(napi_env env, napi_callback_info info) {
   return QueueLayout(env, std::move(pending));
 }
 
+bool LayoutNumbers(napi_env env, const std::vector<double>& coordinates, napi_value* row) {
+  if (napi_create_array_with_length(env, coordinates.size(), row) != napi_ok) return false;
+  for (uint32_t j = 0; j < coordinates.size(); ++j) {
+    napi_value number;
+    if (napi_create_double(env, coordinates[j], &number) != napi_ok ||
+        napi_set_element(env, *row, j, number) != napi_ok) return false;
+  }
+  return true;
+}
+
 napi_value LayoutRows(napi_env env, CaptureLayout& layout) {
   napi_value rows;
   if (napi_create_array_with_length(env, layout.windows.size(), &rows) != napi_ok) return nullptr;
   for (uint32_t i = 0; i < layout.windows.size(); ++i) {
-    const auto& coordinates = layout.windows[i];
     napi_value row;
-    if (napi_create_array_with_length(env, coordinates.size(), &row) != napi_ok) return nullptr;
-    for (uint32_t j = 0; j < coordinates.size(); ++j) {
-      napi_value number;
-      if (napi_create_double(env, coordinates[j], &number) != napi_ok ||
-          napi_set_element(env, row, j, number) != napi_ok) return nullptr;
+    if (!LayoutNumbers(env, layout.windows[i], &row)) return nullptr;
+    if (i < layout.regions.size()) {
+      napi_value tree;
+      const auto& shapes = layout.regions[i];
+      if (napi_create_array_with_length(env, shapes.size(), &tree) != napi_ok) return nullptr;
+      for (uint32_t j = 0; j < shapes.size(); ++j) {
+        napi_value mask;
+        if (!LayoutNumbers(env, shapes[j], &mask) || napi_set_element(env, tree, j, mask) != napi_ok) return nullptr;
+      }
+      if (napi_set_named_property(env, row, "regions", tree) != napi_ok) return nullptr;
     }
     if (napi_set_element(env, rows, i, row) != napi_ok) return nullptr;
   }

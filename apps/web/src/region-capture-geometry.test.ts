@@ -5,6 +5,28 @@ import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, re
 const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
 const selection = { left: 200, top: 100, right: 520, bottom: 320 };
 
+it("passes through both X11 holes and limits wheel choices to the topmost accepting subtree", () => {
+  const back = { left: 0, top: 0, right: 0.98, bottom: 1 };
+  const bounds = { ...back, right: 0.9 };
+  const panel = { ...bounds, right: 0.7 };
+  const field = { ...panel, bottom: 0.6 };
+  const covered = { ...field, right: 0.55, bottom: 0.4 };
+  const picker = new WindowSelection([{ bounds, children: [panel, field, covered], regions: [
+    { parent: -1, bounding: [{ ...bounds, left: 0.1 }], input: [{ ...bounds, top: 0.1 }] },
+    { parent: 0, input: [{ ...panel, left: 0.3 }] }, { parent: 1 }, { parent: 0 }
+  ] }, { bounds: back, children: [] }]);
+  for (const [x, y, expected] of [[0.05, 0.2, back], [0.2, 0.05, back], [0.2, 0.2, covered],
+    [0.3, 0.3, field], [0.35, 0.6, panel], [0.7, 0.7, bounds]] as const) {
+    picker.move({ x, y });
+    expect(picker.current).toEqual(expected);
+  }
+  picker.move({ x: 0.4, y: 0.3 });
+  picker.wheel({ timeStamp: 500, deltaMode: 1, deltaY: -1 });
+  expect(picker.current).toEqual(panel);
+  picker.move({ x: 0.05, y: 0.3 });
+  expect(picker.current).toEqual(back);
+});
+
 it("coalesces hover samples and ignores responses after a different hover or a pointer press", async () => {
   const bounds = { left: 0, top: 0, right: 0.9, bottom: 0.9 };
   const document = { left: 0.2, top: 0.2, right: 0.8, bottom: 0.8 };

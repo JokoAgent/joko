@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -422,7 +423,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
   expect(process.env.XDG_SESSION_TYPE).toBe("x11");
   fixture = await OrchestratorE2eFixture.start();
-  const { application } = await launchSettingsDesktop();
+  const { application, profilePath } = await launchSettingsDesktop();
   const main = await application.firstWindow();
   await pairSettingsDesktop(main, fixture);
   await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
@@ -506,6 +507,27 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   expect(await snap.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height]))
     .toEqual([target.width, target.height]);
   await closeX11Capture(application, snap);
+
+  const sample = join(profilePath, "x11-shaped-window");
+  await promisify(execFile)("cc", [fileURLToPath(new URL("./x11-shaped-window.c", import.meta.url)), "-lxcb", "-lxcb-shape", "-o", sample],
+    { timeout: 15_000 });
+  const shaped = execFile(sample, { timeout: 75_000 });
+  try {
+    const ready = createInterface({ input: shaped.stdout! });
+    const line = await ready[Symbol.asyncIterator]().next();
+    expect(line.value).toBe("ready");
+    // Both holes must reach the second window. The accepted area still snaps
+    // to the full window, never to the partial shape or the prior selection.
+    for (const [x, y, size] of [[250, 300, [320, 240]], [470, 300, [400, 300]], [250, 470, [400, 300]]] as const) {
+      await button.click();
+      const capture = await getCapture();
+      await capture.locator('[data-mode="screen"] #capture').waitFor();
+      await capture.mouse.click(x, y);
+      await capture.locator("#edit-actions").waitFor();
+      expect(await capture.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual(size);
+      await closeX11Capture(application, capture);
+    }
+  } finally { shaped.stdin?.end(); }
 });
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {

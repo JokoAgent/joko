@@ -46,6 +46,25 @@ vi.mock("electron", () => capture.electron);
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
 import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame } from "../src/region-capture-layout.js";
 
+it("clips X11 shapes without filling single-pixel strips and rebases visible ancestry across displays", () => {
+  const frame = { x: -100, y: 0, width: 100, height: 100 };
+  const layout = [-140, 0, 130, 100, -140, 10, 20, 10, -110, 0, 30, 50, -100, 25, 30, 50];
+  const row = Object.assign(layout, { regions: [
+    [-1, 2, 1, -140, 0, 41, 100, -70, 0, 60, 100, -150, 25, 155, 50],
+    [0, -1, -1], [0, -1, -1], [2, -1, 1, -100, 25, 30, 10]
+  ] });
+  const [window] = captureWindowRects([row], frame);
+  expect(window?.children).toEqual([{ left: 0, top: 0, right: 0.2, bottom: 0.5 }, { left: 0, top: 0.25, right: 0.2, bottom: 0.5 }]);
+  expect(window?.regions).toEqual([
+    { parent: -1, bounding: [{ left: 0, top: 0, right: 0.01, bottom: 1 }, { left: 0.3, top: 0, right: 0.9, bottom: 1 }],
+      input: [{ left: 0, top: 0.25, right: 0.9, bottom: 0.75 }] },
+    { parent: 0 }, { parent: 1, input: [{ left: 0, top: 0.25, right: 0.2, bottom: 0.35 }] }
+  ]);
+  for (const mask of [[0, 0, 0], [-1, -2, 0], [-1, 1, 0], [-1, 0, 1, 0, 0, Infinity, 4], [-1, -1, "input"]]) {
+    expect(captureWindowRects([Object.assign([-100, 0, 50, 50], { regions: [mask] })], frame)).toEqual([]);
+  }
+});
+
 it("queries the frozen front window in physical coordinates and drops replaced or unrelated accessibility rectangles", async () => {
   const elements = vi.fn(async (_index: number, _x: number, _y: number) =>
     [[-600, 0, 600, 900, -600, 0, 300, 225, -300, 450, 300, 450], [-600, 0, 300, 225]]);

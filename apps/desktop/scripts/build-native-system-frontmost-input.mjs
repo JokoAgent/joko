@@ -268,7 +268,7 @@ function buildMacTrackpad(architecture, includeRoot, directory) {
 }
 
 function buildLinux(architecture, includeRoot) {
-  const dependencies = ["xcb", "xcb-res", "xcb-xkb"];
+  const dependencies = ["xcb", "xcb-res", "xcb-xkb", "xcb-shape"];
   const compilerFlags = pkgConfigFlags(run("pkg-config", ["--cflags", ...dependencies], undefined, 10_000));
   const linkerFlags = pkgConfigFlags(run("pkg-config", ["--libs", ...dependencies], undefined, 10_000));
   const temporary = join(outputRoot, "joko-linux-frontmost-input.build.node");

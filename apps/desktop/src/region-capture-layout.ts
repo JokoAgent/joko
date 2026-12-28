@@ -1,7 +1,8 @@
 import type { Display, Rectangle } from "electron";
 
 export type CaptureBounds = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-export type CaptureWindow = { readonly bounds: CaptureBounds; readonly children: readonly CaptureBounds[] };
+type HitRegion = { parent: number; bounding?: CaptureBounds[]; input?: CaptureBounds[] };
+export type CaptureWindow = { readonly bounds: CaptureBounds; readonly children: readonly CaptureBounds[]; readonly regions?: readonly HitRegion[] };
 
 export function displayCaptureFrame(display: Pick<Display, "bounds" | "scaleFactor">, platform: string,
   scales: readonly number[], toPixels: (region: Rectangle) => Rectangle): Rectangle | undefined {
@@ -20,25 +21,58 @@ const screenBounds: CaptureBounds = { left: 0, top: 0, right: 1, bottom: 1 };
 export function captureWindowRects(raw: unknown, frame: Rectangle | undefined, rowIndices?: number[]): readonly CaptureWindow[] {
   if (!frame || !Array.isArray(raw) || raw.length > 256 || frame.width <= 0 || frame.height <= 0) return [];
   const windows: CaptureWindow[] = [];
-  let remaining = 2048;
+  let remaining = 2048, remainingMasks = 8192;
   for (const [index, row] of raw.entries()) {
     if (!Array.isArray(row) || row.length < 4 || row.length % 4 || row.length > 4 * 129 || (remaining -= row.length / 4) < 0
       || row.some(value => typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1048576)) return [];
-    const clip = (i: number, limit: CaptureBounds) => {
-      const x = row[i] - frame.x, y = row[i + 1] - frame.y;
-      const left = Math.max(x / frame.width, limit.left), right = Math.min((x + row[i + 2]) / frame.width, limit.right);
-      const top = Math.max(y / frame.height, limit.top), bottom = Math.min((y + row[i + 3]) / frame.height, limit.bottom);
-      if ((right - left) * frame.width < 2 || (bottom - top) * frame.height < 2) return undefined;
+    const clip = (i: number, limit: CaptureBounds, source = row) => {
+      const x = source[i] - frame.x, y = source[i + 1] - frame.y;
+      const left = Math.max(x / frame.width, limit.left), right = Math.min((x + source[i + 2]) / frame.width, limit.right);
+      const top = Math.max(y / frame.height, limit.top), bottom = Math.min((y + source[i + 3]) / frame.height, limit.bottom);
+      if (left >= right || top >= bottom || (source === row && ((right - left) * frame.width < 2 || (bottom - top) * frame.height < 2))) return undefined;
       return { left, top, right, bottom };
     };
     const bounds = clip(0, screenBounds);
     if (!bounds) continue;
     const children: CaptureBounds[] = [];
-    for (let i = 4; i < row.length; i += 4) {
-      const rect = clip(i, bounds);
-      if (rect) children.push(rect);
+    const tree = "regions" in row ? row.regions : undefined;
+    if (tree !== undefined && (!Array.isArray(tree) || tree.length !== row.length / 4)) return [];
+    const regions: HitRegion[] = [];
+    const visible = new Map<number, number>();
+    for (let ordinal = 0; ordinal < row.length / 4; ordinal++) {
+      if (!tree) {
+        const child = ordinal && clip(ordinal * 4, bounds);
+        if (child) children.push(child);
+        continue;
+      }
+      const mask = tree[ordinal];
+      if (!Array.isArray(mask) || mask.length < 3 || mask.length > 3 + 4 * remainingMasks
+        || mask.some(value => !Number.isSafeInteger(value) || Math.abs(value) > 1048576)) return [];
+      const [parent, bounding, input] = mask;
+      if (ordinal ? parent < 0 || parent >= ordinal : parent !== -1) return [];
+      if (bounding < -1 || input < -1 || bounding > 4096 || input > 4096) return [];
+      const count = Math.max(0, bounding) + Math.max(0, input);
+      if (mask.length !== 3 + count * 4 || (remainingMasks -= count) < 0) return [];
+      const mapped = ordinal ? visible.get(parent) : -1;
+      if (mapped === undefined) continue;
+      const rect = ordinal ? clip(ordinal * 4, mapped ? children[mapped - 1]! : bounds) : bounds;
+      if (!rect) continue;
+      const region: HitRegion = { parent: mapped };
+      let offset = 3;
+      for (const [field, length] of [["bounding", bounding], ["input", input]] as const) {
+        if (length < 0) continue;
+        const pieces: CaptureBounds[] = [];
+        for (let part = 0; part < length; part++, offset += 4) {
+          const piece = clip(offset, rect, mask);
+          if (piece) pieces.push(piece);
+        }
+        region[field] = pieces;
+      }
+      visible.set(ordinal, regions.length);
+      regions.push(region);
+      if (ordinal) children.push(rect);
     }
-    windows.push({ bounds, children });
+    windows.push({ bounds, children, ...(tree && { regions }) });
     rowIndices?.push(index);
   }
   return windows;
