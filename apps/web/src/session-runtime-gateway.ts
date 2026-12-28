@@ -2,14 +2,17 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { createClient, type Transport } from "@connectrpc/connect";
 import { SessionService, SetSessionRuntimeMutationSchema, encodeModelSpeed, type CollaborationWorkerRuntimeTargetSchema, type OperationMutation, type TaskShareRuntimeControl } from "@joko/contracts";
 
-export interface SessionRuntimeModelSelection {
+export type SessionRuntimeModelSelection = {
+  readonly workerTarget: MessageInitShape<typeof CollaborationWorkerRuntimeTargetSchema>;
+  readonly taskModelGroup: { readonly groupId: string; readonly expectedRevision: bigint };
+} | {
   readonly backendId: string;
   readonly providerId: string;
   readonly modelId: string;
   readonly effort?: string;
   readonly fastMode: boolean | "ultrafast";
   readonly workerTarget?: MessageInitShape<typeof CollaborationWorkerRuntimeTargetSchema>;
-}
+};
 export interface SessionRuntimeGatewayPort {
   capture(): { readonly transport: Transport; readonly signal: AbortSignal; readonly assertCurrent: () => void };
   submit(payload: OperationMutation["payload"]): Promise<unknown>;
@@ -40,9 +43,12 @@ export function createSessionRuntimeGateway(port: SessionRuntimeGatewayPort) {
       if (!control.control || control.control.handoffState === "unknown") throw new Error("The previous runtime handoff needs to be recovered.");
       await port.submit({ case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, { sessionId,
         ...(selection.workerTarget && { workerTarget: selection.workerTarget }),
-        expectedRuntimeGeneration: control.control.generation, backendId: selection.backendId,
-        providerId: selection.providerId, modelId: selection.modelId,
-        ...(selection.effort === undefined ? {} : { effort: selection.effort }), ...encodeModelSpeed(selection.fastMode) }) });
+        expectedRuntimeGeneration: control.control.generation,
+        ...("taskModelGroup" in selection
+          ? { taskModelGroup: selection.taskModelGroup, taskModelGroupSessionGeneration: selection.workerTarget.expectedSessionGeneration }
+          : { backendId: selection.backendId, providerId: selection.providerId, modelId: selection.modelId,
+            ...(selection.effort === undefined ? {} : { effort: selection.effort }), ...encodeModelSpeed(selection.fastMode) })
+      }) });
       scope.assertCurrent();
     }
   };

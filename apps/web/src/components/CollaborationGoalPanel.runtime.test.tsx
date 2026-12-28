@@ -139,7 +139,7 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
           route: {
             ...initialTree.workers[0]!.route,
             backendId: "codex",
-            targetId: "target-codex",
+            targetId: "target-pi",
             providerId: "openai",
             modelId: "gpt-5.4",
             effort: "high",
@@ -152,10 +152,11 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
     const setRuntimeModel = vi.fn(async () => undefined);
     const getCollaborationGoal = vi.fn()
       .mockResolvedValueOnce(initialTree)
-      .mockResolvedValueOnce(updatedTree);
+      .mockResolvedValue(updatedTree);
 
     const snapshot = {
       ...emptySnapshot(),
+      settings: { ...emptySnapshot().settings, workerModelGroupsAvailable: true },
       backends: [
         { id: "pi", name: "Pi", adapterKind: "pi", health: "healthy", capabilities: new Map(), models: [], tools: [], diagnostics: [] },
         { id: "codex", name: "Codex", adapterKind: "codex", health: "healthy", capabilities: new Map(), models: [], tools: [], diagnostics: [] }
@@ -168,21 +169,22 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
     };
 
     const controller = {
-      state: { effectiveLocale: "en", snapshot },
+      state: { effectiveLocale: "en", snapshot, activeProfile: { id: "local", serverId: "owner" } },
+      providerGroups: { taskModels: { list: async () => ({ config: { revision: 19n, groups: [{ groupId: "review", name: "Review group" }] } }) } },
       listCollaborationGoals: vi.fn(async () => [{ goal: initialTree.goal, role: "lead" as const }]),
       getCollaborationGoal,
       setRuntimeModel,
       setModel: vi.fn()
     } as unknown as AppController;
 
-    await act(async () => {
+    const renderTeam = (available: readonly ModelView[]) => act(async () => {
       root.render(
         <CollaborationGoalPanel
           controller={controller}
           ownerKey="owner-1"
           locale="en"
           session={session}
-          models={models}
+          models={available}
           open
           readOnly={false}
           onClose={vi.fn()}
@@ -191,6 +193,7 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
       );
     });
 
+    await renderTeam(models);
     await vi.waitFor(() => expect(host.textContent).toContain("collaboration.changeRuntime"));
     const changeBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "collaboration.changeRuntime");
     expect(changeBtn).toBeDefined();
@@ -231,5 +234,29 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
       fastMode: "ultrafast"
     }));
     await vi.waitFor(() => expect(host.textContent).toContain("gpt-5.4"));
+
+    await act(async () => changeBtn!.click());
+    const reopened = host.querySelector<HTMLFormElement>(".collaboration-panel__worker-runtime-edit")!;
+    expect(reopened.querySelector<HTMLSelectElement>('select[aria-label="collaboration.workerBackend"]')?.value).toBe("codex");
+    await act(async () => reopened.querySelector<HTMLButtonElement>('[role="combobox"]')!.click());
+    const group = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(row => row.textContent === "Review group");
+    expect(group).toBeDefined();
+    await act(async () => group!.click());
+    expect(reopened.querySelector('select[aria-label="controls.model"]')).toBeNull();
+    await act(async () => reopened.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await vi.waitFor(() => expect(setRuntimeModel).toHaveBeenLastCalledWith("worker-session-1", {
+      workerTarget: { goalId: "goal-1", leadSessionId: "lead-1", expectedGoalRevision: { value: 1n },
+        workerId: "worker-1", expectedWorkerRevision: { value: 1n }, expectedSessionGeneration: 1n },
+      taskModelGroup: { groupId: "review", expectedRevision: 19n }
+    }));
+
+    await renderTeam(models.map(model => model.backendId === "codex" ? { ...model, modelId: "different" } : model));
+    await act(async () => changeBtn!.click());
+    const missing = host.querySelector<HTMLFormElement>(".collaboration-panel__worker-runtime-edit")!;
+    expect(missing.textContent).toContain("modelPicker.modelMissing");
+    const save = missing.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(save.disabled).toBe(true);
+    await act(async () => save.click());
+    expect(setRuntimeModel).toHaveBeenCalledTimes(2);
   });
 });

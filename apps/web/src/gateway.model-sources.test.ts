@@ -45,9 +45,15 @@ it("always sends the full Worker identity and rejects an unresolved native effec
     const change = () => f.gateway.setRuntimeModel!("task", { workerTarget, backendId: "opaque-source", providerId: "account", modelId: "model", fastMode: false });
     await change();
     expect(f.payloads).toMatchObject([{ case: "setSessionRuntime", value: { sessionId: "task", expectedRuntimeGeneration: 23n, workerTarget } }]);
+    const taskModelGroup = { groupId: "review", expectedRevision: 9n };
+    await f.gateway.setRuntimeModel!("task", { workerTarget, taskModelGroup });
+    expect(f.payloads[1]).toEqual({ case: "setSessionRuntime", value: create(contract.SetSessionRuntimeMutationSchema, {
+      sessionId: "task", expectedRuntimeGeneration: 24n, workerTarget, taskModelGroup, taskModelGroupSessionGeneration: 11n
+    }) });
     f.unknown();
     await expect(change()).rejects.toThrow("recovered");
-    expect(f.payloads).toHaveLength(1);
+    await expect(f.gateway.setRuntimeModel!("task", { workerTarget, taskModelGroup })).rejects.toThrow("recovered");
+    expect(f.payloads).toHaveLength(2);
   } finally { f.gateway.disconnect(); }
 });
 it("refuses to overwrite an unknown handoff before sending any mutation", async () => {
