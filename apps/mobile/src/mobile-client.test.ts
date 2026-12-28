@@ -18978,14 +18978,14 @@ describe("native current-task Files ownership", () => {
       throw new Error("Unconfirmed source");
     });
     try {
-      const legacy = { ...childSnapshot, legacyInline: true as const, file: { ...childSnapshot.file, relativePath: original.relativePath } };
-      snapshot.mockResolvedValueOnce(legacy);
-      await expect(app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn())).rejects.toThrow();
-      snapshot.mockResolvedValueOnce({ ...legacy, html: originalHtml });
-      const inline = await app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn());
-      expect(inline.html).toBe(originalHtml);
-      expect(inline.snapshotUrl).toBeUndefined();
-      app.releaseFilesHtmlResources(inline.leaseId);
+      const inline = { ...childSnapshot, file: { ...childSnapshot.file, relativePath: original.relativePath } };
+      const resources = vi.spyOn(app, "prepareFilesHtmlResources");
+      for (const html of [childHtml, originalHtml]) {
+        snapshot.mockResolvedValueOnce({ ...inline, html });
+        await expect(app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn())).rejects.toThrow();
+      }
+      expect(resources).not.toHaveBeenCalled();
+      resources.mockRestore();
     } finally { startup.mockRestore(); }
     snapshot.mockResolvedValueOnce({ ...childSnapshot, html: "Unmatched document bytes" });
     await expect(load(child.relativePath)).rejects.toThrow(/did not match the selected file/u);

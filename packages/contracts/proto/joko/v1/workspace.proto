@@ -24,7 +24,7 @@ message ReadWorkspaceHtmlSnapshotResponse {
   WorkspaceHtmlReference file = 1;
   // Complete UTF-8 only. Always empty for a metadata check.
   string utf8_html = 2;
-  // Present only for a metadata check. Older servers cannot confirm one.
+  // Present only for a metadata check.
   optional uint64 source_byte_size = 3;
 }
 

@@ -92,7 +92,7 @@ export type ReadWorkspaceHtmlSnapshotResponse = Message<"joko.v1.ReadWorkspaceHt
   utf8Html: string;
 
   /**
-   * Present only for a metadata check. Older servers cannot confirm one.
+   * Present only for a metadata check.
    *
    * @generated from field: optional uint64 source_byte_size = 3;
    */

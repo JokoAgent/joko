@@ -10876,7 +10876,7 @@ export class MobileClient {
       throw new Error("The current Workspace HTML document is unavailable.");
     }
     const { workspaceId, relativePath } = root;
-    let expectedRevision = "", legacyInline = false;
+    let expectedRevision = "";
     const base = workspaceParentPath(relativePath);
     if (this.#filesHtmlDocument) this.releaseFilesHtmlResources(this.#filesHtmlDocument.id);
     const navigation = { id: this.newId(), preview, path: relativePath, controller: new AbortController() };
@@ -10902,12 +10902,6 @@ export class MobileClient {
           const observed = await read(current, () => this.network.readWorkspaceHtmlSnapshot(credential, sessionId, {
             workspaceId, relativePath, expectedRevision
           }, current, { sessionGeneration, byteSize: preview.byteSize }));
-          if (observed.legacyInline) {
-            legacyInline = !expectedRevision && mobileFileHtmlComplete(preview) && observed.html === preview.text
-              && observed.file.relativePath === relativePath && observed.file.workspaceId === workspaceId
-              && /^workspace-html:[0-9a-f]{64}$/u.test(observed.file.expectedRevision);
-            throw new Error("On-demand HTML is unavailable on this node.");
-          }
           if (observed.file.relativePath !== relativePath || observed.file.workspaceId !== workspaceId || observed.html !== ""
             || !/^workspace-html-source:[0-9a-f]{64}$/u.test(observed.file.expectedRevision)
             || expectedRevision && observed.file.expectedRevision !== expectedRevision) throw new Error("The HTML snapshot changed.");
@@ -10943,10 +10937,7 @@ export class MobileClient {
         }
       }, AbortSignal.any([signal, navigation.controller.signal]), onFailure);
     } catch (error) {
-      const fallback = legacyInline && !signal.aborted && this.#filesHtmlDocument === navigation
-        && this.filesHtmlResourceOwnerKey(preview) === owner;
       this.releaseFilesHtmlResources(navigation.id);
-      if (fallback) return this.prepareFilesHtmlResources(preview, signal);
       throw error;
     }
   }

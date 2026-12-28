@@ -575,7 +575,7 @@ export interface MobileNetwork {
   readWorkspaceFile(credential: PairedCredential, workspaceId: string, relativePath: string, revision: FileRevision, signal?: AbortSignal): Promise<FilePreview>;
   readWorkspaceHtmlSnapshot(credential: PairedCredential, sessionId: string, file: Pick<WorkspaceHtmlReference, "workspaceId" | "relativePath" | "expectedRevision">,
     signal?: AbortSignal, source?: { readonly sessionGeneration: bigint; readonly byteSize: bigint }): Promise<{
-      readonly file: WorkspaceHtmlReference; readonly html: string; readonly legacyInline?: true;
+      readonly file: WorkspaceHtmlReference; readonly html: string;
     }>;
   materializeWorkspaceFileBlob(credential: PairedCredential, workspaceId: string, relativePath: string, revision: FileRevision, signal?: AbortSignal): Promise<MaterializedWorkspaceBlob>;
   listSessionArtifacts(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<ArtifactCatalogSnapshot>;
@@ -3412,14 +3412,6 @@ export const mobileNetwork: MobileNetwork = {
     const response = await createClient(WorkspaceService, credentialTransport(credential))
       .readWorkspaceHtmlSnapshot({ sessionId, file: { ...file, relativePath }, sourceSessionGeneration: source?.sessionGeneration }, options(signal));
     signal?.throwIfAborted();
-    // Older nodes may return their ordinary full document for the first probe.
-    // It can only be used by the bounded inline reader, never as an authority receipt.
-    if (source && file.expectedRevision === "" && response.sourceByteSize === undefined
-      && response.file?.workspaceId === file.workspaceId && response.file.relativePath === relativePath
-      && /^workspace-html:[0-9a-f]{64}$/u.test(response.file.expectedRevision) && source.byteSize <= 2_097_152n
-      && BigInt(new TextEncoder().encode(response.utf8Html).byteLength) === source.byteSize) {
-      return { file: response.file, html: response.utf8Html, legacyInline: true };
-    }
     if (!response.file || response.file.workspaceId !== file.workspaceId || response.file.relativePath !== relativePath
       || !revision.test(response.file.expectedRevision)
       || response.sourceByteSize !== source?.byteSize || source && response.utf8Html !== ""

@@ -1589,7 +1589,7 @@ describe("canonical image thumbnail network", () => {
   });
 });
 describe("complete Workspace HTML snapshot network", () => {
-  it("binds an on-demand source check to its task generation and rejects a legacy, stale, partial or oversized receipt", async () => {
+  it("binds an on-demand source check to its task generation and rejects inline, stale, partial or oversized receipts", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "html-profile", origin: "https://node.example", serverId: "server", connectionId: "connection",
       deviceId: "phone", displayName: "Phone", authKey: "html-fixture-key" };
     const file = { workspaceId: "workspace", relativePath: "docs/index.html", expectedRevision: "workspace-html-source:" + "a".repeat(64) };
@@ -1616,7 +1616,7 @@ describe("complete Workspace HTML snapshot network", () => {
         file: { ...file, expectedRevision: "workspace-html:" + "c".repeat(64) }, utf8Html: "<p>text</p>" });
       await expect(mobileNetwork.readWorkspaceHtmlSnapshot(credential, "task", requestFile, undefined, source)).rejects.toThrow(/mismatched/u);
       await expect(mobileNetwork.readWorkspaceHtmlSnapshot(credential, "task", requestFile, undefined, { ...source, byteSize: 11n }))
-        .resolves.toMatchObject({ legacyInline: true, html: response.utf8Html });
+        .rejects.toThrow(/mismatched/u);
     } finally { fetcher.mockRestore(); }
   });
 
