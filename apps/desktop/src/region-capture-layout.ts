@@ -17,11 +17,11 @@ export function displayCaptureFrame(display: Pick<Display, "bounds" | "scaleFact
 
 const screenBounds: CaptureBounds = { left: 0, top: 0, right: 1, bottom: 1 };
 
-export function captureWindowRects(raw: unknown, frame: Rectangle | undefined): readonly CaptureWindow[] {
+export function captureWindowRects(raw: unknown, frame: Rectangle | undefined, rowIndices?: number[]): readonly CaptureWindow[] {
   if (!frame || !Array.isArray(raw) || raw.length > 256 || frame.width <= 0 || frame.height <= 0) return [];
   const windows: CaptureWindow[] = [];
   let remaining = 2048;
-  for (const row of raw) {
+  for (const [index, row] of raw.entries()) {
     if (!Array.isArray(row) || row.length < 4 || row.length % 4 || row.length > 4 * 129 || (remaining -= row.length / 4) < 0
       || row.some(value => typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1048576)) return [];
     const clip = (i: number, limit: CaptureBounds) => {
@@ -39,6 +39,41 @@ export function captureWindowRects(raw: unknown, frame: Rectangle | undefined): 
       if (rect) children.push(rect);
     }
     windows.push({ bounds, children });
+    rowIndices?.push(index);
   }
   return windows;
 }
+
+const contains = (rect: CaptureBounds, x: number, y: number) => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+const same = (a: CaptureBounds, b: CaptureBounds) =>
+  a.left === b.left && a.right === b.right && a.top === b.top && a.bottom === b.bottom;
+
+/** The native query and its window identities stay in Main. Only geometry
+ * within the frozen top window on this display may enter the overlay. */
+export function captureWindowSnapshot(raw: unknown, frame: Rectangle | undefined) {
+  const rows: number[] = [];
+  const windows = captureWindowRects(raw, frame, rows);
+  const query = Array.isArray(raw) && "elements" in raw && typeof raw.elements === "function"
+    ? raw.elements as (index: number, x: number, y: number) => Promise<unknown> : undefined;
+  if (!query || !frame || !windows.length) return { windows };
+  let busy = false;
+  return { windows, query: async (x: number, y: number) => {
+    if (busy || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const index = windows.findIndex(window => contains(window.bounds, x, y));
+    if (index < 0) return;
+    busy = true;
+    try {
+      const rect = windows[index]!.bounds;
+      const response = await query(rows[index]!, x * frame.width + frame.x, y * frame.height + frame.y);
+      const [hit, preferred] = captureWindowRects(response, frame);
+      if (!hit || !same(hit.bounds, rect)) return;
+      const children = hit.children.filter(child => contains(child, x, y));
+      const target = preferred?.bounds;
+      return { index, children, ...(target && (same(target, rect) || children.some(child => same(child, target)))
+        && { preferred: target }) };
+    } catch { return undefined; }
+    finally { busy = false; }
+  } };
+}
+
+export type CaptureWindowSnapshot = ReturnType<typeof captureWindowSnapshot>;

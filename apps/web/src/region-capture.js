@@ -292,7 +292,8 @@ canvas.addEventListener("pointerdown", (event) => {
   if (mode === "screen") {
     start = current = position(event);
     dragged = false;
-    hover.move(start);
+    hover.move(start, false);
+    hover.hold();
   }
   else if (mode !== "edit" || !ink.begin(event)) return;
   heldPointer = event.pointerId;
@@ -593,6 +594,7 @@ const clearTranslation = bridge?.onTranslationChanged?.(showTranslation);
 const clearShortcut = bridge?.onShortcutStop(() => { void finishRecording(); });
 window.addEventListener("pagehide", () => {
   pageHidden = true;
+  hover.clear();
   clearShortcut?.();
   clearTranslation?.();
   clearPin?.();
@@ -621,7 +623,7 @@ try {
   if (local) element("mark-editor").setAttribute("aria-label", "编辑标注");
   element("window-choices").setAttribute("aria-label", copy.select);
   lastRegion = initial.lastRegion;
-  hover = new WindowSelection(initial.windows);
+  hover = new WindowSelection(initial.windows, initial.inspectElements ? bridge.elements : undefined, paintOnFrame);
   if (initial.windows?.length) {
     document.querySelector('[data-label="choose"]').textContent = local
       ? "单击选择窗口，滚轮调整范围，拖动框选" : "Click a window, scroll to change the area, or drag to select";

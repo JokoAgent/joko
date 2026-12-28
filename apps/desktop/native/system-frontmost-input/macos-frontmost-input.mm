@@ -30,8 +30,12 @@ void SampleLayout(CaptureLayout& layout) {
           [info[(__bridge NSString*)kCGWindowAlpha] doubleValue] <= 0) continue;
       CGRect rect{};
       NSDictionary* bounds = info[(__bridge NSString*)kCGWindowBounds];
-      if (bounds && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect))
-        layout.add(false, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+      if (bounds && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect) &&
+          layout.add(false, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)) {
+        layout.owners.push_back({[info[(__bridge NSString*)kCGWindowNumber] unsignedIntValue],
+            [info[(__bridge NSString*)kCGWindowOwnerPID] unsignedIntValue],
+            rect.origin.x, rect.origin.y, rect.size.width, rect.size.height});
+      }
     }
   }
 }
@@ -60,6 +64,84 @@ class ScopedCF {
  private:
   T value_;
 };
+
+bool MatchesFrame(const LayoutOwner& owner) {
+  NSArray* windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+      kCGWindowListOptionIncludingWindow, static_cast<CGWindowID>(owner.window)));
+  NSDictionary* info = windows.firstObject;
+  NSDictionary* bounds = info[(__bridge NSString*)kCGWindowBounds];
+  CGRect rect{};
+  return [info[(__bridge NSString*)kCGWindowOwnerPID] unsignedIntValue] == owner.pid &&
+      [info[(__bridge NSString*)kCGWindowIsOnscreen] boolValue] && bounds &&
+      CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect) &&
+      CGRectEqualToRect(rect, CGRectMake(owner.x, owner.y, owner.width, owner.height));
+}
+
+bool ElementFrame(AXUIElementRef element, CGRect* frame) {
+  if (AXUIElementSetMessagingTimeout(element, 0.04f) != kAXErrorSuccess) return false;
+  CFTypeRef position = nullptr, size = nullptr;
+  AXUIElementCopyAttributeValue(element, kAXPositionAttribute, &position);
+  const ScopedCF<CFTypeRef> ownPosition(position);
+  AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size);
+  const ScopedCF<CFTypeRef> ownSize(size);
+  return position && size && CFGetTypeID(position) == AXValueGetTypeID() && CFGetTypeID(size) == AXValueGetTypeID() &&
+      AXValueGetValue((AXValueRef)position, kAXValueCGPointType, &frame->origin) &&
+      AXValueGetValue((AXValueRef)size, kAXValueCGSizeType, &frame->size) &&
+      frame->size.width >= 3 && frame->size.height >= 3;
+}
+
+void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y) {
+  @autoreleasepool {
+    if (!AXIsProcessTrusted() || !MatchesFrame(owner)) return;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(125);
+    const ScopedCF<AXUIElementRef> app(AXUIElementCreateApplication(static_cast<pid_t>(owner.pid)));
+    if (!app.get() || AXUIElementSetMessagingTimeout(app.get(), 0.04f) != kAXErrorSuccess) return;
+    const CGPoint point = CGPointMake(x, y);
+    AXUIElementRef current = app.get();
+    CGRect preferred = CGRectZero;
+    bool document = false;
+    // Keep a single retained parent while descending the window under the
+    // overlay. Read geometry and role only, never labels, values or text.
+    __attribute__((objc_precise_lifetime)) id retained = nil;
+    for (int depth = 0; depth < 24 && Clock::now() < deadline; ++depth) {
+      CFArrayRef children = nullptr;
+      if (AXUIElementCopyAttributeValues(current, depth ? kAXChildrenAttribute : kAXWindowsAttribute,
+          0, 512, &children) != kAXErrorSuccess || !children) break;
+      const ScopedCF<CFArrayRef> ownChildren(children);
+      CGRect candidate{};
+      AXUIElementRef next = nullptr;
+      for (CFIndex i = 0; i < CFArrayGetCount(children) && Clock::now() < deadline; ++i) {
+        auto value = CFArrayGetValueAtIndex(children, i);
+        if (!value || CFGetTypeID(value) != AXUIElementGetTypeID()) continue;
+        auto child = (AXUIElementRef)value;
+        CGRect rect{};
+        if (!ElementFrame(child, &rect) || !CGRectContainsPoint(rect, point)) continue;
+        if (!depth && (std::abs(rect.origin.x - owner.x) > 2 || std::abs(rect.origin.y - owner.y) > 2 ||
+            std::abs(rect.size.width - owner.width) > 2 || std::abs(rect.size.height - owner.height) > 2)) continue;
+        if (!next || rect.size.width * rect.size.height < candidate.size.width * candidate.size.height) {
+          candidate = rect;
+          next = child;
+        }
+      }
+      if (!next) break;
+      retained = (__bridge id)next;
+      current = (__bridge AXUIElementRef)retained;
+      if (depth == 0) layout.add(false, owner.x, owner.y, owner.width, owner.height);
+      else if (!layout.add(true, candidate.origin.x, candidate.origin.y, candidate.size.width, candidate.size.height)) break;
+      CFTypeRef role = nullptr;
+      AXUIElementCopyAttributeValue(current, kAXRoleAttribute, &role);
+      const ScopedCF<CFTypeRef> ownRole(role);
+      if (role && !document && CFEqual(role, CFSTR("AXWebArea"))) {
+        preferred = candidate;
+        document = true;
+      } else if (role && CGRectIsEmpty(preferred) && CFEqual(role, kAXScrollAreaRole)) preferred = candidate;
+    }
+    if (!layout.windows.empty() && MatchesFrame(owner)) {
+      if (CGRectIsEmpty(preferred)) preferred = CGRectMake(owner.x, owner.y, owner.width, owner.height);
+      layout.add(false, preferred.origin.x, preferred.origin.y, preferred.size.width, preferred.size.height);
+    } else layout.windows.clear();
+  }
+}
 
 napi_value Fail(napi_env environment, std::int32_t code, const char* message,
                 bool invalid_argument = false) {

@@ -21,6 +21,7 @@ if (process.isMainFrame) {
     copyColor: (x: number, y: number, format: "hex" | "rgb") => ipcRenderer.invoke("joko:region-capture:color", x, y, format),
     clear: () => ipcRenderer.invoke("joko:region-capture:clear"),
     listWindows: () => ipcRenderer.invoke("joko:region-capture:list-windows"),
+    elements: (x: number, y: number) => ipcRenderer.invoke("joko:region-capture:elements", x, y),
     selectWindow: (id: string) => ipcRenderer.invoke("joko:region-capture:select-window", id),
     action: (name: "copy" | "save" | "attach" | "ask" | "pin" | "translate" | "explain" | "extract", bytes: Uint8Array, language?: string) =>
       ipcRenderer.invoke("joko:region-capture:action", name, bytes, language),

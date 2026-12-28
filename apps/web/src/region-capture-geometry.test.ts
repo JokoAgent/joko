@@ -1,9 +1,36 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { WindowSelection } from "./region-capture-window.js";
 import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, remapRegionPoint, type RegionHandle } from "./region-capture-geometry.js";
 
 const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
 const selection = { left: 200, top: 100, right: 520, bottom: 320 };
+
+it("coalesces hover samples and ignores responses after a different hover or a pointer press", async () => {
+  const bounds = { left: 0, top: 0, right: 0.9, bottom: 0.9 };
+  const document = { left: 0.2, top: 0.2, right: 0.8, bottom: 0.8 };
+  const text = { left: 0.3, top: 0.3, right: 0.5, bottom: 0.5 };
+  const result = { index: 0, children: [document, text], preferred: document };
+  const queue: ((value: typeof result) => void)[] = [];
+  const inspect = vi.fn(() => new Promise<typeof result>(resolve => queue.push(resolve)));
+  const paint = vi.fn();
+  const picker = new WindowSelection([{ bounds, children: [] }], inspect, paint);
+  for (const x of [0.1, 0.2, 0.4]) picker.move({ x, y: 0.4 });
+  expect(inspect).toHaveBeenCalledTimes(1);
+  queue.shift()!(result);
+  await vi.waitFor(() => expect(inspect).toHaveBeenLastCalledWith(0.4, 0.4));
+  expect(picker.current).toEqual(bounds);
+  queue.shift()!(result);
+  await vi.waitFor(() => expect(picker.current).toEqual(document));
+  picker.wheel({ timeStamp: 500, deltaMode: 0, deltaY: 120 });
+  expect(picker.current).toEqual(text);
+  picker.move({ x: 0.35, y: 0.4 });
+  picker.hold();
+  queue.shift()!({ ...result, children: [document] });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(picker.current).toEqual(text);
+  expect(paint).toHaveBeenCalledOnce();
+});
 
 it("keeps the foremost hovered region through wheel gestures and ignores occluded children", () => {
   const front = { left: 0.1, top: 0.1, right: 0.9, bottom: 0.6 };

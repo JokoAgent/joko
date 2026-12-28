@@ -104,7 +104,8 @@ async function runNativeFrontmostSmoke(configuration) {
     assert.equal(typeof value.clipboardPrepared, "boolean");
     clipboardProbe(value.clipboardPreparation);
     for (const target of [value.first, value.second]) {
-      assert.equal(Object.keys(target).sort().join(","), "enabled,focused,nativeId,pasteClipboard,pasteMatches,pastes,readOnly,returnDown,returnUp,textLength,wheelDelta,wheels");
+      assert.equal(Object.keys(target).sort().join(","), "enabled,focused,inputRect,nativeId,pasteClipboard,pasteMatches,pastes,readOnly,returnDown,returnUp,textLength,wheelDelta,wheels");
+      assert.ok(Array.isArray(target.inputRect) && target.inputRect.length === 4 && target.inputRect.every(Number.isSafeInteger));
       assert.ok(identity(target.nativeId));
       for (const key of ["pastes", "returnDown", "returnUp", "wheels"]) assert.ok(counter(target[key]));
       assert.ok(Number.isSafeInteger(target.wheelDelta) && Math.abs(target.wheelDelta) <= 24_000);
@@ -258,6 +259,16 @@ async function runNativeFrontmostSmoke(configuration) {
       assert.equal(ready.event, "ready");
       assert.notEqual(ready.first.nativeId, ready.second.nativeId);
       await focus("focus-first", ready.first.nativeId);
+      const windows = await helper.captureWindowLayout();
+      const [left, top, width, height] = ready.first.inputRect;
+      const x = left + width / 2, y = top + height / 2;
+      const containsInput = row => row[0] <= x && row[1] <= y && row[0] + row[2] > x && row[1] + row[3] > y;
+      const hasInput = row => row.some((_, index) => index >= 4 && index % 4 === 0 &&
+        ready.first.inputRect.every((value, i) => row[index + i] === value));
+      const index = windows.findIndex(containsInput);
+      assert.ok(index >= 0 && hasInput(windows[index]), "Missing the foreground text control in the native window stack.");
+      const [hit] = await windows.elements(index, x, y);
+      assert.ok(hit && hasInput(hit), "The foreground UI Automation hit did not include the text control.");
       const target = input.runner.captureTarget();
       assert.equal(target.nativeId, ready.first.nativeId);
       assert.equal(target.processId, child.pid);
@@ -320,7 +331,7 @@ async function runNativeFrontmostSmoke(configuration) {
       assert.deepEqual(final.first, rejectionBaseline.first);
       assert.deepEqual(final.second, rejectionBaseline.second);
       return {
-        sampler: true, exactTarget: true, fixedTargetAfterFocusMove: true,
+        sampler: true, windowLayout: true, controlHit: true, exactTarget: true, fixedTargetAfterFocusMove: true,
         return: true, wheel: true, paste: true, currentProcessRejected: true, wrongProcessRejected: true,
         clipboardPreparation: prepared.clipboardPreparation,
         pasteClipboard: pasted.first.pasteClipboard

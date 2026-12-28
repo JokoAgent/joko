@@ -3,10 +3,14 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <ole2.h>
+#include <UIAutomationClient.h>
+#include <wrl/client.h>
 #include <delayimp.h>
 #include <node_api.h>
 
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -26,21 +30,85 @@ void CaptureChildren(CaptureLayout& layout, HWND parent, unsigned depth, unsigne
   }
 }
 
+bool ReadFrame(HWND window, RECT& rect) {
+  if (!IsWindowVisible(window) || IsIconic(window) || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) return false;
+  DWORD cloaked = 0;
+  if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
+  return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect))) || GetWindowRect(window, &rect);
+}
+
 void SampleLayout(CaptureLayout& layout) {
   const HWND shell = GetShellWindow();
   unsigned remaining = 2048;
   for (HWND window = GetTopWindow(nullptr); window && remaining > 0 && !layout.full(); window = GetWindow(window, GW_HWNDNEXT)) {
     --remaining;
-    if (window == shell || !IsWindowVisible(window) || IsIconic(window) || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) continue;
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
     RECT rect{};
-    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect))) &&
-        !GetWindowRect(window, &rect)) continue;
+    DWORD pid = 0;
+    if (window == shell || !ReadFrame(window, rect) || !GetWindowThreadProcessId(window, &pid)) continue;
     if (!layout.add(false, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)) continue;
+    layout.owners.push_back({reinterpret_cast<uintptr_t>(window), static_cast<uint32_t>(pid),
+        double(rect.left), double(rect.top), double(rect.right - rect.left), double(rect.bottom - rect.top)});
     unsigned budget = 256;
     CaptureChildren(layout, window, 0, budget);
   }
+}
+
+bool MatchesFrame(const LayoutOwner& owner) {
+  HWND window = reinterpret_cast<HWND>(owner.window);
+  DWORD pid = 0;
+  RECT rect{};
+  return GetWindowThreadProcessId(window, &pid) && pid == owner.pid && ReadFrame(window, rect) &&
+      rect.left == owner.x && rect.top == owner.y && rect.right - rect.left == owner.width && rect.bottom - rect.top == owner.height;
+}
+
+void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y) {
+  using Microsoft::WRL::ComPtr;
+  using Clock = std::chrono::steady_clock;
+  if (!MatchesFrame(owner) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+  struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+  ComPtr<IUIAutomation2> automation;
+  if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))) ||
+      FAILED(automation->put_ConnectionTimeout(100)) || FAILED(automation->put_TransactionTimeout(100))) return;
+  ComPtr<IUIAutomationElement> current;
+  ComPtr<IUIAutomationCondition> controls;
+  ComPtr<IUIAutomationCacheRequest> cache;
+  if (FAILED(automation->ElementFromHandle(reinterpret_cast<HWND>(owner.window), &current)) || !current ||
+      FAILED(automation->get_ControlViewCondition(&controls)) || !controls ||
+      FAILED(automation->CreateCacheRequest(&cache)) || !cache ||
+      FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(cache->AddProperty(UIA_ControlTypePropertyId))) return;
+  layout.add(false, owner.x, owner.y, owner.width, owner.height);
+  RECT preferred{};
+  const auto deadline = Clock::now() + std::chrono::milliseconds(125);
+  // Query this window's tree directly. ElementFromPoint would hit our overlay.
+  for (int depth = 0; depth < 24 && Clock::now() < deadline; ++depth) {
+    ComPtr<IUIAutomationElementArray> children;
+    int count = 0;
+    if (FAILED(current->FindAllBuildCache(TreeScope_Children, controls.Get(), cache.Get(), &children)) ||
+        !children || FAILED(children->get_Length(&count))) break;
+    ComPtr<IUIAutomationElement> next;
+    RECT candidate{};
+    double area = std::numeric_limits<double>::max();
+    for (int i = 0; i < count && i < 512 && Clock::now() < deadline; ++i) {
+      ComPtr<IUIAutomationElement> child;
+      RECT rect{};
+      if (FAILED(children->GetElement(i, &child)) || !child || FAILED(child->get_CachedBoundingRectangle(&rect)) ||
+          x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
+      const double width = double(rect.right) - rect.left, height = double(rect.bottom) - rect.top;
+      if (width < 3 || height < 3 || width * height >= area) continue;
+      next = child;
+      candidate = rect;
+      area = width * height;
+    }
+    if (!next || !layout.add(true, candidate.left, candidate.top,
+        double(candidate.right) - candidate.left, double(candidate.bottom) - candidate.top)) break;
+    CONTROLTYPEID type = 0;
+    if (IsRectEmpty(&preferred) && SUCCEEDED(next->get_CachedControlType(&type)) && type == UIA_DocumentControlTypeId)
+      preferred = candidate;
+    current = next;
+  }
+  if (!IsRectEmpty(&preferred))
+    layout.add(false, preferred.left, preferred.top, preferred.right - preferred.left, preferred.bottom - preferred.top);
+  if (!MatchesFrame(owner)) layout.windows.clear();
 }
 
 // Electron exports Node-API from its running executable. Resolve the delayed

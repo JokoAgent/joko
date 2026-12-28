@@ -2,15 +2,24 @@
 #include <node_api.h>
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 // Front to back. Each row starts with a window in global screen coordinates,
 // followed by its visible child rectangles. No titles, handles or input leases.
 namespace {
+struct LayoutOwner {
+  uintptr_t window;
+  uint32_t pid;
+  double x, y, width, height;
+};
+
 struct CaptureLayout {
   std::vector<std::vector<double>> windows;
+  std::vector<LayoutOwner> owners;
   size_t size = 0;
   bool full() const { return windows.size() >= 256 || size >= 2048; }
 
@@ -29,19 +38,65 @@ struct CaptureLayout {
 };
 
 void SampleLayout(CaptureLayout& layout);
+#if defined(_WIN32) || defined(__APPLE__)
+void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y);
+#endif
 
 struct LayoutWork {
   napi_async_work work = nullptr;
   napi_deferred completion = nullptr;
   CaptureLayout layout;
+  LayoutOwner owner{};
+  double x = 0, y = 0;
 };
 
 void SampleOffThread(napi_env, void* data) {
-  auto& layout = static_cast<LayoutWork*>(data)->layout;
-  try { SampleLayout(layout); } catch (...) { layout.windows.clear(); }
+  auto& pending = *static_cast<LayoutWork*>(data);
+  try {
+#if defined(_WIN32) || defined(__APPLE__)
+    if (pending.owner.window) {
+      SampleElements(pending.layout, pending.owner, pending.x, pending.y);
+      return;
+    }
+#endif
+    SampleLayout(pending.layout);
+  } catch (...) { pending.layout.windows.clear(); }
 }
 
-napi_value LayoutRows(napi_env env, const CaptureLayout& layout) {
+napi_value QueueLayout(napi_env env, std::unique_ptr<LayoutWork> pending);
+
+// Only Main retains this callback. It accepts a row in this snapshot, never
+// a PID, handle or accessibility object chosen by a renderer.
+napi_value CaptureElements(napi_env env, napi_callback_info info) {
+  size_t count = 3;
+  napi_value args[3];
+  void* data = nullptr;
+  uint32_t index = 0;
+  double x = 0, y = 0;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, &data) != napi_ok || count != 3 || !data ||
+      napi_get_value_uint32(env, args[0], &index) != napi_ok || napi_get_value_double(env, args[1], &x) != napi_ok ||
+      napi_get_value_double(env, args[2], &y) != napi_ok || !std::isfinite(x + y)) {
+    napi_throw_type_error(env, nullptr, "Invalid screenshot position.");
+    return nullptr;
+  }
+  const auto& owners = *static_cast<std::vector<LayoutOwner>*>(data);
+  if (index >= owners.size() || !owners[index].window || !owners[index].pid ||
+      x < owners[index].x || y < owners[index].y ||
+      x >= owners[index].x + owners[index].width || y >= owners[index].y + owners[index].height) {
+    napi_value empty;
+    napi_create_array(env, &empty);
+    return empty;
+  }
+  std::unique_ptr<LayoutWork> pending(new (std::nothrow) LayoutWork());
+  if (pending) {
+    pending->owner = owners[index];
+    pending->x = x;
+    pending->y = y;
+  }
+  return QueueLayout(env, std::move(pending));
+}
+
+napi_value LayoutRows(napi_env env, CaptureLayout& layout) {
   napi_value rows;
   if (napi_create_array_with_length(env, layout.windows.size(), &rows) != napi_ok) return nullptr;
   for (uint32_t i = 0; i < layout.windows.size(); ++i) {
@@ -55,6 +110,18 @@ napi_value LayoutRows(napi_env env, const CaptureLayout& layout) {
     }
     if (napi_set_element(env, rows, i, row) != napi_ok) return nullptr;
   }
+  if (!layout.owners.empty() && layout.owners.size() == layout.windows.size()) {
+    auto* owners = new (std::nothrow) std::vector<LayoutOwner>(std::move(layout.owners));
+    napi_value query;
+    if (!owners || napi_create_function(env, "elements", NAPI_AUTO_LENGTH, CaptureElements, owners, &query) != napi_ok ||
+        napi_add_finalizer(env, query, owners, [](napi_env, void* value, void*) {
+          delete static_cast<std::vector<LayoutOwner>*>(value);
+        }, nullptr, nullptr) != napi_ok) {
+      delete owners;
+      return rows;
+    }
+    napi_set_named_property(env, rows, "elements", query);
+  }
   return rows;
 }
 
@@ -67,8 +134,7 @@ void CompleteLayout(napi_env env, napi_status status, void* data) {
   napi_resolve_deferred(env, pending->completion, result);
 }
 
-napi_value CaptureWindowLayout(napi_env env, napi_callback_info) {
-  std::unique_ptr<LayoutWork> pending(new (std::nothrow) LayoutWork());
+napi_value QueueLayout(napi_env env, std::unique_ptr<LayoutWork> pending) {
   napi_value name, promise;
   if (!pending || napi_create_string_utf8(env, "JokoCaptureLayout", NAPI_AUTO_LENGTH, &name) != napi_ok ||
       napi_create_promise(env, &pending->completion, &promise) != napi_ok ||
@@ -80,6 +146,10 @@ napi_value CaptureWindowLayout(napi_env env, napi_callback_info) {
   }
   pending.release();
   return promise;
+}
+
+napi_value CaptureWindowLayout(napi_env env, napi_callback_info) {
+  return QueueLayout(env, std::unique_ptr<LayoutWork>(new (std::nothrow) LayoutWork()));
 }
 
 bool ExportWindowLayout(napi_env env, napi_value exports) {

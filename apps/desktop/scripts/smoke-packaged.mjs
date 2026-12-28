@@ -185,7 +185,7 @@ async function runSmokeJourney() {
       smokeDeadline
     );
     for (const key of ["sampler", "exactTarget", "fixedTargetAfterFocusMove", "return", "wheel", "paste",
-      "currentProcessRejected", "wrongProcessRejected", "targetCleanup"]) {
+      "windowLayout", "controlHit", "currentProcessRejected", "wrongProcessRejected", "targetCleanup"]) {
       if (frontmostInputSmoke[key] !== true) throw new Error("Electron-Node native foreground input smoke was incomplete.");
     }
   }

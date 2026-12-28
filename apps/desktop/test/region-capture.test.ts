@@ -44,7 +44,27 @@ const capture = vi.hoisted(() => {
 vi.mock("electron", () => capture.electron);
 
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
-import { captureWindowRects, displayCaptureFrame } from "../src/region-capture-layout.js";
+import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame } from "../src/region-capture-layout.js";
+
+it("queries the frozen front window in physical coordinates and drops replaced or unrelated accessibility rectangles", async () => {
+  const elements = vi.fn(async (_index: number, _x: number, _y: number) =>
+    [[-600, 0, 600, 900, -600, 0, 300, 225, -300, 450, 300, 450], [-600, 0, 300, 225]]);
+  const raw = Object.assign([[0, 0, 200, 200], [-600, 0, 600, 900], [-1200, 0, 1200, 900]], { elements });
+  const { windows, query } = captureWindowSnapshot(raw, { x: -1200, y: 0, width: 1200, height: 900 });
+  expect(windows).toHaveLength(2);
+  expect(await query!(0.6, NaN)).toBeUndefined();
+  expect(await query!(1, 0.1)).toBeUndefined();
+  expect(elements).not.toHaveBeenCalled();
+  const first = query!(0.625, 0.125);
+  expect(await query!(0.1, 0.1)).toBeUndefined();
+  const child = { left: 0.5, top: 0, right: 0.75, bottom: 0.25 };
+  expect(await first).toEqual({ index: 0, preferred: child, children: [child] });
+  expect(elements).toHaveBeenCalledExactlyOnceWith(1, -450, 112.5);
+  elements.mockResolvedValueOnce([[-1200, 0, 1200, 900]]);
+  expect(await query!(0.625, 0.125)).toBeUndefined();
+  elements.mockRejectedValueOnce(new Error("No accessibility permission"));
+  expect(await query!(0.625, 0.125)).toBeUndefined();
+});
 
 it("clips ordered native windows and their children to the matching monitor, including negative origins", () => {
   const display = { bounds: { x: -800, y: 0, width: 800, height: 600 }, scaleFactor: 1.5 };

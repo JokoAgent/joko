@@ -27,6 +27,11 @@ internal sealed class NativeClipboardProbe
 
 internal sealed class FrontmostTargetForm : Form
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BoundsRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr window, out BoundsRect rect);
+
     internal readonly FrontmostTargetTextBox Input = new FrontmostTargetTextBox();
     internal int ReturnDown;
     internal int ReturnUp;
@@ -58,8 +63,12 @@ internal sealed class FrontmostTargetForm : Form
 
     internal string Snapshot()
     {
+        BoundsRect bounds;
+        if (!GetWindowRect(Input.Handle, out bounds)) throw new InvalidOperationException("Missing input bounds.");
         return "{\"nativeId\":\"" + Handle.ToInt64().ToString(CultureInfo.InvariantCulture)
-            + "\",\"returnDown\":" + ReturnDown + ",\"returnUp\":" + ReturnUp
+            + "\",\"inputRect\":[" + bounds.Left + "," + bounds.Top + "," +
+              (bounds.Right - bounds.Left) + "," + (bounds.Bottom - bounds.Top) + "]"
+            + ",\"returnDown\":" + ReturnDown + ",\"returnUp\":" + ReturnUp
             + ",\"wheels\":" + Wheels + ",\"wheelDelta\":" + WheelDelta
             + ",\"pastes\":" + Input.Pastes + ",\"pasteMatches\":"
             + (Input.Text == FrontmostTargetContext.PasteSentinel ? "true" : "false")
@@ -313,9 +322,13 @@ internal sealed class FrontmostTargetContext : ApplicationContext
 
 internal static class FrontmostTargetProgram
 {
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
     [STAThread]
     private static void Main()
     {
+        SetProcessDPIAware();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (FrontmostTargetContext context = new FrontmostTargetContext()) Application.Run(context);
