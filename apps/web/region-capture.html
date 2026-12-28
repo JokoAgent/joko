@@ -11,6 +11,8 @@
   <main id="view" data-mode="loading">
     <div id="stage">
       <canvas id="capture"></canvas>
+      <div id="mark-bounds" aria-hidden="true" hidden></div>
+      <textarea id="mark-editor" rows="2" maxlength="2000" wrap="off" aria-label="Edit annotation" hidden></textarea>
       <div id="region-bounds" aria-hidden="true" hidden>
         <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
       </div>
@@ -47,10 +49,25 @@
         <button id="arrow" aria-pressed="false" data-label="arrow" type="button">Arrow</button>
         <button id="highlight" aria-pressed="false" data-label="highlight" type="button">Highlighter</button>
         <button id="text" aria-pressed="false" data-label="text" type="button">Text</button>
-        <label id="annotation-text-field" hidden><span data-label="annotationText">Annotation text</span><input id="annotation-text" maxlength="160"></label>
+        <label id="annotation-text-field" hidden><span data-label="annotationText">Annotation text</span><textarea rows="1" id="annotation-text" maxlength="2000"></textarea></label>
         <button id="step" aria-pressed="false" data-label="step" type="button">Step number</button>
         <button id="mosaic" aria-pressed="false" data-label="mosaic" type="button">Mosaic</button>
         <button id="blur" aria-pressed="false" data-label="blur" type="button">Blur</button>
+        <label id="ink-field" hidden><span data-label="ink">Ink</span><select id="ink">
+          <option value="#b33a32" data-label="red">Red</option>
+          <option value="#f4b84f" data-label="yellow">Yellow</option>
+          <option value="#197451" data-label="green">Green</option>
+          <option value="#2f668f" data-label="blue">Blue</option>
+          <option value="#0d0d0d" data-label="black">Black</option>
+          <option value="#ffffff" data-label="white">White</option>
+          <option value="#ff9800" data-label="orange">Orange</option>
+        </select></label>
+        <label id="mark-size-field" hidden><span data-label="markSize">Size</span><select id="mark-size">
+          <option value="0" data-label="small">Small</option>
+          <option value="1" data-label="medium">Medium</option>
+          <option value="2" data-label="large">Large</option>
+        </select></label>
+        <button id="delete-mark" type="button" data-label="deleteMark" aria-keyshortcuts="Delete Backspace" hidden>Delete annotation</button>
         <button id="undo" data-label="undo" disabled type="button">Undo</button>
         <button id="redo" data-label="redo" disabled type="button">Redo</button>
         <button id="scroll" data-label="scroll" type="button">Scrolling capture</button>

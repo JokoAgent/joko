@@ -3,7 +3,7 @@ import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, re
 const viewport = () => ({ width: innerWidth, height: innerHeight });
 const same = (a, b) => ["left", "top", "right", "bottom"].every(key => a[key] === b[key]);
 
-export function createRegionFrame({ view, canvas, stage, controls, bridge, active, movable, drawing, onCrop, onClear, fail }) {
+export function createRegionFrame({ view, canvas, stage, controls, bridge, active, movable, drawing, onAdjust, onCrop, onClear, fail }) {
   const box = document.getElementById("region-bounds");
   const size = document.getElementById("region-size");
   let original, pixels, rect, drag, pending, applying = false;
@@ -62,7 +62,7 @@ export function createRegionFrame({ view, canvas, stage, controls, bridge, activ
   };
 
   const hit = event => {
-    if (!rect || !active() || applying || drawing() || !stage.contains(event.target)) return;
+    if (!rect || !active() || applying || drawing() || !stage.contains(event.target) || event.target.matches("textarea")) return;
     const handle = regionHit(screenRect(rect), { x: event.clientX, y: event.clientY });
     return handle === "move" && !movable(event) ? undefined : handle;
   };
@@ -74,6 +74,7 @@ export function createRegionFrame({ view, canvas, stage, controls, bridge, activ
     if (!handle) return;
     event.preventDefault();
     event.stopPropagation();
+    onAdjust();
     stage.setPointerCapture(event.pointerId);
     drag = { handle, id: event.pointerId, x: event.clientX, y: event.clientY };
   }, options);

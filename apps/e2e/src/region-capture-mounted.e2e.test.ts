@@ -16,7 +16,7 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-mounted("applies mosaic and blur to the PNG sent for copy or attach and restores pixels on undo", { timeout: 90_000 }, async () => {
+async function openAnnotationPage() {
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });
   const page = await browser.newPage();
@@ -70,6 +70,77 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
       { timeout: conditionTimeoutMs, message: `${name} must finish exporting its PNG` }).toEqual({ count, notice: "" });
     return (await evidence()).at(-1)!;
   };
+  return { page, exportPng, evidence };
+}
+
+mounted("edits and moves existing annotations without exporting selection handles or abandoned text", { timeout: 90_000 }, async () => {
+  const { page, exportPng, evidence } = await openAnnotationPage();
+  const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const area = async () => (await page.locator("#capture").boundingBox())!;
+  const point = async (x: number, y: number) => {
+    const box = await area();
+    return [box.x + x, box.y + y] as const;
+  };
+  const line = async (x: number, y: number, x2: number, y2: number) => {
+    await page.mouse.move(...await point(x, y));
+    await page.mouse.down();
+    await page.mouse.move(...await point(x2, y2), { steps: 4 });
+    await page.mouse.up();
+  };
+  const source = await exportPng("Copy", 1);
+  await click("Line");
+  await page.getByLabel("Ink", { exact: true }).selectOption("#2f668f");
+  await page.getByLabel("Size", { exact: true }).selectOption("2");
+  await page.keyboard.down("Shift");
+  await line(12, 40, 90, 50);
+  await page.keyboard.up("Shift");
+  const blue = await exportPng("Copy", 2);
+  expect(blue.pixels[1]).toEqual([47, 102, 143, 255]);
+  await click("Line");
+  await page.mouse.click(...await point(28, 40));
+  await page.locator("#mark-bounds").waitFor();
+  expect((await exportPng("Save", 3)).signature).toBe(blue.signature);
+  await page.getByLabel("Ink", { exact: true }).selectOption("#197451");
+  const green = await exportPng("Copy", 4);
+  expect(green.pixels[1]).toEqual([25, 116, 81, 255]);
+  await line(32, 40, 32, 58);
+  const moved = await exportPng("Copy", 5);
+  expect(moved.pixels[1]).toEqual(source.pixels[1]);
+  expect(moved.signature).not.toBe(source.signature);
+  await page.keyboard.press("Shift+ArrowUp");
+  expect((await exportPng("Copy", 6)).signature).not.toBe(moved.signature);
+  await page.keyboard.press("Backspace");
+  expect((await exportPng("Copy", 7)).signature).toBe(source.signature);
+  for (const previous of [moved, green, blue]) {
+    if (previous === moved) await page.keyboard.press("Control+z");
+    await click("Undo");
+    expect((await exportPng("Copy", (await evidence()).length + 1)).signature).toBe(previous.signature);
+  }
+  await click("Undo");
+  await click("Text");
+  await page.mouse.click(...await point(20, 12));
+  const editor = page.getByRole("textbox", { name: "Edit annotation" });
+  await editor.fill("one\ntwo");
+  await editor.press("Escape");
+  const text = await exportPng("Copy", 11);
+  expect(text.signature).not.toBe(source.signature);
+  await click("Text");
+  await page.mouse.dblclick(...await point(24, 45));
+  expect(await editor.inputValue()).toBe("one\ntwo");
+  await editor.fill("discard me");
+  await page.mouse.click(...await point(125, 75), { button: "right" });
+  expect((await exportPng("Copy", 12)).signature).toBe(text.signature);
+  await click("Text");
+  await page.mouse.click(...await point(24, 20));
+  await editor.fill("replacement");
+  await editor.press("Control+Enter");
+  expect((await exportPng("Copy", 13)).signature).not.toBe(text.signature);
+  await click("Undo");
+  expect((await exportPng("Attach to draft", 14)).signature).toBe(text.signature);
+});
+
+mounted("applies mosaic and blur to the PNG sent for copy or attach and restores pixels on undo", { timeout: 90_000 }, async () => {
+  const { page, evidence, exportPng } = await openAnnotationPage();
   const original = await exportPng("Copy", 1);
   const drag = async (left: number, right: number) => {
     const bounds = (await page.locator("#capture").boundingBox())!;
@@ -101,7 +172,8 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
     await tool.click();
     expect(await tool.getAttribute("aria-pressed")).toBe("true");
     if (label === "Text") await page.getByRole("textbox", { name: "Annotation text" }).fill("Check this");
-    await drag(0.22, 0.76);
+    // Existing strokes now own a drag that starts on them. Give each new shape its own origin.
+    await drag(label === "Arrow" ? 0.87 : label === "Step number" ? 0.09 : 0.22, 0.76);
     const edited = await exportPng("Copy", ++count);
     expect(edited.signature).not.toBe(signature);
     signature = edited.signature;

@@ -1,4 +1,6 @@
 import { createRegionFrame } from "./region-capture-frame.js";
+import { createCaptureInk } from "./region-capture-ink.js";
+import { markSize } from "./region-capture-annotations.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
 import { beginRegionRecording } from "./region-capture-live.js";
@@ -10,9 +12,7 @@ const canvas = element("capture");
 const context = canvas.getContext("2d");
 const effectSample = document.createElement("canvas");
 const effectContext = effectSample.getContext("2d");
-const annotationTools = ["pen", "outline", "ellipse", "line", "arrow", "highlight", "text", "step", "mosaic", "blur"];
 const controls = element("controls");
-const annotationText = element("annotation-text");
 const status = element("status");
 let picture;
 let mode;
@@ -20,12 +20,8 @@ let start;
 let current;
 let heldPointer;
 let busy = false;
-let tool;
 let frozen = false;
 let scrollingResult = false;
-const marks = [];
-const redoMarks = [];
-let liveMark;
 let pendingPaint = 0;
 let activeRecording;
 let recordedBlob;
@@ -34,14 +30,17 @@ let pageHidden = false;
 let canRecord = false;
 let lastRegion, noticeTimer;
 const stage = element("stage");
+const ink = createCaptureInk({ canvas, position, paint,
+  enabled: () => mode === "edit" && !busy && !region.adjusting && heldPointer === undefined });
 const region = createRegionFrame({
   view, stage, canvas, controls, bridge,
-  active: () => mode === "edit" && canRecord && !busy,
-  movable: () => !tool,
+  active: () => mode === "edit" && canRecord && !busy && !ink.editing,
+  movable: ink.movable,
+  onAdjust: ink.deselect,
   drawing: () => heldPointer !== undefined,
   onCrop: async (image, remap) => {
     await showImage(image);
-    for (const mark of [...marks, ...redoMarks]) mark.points = mark.points.map(remap);
+    ink.remap(remap);
     sampler.clear();
     paint();
   },
@@ -50,9 +49,7 @@ const region = createRegionFrame({
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     canRecord = false;
-    selectTool(undefined);
-    marks.length = redoMarks.length = 0;
-    updateAnnotationActions();
+    ink.clear();
     notice("");
     changeMode("screen");
   },
@@ -69,6 +66,8 @@ const sampler = createPixelSampler({ bridge, canvas, image: () => picture, mode:
 const chinese = {
   reselect: "重新选区", lastRegion: "上次选区 (R)", choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
+  ink: "颜色", red: "红色", yellow: "黄色", green: "绿色", blue: "蓝色", orange: "橙色", black: "黑色", white: "白色",
+  markSize: "大小", small: "小", medium: "中", large: "大", deleteMark: "删除标注",
   undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到草稿", cancel: "关闭",
   languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", ask: "在新任务中提问", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
   unavailable: "无法完成截图操作。", noWindows: "没有可截取的窗口。", select: "选择窗口", closed: "操作未完成。",
@@ -126,10 +125,7 @@ function paint() {
       }
     }
   }
-  if (mode === "edit") {
-    for (const mark of marks) paintMark(mark);
-    if (liveMark) paintMark(liveMark);
-  }
+  if (mode === "edit") ink.draw(paintMark);
 }
 
 function paintOnFrame() {
@@ -143,18 +139,17 @@ function paintOnFrame() {
 function paintMark(mark) {
   const sample = mark.points[0];
   if (mark.tool === "mosaic" || mark.tool === "blur") {
-    paintRedaction(rectangle(sample, mark.points.at(-1)), mark.tool);
+    paintRedaction(rectangle(sample, mark.points.at(-1)), mark.tool, markSize(mark));
     return;
   }
   const x = (point) => point.x * canvas.width;
   const y = (point) => point.y * canvas.height;
-  const width = Math.max(3, Math.min(12, canvas.width / 240));
+  const width = markSize(mark);
   const end = mark.points.at(-1);
   context.save();
-  context.lineWidth = mark.tool === "highlight" ? width * 5 : width;
+  context.lineWidth = width;
   if (mark.tool === "highlight") context.globalAlpha = 0.35;
-  context.strokeStyle = "#ff9800";
-  context.fillStyle = "#ff9800";
+  context.strokeStyle = context.fillStyle = mark.color;
   context.lineCap = "round";
   context.lineJoin = "round";
   context.beginPath();
@@ -177,17 +172,18 @@ function paintMark(mark) {
     }
     context.stroke();
   } else if (mark.tool === "text" || mark.tool === "step") {
-    const size = Math.max(18, width * 4);
-    context.font = `700 ${size}px system-ui`;
     context.textBaseline = "middle";
     if (mark.tool === "step") {
-      const radius = size * 0.8;
-      context.arc(x(sample), y(sample), radius, 0, 2 * Math.PI);
+      context.arc(x(sample), y(sample), width, 0, 2 * Math.PI);
       context.fill();
-      context.fillStyle = "#0d0d0d";
+      context.fillStyle = ["#ffffff", "#ff9800", "#f4b84f"].includes(mark.color) ? "#0d0d0d" : "#ffffff";
       context.textAlign = "center";
+      context.font = "700 " + width + "px system-ui";
+      context.fillText(mark.label, x(sample), y(sample), width * 1.65);
+    } else {
+      context.font = "700 " + width + "px system-ui";
+      mark.label.split("\n").forEach((line, i) => context.fillText(line, x(sample), y(sample) + (i + 0.5) * 1.25 * width));
     }
-    context.fillText(mark.label, x(sample), y(sample));
   } else if (mark.points.length === 1) {
     context.arc(x(sample), y(sample), context.lineWidth / 2, 0, 2 * Math.PI);
     context.fill();
@@ -199,28 +195,15 @@ function paintMark(mark) {
   context.restore();
 }
 
-function updateAnnotationActions() {
-  element("undo").disabled = marks.length === 0;
-  element("redo").disabled = redoMarks.length === 0;
-}
-
-function moveMark(from, to) {
-  if (busy || mode !== "edit" || heldPointer !== undefined || from.length === 0) return;
-  to.push(from.pop());
-  updateAnnotationActions();
-  paint();
-}
-
-function paintRedaction(bounds, effect) {
-  const left = Math.floor(bounds.left * canvas.width);
-  const top = Math.floor(bounds.top * canvas.height);
-  const width = Math.ceil(bounds.right * canvas.width) - left;
-  const height = Math.ceil(bounds.bottom * canvas.height) - top;
+function paintRedaction(bounds, effect, size) {
+  const left = Math.max(0, Math.floor(bounds.left * canvas.width));
+  const top = Math.max(0, Math.floor(bounds.top * canvas.height));
+  const width = Math.min(canvas.width, Math.ceil(bounds.right * canvas.width)) - left;
+  const height = Math.min(canvas.height, Math.ceil(bounds.bottom * canvas.height)) - top;
   if (width < 2 || height < 2) return;
   // Sample only inside the selected rectangle. Blow the low-resolution image
   // back up with discrete blocks for mosaic or interpolation for blur.
-  const scale = canvas.width / Math.max(1, canvas.clientWidth);
-  const step = Math.max(8, (effect === "mosaic" ? 12 : 16) * scale);
+  const step = effect === "mosaic" ? size : size * 2;
   effectSample.width = Math.max(1, Math.round(width / step));
   effectSample.height = Math.max(1, Math.round(height / step));
   effectContext.imageSmoothingQuality = "high";
@@ -276,41 +259,23 @@ async function choose(load, bounds) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (mode === "pin" || mode === "edit" && !tool || region.adjusting || busy || heldPointer !== undefined || event.button !== 0 || picture === undefined) return;
-  if (mode === "edit" && marks.length >= 100) return;
-  if (mode === "edit" && tool === "text" && !annotationText.value.trim()) { annotationText.focus(); return; }
+  if (region.adjusting || busy || heldPointer !== undefined || event.button !== 0 || !picture) return;
+  if (mode === "screen") start = current = position(event);
+  else if (mode !== "edit" || !ink.begin(event)) return;
   heldPointer = event.pointerId;
   canvas.setPointerCapture(heldPointer);
-  if (mode === "screen") start = current = position(event);
-  if (mode === "edit") liveMark = { tool, points: [position(event)],
-    label: tool === "text" ? annotationText.value.trim() : String(1 + marks.filter(mark => mark.tool === "step").length) };
   paint();
 });
 canvas.addEventListener("pointermove", (event) => {
   if (heldPointer !== event.pointerId) return;
   if (mode === "screen") current = position(event);
-  if (liveMark && (liveMark.tool === "pen" || liveMark.tool === "highlight")) {
-    if (liveMark.points.length < 1500) liveMark.points.push(position(event));
-  } else if (liveMark && liveMark.tool !== "text" && liveMark.tool !== "step") liveMark.points[1] = position(event);
+  else if (mode === "edit") ink.move(event);
   paintOnFrame();
 });
 canvas.addEventListener("pointerup", (event) => {
   if (heldPointer !== event.pointerId) return;
   heldPointer = undefined;
-  if (liveMark) {
-    const pointTool = ["pen", "highlight", "text", "step"].includes(liveMark.tool);
-    if (!pointTool) liveMark.points[1] = position(event);
-    const [first, last] = [liveMark.points[0], liveMark.points.at(-1)];
-    const lineTool = liveMark.tool === "line" || liveMark.tool === "arrow";
-    const moved = lineTool ? first.x !== last.x || first.y !== last.y : first.x !== last.x && first.y !== last.y;
-    if (pointTool || moved) {
-      marks.push(liveMark);
-      redoMarks.length = 0;
-    }
-    liveMark = undefined;
-    updateAnnotationActions();
-    paint();
-  }
+  if (mode === "edit") ink.end(event);
   if (!start) return;
   const bounds = rectangle(start, position(event));
   start = current = undefined;
@@ -318,8 +283,10 @@ canvas.addEventListener("pointerup", (event) => {
     void choose(() => bridge.select(bounds), bounds);
   } else paint();
 });
-canvas.addEventListener("lostpointercapture", () => {
-  heldPointer = start = current = liveMark = undefined;
+canvas.addEventListener("lostpointercapture", event => {
+  if (heldPointer !== event.pointerId) return;
+  heldPointer = start = current = undefined;
+  ink.end();
   paint();
 });
 
@@ -334,12 +301,13 @@ element("reselect").addEventListener("click", () => { if (!busy && !scrollingRes
 stage.addEventListener("contextmenu", event => {
   event.preventDefault();
   if (busy || heldPointer !== undefined || region.adjusting || mode === "pin") return;
+  if (ink.finishText(true)) return;
   if (element("capture-task-actions").open) element("capture-task-actions").open = false;
   else if (mode === "edit" && frozen && !scrollingResult) void region.clear();
   else if (mode === "screen" || mode === "edit") void bridge.cancel().catch(() => undefined);
 });
 stage.addEventListener("dblclick", event => {
-  if (mode !== "edit" || tool || region.adjusting) return;
+  if (mode !== "edit" || region.adjusting || event.target !== canvas || ink.doubleClick(event)) return;
   const target = canvas.getBoundingClientRect();
   if (event.clientX >= target.left && event.clientX <= target.right
     && event.clientY >= target.top && event.clientY <= target.bottom) element("copy").click();
@@ -360,24 +328,11 @@ element("windows").addEventListener("click", async () => {
 element("window-choices").addEventListener("change", (event) => {
   if (event.target.value) void choose(() => bridge.selectWindow(event.target.value));
 });
-const toolKeys = { r: "outline", e: "ellipse", l: "line", a: "arrow", p: "pen", m: "highlight", t: "text", x: "mosaic", b: "blur", n: "step" };
-function selectTool(marker) {
-  tool = marker;
-  for (const id of annotationTools) element(id).setAttribute("aria-pressed", String(id === tool));
-  element("annotation-text-field").hidden = tool !== "text";
-  if (tool === "text") annotationText.focus();
-  canvas.style.cursor = tool ? "crosshair" : "";
-}
-for (const [key, marker] of Object.entries(toolKeys)) {
-  element(marker).setAttribute("aria-keyshortcuts", key.toUpperCase());
-  element(marker).addEventListener("click", () => selectTool(tool === marker ? undefined : marker));
-}
-element("undo").addEventListener("click", () => moveMark(marks, redoMarks));
-element("redo").addEventListener("click", () => moveMark(redoMarks, marks));
 const toolbarObserver = new ResizeObserver(() => view.style.setProperty("--editor-toolbar-height", `${controls.offsetHeight}px`));
 toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
 const handleEditorKey = (event) => {
+  if (ink.key(event)) return;
   if (event.key === "Escape" && !event.isComposing) {
     event.preventDefault();
     if (event.repeat) return;
@@ -406,18 +361,6 @@ const handleEditorKey = (event) => {
     event.preventDefault();
     if (!event.repeat) element(key === "s" ? "save" : key === "t" ? "pin" : "copy").click();
     return;
-  }
-  if (!mod) {
-    if (!busy && heldPointer === undefined && !event.repeat && Object.hasOwn(toolKeys, key)) {
-      event.preventDefault();
-      element(toolKeys[key]).click();
-    }
-    return;
-  }
-  if (key === "z" || key === "y") {
-    event.preventDefault();
-    if (key === "y" || event.shiftKey) moveMark(redoMarks, marks);
-    else moveMark(marks, redoMarks);
   }
 };
 window.addEventListener("keydown", handleEditorKey);
@@ -456,6 +399,7 @@ languagePicker.addEventListener("change", async () => {
 for (const action of ["copy", "save", "pin", "attach", "ask", "translate", "explain", "extract"]) {
   element(action).addEventListener("click", async () => {
     if (busy || mode !== "edit" || region.adjusting || heldPointer !== undefined) return;
+    ink.finishText();
     busy = true;
     notice("");
     try {
@@ -469,7 +413,9 @@ for (const action of ["copy", "save", "pin", "attach", "ask", "translate", "expl
 }
 
 async function startRecording(format) {
-  if (busy || mode !== "edit" || !canRecord || region.adjusting) return;
+  if (busy || mode !== "edit" || !canRecord || region.adjusting || heldPointer !== undefined) return;
+  ink.finishText();
+  ink.deselect();
   busy = true;
   notice("");
   const recording = { format, abort: new AbortController(), runtime: undefined, paused: false, finishing: false };
@@ -518,9 +464,7 @@ async function finishRecording() {
       const png = new Uint8Array(await result.arrayBuffer());
       if (pageHidden) return;
       const head = new DataView(png.buffer);
-      marks.length = 0;
-      redoMarks.length = 0;
-      updateAnnotationActions();
+      ink.clear();
       await showImage({ png, width: head.getUint32(16), height: head.getUint32(20) });
       await bridge.endLive(true);
       if (pageHidden) return;
@@ -581,6 +525,7 @@ window.addEventListener("pagehide", () => {
   clearTranslation?.();
   clearPin?.();
   region.dispose();
+  ink.dispose();
   clearTimeout(noticeTimer);
   sampler.clear();
   toolbarObserver.disconnect();
@@ -601,6 +546,7 @@ try {
   for (const item of document.querySelectorAll("[data-label]")) {
     if (local && chinese[item.dataset.label]) item.textContent = chinese[item.dataset.label];
   }
+  if (local) element("mark-editor").setAttribute("aria-label", "编辑标注");
   element("window-choices").setAttribute("aria-label", copy.select);
   lastRegion = initial.lastRegion;
   element("last-region").hidden = !lastRegion;
