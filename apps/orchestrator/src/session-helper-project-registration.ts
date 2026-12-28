@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath, rmdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { TaskControlPeerProjectQuerySchema } from "@joko/contracts";
+import { capabilityNames, supportedExtraDirectoryAccessModes, TaskControlPeerProjectQuerySchema } from "@joko/contracts";
 import type { TargetDescriptor } from "@joko/core";
-import type { OperationalStore, ConnectionRecord } from "@joko/store";
+import { operationBodyHash, type OperationalStore, type ConnectionRecord } from "@joko/store";
+import type { ExtraDirectoryManager } from "./extra-directory-manager.js";
+import { canonicalProjectDirectory, projectRootConflicts } from "./project-directory-review.js";
+import { projectProfileMetadata } from "./project-profile.js";
+import { describeProjectChange, parseProjectChange } from "./session-helper-project-profile.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { projectPage, visibleProject } from "./session-helper-projects.js";
@@ -27,6 +31,8 @@ interface Request {
   effectIdentity: string;
   name: string | undefined;
   path: string | undefined;
+  profile: Readonly<Record<string, unknown>>;
+  directories: ExtraDirectoryManager | undefined;
   check(): void;
   redact(text: string): string;
   approve: SessionHost["requestOwnerToolApproval"];
@@ -46,9 +52,8 @@ function folderName(input: string) {
 }
 
 function available(request: Request, path: string, privateRoot: string | undefined) {
-  if (!isAbsolute(path) || path !== resolve(path) || path === dirname(path) || path.length > 4096
-    || /[\p{C}]/u.test(path) || (process.platform === "win32" ? !/^[a-z]:\\/iu.test(path) : path.includes("\\"))
-    || request.redact(path) !== path || privateRoot && within(path, privateRoot)) throw changed();
+  if (!canonicalProjectDirectory(path, request.redact) || process.platform !== "win32" && path.includes("\\")
+    || projectRootConflicts(request.store, privateRoot, [path])) throw changed();
   for (const row of request.store.listTargets()) {
     if (row.descriptor.remoteWorkspace) continue;
     const root = row.descriptor.workspaceRoot;
@@ -102,6 +107,8 @@ async function releaseEmptyDirectory(path: string, original: string | undefined)
 export async function registerProject(service: ProjectRegistration, request: Request) {
   const { store, connection, check, sessionId, generation, id, effectIdentity, input, name } = request;
   const operation = { id, kind: "register_project", body: { sessionId, generation, input, effectIdentity,
+    ...(Object.hasOwn(request.profile, "icon") || Object.hasOwn(request.profile, "directories")
+      ? { profileHash: operationBodyHash(request.profile) } : {}),
     ...(name && { name }), ...(request.path && { path: request.path }) } };
   const result = (value: Receipt, replayed: boolean) => {
     if (!value.approved) throw new SessionHelperError("PERMISSION_DENIED", "The owner declined project registration.");
@@ -115,28 +122,57 @@ export async function registerProject(service: ProjectRegistration, request: Req
   const { path, original, parent } = await preview(request, service.privateRoot);
   const backendId = store.getSession(sessionId).descriptor.backendId;
   const displayName = name || basename(path);
+  const profile = await parseProjectChange("profile", { name: displayName, ...request.profile }, path, request.redact, true);
+  const extras = profile.directories ?? [];
+  const checkChoices = () => {
+    check();
+    if (store.getSession(sessionId).descriptor.backendId !== backendId) throw changed();
+    if (!extras.length) return;
+    const modes = supportedExtraDirectoryAccessModes(store.getBackend(backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
+    if (!request.directories || extras.some(row => !modes.includes(row.access))) {
+      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The Backend cannot grant this type of directory access.");
+    }
+    if (projectRootConflicts(store, service.privateRoot, extras.map(row => row.path))) throw changed();
+  };
+  checkChoices();
+  const grants = extras.length ? await request.directories!.prepareInitialProjectDirectories(path, extras, checkChoices)
+    .catch(() => { checkChoices(); throw changed(); }) : undefined;
+  const checkReviewed = () => {
+    checkChoices();
+    try { grants?.verify(); } catch { throw changed(); }
+  };
   const zh = persistedLocale(store) === "zh-CN";
-  check();
-  const approved = await request.approve({
+  checkReviewed();
+  let approved = await request.approve({
     id: "helper-project-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation,
-    tool: "create_project", assertCurrent: check,
+    tool: "create_project", assertCurrent: checkReviewed,
     title: original ? (zh ? "将已有目录登记为项目？" : "Register the existing directory as a project?")
       : (zh ? "新建项目目录？" : "Create a new project directory?"),
-    summary: [displayName, path, backendId, zh ? "仅登记项目。运行任务前仍须单独信任。" :
+    summary: [describeProjectChange(zh, path, { ...profile, directories: undefined }, [], request.redact), backendId,
+      zh ? "仅登记项目。运行任务前仍须单独信任。" :
       "Register only. Running a task requires a separate trust decision."].join("\n")
   }, request.signal);
+  if (approved && grants) {
+    checkReviewed();
+    approved = await request.approve({
+      id: "helper-project-directories-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation,
+      tool: "create_project", risk: "high", assertCurrent: checkReviewed,
+      title: zh ? "批准新项目的附加目录？" : "Approve additional directories for the new project?",
+      summary: describeProjectChange(zh, path, profile, [], request.redact)
+    }, request.signal);
+  }
   check();
   if (!approved) {
     return result(store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => ({ approved: false })).value, false);
   }
-  const claim = store.claimAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest, operation, check);
+  const claim = store.claimAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest, operation, checkReviewed);
   if (!claim.claimed) return result(claim.value, true);
   const workspaceId = "workspace-" + randomUUID();
   const target: TargetDescriptor = { id: "target-" + randomUUID(), backendId, displayName,
     workspaceRoot: path, managed: false, trusted: false };
   let owned: string | undefined, ownedParent: string | undefined, registering = false;
   try {
-    check();
+    checkReviewed();
     available(request, path, service.privateRoot);
     if (!original) {
       const root = dirname(path);
@@ -154,18 +190,19 @@ export async function registerProject(service: ProjectRegistration, request: Req
     }
     const reviewed = original ?? owned;
     if (await identity(path) !== reviewed) throw changed();
-    check();
+    checkReviewed();
     await service.validate(target);
-    check();
+    checkReviewed();
     registering = true;
     await service.register({ id: workspaceId, displayName, root: path, trusted: false });
     if (await identity(path) !== reviewed) throw changed();
     check();
     const saved = store.completeAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest,
       id, claim.operation.bodyHash, transaction => {
-        check();
+        checkReviewed();
         available(request, path, service.privateRoot);
-        transaction.upsertTarget(target, { workspaceId });
+        transaction.upsertTarget(target, projectProfileMetadata({ workspaceId }, profile.patch));
+        grants?.commit(target.id, workspaceId);
         transaction.recordTargetCatalogChange();
         return { approved: true, working_dir: path, project_path: path, project_key: "local:" + path, device: "local" };
       });

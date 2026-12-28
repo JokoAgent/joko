@@ -19,6 +19,11 @@ function within(path: string, root: string): boolean {
   return !isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep);
 }
 
+export function projectDirectoriesOverlap(root: string, entries: readonly ProjectDirectoryInput[]) {
+  const paths = [root, ...entries.map(row => row.path)];
+  return paths.some((path, index) => paths.slice(0, index).some(other => within(path, other) || within(other, path)));
+}
+
 export function projectRootConflicts(store: OperationalStore, privateRoot: string | undefined, paths: readonly string[]) {
   if (!paths.length) return false;
   const protectedRoots = [
@@ -86,6 +91,7 @@ export async function prepareReviewedDirectories(deps: Dependencies, connection:
     return { path, access };
   });
   check();
+  if (projectDirectoriesOverlap(target.descriptor.workspaceRoot, next)) throw invalid();
   const replace = await sessionHost.extraDirectories.prepareProjectReplacement(id, stamp, next, check)
     .catch(() => { check(); throw invalid(); });
   check();

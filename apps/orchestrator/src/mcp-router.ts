@@ -1762,13 +1762,14 @@ export class McpRouter {
                 } : {}),
               ...(!input.hostedExecutor && grant.productScope && assertNativeRoot && admission?.inputQueueItem
                 && input.serverId === SESSION_HELPER_TOOL_PROVIDER_ID && input.toolName === "call_tool"
-                && input.arguments?.["name"] === "update_project_info" ? {
+                && (input.arguments?.["name"] === "update_project_info" || input.arguments?.["name"] === "create_project") ? {
                   acceptProjectProfile: (nextRevision: bigint, displayName: string, patch: ProjectProfilePatch) => {
                     const current = this.#store.getTarget(context.targetId);
+                    const restored = input.arguments?.["name"] === "create_project" ? projectVisibilityMetadata(originalTarget, undefined) : undefined;
                     if (targetRevision !== originalTarget.revision || nextRevision <= targetRevision || current.revision !== nextRevision
                       || !visibleProject(originalTarget, true)
                       || operationBodyHash({ ...originalTarget.descriptor, displayName }) !== operationBodyHash(current.descriptor)
-                      || operationBodyHash(projectProfileMetadata(originalTarget.metadata, patch)) !== operationBodyHash(current.metadata)) {
+                      || operationBodyHash(projectProfileMetadata(restored ?? originalTarget.metadata, patch)) !== operationBodyHash(current.metadata)) {
                       throw new Error("The approved project changed while saving its settings.");
                     }
                     targetRevision = nextRevision;

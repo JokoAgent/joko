@@ -4065,6 +4065,12 @@ describe("Connect security and protocol audit", () => {
       await expect(operations.submitOperation(update("stale-directory", before, [row(added)]), auth)).rejects.toMatchObject({ code: Code.Aborted });
       const current = await review();
       expect(current.directories).toMatchObject([row(first, readOnly)]);
+      for (const [index, path] of [join(root, "inner"), join(first, "inner")].entries()) {
+        mkdirSync(path);
+        await expect(operations.submitOperation(update("overlap-" + index, current, [row(first, readOnly), row(path)]), auth))
+          .rejects.toMatchObject({ code: Code.InvalidArgument });
+        expect(await review()).toEqual(current);
+      }
       const guarded = update("other-review", current, [row(added)]);
       await expect(operations.submitOperation({ ...guarded, connectionId: second.id }, other)).rejects.toMatchObject({ code: Code.Aborted });
       const forbidden = update("private-directory", current, [row(privateRoot)]);

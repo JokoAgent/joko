@@ -177,6 +177,47 @@ export class ExtraDirectoryManager {
     return { records, stamp };
   }
 
+  /** Initial approvals are separate from trust in the new project. Capture
+   * the selected folders before the owner decides, then check their identities
+   * again in the very transaction inserting the untrusted target. */
+  async prepareInitialProjectDirectories(root: string, directories: readonly ProjectDirectoryInput[], check: () => void) {
+    const invalid = () => directoryError("PROJECT_DIRECTORY_CHANGED", "The selected project directories changed.",
+      "Review the additional directories again.");
+    if (directories.length > 10) throw invalid();
+    const selected: (ProjectDirectoryInput & { dev: bigint; ino: bigint; birthtimeNs: bigint })[] = [];
+    for (const { path, access } of directories) {
+      check();
+      if (access !== "read_only" && access !== "read_write" || samePath(path, root)
+        || selected.some(entry => samePath(entry.path, path)) || await canonicalDirectory(path) !== path) throw invalid();
+      const { dev, ino, birthtimeNs } = await lstat(path, { bigint: true });
+      if (!ino) throw invalid();
+      selected.push({ path, access, dev, ino, birthtimeNs });
+    }
+    check();
+    const verify = () => {
+      for (const entry of selected) {
+        const info = lstatSync(entry.path, { bigint: true });
+        if (!info.isDirectory() || info.isSymbolicLink() || info.dev !== entry.dev || info.ino !== entry.ino
+          || info.birthtimeNs !== entry.birthtimeNs || realpathSync.native(entry.path) !== entry.path) throw invalid();
+      }
+    };
+    return { verify, commit: (targetId: string, workspaceId: string) => {
+      const target = this.store.getTarget(targetId);
+      if (target.descriptor.trusted || target.descriptor.managed || target.descriptor.remoteWorkspace
+        || target.descriptor.workspaceRoot !== root || workspaceIdForTarget(target) !== workspaceId
+        || this.#ordinary(targetId).length) throw invalid();
+      verify();
+      const now = Date.now();
+      const order = selected.map(({ path, access }) => {
+        const id = stableDirectoryId(targetId, path);
+        const value: PersistedExtraDirectory = { id, targetId, workspaceId, path, access, approved: true, approvedAt: now };
+        this.store.setSetting("target", targetId, SETTING_PREFIX + id, value, now);
+        return id;
+      });
+      if (order.length) this.store.setSetting("target", targetId, PROJECT_ORDER, order, now);
+    } };
+  }
+
   /** Resolve paths after explicit approval. Invoke the returned closure inside
    * the same store transaction as the target and operation receipt. */
   async prepareProjectReplacement(targetId: string, expectedStamp: string, directories: readonly ProjectDirectoryInput[],

@@ -820,7 +820,7 @@ it("registers and allocates local projects from the approved Pi task without gra
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
       switch (replies.length) {
-        case 0: return tool("create_project", { working_dir: directory, name: "Existing folder" });
+        case 0: return tool("create_project", { working_dir: directory, name: "Existing folder", icon: "text:EF:blue" });
         case 1: return tool("create_project", { name: "project" });
         case 2: return tool("list_projects", {});
         default: return { kind: "text", text: "The two projects are available for separate trust review." };
@@ -842,6 +842,7 @@ it("registers and allocates local projects from the approved Pi task without gra
       const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         request => !!request && !answered.has(request.id), "the separate local registration approval", 35_000);
       expect(open!.payload).toMatchObject({ kind: "permission", toolName: "create_project", summary: expect.stringContaining(path) });
+      if (path === directory) expect(open!.payload).toMatchObject({ summary: expect.stringContaining("text:EF:blue") });
       expect(store.listTargets().some(row => row.descriptor.workspaceRoot === path)).toBe(false);
       if (path === allocated) await expect(realpath(allocated)).rejects.toMatchObject({ code: "ENOENT" });
       answered.add(open!.id);
@@ -859,6 +860,9 @@ it("registers and allocates local projects from the approved Pi task without gra
       expect(await realpath(path)).toBe(path);
       expect(replies[2]!.data!.projects).toContainEqual(expect.objectContaining({ working_dir: path, trusted: false }));
       expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root: path, trusted: false }));
+      if (path === directory) {
+        expect(store.listTargets().find(row => row.descriptor.workspaceRoot === path)?.metadata).toMatchObject({ projectIcon: "text:EF:blue" });
+      }
     }
     expect(store.getSession(caller).descriptor).toMatchObject({ targetId: original.targetId, binding: original.binding });
   } finally { await fixture.close(); }

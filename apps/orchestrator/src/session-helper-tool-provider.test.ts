@@ -1773,6 +1773,72 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.listTargets()).toHaveLength(originalCount + 2);
   });
 
+  it("creates an untrusted project and its profile only after separate directory approval and verifies the reviewed roots on commit", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const register = vi.fn(async (_value: unknown) => {}), unregister = vi.fn();
+    const manager = new ExtraDirectoryManager(store);
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(),
+      registration: { privateRoot: join(roots.base, "private"), validate: async () => {}, register, unregister },
+      directories: { manager, refresh: async () => {} }, revoke: () => () => {}, publish: vi.fn(), redact: text => text });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const call = (id: string, args: Record<string, unknown>, tool = "create_project") => callNested(provider, tool, args, {
+      ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" },
+      requestIdentity: id.repeat(64), effectIdentity: "a".repeat(64)
+    });
+    const path = join(roots.base, "Field"), first = join(roots.base, "Inbox"), second = join(roots.base, "Logs");
+    for (const root of [first, second]) mkdirSync(root);
+    const body = { name: "Field", icon: "text:FX:teal", directories: [{ path: second, access: "read" }, { path: first }] };
+    const initial = store.listTargets();
+    const backend = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs",
+      { key: "workspace.extra_dirs", supported: true, options: ["read_write"] }) });
+    expect(errorData(await call("0", body))).toMatchObject({ errorCode: "UNSUPPORTED_CAPABILITY" });
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs",
+      { key: "workspace.extra_dirs", supported: true }) });
+    for (const bad of [{ icon: "symbol:Bad" }, { directories: [{ path }] }, { directories: [{ path: first }, { path: join(first, "nested") }] },
+      { directories: [{ path: first, access: "root" }] }, { directories: [{ path: first, admin: true }] }]) {
+      expect(errorData(await call("1", { ...body, ...bad }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(errorData(await call("2", body))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await call("2", body))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(approve.mock.calls[0]![0]).toMatchObject({ connectionId: connection.id, summary: expect.stringContaining(body.icon) });
+    expect(approve.mock.calls[1]![0]).toMatchObject({ connectionId: connection.id, risk: "high", summary: expect.stringContaining(first) });
+    expect(approve.mock.calls[1]![0].summary).toContain(second);
+    expect(existsSync(path)).toBe(false);
+    expect(store.listTargets()).toEqual(initial);
+    register.mockImplementationOnce(async () => { renameSync(second, second + "-old"); mkdirSync(second); });
+    expect(errorData(await call("3", body))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(unregister).toHaveBeenCalledOnce();
+    expect(existsSync(path)).toBe(false);
+    expect(manager.list()).toEqual([]);
+    expect(store.listTargets()).toEqual(initial);
+    expect(resultData(await call("4", body))).toMatchObject({ project_path: path, replayed: false });
+    expect(resultData(await call("4", body))).toMatchObject({ project_path: path, replayed: true });
+    expect(approve).toHaveBeenCalledTimes(6);
+    const row = store.listTargets().find(item => item.descriptor.workspaceRoot === path)!;
+    expect(row).toMatchObject({ descriptor: { displayName: "Field", trusted: false }, metadata: { projectIcon: body.icon } });
+    const records = new ExtraDirectoryManager(store).projectSnapshot(row.descriptor.id).records;
+    expect(records).toMatchObject([{ path: second, access: "read_only" }, { path: first, access: "read_write" }]);
+    expect(resultData(await call("5", { working_dir: path }, "remove_project"))).toMatchObject({ removed: true });
+    expect(store.getTarget(row.descriptor.id).metadata).toMatchObject({ state: "archived" });
+    const restore = { working_dir: path, name: "Garden", icon: null };
+    expect(resultData(await call("6", restore))).toMatchObject({ project_path: path, replayed: false });
+    expect(resultData(await call("6", restore))).toMatchObject({ project_path: path, replayed: true });
+    const restored = store.getTarget(row.descriptor.id);
+    expect(restored).toMatchObject({ descriptor: { displayName: "Garden", trusted: false }, metadata: { state: "active" } });
+    expect(restored.metadata).not.toHaveProperty("projectIcon");
+    expect(manager.projectSnapshot(row.descriptor.id).records).toEqual(records);
+    expect(resultData(await call("7", { working_dir: path, directories: [] }))).toMatchObject({ project_path: path });
+    expect(manager.projectSnapshot(row.descriptor.id).records).toEqual([]);
+  });
+
   it("removes a whole project from navigation only and restores just its original visible Backend targets", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });

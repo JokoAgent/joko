@@ -53,7 +53,8 @@ export class HelperProjectChanges {
   }
 
   async change(tool: Action, path: unknown, name: unknown, context: BridgeToolCallContext,
-    owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {
+    owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal,
+    options: Readonly<Record<string, unknown>> = {}) {
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
     const { connection, assertCurrent } = owner;
     const { store, approve, run, publish, redact, revoke } = this.services;
@@ -69,6 +70,18 @@ export class HelperProjectChanges {
       throw new SessionHelperError("INVALID_ARGS", "Use a public name of up to 80 characters.");
     }
     const id = "helper-" + tool.replace("_", "-") + "-" + requestIdentity;
+    const creationProfile = {
+      ...(name !== undefined && { name }),
+      ...(Object.hasOwn(options, "icon") && { icon: options.icon }),
+      ...(Object.hasOwn(options, "directories") && { directories: options.directories })
+    };
+    const existing = tool === "create_project" ? store.findOperation(id) : undefined;
+    const fresh = tool === "create_project" && (existing ? existing.kind === "register_project" : typeof path !== "string" ||
+      !store.listTargets().some(row => visibleProject(row, true) && key(row.descriptor.workspaceRoot) === key(path)));
+    if (tool === "create_project" && !fresh && typeof path === "string" && Object.keys(creationProfile).length) {
+      return projectInfoAction(this.services, this.#pending, tool,
+        { project_key: "local:" + path, field: "profile", value: creationProfile }, context, owner, signal);
+    }
     if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This project change is already in progress.");
     this.#pending.add(id);
     const revoked = new AbortController();
@@ -77,16 +90,13 @@ export class HelperProjectChanges {
       const current = signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal;
       const check = () => { current.throwIfAborted(); assertCurrent(); };
       if (tool === "create_project") {
-        const existing = store.findOperation(id);
-        const fresh = existing ? existing.kind === "register_project" : typeof path !== "string" ||
-          !store.listTargets().some(row => visibleProject(row, true) && key(row.descriptor.workspaceRoot) === key(path));
         if (fresh) {
           if (!this.services.registration) throw new SessionHelperError("HOST_NOT_READY", "Project registration is unavailable.");
           return await registerProject(this.services.registration, { store, approve, check, connection, signal: current,
+            profile: creationProfile, directories: this.services.directories?.manager,
             path: typeof path === "string" ? path : undefined, name: typeof name === "string" ? name.trim() : undefined,
             id, input, effectIdentity, sessionId: context.sessionId, generation: context.generation, redact });
         }
-        if (name !== undefined) throw new SessionHelperError("INVALID_ARGS", "Use rename_project for an already registered project.");
       }
       if (typeof path !== "string") throw changed();
       const displayName = (typeof name === "string" && name.trim()) || basename(path) || path;
