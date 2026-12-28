@@ -1,3 +1,4 @@
+import { mountCapturePin } from "./region-capture-pin.js";
 import { beginRegionRecording } from "./region-capture-live.js";
 
 const bridge = window.jokoRegionCapture;
@@ -206,7 +207,7 @@ function rectangle(a, b) {
 function changeMode(next) {
   mode = next;
   view.dataset.mode = mode;
-  element("controls").hidden = false;
+  element("controls").hidden = mode === "pin";
   element("select-actions").hidden = mode !== "screen";
   element("edit-actions").hidden = mode !== "edit";
   element("live-actions").hidden = mode !== "live";
@@ -233,7 +234,7 @@ async function choose(load, region = false) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (busy || heldPointer !== undefined || event.button !== 0 || picture === undefined) return;
+  if (mode === "pin" || busy || heldPointer !== undefined || event.button !== 0 || picture === undefined) return;
   if (mode === "edit" && marks.length >= 100) return;
   if (mode === "edit" && tool === "text" && !annotationText.value.trim()) { annotationText.focus(); return; }
   heldPointer = event.pointerId;
@@ -478,12 +479,14 @@ for (const action of ["copy", "save"]) {
     finally { busy = false; }
   });
 }
+let clearPin;
 const clearTranslation = bridge?.onTranslationChanged?.(showTranslation);
 const clearShortcut = bridge?.onShortcutStop(() => { void finishRecording(); });
 window.addEventListener("pagehide", () => {
   pageHidden = true;
   clearShortcut?.();
   clearTranslation?.();
+  clearPin?.();
   toolbarObserver.disconnect();
   window.removeEventListener("keydown", handleEditorKey);
   if (pendingPaint) cancelAnimationFrame(pendingPaint);
@@ -510,6 +513,7 @@ try {
   if (!translation && initial.attachAvailable) notice(copy.languageUnavailable);
   await showImage(initial);
   changeMode(initial.mode);
+  if (initial.mode === "pin") clearPin = mountCapturePin(bridge, initial, canvas, notice);
 } catch {
   element("controls").hidden = false;
   notice(copy.unavailable);

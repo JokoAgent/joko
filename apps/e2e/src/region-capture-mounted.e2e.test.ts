@@ -136,6 +136,70 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   }
 });
 
+mounted("keeps pinned capture gestures and shortcuts separate from the selection controls", { timeout: 75_000 }, async () => {
+  fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
+  browser = await chromium.launch({ executablePath: executable!, headless: true });
+  const page = await browser.newPage({ viewport: { width: 400, height: 200 } });
+  await page.addInitScript(() => {
+    const source = document.createElement("canvas");
+    source.width = 200; source.height = 100;
+    const context = source.getContext("2d")!;
+    context.fillStyle = "#ff9800"; context.fillRect(0, 0, 200, 100);
+    const results: unknown[][] = [];
+    const pin = { zoom: 1, opacity: 1, passThrough: false };
+    let update: (state: typeof pin) => void = () => {};
+    Object.assign(window, { pinResults: results, jokoRegionCapture: {
+      read: async () => ({ png: new Uint8Array(await (await new Promise<Blob>(resolve => source.toBlob(blob => resolve(blob!)))).arrayBuffer()),
+        width: 200, height: 100, locale: "en", dark: true, mode: "pin", platform: "linux", pin }),
+      onShortcutStop: () => () => {},
+      onPinChanged: (listener: typeof update) => { update = listener; return () => {}; },
+      pin: async (action: string, value: unknown, x: number, y: number) => {
+        results.push([action, value, x, y]);
+        if (action === "menu") pin.passThrough = true;
+        if (action === "unlock") pin.passThrough = false;
+        if (action === "zoom") pin.zoom = 1.1;
+        if (action === "reset") pin.zoom = 1;
+        if (action === "opacity") pin.opacity = 0.9;
+        update(pin);
+        return true;
+      },
+      cancel: async () => { results.push(["cancel"]); }
+    } });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(fixture.baseUrl + "/region-capture.html");
+  const calls = () => page.evaluate(() => Reflect.get(window, "pinResults") as unknown[][]);
+  const names = async () => (await calls()).map(([action]) => action);
+  await page.locator('[data-mode="pin"] canvas').waitFor();
+  expect(await page.locator("#controls").isVisible()).toBe(false);
+  await page.mouse.move(105, 45);
+  await page.mouse.wheel(0, -100);
+  await expect.poll(calls).toContainEqual(["zoom", 1, 105, 45]);
+  await page.getByText("110%", { exact: true }).waitFor();
+  await page.keyboard.press("0");
+  await page.keyboard.down("Control");
+  try { await page.mouse.wheel(0, 80); await expect.poll(names).toContain("opacity"); }
+  finally { await page.keyboard.up("Control"); }
+  expect(await page.locator("#capture").evaluate(canvas => getComputedStyle(canvas).opacity)).toBe("0.9");
+  await page.mouse.down();
+  await page.mouse.move(155, 75, { steps: 4 });
+  await expect.poll(names).toContain("dragMove");
+  await page.mouse.up();
+  await page.mouse.click(155, 75, { button: "right" });
+  const unlock = page.getByRole("button", { name: "Turn off click through" });
+  await unlock.waitFor();
+  await page.keyboard.press("Control+c");
+  expect(await names()).not.toContain("copy");
+  await unlock.click();
+  await unlock.waitFor({ state: "hidden" });
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+s");
+  await page.mouse.dblclick(60, 40);
+  expect(await names()).toEqual(expect.arrayContaining(["reset", "dragStart", "dragEnd", "menu", "unlock", "copy", "save", "cancel"]));
+  expect(errors).toEqual([]);
+});
+
 mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from the packaged capture page", { timeout: 90_000 }, async () => {
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });

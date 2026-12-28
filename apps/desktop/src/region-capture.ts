@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isScreenshotLanguage, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
+import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
 export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) {
@@ -14,7 +15,7 @@ export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) 
 const MAX_IMAGE_PIXELS = 36_000_000;
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_RECORDING_BYTES = 36 * 1024 * 1024;
-const MAX_PINS = 4;
+const MAX_PINS = 32;
 const FREEZE_TIMEOUT = 5_000;
 const SELECTION_TIMEOUT = 5 * 60_000;
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -49,12 +50,14 @@ interface CaptureSurface {
   readonly image: NativeImage;
   readonly mode: "screen" | "pin";
   readonly display?: Display;
+  pin?: ScreenshotPin;
   selected?: NativeImage;
   selection?: UnitRect;
   output?: { readonly mode: "scroll" | "gif" | "video"; readonly width: number; readonly height: number };
 }
 
 export const REGION_CAPTURE_IPC = {
+  pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
   setTranslation: "joko:region-capture:translation:set", translationChanged: "joko:region-capture:translation:changed",
   read: "joko:region-capture:read", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
   selectWindow: "joko:region-capture:select-window", action: "joko:region-capture:action", cancel: "joko:region-capture:cancel",
@@ -143,7 +146,13 @@ export class DesktopRegionCapture {
       if (this.#requireSurface(event) !== surface) throw new Error("The capture window changed.");
       const attachAvailable = surface.mode === "screen" && this.#ownedNode() !== undefined;
       return { ...captureImage(surface.image), mode: surface.mode, locale: this.#options.locale(), dark: this.#options.dark(),
+        ...(surface.pin && { pin: surface.pin.state, platform: process.platform }),
         attachAvailable, copyToDraft: attachAvailable && !!this.#draftKey, translation: attachAvailable && value ? this.#menu(value) : undefined };
+    });
+    ipc.handle(REGION_CAPTURE_IPC.pin, (event, action: unknown, value: unknown, x: unknown, y: unknown) => {
+      const pin = this.#requireSurface(event).pin;
+      if (!pin) throw new Error("Open a pinned screenshot first.");
+      return pin.command(action, value, x, y);
     });
     ipc.handle(REGION_CAPTURE_IPC.setTranslation, async (event, value: unknown) => {
       const surface = this.#requireScreen(event), generation = this.#generation;
@@ -282,10 +291,17 @@ export class DesktopRegionCapture {
     screen.off("display-metrics-changed", this.#displayChanged);
   }
 
+  closePins(): void {
+    for (const [id, surface] of this.#surfaces) if (surface.pin) {
+      this.#surfaces.delete(id);
+      surface.pin.dispose();
+      if (!surface.window.isDestroyed()) surface.window.destroy();
+    }
+  }
+
   #retireAll = (): void => {
     this.retireSelection();
-    for (const surface of this.#surfaces.values()) if (!surface.window.isDestroyed()) surface.window.destroy();
-    this.#surfaces.clear();
+    this.closePins();
   };
 
   #displayChanged = (_event: unknown, _display: Display, metrics: string[]): void => {
@@ -384,7 +400,7 @@ export class DesktopRegionCapture {
     this.#actionPending = true;
     try {
       const image = captureImage(edited);
-      const name = `Screenshot ${new Date().toISOString().slice(0, 19).replaceAll(":", "-").replace("T", " ")}.png`;
+      const name = screenshotName();
       if (action === "copy") {
         clipboard.writeImage(edited);
         if (this.#draftKey) {
@@ -410,12 +426,13 @@ export class DesktopRegionCapture {
         if (owner === undefined || !this.#options.deliver(owner, { id: randomUUID(), bytes: image.png, name, action,
           ...(action === "attach" && this.#draftKey ? { draftKey: this.#draftKey } : {}), language: target })) return false;
       } else if (action === "pin") {
-        if ([...this.#surfaces.values()].filter(item => item.mode === "pin").length >= MAX_PINS) return false;
-        const display = surface.display ?? screen.getPrimaryDisplay();
-        const area = display.workArea;
-        const ratio = Math.min(1, area.width / image.width * 0.7, area.height / image.height * 0.7);
-        this.#open("pin", edited, { x: area.x + 30, y: area.y + 30, width: Math.max(160, Math.round(image.width * ratio)),
-          height: Math.max(96, Math.round(image.height * ratio)) }, undefined, true);
+        const pins = [...this.#surfaces.values()].filter(item => item.pin && !item.window.isDestroyed());
+        if (pins.length >= MAX_PINS) pins[0]!.window.destroy();
+        const display = surface.display ?? screen.getPrimaryDisplay(), area = display.workArea;
+        const region = regionCaptureCrop(surface.selection, display.bounds);
+        const desired = region ? { ...region, x: display.bounds.x + region.x, y: display.bounds.y + region.y }
+          : { ...area, width: Math.max(1, Math.round(image.width / display.scaleFactor)) };
+        this.#open("pin", edited, initialPinBounds(image, area, desired), undefined, false);
       } else throw new TypeError("Unknown screen capture action.");
       if (generation === this.#generation) this.retireSelection();
       return true;
@@ -485,15 +502,48 @@ export class DesktopRegionCapture {
     return partition;
   }
 
+  #mountPin(surface: CaptureSurface, bounds: Rectangle) {
+    const { window, image } = surface, contents = window.webContents, id = contents.id;
+    const owner = this.#ownedNode();
+    const current = () => !this.#disposed && this.#surfaces.get(id) === surface && !window.isDestroyed()
+      && !contents.isDestroyed() && contents.getURL() === this.#options.entryUrl();
+    const canAsk = () => {
+      const active = this.#options.node();
+      return current() && !!owner && owner.owner === active?.owner && owner.documentOccurrence === active.documentOccurrence;
+    };
+    return new ScreenshotPin({
+      window, bounds, current, canAsk, locale: this.#options.locale, closeAll: () => this.closePins(),
+      publish: state => contents.send(REGION_CAPTURE_IPC.pinChanged, state),
+      export: async command => {
+        if (!current()) return false;
+        if (command === "copy") { clipboard.writeImage(image); return true; }
+        const file = captureImage(image), name = screenshotName();
+        if (command === "ask") return !!owner && canAsk() && this.#options.deliver(owner, {
+          id: randomUUID(), bytes: file.png, name, action: "ask", language: ""
+        });
+        const target = await dialog.showSaveDialog(window, { defaultPath: name, filters: [{ name: "PNG", extensions: ["png"] }] });
+        if (!current() || target.canceled || !target.filePath) return false;
+        await writeFile(target.filePath, file.png);
+        return true;
+      }
+    });
+  }
+
   #open(mode: CaptureSurface["mode"], image: NativeImage, bounds: Rectangle, display: Display | undefined, focus: boolean): void {
     const url = this.#options.entryUrl();
     const window = new BrowserWindow({ ...bounds, title: "Joko", frame: false, show: false, skipTaskbar: true,
-      hasShadow: mode === "pin", resizable: mode === "pin", fullscreenable: false, movable: mode === "pin",
+      hasShadow: mode === "pin", resizable: false, fullscreenable: false, movable: mode === "pin",
+      transparent: mode === "pin" && process.platform === "linux",
       webPreferences: { preload: this.#options.preload, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webSecurity: true, navigateOnDragDrop: false, spellcheck: false, backgroundThrottling: false, session: this.#capturePartition() }
     });
     const contents = window.webContents, contentsId = contents.id;
-    this.#surfaces.set(contentsId, { window, image, mode, ...(display === undefined ? {} : { display }) });
+    const surface: CaptureSurface = { window, image, mode, ...(display === undefined ? {} : { display }) };
+    this.#surfaces.set(contentsId, surface);
+    if (mode === "pin") {
+      surface.pin = this.#mountPin(surface, bounds);
+      window.once("unresponsive", () => { if (!window.isDestroyed()) window.destroy(); });
+    }
     window.setAlwaysOnTop(true, mode === "screen" ? "screen-saver" : "floating");
     if (process.platform === "darwin" && mode === "screen") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -504,11 +554,16 @@ export class DesktopRegionCapture {
     window.once("closed", () => {
       const removed = this.#surfaces.get(contentsId);
       this.#surfaces.delete(contentsId);
+      removed?.pin?.dispose();
       if (removed?.mode === "screen") this.retireSelection();
     });
     window.once("ready-to-show", () => { if (!window.isDestroyed()) focus ? window.show() : window.showInactive(); });
     void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
   }
+}
+
+function screenshotName() {
+  return `Screenshot ${new Date().toISOString().slice(0, 19).replaceAll(":", "-").replace("T", " ")}.png`;
 }
 
 export function regionCaptureControlBounds(selection: Rectangle, displays: readonly Rectangle[]): Rectangle | undefined {

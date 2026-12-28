@@ -398,6 +398,58 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   expect(fixture.adapter().sendCalls).toHaveLength(0);
 });
 
+x11PackagedIt("moves a real pinned region, zooms under the pointer and copies the original pixels on X11", { timeout: 150_000 }, async () => {
+  expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
+  expect(process.env.XDG_SESSION_TYPE).toBe("x11");
+  fixture = await OrchestratorE2eFixture.start();
+  const { application } = await launchSettingsDesktop();
+  const main = await application.firstWindow();
+  await pairSettingsDesktop(main, fixture);
+  await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
+  const button = main.locator('[data-shortcut-id="capture-region"]').getByRole("button", { name: /^(Capture now|开始截图)$/u });
+  const getCapture = async (except?: Page) => {
+    const opened = await waitFor(async () => application.windows().find(page => page !== except && !page.isClosed()
+      && URL.canParse(page.url()) && new URL(page.url()).pathname === "/region-capture.html"),
+    page => page !== undefined, "private X11 screenshot window", 20_000);
+    if (!opened) throw new Error("Missing packaged capture window");
+    return opened;
+  };
+  await button.click();
+  const selection = await getCapture();
+  await selection.locator('[data-mode="screen"] #capture').waitFor();
+  await selection.mouse.move(160, 256);
+  await selection.mouse.down();
+  await selection.mouse.move(640, 512, { steps: 4 });
+  await selection.mouse.up();
+  await selection.locator("#pin").click({ noWaitAfter: true });
+  const pinned = await getCapture(selection);
+  await pinned.locator('[data-mode="pin"] #capture').waitFor();
+  await expect.poll(() => selection.isClosed()).toBe(true);
+  const win = await application.browserWindow(pinned);
+  const bounds = () => win.evaluate(window => window.getBounds());
+  await expect.poll(bounds).toEqual({ x: 160, y: 256, width: 480, height: 256 });
+  expect(await win.evaluate(window => window.isAlwaysOnTop())).toBe(true);
+  const pointer = (...args: string[]) => promisify(execFile)("xdotool", args, { timeout: 5_000 });
+  await pointer("mousemove", "280", "350");
+  await pointer("mousedown", "1");
+  try {
+    await expect.poll(() => pinned.evaluate(() => document.getElementById("capture")!.hasPointerCapture(1))).toBe(true);
+    await pointer("mousemove", "344", "382");
+    await expect.poll(bounds).toEqual({ x: 224, y: 288, width: 480, height: 256 });
+  } finally { await pointer("mouseup", "1"); }
+  await pointer("click", "4");
+  await expect.poll(bounds).toEqual({ x: 212, y: 278, width: 528, height: 282 });
+  await application.evaluate(({ clipboard }) => clipboard.clear());
+  await pinned.keyboard.press("Control+c");
+  await expect.poll(() => application.evaluate(({ clipboard }) => clipboard.readImage().getSize()))
+    .toEqual({ width: 480, height: 256 });
+  await pinned.keyboard.press("0");
+  await expect.poll(bounds).toMatchObject({ width: 480, height: 256 });
+  await pinned.keyboard.press("Escape");
+  await expect.poll(() => pinned.isClosed()).toBe(true);
+  expect(await button.isVisible()).toBe(true);
+});
+
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
   const owner = await fixture.pair("Packaged Vim observer");

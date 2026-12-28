@@ -7265,7 +7265,10 @@ function retireMainWindowDocument(window: BrowserWindow, contents: WebContents, 
   if (retired) desktopSetupAppearance.retire(retired.occurrence);
   recordPackagedSmokeNativeCleanup("main_document_authority_retire_completed");
   if (retired !== undefined) {
-    if (desktopRegionCaptureOwner?.documentOccurrence === retired.occurrence) desktopRegionCaptureOwner = undefined;
+    if (desktopRegionCaptureOwner?.documentOccurrence === retired.occurrence) {
+      desktopRegionCaptureOwner = undefined;
+      desktopRegionCapture?.closePins();
+    }
     desktopCodeHostLogin.retire(retired.occurrence);
     recordPackagedSmokeNativeCleanup("main_document_notifications_retire_started");
     desktopNotifications.retireOwner(retired.endpoint, retired.occurrence);
@@ -9529,6 +9532,8 @@ function registerIpc(): void {
       throw new Error("Screen capture configuration is unavailable or invalid.");
     }
     const documentOccurrence = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (desktopRegionCaptureOwner && (desktopRegionCaptureOwner.owner !== owner
+      || desktopRegionCaptureOwner.documentOccurrence !== documentOccurrence)) desktopRegionCapture.closePins();
     desktopRegionCaptureOwner = owner === null ? undefined : { documentOccurrence, owner };
     selectedRegionCaptureShortcut = accelerator;
     return configureRegionCaptureShortcut();
