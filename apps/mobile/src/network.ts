@@ -4,7 +4,7 @@ import { createProjectCreationClient, type ProjectCreationClient } from "@joko/c
 import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
-import { readProjectArtwork, type ProjectArtworkPreview, type ListProjectDirectoriesResponse } from "@joko/contracts";
+import { readProjectArtwork, type ProjectArtworkPreview, type ListProjectDirectoriesResponse, type ListReviewedSshProjectDirectoriesResponse } from "@joko/contracts";
 import { readMobileDirectoryPage, readMobileProjectReview, type MobileProjectReview } from "./mobile-projects";
 import { readReviewedSshDirectoryPage } from "@joko/connection-transport";
 import { encodeModelSpeed, MobilePartnerVoiceService, type CarPlayTask, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
@@ -618,7 +618,7 @@ export interface MobileNetwork {
   projectDirectoryReview?(credential: PairedCredential, targetId: string, revision: bigint, signal: AbortSignal): Promise<MobileProjectReview>;
   listProjectDirectories?(credential: PairedCredential, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
   listReviewedSshProjectDirectories?(credential: PairedCredential, targetId: string, revision: bigint,
-    review: MobileProjectReview, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
+    review: MobileProjectReview, path: string, signal: AbortSignal): Promise<ListReviewedSshProjectDirectoriesResponse>;
   submit(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   cancelSessionCreation?(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   waitOperation(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation>;

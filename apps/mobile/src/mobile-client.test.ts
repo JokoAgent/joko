@@ -5890,7 +5890,7 @@ describe("mobile Partner private authority", () => {
   it("keeps the mobile project SSH picker off the service account and blocks a substituted Host or project root", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential);
     const owner = projectProfileOwner();
-    const { ListProjectDirectoriesResponseSchema, WorkspaceLocationSchema } = await import("@joko/contracts");
+    const { ListReviewedSshProjectDirectoriesResponseSchema, WorkspaceLocationSchema } = await import("@joko/contracts");
     const ssh = { hostTargetId: "source", hostId: "host", workspaceRoot: "/project" };
     const location = create(WorkspaceLocationSchema, { kind: { case: "sshHost", value: { hostId: ssh.hostId,
       hostTargetId: ssh.hostTargetId, workspaceRootDisplay: ssh.workspaceRoot } } });
@@ -5902,7 +5902,7 @@ describe("mobile Partner private authority", () => {
     network.projectDirectoryReview = reviewed;
     network.listProjectDirectories = vi.fn();
     network.listReviewedSshProjectDirectories = vi.fn(async () =>
-      create(ListProjectDirectoriesResponseSchema, { path: "/srv", parentPath: "/", sshReviewKey: review.reviewKey }));
+      create(ListReviewedSshProjectDirectoriesResponseSchema, { path: "/srv", parentPath: "/", sshReviewKey: review.reviewKey }));
     const app = client(network, saved.storage);
     await app.start();
     const api = app.projectApi("target")!, signal = new AbortController().signal;

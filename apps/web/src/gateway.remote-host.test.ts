@@ -4,7 +4,7 @@ import {
   CapabilitySupport,
   DeviceSshService,
   ProjectArtworkKind, GetProjectArtworkResponseSchema,
-  ExtraDirectoryAccess as Access, GetProjectDirectoryReviewResponseSchema, ListProjectDirectoriesResponseSchema,
+  ExtraDirectoryAccess as Access, GetProjectDirectoryReviewResponseSchema, ListReviewedSshProjectDirectoriesResponseSchema,
   BeginCredentialUploadResponseSchema,
   CreateRemoteHostResponseSchema,
   EntityKind,
@@ -45,7 +45,7 @@ describe("Remote Host gateway", () => {
   it("lists SSH project folders only with the original review and rejects stale or local replies", async () => {
     const reviewKey = "sha256:" + "a".repeat(64);
     const location = { hostId: "builder", hostTargetId: "source", workspaceRootDisplay: "/project" };
-    const reply = create(ListProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/", sshReviewKey: reviewKey,
+    const reply = create(ListReviewedSshProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/", sshReviewKey: reviewKey,
       directories: [{ name: "docs", path: "/opt/docs" }] });
     const list = vi.fn((request: unknown) => {
       expect(request).toMatchObject({ targetId: "remote", expectedRevision: { value: 7n }, reviewKey, path: "/opt" });
@@ -67,7 +67,7 @@ describe("Remote Host gateway", () => {
     const browse = () => paired.listReviewedSshProjectDirectories(review, "/opt", signal);
     await expect(paired.listReviewedSshProjectDirectories({ ...review }, "/opt", signal)).rejects.toThrow("current connection");
     await expect(browse()).resolves.toMatchObject({ directories: [{ path: "/opt/docs" }] });
-    list.mockReturnValueOnce(create(ListProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/" }));
+    list.mockReturnValueOnce(create(ListReviewedSshProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/" }));
     await expect(browse()).rejects.toThrow("listing changed");
     list.mockReturnValueOnce({ ...reply, sshReviewKey: "foreign" });
     await expect(browse()).rejects.toThrow("listing changed");

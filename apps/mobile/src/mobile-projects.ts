@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import {
   EntityKind, OperationMutationSchema, OperationState, TargetState, WorkspaceKind,
-  parseProjectIcon, type ListProjectDirectoriesResponse,
+  parseProjectIcon, type ListProjectDirectoriesResponse, type ListReviewedSshProjectDirectoriesResponse,
   type Operation, type ProjectArtworkPreview, type Snapshot, type Target, type WorkspaceDescriptor
 } from "@joko/contracts";
 import type { PendingOperation } from "./connection-storage";
@@ -32,7 +32,7 @@ export interface MobileProjectApi {
   readonly pending: boolean;
   readonly artwork?: (online: boolean, signal: AbortSignal) => Promise<ProjectArtworkPreview>;
   readonly review?: (signal: AbortSignal) => Promise<MobileProjectReview>;
-  readonly browse?: (path: string, signal: AbortSignal, review?: MobileProjectReview) => Promise<ListProjectDirectoriesResponse>;
+  readonly browse?: (path: string, signal: AbortSignal, review?: MobileProjectReview) => Promise<ListProjectDirectoriesResponse | ListReviewedSshProjectDirectoriesResponse>;
   save(patch: MobileProjectPatch, signal: AbortSignal): Promise<"saved" | "pending" | "refresh" | "changed">;
 }
 

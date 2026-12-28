@@ -1,4 +1,4 @@
-import { ExtraDirectoryAccess, type GetProjectDirectoryReviewResponse, type ListProjectDirectoriesResponse } from "@joko/contracts";
+import { ExtraDirectoryAccess, type GetProjectDirectoryReviewResponse, type ListReviewedSshProjectDirectoriesResponse } from "@joko/contracts";
 
 export interface ReviewedProjectDirectory {
   readonly serverPath: string;
@@ -40,7 +40,7 @@ function assertSshRoots(root: string, rows: readonly { readonly serverPath: stri
   }
 }
 
-export function readReviewedSshDirectoryPage(review: ProjectDirectoryReview, page: ListProjectDirectoriesResponse) {
+export function readReviewedSshDirectoryPage(review: ProjectDirectoryReview, page: ListReviewedSshProjectDirectoriesResponse) {
   const { path, parentPath, directories } = page;
   const prefix = path === "/" ? path : path + "/";
   if (!review.ssh || !review.canAdd || page.$unknown?.length || page.sshReviewKey !== review.reviewKey

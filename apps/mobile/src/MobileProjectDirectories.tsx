@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, TextInput, View } from "react-native";
-import { ExtraDirectoryAccess, type ListProjectDirectoriesResponse } from "@joko/contracts";
+import { ExtraDirectoryAccess } from "@joko/contracts";
 import { ProjectButton, projectText, profileStyles as s, type ProjectControls } from "./MobileProjectControls";
 import { projectPathKey, type MobileProjectApi, type MobileProjectDirectory, type MobileProjectReview } from "./mobile-projects";
 
@@ -12,7 +12,7 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
   readonly onClose: () => void;
 }) {
   const t = projectText(locale), ink = { color: colors.ink }, muted = { color: colors.muted };
-  const [path, setPath] = useState(""), [page, setPage] = useState<ListProjectDirectoriesResponse>();
+  const [path, setPath] = useState(""), [page, setPage] = useState<Awaited<ReturnType<typeof browse>>>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(false);
   const controller = useRef<AbortController | undefined>(undefined);
   const show = async (input: string) => {

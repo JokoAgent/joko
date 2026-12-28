@@ -2920,7 +2920,7 @@ export class MobileClient {
         review: (signal: AbortSignal) => read(signal, async request =>
           requireProjectDirectoryLocation(target, await this.network.projectDirectoryReview!(credential, targetId, revision, request))),
         ...(workspace.trusted && (location.case === "sshHost" ? this.network.listReviewedSshProjectDirectories : this.network.listProjectDirectories) && {
-          browse: (path: string, signal: AbortSignal, review?: MobileProjectReview) => read(signal, request => {
+          browse: (path: string, signal: AbortSignal, review?: MobileProjectReview) => read(signal, async request => {
             if (location.case === "sshHost") {
               if (!review?.canAdd) throw new Error("Review the SSH project.");
               return this.network.listReviewedSshProjectDirectories!(credential, targetId, revision,
