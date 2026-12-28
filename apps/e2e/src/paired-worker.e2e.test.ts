@@ -185,7 +185,9 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       await composer.locator(".model-picker-trigger").click();
       await page.getByRole("button", { name: "All models", exact: true }).click();
       await page.getByPlaceholder("Search models and Providers").fill(REAL_PI_MODEL_ID);
-      await page.getByRole("option").filter({ hasText: "Joko real Pi E2E model" }).click();
+      // The paired computer can publish the same Provider and model before the picker opens.
+      const localRoute = page.locator(`[id$="-model-pi-${REAL_PI_PROVIDER_ID}-${REAL_PI_MODEL_ID}"]`);
+      await page.getByRole("option").and(localRoute).filter({ hasText: "Joko real Pi E2E model" }).click();
       const selectProject = async (container: Locator) => {
         const region = container.getByRole("region", { name: "Paired execution computers" });
         await region.getByRole("button", { name: "Find execution computers" }).click();
@@ -233,6 +235,7 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       await composer.locator(".send-button").click();
       const [goal] = await waitFor(async () => store.listCollaborationGoals(), goals => goals.length === 1, "the team Goal", 30_000);
       const { id: goalId, leadSessionId: viewerSessionId } = goal!;
+      expect(store.getSession(viewerSessionId).descriptor).toMatchObject({ ...model, modelId: REAL_PI_MODEL_ID });
       const read = () => api.getCollaborationGoal({ goalId, viewerSessionId });
       const rejection = await waitFor(read, value => value.tree?.pairedWorkers.some(worker => worker.state === "released" && worker.openingRejected) === true,
         "the actual execution computer rejecting the replacement directory", 50_000);
