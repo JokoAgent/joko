@@ -559,6 +559,8 @@ describe("MobileSettingsScreen", () => {
     state.current = "JokoNight";
     await act(async () => pending.resolve());
     expect(item("open").textContent).toContain("Night");
+    expect(native.alert).toHaveBeenCalledWith("App icon", expect.stringContaining("Try again"));
+    native.alert.mockClear();
     await act(async () => item("open").click());
     await act(async () => item("night").click());
     expect(select).toHaveBeenCalledTimes(1);
@@ -592,6 +594,24 @@ describe("MobileSettingsScreen", () => {
     expect(select).toHaveBeenCalledExactlyOnceWith("");
     expect(item("open").disabled).toBe(false);
   });
+
+  it.each([["", "portrait", "JokoPortrait", "Portrait"], ["JokoPortrait", "default", "", "Default"]] as const)(
+    "reports the actual Home Screen change from %s to %s even when the completion rejects",
+    async (from, choice, to, label) => {
+      const current = { current: from, available: ["JokoPortrait"], dark: true };
+      const read = vi.fn(async () => ({ ...current })).mockResolvedValueOnce(current)
+        .mockResolvedValueOnce({ ...current, current: to });
+      const select = vi.fn(async () => { throw new Error("Unconfirmed callback"); });
+      native.iconBinding.mockReturnValue({ read, select });
+      const view = mount();
+      await act(async () => {});
+      const item = (name: string) => view.container.querySelector<HTMLButtonElement>(`[data-testid="settings.appIcon.${name}"]`)!;
+      await act(async () => item("open").click());
+      await act(async () => item(choice).click());
+      expect(item("open").textContent).toContain(label);
+      expect(select).toHaveBeenCalledExactlyOnceWith(to);
+      expect(native.alert).not.toHaveBeenCalled();
+    });
 
   it("hides iOS app icons when a read completes after the settings screen has left the foreground", async () => {
     const pending = deferred<{ current: string; available: string[]; dark: boolean }>();

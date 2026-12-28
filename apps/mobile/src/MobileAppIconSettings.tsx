@@ -48,9 +48,8 @@ export function MobileAppIconSettings({ foreground, colors, language }: {
     } catch {
       failed = true;
     }
-    // UIKit's acknowledgement can straddle inactive → active. Re-read the owner
-    // after that transition without issuing another icon change. A successful
-    // callback alone cannot establish what the Home Screen currently displays.
+    // A callback can disagree with the applied icon. Only the exact UIKit
+    // readback confirms the choice, including the return to Default.
     let confirmed = await readMobileAppIcon(binding);
     for (const delay of [100, 250, 500, 1000]) {
       if (failed || !active.current || (confirmed && confirmed.current !== state.current)) break;
@@ -61,7 +60,7 @@ export function MobileAppIconSettings({ foreground, colors, language }: {
     pending.current = false;
     if (active.current) {
       if (confirmed) setState(confirmed);
-      if (failed || !confirmed || confirmed.current === state.current) {
+      if (confirmed?.current !== choice) {
         Alert.alert(title, mobileMessage(language, "settings.appIcon.error"));
       }
     }
