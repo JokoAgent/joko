@@ -230,6 +230,47 @@ it("makes the browser limitation explicit without creating a browser file picker
   expect(view.host.querySelector('input[type="file"]')).toBeNull();
 });
 
+it("selects native playlist media, tracks changes from another window and returns to the saved wallpaper", async () => {
+  const native = installNative(settings(1));
+  const key = "c".repeat(64), another = "d".repeat(64);
+  const items = [{ key, name: "Blue sky.png" }, { key: another, name: "Autumn.png" }];
+  const active = { entries: items, current: key, order: "sequence" as const, trigger: "interval" as const, minutes: 10 };
+  const playlist = vi.fn<NonNullable<Api["playlist"]>>()
+    .mockResolvedValueOnce({ cancelled: true })
+    .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(2), playlist: { ...active, current: null } } })
+    .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(3), playlist: active } })
+    .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(4), playlist: { ...active, minutes: 30 } } })
+    .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(6), playlist: { ...active, current: null, trigger: "manual" } } });
+  Object.assign(native.api, { playlist });
+  const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
+  const section = wallpaper(view.host);
+  const canvas = () => required(view.host.querySelector<HTMLElement>(".app")).style.getPropertyValue("--app-wallpaper-image");
+  await click(section, "Add photos or videos");
+  expect(canvas()).toContain(image.url);
+  await click(section, "Add photos or videos");
+  expect(playlist).toHaveBeenLastCalledWith(1, { type: "import" });
+  expect(section.textContent).toContain("Blue sky.png");
+  expect(section.querySelector('[aria-label="Remove Autumn.png from playlist"]')).not.toBeNull();
+  await click(section, "Next wallpaper");
+  expect(playlist).toHaveBeenLastCalledWith(2, { type: "next" });
+  expect(canvas()).toContain(key + ".webp");
+  expect(section.querySelector('li[aria-current="true"]')?.textContent).toBe("Blue sky.png");
+  const input = required(section.querySelector<HTMLInputElement>('input[type="number"]'));
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "30");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => input.blur());
+  expect(playlist).toHaveBeenLastCalledWith(3, { type: "minutes", value: 30 });
+  await act(async () => native.publish({ ...settings(5), playlist: { ...active, current: another, minutes: 30 } }));
+  expect(canvas()).toContain(another + ".webp");
+  await click(section, "Stop and restore single wallpaper");
+  expect(playlist).toHaveBeenLastCalledWith(5, { type: "stop" });
+  expect(canvas()).toContain(image.url);
+  expect(native.api.remove).not.toHaveBeenCalled();
+});
+
 it("plays approved video on request, pauses while hidden or reduced, and removes it across the shared canvas", async () => {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => media);

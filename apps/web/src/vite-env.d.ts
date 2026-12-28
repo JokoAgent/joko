@@ -143,6 +143,7 @@ interface JokoDesktopLoginItemState {
 }
 
 interface JokoDesktopWallpaperSettings {
+  readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
   readonly mode: "none" | "custom";
@@ -631,6 +632,7 @@ interface JokoDesktopApi {
     get(): Promise<JokoDesktopWallpaperSettings>;
     set(change: JokoDesktopWallpaperSettingsChange): Promise<JokoDesktopWallpaperSettings>;
     import(expectedRevision: number): Promise<JokoDesktopWallpaperImportResult>;
+    playlist?(expectedRevision: number, action: import("@joko/contracts").WallpaperPlaylistAction): Promise<JokoDesktopWallpaperImportResult>;
     remove(expectedRevision: number): Promise<JokoDesktopWallpaperSettings>;
     reset(expectedRevision: number): Promise<JokoDesktopWallpaperSettings>;
     onChanged(listener: (settings: JokoDesktopWallpaperSettings) => void): () => void;

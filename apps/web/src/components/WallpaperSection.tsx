@@ -1,12 +1,13 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, JSX, KeyboardEvent } from "react";
 import lightIcon from "@joko/brand-assets/icon-light.svg?url";
 import darkIcon from "@joko/brand-assets/icon-dark.svg?url";
 import lightAvatar from "@joko/brand-assets/avatar-light.svg?url";
 import darkAvatar from "@joko/brand-assets/avatar-dark.svg?url";
-import { ImagePlus, RotateCcw } from "lucide-react";
+import { Check, ImagePlus, RotateCcw, Trash2 } from "lucide-react";
 import type { MessageKey, translate } from "../i18n.js";
-import { useWallpaperSettings, wallpaperVeil } from "../wallpaper-settings.js";
+import { emptyWallpaperPlaylist, type WallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
+import { currentWallpaper, useWallpaperSettings, wallpaperVeil } from "../wallpaper-settings.js";
 import { Button, Spinner } from "./ui.js";
 import { useWallpaperPlaybackFailure } from "./WallpaperVideo.js";
 
@@ -52,15 +53,17 @@ export function DockIconSection({ t }: { readonly t: (key: MessageKey) => string
 }
 
 export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string }): JSX.Element {
-  const { state, reload, setMode, setMaskOpacity, setVisibility, setBlur, setMotion, importImage, removeImage, reset } = useWallpaperSettings();
+  const { state, changePlaylist, reload, setMode, setMaskOpacity, setVisibility, setBlur, setMotion, importImage, removeImage, reset } = useWallpaperSettings();
   const settings = state.settings;
   const disabled = !state.available || state.loading || state.busy || settings === undefined;
   const slidersDisabled = !settings || state.loading || state.busy && state.operation !== "set";
   const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
   const visible = Math.round(settings?.visibility == null ? 100 - wallpaperVeil(settings?.maskOpacity ?? 0.2, dark) : settings.visibility * 100);
   const image = settings?.customImage;
-  const playbackFailed = useWallpaperPlaybackFailure(image?.video ? image.url : undefined);
-  const defaults = settings?.mode === "none" && settings.maskOpacity === 0.2 && settings.visibility == null
+  const playing = currentWallpaper(settings);
+  const playbackFailed = useWallpaperPlaybackFailure(playing?.video ? playing.url : undefined);
+  const rotating = !!settings?.playlist?.current;
+  const defaults = !rotating && settings?.mode === "none" && settings.maskOpacity === 0.2 && settings.visibility == null
     && settings.blur == null && settings.motion !== "dynamic";
   const optionsRef = useRef<HTMLDivElement>(null);
   const restoreSelectionFocus = useRef(false);
@@ -70,7 +73,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
     optionsRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
   }, [disabled, settings?.mode]);
   const choose = (mode: "none" | "custom"): void => {
-    if (!disabled && settings?.mode !== mode) void setMode(mode);
+    if (!disabled && (rotating || settings?.mode !== mode)) void setMode(mode);
   };
   const moveSelection = (event: KeyboardEvent<HTMLButtonElement>): void => {
     if (disabled || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -92,7 +95,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
     {state.busy && <p className="wallpaper-settings__pending" role="status"><Spinner />{t("common.working")}</p>}
     <div ref={optionsRef} className="wallpaper-settings__options" role="radiogroup" aria-label={t("settings.wallpaper.title")}>
       {(["none", "custom"] as const).map((mode) => <button
-        type="button" key={mode} role="radio" aria-checked={(settings?.mode ?? "none") === mode}
+        type="button" key={mode} role="radio" aria-checked={!rotating && (settings?.mode ?? "none") === mode}
         tabIndex={(settings?.mode ?? "none") === mode ? 0 : -1} disabled={disabled}
         onClick={() => choose(mode)} onKeyDown={moveSelection}
       >
@@ -110,7 +113,8 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
       {image != null && <Button disabled={disabled} onClick={() => void removeImage()}>{t(image.video ? "settings.wallpaper.removeVideo" : "settings.wallpaper.remove")}</Button>}
       <p className="muted">{t("settings.wallpaper.hint")}</p>
     </div>
-    {image?.video && settings?.mode === "custom" && <>
+    {changePlaylist && <WallpaperPlaylistControls t={t} list={settings?.playlist ?? emptyWallpaperPlaylist} disabled={disabled} change={changePlaylist} />}
+    {playing?.video && settings && <>
       <label className="wallpaper-settings__actions">
         <input type="checkbox" checked={settings.motion === "dynamic"} disabled={disabled}
           onChange={event => void setMotion(event.currentTarget.checked ? "dynamic" : "static")} />
@@ -143,6 +147,64 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
     </label>
     {state.error !== undefined && state.error !== "dock" && <div className="wallpaper-settings__error" role="alert"><p>{t(state.error === "load" ? "settings.wallpaper.loadFailed" : "settings.wallpaper.saveFailed")}</p><Button disabled={state.busy} onClick={() => void reload()}>{t("common.retry")}</Button></div>}
   </section>;
+}
+
+function WallpaperPlaylistControls({ t, list, disabled, change }: {
+  readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string;
+  readonly list: WallpaperPlaylist;
+  readonly disabled: boolean;
+  readonly change: (action: WallpaperPlaylistAction) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const saveMinutes = () => {
+    const value = Number(draft);
+    setDraft(undefined);
+    if (!disabled && Number.isInteger(value) && value >= 1 && value <= 10080 && value !== list.minutes) {
+      void change({ type: "minutes", value });
+    }
+  };
+  return <fieldset className="wallpaper-playlist" disabled={disabled}>
+    <legend>{t("settings.wallpaper.playlist")}</legend>
+    <div className="wallpaper-settings__actions">
+      <Button disabled={disabled} onClick={() => void change({ type: "import" })}><ImagePlus aria-hidden="true" />{t("settings.wallpaper.addFiles")}</Button>
+      {!!list.entries.length && <Button disabled={disabled} onClick={() => void change({ type: "next" })}>{t("settings.wallpaper.next")}</Button>}
+      {list.current && <Button disabled={disabled} onClick={() => void change({ type: "stop" })}>{t("settings.wallpaper.stop")}</Button>}
+    </div>
+    {!!list.entries.length && <>
+      <ul>{list.entries.map(item => <li key={item.key} aria-current={item.key === list.current || undefined}>
+        {item.key === list.current && <Check aria-hidden="true" />}
+        <span title={item.name}>{item.name}</span>
+        <Button disabled={disabled} aria-label={t("settings.wallpaper.removeEntry", { name: item.name })}
+          onClick={() => void change({ type: "remove", key: item.key })}><Trash2 aria-hidden="true" /></Button>
+      </li>)}</ul>
+      <div className="wallpaper-settings__actions">
+        <label>{t("settings.wallpaper.order")}
+          <select value={list.order} onChange={event => void change({ type: "order", value: event.currentTarget.value === "random" ? "random" : "sequence" })}>
+            <option value="random">{t("settings.wallpaper.random")}</option>
+            <option value="sequence">{t("settings.wallpaper.sequence")}</option>
+          </select>
+        </label>
+        <label>{t("settings.wallpaper.trigger")}
+          <select value={list.trigger} onChange={event => {
+            const value = event.currentTarget.value;
+            if (value === "manual" || value === "interval" || value === "startup") void change({ type: "trigger", value });
+          }}>
+            <option value="manual">{t("settings.wallpaper.manual")}</option>
+            <option value="interval">{t("settings.wallpaper.interval")}</option>
+            <option value="startup">{t("settings.wallpaper.startup")}</option>
+          </select>
+        </label>
+        {list.trigger === "interval" && <label>{t("settings.wallpaper.minutes")}
+          <input type="number" min={1} max={10080} step={1} value={draft ?? list.minutes}
+            onChange={event => setDraft(event.currentTarget.value)} onBlur={saveMinutes}
+            onKeyDown={event => {
+              if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+              if (event.key === "Escape") { event.stopPropagation(); setDraft(undefined); }
+            }} />
+        </label>}
+      </div>
+    </>}
+  </fieldset>;
 }
 
 function isDark() {

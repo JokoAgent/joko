@@ -5,6 +5,7 @@ import { compiledPreloadSource } from "./support/preload-source.js";
 
 interface WallpaperBridge {
   get(): Promise<DesktopWallpaperSettings>;
+  playlist(revision: number, action: unknown): Promise<unknown>;
   set(change: unknown): Promise<DesktopWallpaperSettings>;
   import(revision: unknown): Promise<unknown>;
   remove(revision: unknown): Promise<DesktopWallpaperSettings>;
@@ -53,6 +54,22 @@ function loadPreload(platform = "win32") {
 }
 
 describe("actual Desktop wallpaper preload bridge", () => {
+  it("accepts only typed playlist changes and rejects unowned IDs and local paths on readback", async () => {
+    const f = loadPreload();
+    const entry = { key: image.id, name: "private.png" };
+    const playlist = { entries: [entry], current: image.id, minutes: 10080, trigger: "interval", order: "sequence" };
+    f.invoke.mockResolvedValueOnce({ cancelled: false, settings: { ...settings, playlist } });
+    await expect(f.api.playlist(3, { type: "minutes", value: 10080 })).resolves.toMatchObject({ settings: { playlist } });
+    expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.wallpaperPlaylist, 3, { type: "minutes", value: 10080 });
+    for (const action of [{ type: "import", paths: ["photo"] }, { type: "minutes", value: 0 }, { type: "remove", key: "../img" }]) {
+      await expect(async () => f.api.playlist(3, action)).rejects.toThrow();
+    }
+    expect(f.invoke).toHaveBeenCalledOnce();
+    for (const patch of [{ current: "b".repeat(64) }, { entries: [entry, entry] }, { entries: [{ ...entry, name: "/tmp/image" }] }]) {
+      f.invoke.mockResolvedValueOnce({ ...settings, playlist: { ...playlist, ...patch } });
+      await expect(f.api.get()).rejects.toThrow();
+    }
+  });
   it("advertises only the Mac Dock and rejects unrecognized artwork on both sides", async () => {
     expect(loadPreload().exposed["capabilities"]).not.toContain("appearance.dockIcon");
     const f = loadPreload("darwin");

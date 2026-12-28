@@ -7,7 +7,7 @@ import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoi
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
-import { useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
+import { currentWallpaper, useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
 import { WallpaperVideo } from "./components/WallpaperVideo.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
@@ -368,8 +368,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     return () => window.removeEventListener('hashchange', receive);
   }, []);
   const wallpaper = useWallpaperSettings().state.settings;
-  const wallpaperActive = wallpaper?.mode === "custom" && wallpaper.customImage !== null;
-  const wallpaperVideo = wallpaperActive && wallpaper.customImage?.video ? wallpaper.customImage : undefined;
+  const selectedWallpaper = currentWallpaper(wallpaper);
+  const wallpaperActive = !!wallpaper && !!selectedWallpaper;
+  const wallpaperVideo = selectedWallpaper?.video ? selectedWallpaper : undefined;
   const sessionApplicationWindow = typeof window !== "undefined" && isSessionApplicationWindow(window.location);
   const partnerApplicationWindow = typeof window !== "undefined" && partnerApplicationWindowIdentity(window.location) !== undefined;
   const extensionApplicationWindow = typeof window !== "undefined" && isExtensionApplicationWindow(window.location);
@@ -3566,7 +3567,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       data-task-visit-history={desktopTaskHistory ? "true" : undefined}
       style={{
         ...(wallpaperActive ? {
-          "--app-wallpaper-image": wallpaperVideo ? "none" : `url("${wallpaper.customImage!.url}")`,
+          "--app-wallpaper-image": wallpaperVideo ? "none" : `url("${selectedWallpaper.url}")`,
           ...wallpaperStyle(wallpaper)
         } : {}),
         "--sidebar-width": `${navigationWidth}px`,

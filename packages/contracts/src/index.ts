@@ -88,6 +88,7 @@ export * from "./gen/joko/v1/desktop_voice_conversation_pb.js";
 export * from "./gen/joko/v1/mobile_partner_voice_pb.js";
 export * from "./desktop-speech.js";
 export * from "./desktop-appearance.js";
+export * from "./wallpaper-playlist.js";
 export * from "./desktop-renderer-preferences.js";
 export * from "./desktop-speaker.js";
 export * from "./desktop-local-asr.js";

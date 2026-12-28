@@ -268,6 +268,7 @@ import {
   parseMainWindowCloseSettingsChange,
   type DesktopMainWindowCloseSettingsStore
 } from "./window-close-settings.js";
+import { startWallpaperPlayback } from "./wallpaper-playlist.js";
 import { DesktopWallpaperStore } from "./wallpaper-store.js";
 import { DesktopDockIcon } from "./dock-icon.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
@@ -1435,6 +1436,7 @@ if (!app.requestSingleInstanceLock()) {
       refreshDesktopDockIcon();
     }
     desktopWallpaperStore.onChanged(broadcastDesktopWallpaperSettings);
+    app.once("will-quit", startWallpaperPlayback(desktopWallpaperStore));
     protocol.handle(DESKTOP_WALLPAPER_SCHEME, createDesktopWallpaperProtocolHandler(desktopWallpaperStore));
     await initializeDesktopNativeTaskStatus();
     await initializeDesktopMenuBar();
@@ -10279,6 +10281,14 @@ function registerIpc(): void {
       if (event.sender !== mainWindow?.webContents && !sessionWindows.hasContents(event.sender)) {
         throw new Error("Dock icons require a main or task window.");
       }
+    },
+    pickPlaylistFiles: async event => {
+      const owner = trustedApplicationWindowForContents(event.sender);
+      if (owner === undefined) throw new Error("Wallpaper import requires its current application window.");
+      const selected = await dialog.showOpenDialog(owner, {
+        properties: ["openFile", "multiSelections"], filters: [{ name: "PNG / JPEG / WebP / MP4", extensions: ["png", "jpg", "jpeg", "webp", "mp4"] }]
+      });
+      return selected.canceled ? [] : selected.filePaths;
     },
     pickFile: async event => {
       const owner = trustedApplicationWindowForContents(event.sender);

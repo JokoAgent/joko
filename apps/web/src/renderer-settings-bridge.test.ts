@@ -188,6 +188,7 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   expect(changed).toMatchObject({ revision: fresh.revision, wallpaperRevision: 5, value: { wallpaperBlur: 12, wallpaperVisibility: 0, wallpaperMotion: "dynamic" } });
   expect(await invoke()).toBeUndefined();
   expect(set).toHaveBeenCalledOnce();
+  expect(set.mock.calls[0]?.[0]).not.toHaveProperty("mode");
   expect(publish).not.toHaveBeenCalled();
   if (dock) expect(native.appIcon).toBe("portrait");
   await prepare(changed, true);

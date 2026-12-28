@@ -1095,7 +1095,7 @@ packagedIt("keeps the native window controls clickable and restores project regi
   const choose = wallpaper.getByRole("button", { name: /^(?:Choose image or video|选择图片或视频)$/u });
   await choose.waitFor({ state: "visible" });
   expect(await none.getAttribute("aria-checked")).toBe("true");
-  const replacePicker = (selectedFile: string) => application.evaluateHandle(({ BrowserWindow, dialog }, { windowId, selectedFile }) => {
+  const replacePicker = (selectedFile: string | string[]) => application.evaluateHandle(({ BrowserWindow, dialog }, { windowId, selectedFile }) => {
     const owner = BrowserWindow.fromId(windowId);
     if (!owner) throw new Error("The wallpaper settings window closed before import.");
     const original = dialog.showOpenDialog;
@@ -1103,7 +1103,7 @@ packagedIt("keeps the native window controls clickable and restores project regi
     dialog.showOpenDialog = async (actualOwner: unknown) => {
       restore();
       if (actualOwner !== owner || owner.isDestroyed()) throw new Error("The wallpaper picker opened for another window.");
-      return { canceled: false, filePaths: [selectedFile] };
+      return { canceled: false, filePaths: Array.isArray(selectedFile) ? selectedFile : [selectedFile] };
     };
     return restore;
   }, { windowId: frame.id, selectedFile });
@@ -1227,6 +1227,44 @@ packagedIt("keeps the native window controls clickable and restores project regi
     await main.emulateMedia({ reducedMotion: "reduce" });
     await waitFor(() => movieLayer.evaluate((v: HTMLVideoElement) => v.paused), paused => paused, "motion suspension");
     await playback.uncheck();
+    const savedMovie = await movieLayer.getAttribute("src");
+    const playlist = wallpaper.locator(".wallpaper-playlist");
+    const multiple = await replacePicker([selectedFile, videoFile, selectedFile]);
+    try {
+      await playlist.getByRole("button", { name: /Add photos or videos|添加图片或视频/u }).click();
+      await playlist.getByText("project-icon.png", { exact: true }).waitFor({ state: "visible" });
+      expect(await playlist.locator("li").count()).toBe(2);
+      expect(await movieLayer.getAttribute("src")).toBe(savedMovie);
+      await playlist.locator("select").filter({ has: main.locator('option[value="sequence"]') }).selectOption("sequence");
+      const next = playlist.getByRole("button", { name: /Next wallpaper|下一张壁纸/u });
+      await next.click();
+      await playlist.locator('li[aria-current="true"]').getByText("project-icon.png", { exact: true }).waitFor({ state: "visible" });
+      await movieLayer.waitFor({ state: "detached" });
+      expect(await custom.getAttribute("aria-checked")).toBe("false");
+      const rotated = await main.locator(".app").evaluate(async element => {
+        const url = getComputedStyle(element).getPropertyValue("--app-wallpaper-image").trim().match(/joko-wallpaper:\/\/image\/[a-f0-9]{64}\.webp/u)?.[0];
+        if (!url) throw new Error("Missing active playlist image.");
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      });
+      expect(rotated).toEqual([png.readUInt32BE(16), png.readUInt32BE(20)]);
+      await next.click();
+      await movieLayer.waitFor({ state: "attached" });
+      expect(await movieLayer.getAttribute("src")).toBe(savedMovie);
+      await playlist.locator('li[aria-current="true"] button').click();
+      await movieLayer.waitFor({ state: "detached" });
+      await playlist.getByRole("button", { name: /Stop and restore|停止轮播/u }).click();
+      await movieLayer.waitFor({ state: "attached" });
+      expect(await movieLayer.getAttribute("src")).toBe(savedMovie);
+      expect(await custom.getAttribute("aria-checked")).toBe("true");
+      await playlist.locator("li button").click();
+      await playlist.locator("li").waitFor({ state: "detached" });
+    } finally {
+      await multiple.evaluate(restore => restore());
+      await multiple.dispose();
+    }
     await wallpaper.getByRole("button", { name: /^(?:Remove video|移除视频)$/u }).click();
     await movieLayer.waitFor({ state: "detached" });
     await choose.waitFor({ state: "visible" });

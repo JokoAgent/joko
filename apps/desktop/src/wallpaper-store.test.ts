@@ -3,7 +3,8 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { startWallpaperPlayback } from "./wallpaper-playlist.js";
 import { mkdtemp } from "../test/test-paths.js";
 import { DesktopWallpaperStore, writeWallpaperSettings, type DesktopWallpaperStoreOptions } from "./wallpaper-store.js";
 
@@ -69,6 +70,15 @@ it("keeps the approved MP4 private and preserves static or dynamic playback acro
   await expect(reopened.readVideo(id)).rejects.toThrow();
   expect(await readdir(join(directory, "images"))).not.toContain(id + ".mp4");
   expect(await readFile(input)).toEqual(data);
+  const own = () => undefined;
+  const list = await reopened.playlist(5, { type: "import" }, [input], own);
+  expect(list.playlist?.entries).toEqual([{ name: "background.mp4", video: true, key: id }]);
+  await expect(reopened.readVideo(id)).rejects.toThrow();
+  await reopened.playlist(6, { type: "next" }, [], own);
+  expect(Buffer.from(await reopened.readVideo(id))).toEqual(data);
+  await reopened.playlist(7, { type: "stop" }, [], own);
+  await expect(reopened.readVideo(id)).rejects.toThrow();
+  expect(await readdir(join(directory, "images"))).toContain(id + ".mp4");
 });
 
 async function secondImage(root: string): Promise<string> {
@@ -79,6 +89,81 @@ async function secondImage(root: string): Promise<string> {
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
 describe("Desktop wallpaper store", () => {
+  it("retains the single wallpaper throughout a deduplicated playlist, across launch and removal", async () => {
+    const { directory, store, selected, root, source } = await fixture();
+    const another = await secondImage(root);
+    const single = (await store.importFromSelectedFile(selected, 1)).customImage!;
+    const own = () => undefined;
+    const result = await store.playlist(2, { type: "import" }, [selected, another, selected], own);
+    expect(JSON.stringify(result)).not.toContain(root);
+    expect(result.playlist).toMatchObject({ trigger: "manual", current: null, order: "random", minutes: 10 });
+    expect(result.playlist!.entries.map(item => item.name)).toEqual(["selected.png", "replacement.png"]);
+    const second = result.playlist!.entries[1]!.key;
+    await expect(store.readImage(second)).rejects.toThrow();
+    await store.playlist(3, { type: "order", value: "sequence" }, [], own);
+    const start = await store.playlist(4, { type: "trigger", value: "startup" }, [], own);
+    expect(start.playlist?.current).toBe(single.id);
+    const restored = new DesktopWallpaperStore({ directory });
+    expect(await restored.initialize()).toEqual(start);
+    const advanced = deferred();
+    const unsubscribe = restored.onChanged(() => advanced.resolve());
+    const quit = startWallpaperPlayback(restored);
+    await advanced.promise;
+    unsubscribe();
+    expect(restored.get().playlist?.current).toBe(second);
+    expect(await restored.readImage(second)).toBeInstanceOf(Uint8Array);
+    expect((await restored.set({ expectedRevision: 6, visibility: 0 })).playlist?.current).toBe(second);
+    expect((await restored.playlist(7, { type: "remove", key: second }, [], own)).playlist?.current).toBe(single.id);
+    expect(await readdir(join(directory, "images"))).toEqual([single.id + ".webp"]);
+    expect(await restored.playlist(8, { type: "stop" }, [], own))
+      .toMatchObject({ playlist: { current: null, trigger: "manual" }, mode: "custom", customImage: single });
+    await restored.playlist(9, { type: "next" }, [], own);
+    expect(await restored.set({ expectedRevision: 10, mode: "none" })).toMatchObject({ mode: "none", playlist: { current: null } });
+    await restored.remove(11);
+    expect(await readdir(join(directory, "images"))).toEqual([single.id + ".webp"]);
+    await restored.playlist(12, { type: "remove", key: single.id }, [], own);
+    expect(await readdir(join(directory, "images"))).toEqual([]);
+    expect(await readFile(selected)).toEqual(source);
+    quit();
+  });
+
+  it("rotates without repeating, keeps the interval during display edits and retires the timer on stop", async () => {
+    const { root, store, selected } = await fixture();
+    const own = () => undefined;
+    await store.playlist(1, { type: "import" }, [selected, await secondImage(root)], own);
+    await store.playlist(2, { type: "minutes", value: 1 }, [], own);
+    const initial = await store.playlist(3, { type: "trigger", value: "interval" }, [], own);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const dispose = startWallpaperPlayback(store);
+    try {
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(store.get()).toEqual(initial);
+      await store.set({ expectedRevision: 4, blur: 4 });
+      const tick = deferred();
+      const unsubscribe = store.onChanged(() => tick.resolve());
+      await vi.advanceTimersByTimeAsync(1_000);
+      await tick.promise;
+      unsubscribe();
+      expect(store.get().playlist?.current).not.toBe(initial.playlist?.current);
+      const stopped = await store.playlist(6, { type: "stop" }, [], own);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(store.get()).toEqual(stopped);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { dispose(); vi.useRealTimers(); }
+  });
+
+  it("rolls back a broken multi-file import and rejects invalid intervals without publishing", async () => {
+    const { store, selected, directory, root } = await fixture();
+    const invalid = join(root, "bad.png");
+    await writeFile(invalid, "invalid bytes");
+    const own = () => undefined;
+    await expect(store.playlist(1, { type: "import" }, [selected, invalid], own)).rejects.toThrow();
+    expect(await readdir(join(directory, "images"))).toEqual([]);
+    for (const value of [0, 10081, 1.5, NaN]) await expect(store.playlist(1, { type: "minutes", value }, [], own)).rejects.toThrow();
+    expect(store.get().revision).toBe(1);
+    expect(store.get().playlist).toBeUndefined();
+  });
+
   it("persists explicit zero visibility across theme changes, rejects invalid effects and resets without dropping media", async () => {
     const { store, selected, directory } = await fixture();
     const { customImage } = await store.importFromSelectedFile(selected, 1);

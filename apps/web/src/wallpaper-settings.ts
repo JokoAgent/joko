@@ -1,8 +1,9 @@
+import { parseWallpaperPlaylist, type WallpaperPlaylistAction } from "@joko/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 type WallpaperApi = NonNullable<JokoDesktopApi["wallpaper"]>;
 type WallpaperPatch = Omit<JokoDesktopWallpaperSettingsChange, "expectedRevision">;
-type OperationKind = "set" | "import" | "remove" | "reset";
+type OperationKind = "set" | "import" | "remove" | "reset" | "playlist";
 
 export interface WallpaperSettingsState {
   readonly available: boolean;
@@ -16,6 +17,7 @@ export interface WallpaperSettingsState {
 interface PendingOperation {
   readonly kind: OperationKind;
   readonly patch?: WallpaperPatch;
+  readonly action?: WallpaperPlaylistAction;
 }
 
 const UNAVAILABLE: WallpaperSettingsState = Object.freeze({ available: false, loading: false, busy: false });
@@ -162,7 +164,9 @@ class WallpaperSettingsStore {
         else if (operation.kind === "reset") result = await this.api.reset(expectedRevision);
         else if (operation.kind === "remove") result = await this.api.remove(expectedRevision);
         else {
-          const imported = await this.api.import(expectedRevision);
+          const imported = operation.action
+            ? await this.api.playlist!(expectedRevision, operation.action)
+            : await this.api.import(expectedRevision);
           if (!isImportResult(imported)) throw new TypeError("Invalid wallpaper import result.");
           if (!imported.cancelled) result = imported.settings;
         }
@@ -199,6 +203,7 @@ class WallpaperSettingsStore {
   };
   setVisibility = (visibility: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { visibility } });
   setBlur = (blur: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { blur } });
+  changePlaylist = (action: WallpaperPlaylistAction): Promise<void> => this.#enqueue({ kind: "playlist", action });
   setAppIcon = (appIcon: NonNullable<JokoDesktopWallpaperSettings["appIcon"]>): Promise<void> =>
     this.#enqueue({ kind: "set", patch: { appIcon } });
   setMotion = (motion: "static" | "dynamic"): Promise<void> => this.#enqueue({ kind: "set", patch: { motion } });
@@ -234,7 +239,7 @@ function wallpaperEffects(entry: Record<string, unknown>) {
 }
 
 export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
-  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
+  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
     || value["version"] !== 1 || !Number.isSafeInteger(value["revision"]) || (value["revision"] as number) < 1
     || (value["mode"] !== "none" && value["mode"] !== "custom")
     || typeof value["maskOpacity"] !== "number" || !Number.isFinite(value["maskOpacity"])
@@ -255,6 +260,7 @@ export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaper
   return {
     version: 1, revision: value["revision"] as number, mode: value["mode"], maskOpacity: value["maskOpacity"],
     ...wallpaperEffects(value),
+    ...(Object.hasOwn(value, "playlist") && { playlist: parseWallpaperPlaylist(value["playlist"]) }),
     customImage: image === null ? null : {
       ...(image["video"] === true && { video: true as const }), id: image["id"] as string, url: image["url"] as string,
       width: image["width"] as number, height: image["height"] as number
@@ -280,6 +286,7 @@ export function useWallpaperSettings() {
   }, [api]);
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? unavailableSnapshot, unavailableSnapshot);
   return {
+    changePlaylist: typeof api?.playlist === "function" ? store?.changePlaylist : undefined,
     state, reload: store?.reload ?? noOperation, setMode: store?.setMode ?? noOperation,
     setMaskOpacity: store?.setMaskOpacity ?? noOperation, importImage: store?.importImage ?? noOperation,
     setVisibility: store?.setVisibility ?? noOperation, setBlur: store?.setBlur ?? noOperation,
@@ -293,6 +300,14 @@ export function useWallpaperSettings() {
 export function wallpaperVeil(mask: number, dark: boolean): number {
   const base = dark ? 65 : 55;
   return mask <= 0.6 ? base + mask * 40 : base + 24 + (mask - 0.6) * (76 - base) / 0.4;
+}
+
+export function currentWallpaper(settings?: JokoDesktopWallpaperSettings) {
+  const list = settings?.playlist;
+  const entry = list?.current && list.entries.find(item => item.key === list.current);
+  if (!entry) return settings?.mode === "custom" ? settings.customImage ?? undefined : undefined;
+  return { id: entry.key, video: entry.video,
+    url: entry.video ? `joko-wallpaper://video/${entry.key}.mp4` : `joko-wallpaper://image/${entry.key}.webp` };
 }
 
 export function wallpaperStyle(settings: JokoDesktopWallpaperSettings) {

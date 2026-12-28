@@ -49,6 +49,7 @@ export const DESKTOP_CHANNELS = {
   mainWindowCloseSettingsSet: "joko:main-window-close-settings:set",
   mainWindowCloseSettingsChanged: "joko:main-window-close-settings:changed",
   wallpaperGet: "joko:wallpaper:get",
+  wallpaperPlaylist: "joko:wallpaper:playlist",
   wallpaperSet: "joko:wallpaper:set",
   wallpaperImport: "joko:wallpaper:import",
   wallpaperRemove: "joko:wallpaper:remove",
@@ -1094,6 +1095,7 @@ export interface DesktopMainWindowCloseSettingsChange {
 }
 
 export interface DesktopWallpaperSettings {
+  readonly playlist?: import("@joko/contracts").WallpaperPlaylist;
   readonly version: 1;
   readonly revision: number;
   readonly mode: "none" | "custom";

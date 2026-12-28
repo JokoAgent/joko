@@ -3374,6 +3374,14 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .wallpaper-settings__options strong { font-size: var(--text-11); font-weight: 550; }
 .wallpaper-settings__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .wallpaper-settings__actions p { flex-basis: 100%; }
+.wallpaper-playlist { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 0; border: 0; }
+.wallpaper-playlist legend { padding: 0 0 10px; font-size: var(--text-12); font-weight: 600; }
+.wallpaper-playlist ul { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; }
+.wallpaper-playlist li { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.wallpaper-playlist li > svg { width: 16px; height: 16px; color: var(--accent-strong); }
+.wallpaper-playlist li span { flex: 1; font-size: var(--text-12); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wallpaper-playlist label { display: grid; gap: 6px; font-size: var(--text-11); color: var(--text-soft); }
+.wallpaper-playlist input, .wallpaper-playlist select { min-height: 32px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); padding: 4px 8px; border-radius: var(--radius-sm); }
 .wallpaper-settings__mask { display: flex; align-items: center; gap: 12px; font-size: var(--text-11); color: var(--text-soft); }
 .wallpaper-settings__mask > input { min-width: 0; flex: 1; accent-color: var(--accent); }
 .wallpaper-settings__mask > output { width: 36px; text-align: right; font-variant-numeric: tabular-nums; }

@@ -1,3 +1,4 @@
+import { parseWallpaperPlaylistAction } from "@joko/contracts";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import {
   DESKTOP_CHANNELS,
@@ -9,9 +10,10 @@ import type { DesktopWallpaperStore } from "./wallpaper-store.js";
 
 export interface DesktopWallpaperIpcOptions {
   readonly ipc: Pick<IpcMain, "handle">;
-  readonly store: () => Pick<DesktopWallpaperStore, "get" | "set" | "importFromSelectedFile" | "remove" | "reset">;
+  readonly store: () => Pick<DesktopWallpaperStore, "get" | "set" | "playlist" | "importFromSelectedFile" | "remove" | "reset">;
   readonly captureOwner: (event: IpcMainInvokeEvent) => () => void;
   readonly assertDockOwner: (event: IpcMainInvokeEvent) => void;
+  readonly pickPlaylistFiles: (event: IpcMainInvokeEvent) => Promise<readonly string[]>;
   readonly pickFile: (event: IpcMainInvokeEvent) => Promise<string | undefined>;
 }
 
@@ -58,6 +60,23 @@ export function registerDesktopWallpaperIpc(options: DesktopWallpaperIpcOptions)
     const revision = requireDesktopWallpaperRevision(parameters[0]);
     assertCurrent();
     return options.store().reset(revision, assertCurrent);
+  }));
+  options.ipc.handle(DESKTOP_CHANNELS.wallpaperPlaylist, (event, ...parameters: unknown[]) => request<DesktopWallpaperImportResult>(event, async assertCurrent => {
+    if (parameters.length !== 2) throw new TypeError("Playlist changes require a revision and action.");
+    const revision = requireDesktopWallpaperRevision(parameters[0]);
+    const action = parseWallpaperPlaylistAction(parameters[1]);
+    const store = options.store();
+    if (store.get().revision !== revision) throw new Error("The wallpaper playlist changed.");
+    if (action.type !== "import") return { cancelled: false, settings: await store.playlist(revision, action, [], assertCurrent) };
+    if (importActive) throw new Error("The wallpaper picker is already open.");
+    importActive = true;
+    try {
+      const paths = await options.pickPlaylistFiles(event);
+      assertCurrent();
+      if (!paths.length) return { cancelled: true };
+      if (store.get().revision !== revision) throw new Error("The wallpaper playlist changed during import.");
+      return { cancelled: false, settings: await store.playlist(revision, action, paths, assertCurrent) };
+    } finally { importActive = false; }
   }));
   options.ipc.handle(DESKTOP_CHANNELS.wallpaperImport, (event, ...parameters: unknown[]) => request<DesktopWallpaperImportResult>(event, async assertCurrent => {
     if (parameters.length !== 1) throw new TypeError("Wallpaper import requires one revision.");

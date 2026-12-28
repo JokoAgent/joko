@@ -107,6 +107,7 @@ import type { IpcRendererEvent } from "electron";
 import type { StreamBridgeRequest } from "@jokoagent/linkspan-core/stream";
 
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+const wallpaperContract = require("@joko/contracts/wallpaper-playlist") as typeof import("@joko/contracts");
 const nativeTaskStatusContract = require("./native-task-status-contract.js") as typeof import("./native-task-status-contract.js");
 
 // Keep the sandbox preload self-contained at runtime: sandboxed preloads use
@@ -163,6 +164,7 @@ const DESKTOP_CHANNELS = {
   mainWindowCloseSettingsSet: "joko:main-window-close-settings:set",
   mainWindowCloseSettingsChanged: "joko:main-window-close-settings:changed",
   wallpaperGet: "joko:wallpaper:get",
+  wallpaperPlaylist: "joko:wallpaper:playlist",
   wallpaperSet: "joko:wallpaper:set",
   wallpaperImport: "joko:wallpaper:import",
   wallpaperRemove: "joko:wallpaper:remove",
@@ -919,6 +921,9 @@ const desktopApi = Object.freeze({
       ipcRenderer.invoke(DESKTOP_CHANNELS.wallpaperGet).then(parseDesktopWallpaperSettings),
     set: (change: DesktopWallpaperSettingsChange): Promise<DesktopWallpaperSettings> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.wallpaperSet, parseDesktopWallpaperSettingsChange(change)).then(parseDesktopWallpaperSettings),
+    playlist: (expectedRevision: number, action: import("@joko/contracts").WallpaperPlaylistAction): Promise<DesktopWallpaperImportResult> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.wallpaperPlaylist, requireDesktopWallpaperRevision(expectedRevision),
+        wallpaperContract.parseWallpaperPlaylistAction(action)).then(parseDesktopWallpaperImportResult),
     import: (expectedRevision: number): Promise<DesktopWallpaperImportResult> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.wallpaperImport, requireDesktopWallpaperRevision(expectedRevision)).then(parseDesktopWallpaperImportResult),
     remove: (expectedRevision: number): Promise<DesktopWallpaperSettings> =>
@@ -2592,7 +2597,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
 function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper settings are invalid.");
   const entry = value as Record<string, unknown>;
-  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
+  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon" && key !== "playlist").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
     || entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper settings are invalid.");
   const revision = requireDesktopWallpaperRevision(entry["revision"]);
   const maskOpacity = entry["maskOpacity"];
@@ -2612,7 +2617,8 @@ function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings
     customImage = Object.freeze({ ...(fields["video"] === true && { video: true as const }), id: fields["id"], url: fields["url"] as string, width: fields["width"] as number, height: fields["height"] as number });
   }
   if (entry["mode"] === "custom" && customImage === null) throw new TypeError("Wallpaper image is unavailable.");
-  return Object.freeze({ version: 1, revision, mode: entry["mode"], maskOpacity, customImage, ...wallpaperEffects(entry) });
+  return Object.freeze({ version: 1, revision, mode: entry["mode"], maskOpacity, customImage, ...wallpaperEffects(entry),
+    ...(Object.hasOwn(entry, "playlist") && { playlist: wallpaperContract.parseWallpaperPlaylist(entry.playlist) }) });
 }
 
 function parseDesktopWallpaperImportResult(value: unknown): DesktopWallpaperImportResult {

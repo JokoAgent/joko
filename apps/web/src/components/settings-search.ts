@@ -75,7 +75,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ], { subsection: "appearance", aliases: ["appearance", "theme", "font", "language", "外观", "主题", "字体", "语言"] }),
   ...group("general", "settings.appearance", ["settings.dockIcon.title"], { subsection: "appearance",
     capability: "appearance.dockIcon", aliases: ["macOS", "app icon", "应用图标", "程序坞"] }),
-  ...group("general", "settings.appearance", ["settings.wallpaper.title"], { subsection: "appearance", capability: "appearance.wallpaper" }),
+  ...group("general", "settings.appearance", ["settings.wallpaper.title", "settings.wallpaper.playlist", "settings.wallpaper.order",
+    "settings.wallpaper.trigger", "settings.wallpaper.minutes"], { subsection: "appearance", capability: "appearance.wallpaper" }),
   ...group("general", "settings.applicationBehavior", [
     "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut", "settings.sendShortcutSmart",
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",

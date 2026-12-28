@@ -146,7 +146,8 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
               if (currentWallpaperApi() !== wallpaper || (next.wallpaperId === "custom" && !hasImage)) throw invalid();
               // The native store can publish before IPC loses its acknowledgement.
               mayHaveCommitted = true;
-              const result = await wallpaper.set({ expectedRevision: expected.wallpaperRevision, mode: next.wallpaperId,
+              const result = await wallpaper.set({ expectedRevision: expected.wallpaperRevision,
+                ...(reset || next.wallpaperId !== before.wallpaperId ? { mode: next.wallpaperId } : {}),
                 maskOpacity: next.wallpaperOverlay, visibility: next.wallpaperVisibility, blur: next.wallpaperBlur,
                 ...(next.wallpaperMotion !== undefined && { motion: next.wallpaperMotion }),
                 ...(next.appIcon !== undefined && next.appIcon !== before.appIcon && { appIcon: next.appIcon }) });

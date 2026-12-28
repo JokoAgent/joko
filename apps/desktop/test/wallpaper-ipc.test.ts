@@ -7,7 +7,7 @@ type StorePort = ReturnType<DesktopWallpaperIpcOptions["store"]>;
 type Handler = (event: IpcMainInvokeEvent, ...parameters: unknown[]) => unknown;
 const FAILURE = "Wallpaper settings could not be changed. Read the current state and try again.";
 const CHANNELS = [DESKTOP_CHANNELS.wallpaperGet, DESKTOP_CHANNELS.wallpaperSet, DESKTOP_CHANNELS.wallpaperImport,
-  DESKTOP_CHANNELS.wallpaperRemove, DESKTOP_CHANNELS.wallpaperReset] as const;
+  DESKTOP_CHANNELS.wallpaperRemove, DESKTOP_CHANNELS.wallpaperReset, DESKTOP_CHANNELS.wallpaperPlaylist] as const;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -40,16 +40,18 @@ function fixture() {
   }, assert));
   const remove = vi.fn<StorePort["remove"]>(async (revision, assert) => commit(revision, { mode: "none", customImage: null }, assert));
   const reset = vi.fn<StorePort["reset"]>(async (revision, assert) => commit(revision, { mode: "none", maskOpacity: 0.2 }, assert));
-  const store: StorePort = { get, set, importFromSelectedFile: importImage, remove, reset };
+  const pickPlaylistFiles = vi.fn<DesktopWallpaperIpcOptions["pickPlaylistFiles"]>(async () => []);
+  const playlist = vi.fn<StorePort["playlist"]>(async (revision, _action, _paths, assert) => commit(revision, {}, assert));
+  const store: StorePort = { get, set, playlist, importFromSelectedFile: importImage, remove, reset };
   const handle: IpcMain["handle"] = (channel, listener) => { handlers.set(channel, listener); };
   const assertDockOwner = vi.fn<DesktopWallpaperIpcOptions["assertDockOwner"]>();
-  registerDesktopWallpaperIpc({ ipc: { handle }, store: () => store, captureOwner, pickFile, assertDockOwner });
+  registerDesktopWallpaperIpc({ ipc: { handle }, store: () => store, captureOwner, pickFile, pickPlaylistFiles, assertDockOwner });
   const invoke = async (channel: string, ...parameters: unknown[]): Promise<unknown> => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error("The requested handler was not registered.");
     return handler(event, ...parameters);
   };
-  return { handlers, invoke, event, assertDockOwner, get, set, importImage, remove, reset, pickFile, captureOwner, assertCurrent,
+  return { handlers, invoke, event, assertDockOwner, pickPlaylistFiles, playlist, get, set, importImage, remove, reset, pickFile, captureOwner, assertCurrent,
     retire: () => { current = false; }, value: () => value,
     advanceRevision: () => { value = { ...value, revision: value.revision + 1 }; } };
 }
@@ -64,7 +66,27 @@ describe("Desktop wallpaper IPC", () => {
     expect(await f.invoke(DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 1, appIcon: "mark" }))
       .toMatchObject({ revision: 2, appIcon: "mark" });
   });
-  it("registers only the five request channels and returns the owning Store projections", async () => {
+  it("keeps playlist paths in the native chooser and fences replacement, cancellation and nested imports", async () => {
+    const f = fixture();
+    const run = (action: unknown) => f.invoke(DESKTOP_CHANNELS.wallpaperPlaylist, 1, action);
+    await expect(run({ type: "import", paths: ["file"] })).rejects.toThrow(FAILURE);
+    await expect(run({ type: "minutes", value: 10081 })).rejects.toThrow(FAILURE);
+    expect(f.pickPlaylistFiles).not.toHaveBeenCalled();
+    await expect(run({ type: "import" })).resolves.toEqual({ cancelled: true });
+    const selecting = deferred<string[]>();
+    f.pickPlaylistFiles.mockReturnValueOnce(selecting.promise);
+    const change = run({ type: "import" });
+    await expect(f.invoke(DESKTOP_CHANNELS.wallpaperImport, 1)).rejects.toThrow(FAILURE);
+    f.advanceRevision();
+    selecting.resolve(["private.png"]);
+    await expect(change).rejects.toThrow(FAILURE);
+    expect(f.playlist).not.toHaveBeenCalled();
+    f.pickPlaylistFiles.mockResolvedValueOnce(["a.jpg", "b.mp4"]);
+    const result = await f.invoke(DESKTOP_CHANNELS.wallpaperPlaylist, 2, { type: "import" });
+    expect(f.playlist).toHaveBeenCalledWith(2, { type: "import" }, ["a.jpg", "b.mp4"], f.assertCurrent);
+    expect(result).toEqual({ cancelled: false, settings: f.value() });
+  });
+  it("registers only the six request channels and returns the owning Store projections", async () => {
     const f = fixture();
     expect([...f.handlers.keys()].sort()).toEqual([...CHANNELS].sort());
     expect(await f.invoke(DESKTOP_CHANNELS.wallpaperGet)).toEqual(f.value());
