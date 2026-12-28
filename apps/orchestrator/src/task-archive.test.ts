@@ -96,6 +96,7 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
   const search = { current: undefined as MessageSearchEmbeddingCoordinator | undefined };
+  const prediction = { current: undefined as { state(): { enabled: boolean; available: boolean; unavailableReason: string } } | undefined };
   const codex = { current: false, ready: false };
   const declarations = ["joko-document-tools-policy", "joko-remote-host-policy", "joko-collaboration-tools", "joko-contacts-tools"]
     .map(id => ({ id, displayName: "tool", description: "tool settings", productDefaultEnabled: id !== "joko-remote-host-policy" }));
@@ -108,7 +109,7 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const subagents = { current: undefined as HelperSubagents | undefined };
   const rendererSettings = new RendererSettingsCoordinator(f.application.connections);
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
-    rendererSettings,
+    rendererSettings, promptPrediction: () => prediction.current,
     subagents: () => subagents.current,
     memory: () => memoryTarget,
     locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies,
@@ -121,7 +122,7 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project, subagents, rendererSettings };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, prediction, policies, declarations, codex, memoryTarget, project, subagents, rendererSettings };
 }
 
 it.each(["dedicated", "shared"])("fences application settings by connection, document, single approval and committed readback, including loss after dispatch (%s)", async mode => {
@@ -250,6 +251,48 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
     expect(await f.call("update_app_settings", change, f.owner(32))).toMatchObject({ data: { replayed: true } });
     expect(f.approve).toHaveBeenCalledOnce();
     expect(await read()).toMatchObject({ value: { ...base, ...patch } });
+    expect(await f.call("list_app_settings", { query: "promptRecommendations" })).toMatchObject({ data: { sections: [] } });
+    f.prediction.current = { state: () => ({ enabled: true, available: true, unavailableReason: "" }) };
+    const active = await read();
+    expect(active).toMatchObject({ value: { promptRecommendations: true }, nodeOwnedFields: ["promptRecommendations"] });
+    const set = { section, expectedRevision: active.revision, patch: { promptRecommendations: false } };
+    expect(await f.call("update_app_settings", { ...set, patch: { ...set.patch, theme: "light" } }, f.owner(33)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    f.approve.mockResolvedValueOnce(false);
+    const denied = f.call("update_app_settings", set, f.owner(34));
+    await reply();
+    expect(await denied).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    const setting = () => f.store.findSetting("service", "orchestrator", "settings.prompt_recommendation");
+    expect(setting()).toBeUndefined();
+    const approved = f.call("update_app_settings", set, f.owner(35));
+    await reply();
+    await reply();
+    const saved = await approved;
+    expect(saved).toMatchObject({ data: { approved: true, replayed: false,
+      overrides: { promptRecommendations: false }, value: { ...base, ...patch, promptRecommendations: false } } });
+    expect(f.approve.mock.lastCall?.[0]).toMatchObject({ summary: expect.stringContaining("all connected clients") });
+    const after = setting();
+    expect(after?.value).toEqual({ enabled: false });
+    expect(await f.call("update_app_settings", set, f.owner(35))).toMatchObject({ data: { replayed: true } });
+    expect(setting()?.revision).toBe(after?.revision);
+    const latest = await read();
+    expect(latest.revision).toBe((saved?.data as { revision: string }).revision);
+    const reset = await f.call("reset_app_settings", { section: "promptRecommendations", expectedRevision: String(after?.revision) }, f.owner(36));
+    expect(reset).toMatchObject({ data: { approved: true, value: { enabled: true }, overrides: {} } });
+    expect(setting()?.value).toEqual({});
+    const stale = f.call("update_app_settings", { ...set, expectedRevision: latest.revision }, f.owner(37));
+    await reply();
+    expect(await stale).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    f.approve.mockImplementationOnce(async () => {
+      f.store.setSetting("service", "orchestrator", "settings.prompt_recommendation", { enabled: false });
+      f.store.setSetting("service", "orchestrator", "settings.prompt_recommendation", {});
+      return true;
+    });
+    const restored = f.call("update_app_settings", { ...set, expectedRevision: (await read()).revision }, f.owner(38));
+    await reply();
+    await reply();
+    expect(await restored).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(setting()?.value).toEqual({});
   } finally { await stream.return?.(); }
 });
 

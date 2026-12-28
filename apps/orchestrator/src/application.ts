@@ -1501,6 +1501,7 @@ export async function createOrchestratorApplication(
     new PersonalDevelopmentReportTools(() => personalDevelopmentCoordinator)
   );
   let messageSearchForHelperTools: MessageSearchEmbeddingCoordinator | undefined;
+  let promptPredictionForHelperTools: PromptPredictionService | undefined;
   let workspaceServiceForExternalImport: WorkspaceService | undefined;
   let historyChangesForHelper: WorkspaceChangeSetService | undefined;
   const externalSessionImport = new ExternalSessionImportManager({
@@ -1583,6 +1584,7 @@ export async function createOrchestratorApplication(
       rendererSettings,
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
+      promptPrediction: () => promptPredictionForHelperTools,
       toolPolicies: () => toolPolicies,
       codex: codexCompactionOwner,
       auxiliary: () => auxiliaryTextForMemory,
@@ -4005,7 +4007,7 @@ export async function createOrchestratorApplication(
       partners.canonicalCaller(profile.canonicalSessionId);
       return { id: profile.id, name: profile.displayName, description: profile.description, canonicalSessionId: profile.canonicalSessionId, revision: profile.revision };
     } });
-  const promptPrediction = new PromptPredictionService({ store, auxiliary: auxiliaryText });
+  const promptPrediction = promptPredictionForHelperTools = new PromptPredictionService({ store, auxiliary: auxiliaryText });
   const sessionNavigation = navigationForHelperTools = new SessionNavigationCoordinator({ store, auxiliary: auxiliaryText, credentials });
   let browser: BrowserProvider | undefined;
   let browserTransfers: BrowserTransferCoordinator | undefined;

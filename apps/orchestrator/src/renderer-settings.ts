@@ -119,6 +119,7 @@ export class RendererSettingsCoordinator {
     const expected = await request();
     check();
     return {
+      assertCurrent: check,
       snapshot: view(live, section, expected),
       async write(interactionId: string, requested: contract.RendererValue, reset: boolean) {
         const actual = await request({ interactionId, expected, requested, reset });

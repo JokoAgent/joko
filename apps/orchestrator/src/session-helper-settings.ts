@@ -37,6 +37,7 @@ const patches = {
   builtinTools: z.strictObject({ docs: z.boolean(), ssh: z.boolean(), collab: z.boolean() }).partial(),
   lsp: toggle,
   chatEmbedding: toggle,
+  promptRecommendations: toggle,
   silentEncryptedRetry: toggle,
   "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
   "git-safety": z.strictObject({ mode: z.enum(["off", "existing-git", "all-projects"]) }).partial(),
@@ -52,8 +53,8 @@ const patches = {
 type Section = keyof typeof patches;
 const entries = {
   preferences: { title: "Application preferences", zh: "应用偏好",
-    effect: "Change the original application client's language, theme, task notifications, composer, link and reading preferences. This section cannot be reset.",
-    zhEffect: "更改原客户端的语言、主题、任务通知、消息输入、链接与阅读偏好。此项不支持整体重置。", defaults: undefined },
+    effect: "Change language, theme, notifications, composer, links, reading, Files and Home in the original client. Update promptRecommendations separately because it affects the whole computer. No section reset.",
+    zhEffect: "更改原客户端的语言、主题、通知、输入、链接、阅读、文件与首页偏好。提示推荐影响整台电脑，须单独修改。此项不支持整体重置。", defaults: undefined },
   appearance: { title: "Fonts and zoom", zh: "字体与缩放",
     effect: "Set fonts and window zoom on the original client. Empty names use the default fonts. A null terminal size follows the code size. Wallpaper stays unchanged.",
     zhEffect: "更改原客户端的字体与窗口缩放。留空使用默认字体，终端字号设为 null 时跟随代码字号。保留现有壁纸。", defaults: undefined },
@@ -82,6 +83,10 @@ const entries = {
   chatEmbedding: { title: "Semantic chat search", zh: "聊天语义搜索",
     effect: "Indexing can send new task messages and search queries to the configured embedding provider. Turning it off lets queued work finish.",
     zhEffect: "开启索引后，可能将新任务消息和搜索词发送给配置的向量模型供应商。关闭后，已入队的索引任务会继续完成。", defaults: NODE_TOGGLE_DEFAULTS.chatEmbedding },
+  promptRecommendations: { title: "Next prompt recommendations", zh: "提示推荐",
+    effect: "Apply to all clients of this computer. When enabled, the configured auxiliary text model may use recent task messages to suggest the next prompt.",
+    zhEffect: "影响连接到这台电脑的所有客户端。开启后，已配置的辅助文本模型可根据最近的任务消息推荐下一条提示。",
+    defaults: NODE_TOGGLE_DEFAULTS.promptRecommendations },
   silentEncryptedRetry: { title: "Silent retry for incompatible reasoning history", zh: "加密推理历史不兼容时静默重试",
     effect: "Compatible Backends may retry a rejected turn without the incompatible reasoning history. Applies to new and active sessions.",
     zhEffect: "请求被拒时，支持此设置的后端可移除不兼容的推理历史后重试。对新建和运行中的会话生效。", defaults: NODE_TOGGLE_DEFAULTS.silentEncryptedRetry },
@@ -113,12 +118,14 @@ const read = z.discriminatedUnion("section", [
   z.strictObject({ section: z.enum(withOptions), cursor: z.string().regex(/^[a-f0-9]{64}\.\d{1,8}$/u).optional() })
 ]);
 const reviewedSections = ["preferences", "appearance", "builtinTools", "memory", "subagent-models", ...withOptions] as const;
+const predictionField = z.strictObject({ promptRecommendations: z.boolean() });
 const reset = z.discriminatedUnion("section", [
   z.strictObject({ section: section.exclude(reviewedSections), expectedRevision: revision }),
   z.strictObject({ section: z.enum(reviewedSections).exclude(["preferences"]), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
-  z.strictObject({ section: z.literal("preferences"), expectedRevision: policyRevision, patch: patches.preferences }),
+  z.strictObject({ section: z.literal("preferences"), expectedRevision: policyRevision,
+    patch: z.union([patches.preferences.omit({ promptRecommendations: true }), predictionField]) }),
   z.strictObject({ section: z.literal("appearance"), expectedRevision: policyRevision, patch: patches.appearance }),
   z.strictObject({ section: z.literal("teammate-default-model"), expectedRevision: policyRevision, patch: partnerModelPatch }),
   z.strictObject({ section: z.literal("auxiliary-models"), expectedRevision: policyRevision, patch: auxiliaryPatch }),
@@ -128,6 +135,7 @@ const update = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision, patch: patches.builtinTools }),
   z.strictObject({ section: z.literal("lsp"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("chatEmbedding"), expectedRevision: revision, patch: toggle }),
+  z.strictObject({ section: z.literal("promptRecommendations"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("silentEncryptedRetry"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("task-management"), expectedRevision: revision, patch: patches["task-management"] }),
   z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
@@ -284,7 +292,10 @@ export class SessionHelperSettings {
     if (isRendererSetting(id)) {
       const { snapshot } = await readRenderer(this.services, owner, sessionId, id, signal);
       owner.assertCurrent();
-      return { ...this.#describe(id, owner.canUpdate), ...snapshot, patchSchema: schema(patches[id]) };
+      const shape = z.strictObject(Object.fromEntries(Object.entries(patches[id].shape)
+        .filter(([key]) => key !== "promptRecommendations" && Object.hasOwn(snapshot.value, key))));
+      const patchSchema = schema("promptRecommendations" in snapshot.value ? z.union([shape, predictionField]) : shape);
+      return { ...this.#describe(id, owner.canUpdate), ...snapshot, patchSchema };
     }
     const snapshot = this.#snapshot(id);
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
@@ -332,6 +343,7 @@ export class SessionHelperSettings {
       case "codex-compaction":
       case "lsp":
       case "chatEmbedding":
+      case "promptRecommendations":
       case "silentEncryptedRetry":
         commitNodeToggle(this.services.store, change.section, change.patch?.enabled);
         break;

@@ -25072,7 +25072,7 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          store.setSetting("service", "orchestrator", "settings.prompt_recommendation", patch.resetEnabled ? {} : { enabled });
+          commitNodeToggle(store, "promptRecommendations", patch.resetEnabled ? undefined : enabled);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }
       });

@@ -499,6 +499,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "appearance", "automations", "media-and-input", "accounts-and-mobile"
     ].map(id => expect.objectContaining({ id }))) });
     for (const [query, capabilityId] of [["语音", "input.voice"], ["手机设置", "mobile.preferences"],
+      ["提示推荐", "application.prompt-recommendations"], ["智能发送", "application.preferences"], ["首页用量", "application.preferences"],
       ["壁纸", "appearance.wallpaper"], ["进程优先级", "runtimes.resources"], ["定时任务", "automations.schedule"]]) {
       expect(resultData(await list(query!)), query).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ capabilityId })]) });
     }
