@@ -1162,9 +1162,9 @@ final class JokoConnectionUITests: XCTestCase {
             XCTFail("The original task must still own its active Back button. titleMatched=\(matched), candidates=\(matchCount), frameMatched=\(frameMatched), hittable=\(hittable).")
             return
         }
-        // Use the center of the verified label, clear of the leading screen
-        // edge. Send one ordinary touch even when the hierarchy updates late.
-        hit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
+        // Tap the verified native button once, as for the other header actions.
+        // Let XCTest resolve its activation point after the last layout pass.
+        hit.tap()
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
             !header.exists && back.count == 0 && menu.exists && menu.isEnabled && menu.isHittable

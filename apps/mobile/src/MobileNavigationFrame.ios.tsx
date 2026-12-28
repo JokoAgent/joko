@@ -26,8 +26,12 @@ export function MobileNavigationFrame({ children, dark = false }: { readonly chi
     const previous = current.current;
     const sameButtons = (left: readonly MobileNavigationButton[], right: readonly MobileNavigationButton[]): boolean =>
       left.length === right.length && left.every((button, index) => button.id === right[index]?.id);
+    // The rail dispatches by index, so a change to either list must retire
+    // its native target. Horizontal controls are keyed React views. Replacing
+    // their whole UIKit header during a role read cancels an active Back tap.
     const retained = previous?.owner === owner && previous.header.mode === header.mode
-      && sameButtons(previous.header.leading, header.leading) && sameButtons(previous.header.trailing, header.trailing);
+      && (header.mode !== "rail" || sameButtons(previous.header.leading, header.leading)
+        && sameButtons(previous.header.trailing, header.trailing));
     const next = { owner, header, target: retained ? previous.target : ++targetSequence.current };
     current.current = next; setSlot(next);
   }, []);

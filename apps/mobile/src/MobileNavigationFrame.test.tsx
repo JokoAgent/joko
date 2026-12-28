@@ -55,6 +55,7 @@ vi.mock("react-native-screens", async () => {
 vi.mock("./MobileAdaptiveWindow", () => ({ useMobileAdaptiveWindow: () => ({ width: 390, height: 844,
   insets: { top: 24, right: 0, bottom: 20, left: 0 }, barEdge: environment.edge }) }));
 vi.mock("./MobileTaskHeaderIcon", () => ({ MobileTaskHeaderIcon: () => null }));
+vi.mock("./MobileTaskHeaderChrome", () => import("./MobileTaskHeaderChrome.ios"));
 vi.mock("./MobileActionSheet", () => ({ MobileActionSheet: () => null }));
 vi.mock("@expo/ui", async () => {
   const { createElement: element } = await import("react");
@@ -120,6 +121,15 @@ it("uses one UIKit scene across native, inline, rail and share headers while ret
     expect(host.querySelectorAll('[role="header"]')).toHaveLength(1); expect(host.querySelector('[data-testid="task.header.inline"]')).toBeNull();
     act(() => scene.onHeaderHeightChange!({ nativeEvent: { headerHeight: 68 } } as never));
     expect(JSON.parse(host.querySelector('[data-testid="task.header.system-spacer"]')!.getAttribute("data-style")!)).toEqual({ height: 44 });
+    const backControl = host.querySelector<HTMLButtonElement>('[data-testid="task.header.back"]')!;
+    expect(backControl).not.toBeNull();
+    const horizontalTarget = nativeTarget, updatedBack = vi.fn();
+    render({ detailsOnly: true, onNavigate: updatedBack, title: "Current task updated" });
+    expect(nativeTarget).toBe(horizontalTarget);
+    expect(host.querySelector('[data-testid="task.header.back"]')).toBe(backControl);
+    act(() => backControl.click());
+    expect(updatedBack).toHaveBeenCalledOnce();
+    expect(back).not.toHaveBeenCalled();
     render({ persistentNavigation: true }); expect(chrome.hidden).toBe(true);
     expect(host.querySelector('[data-testid="task.header.inline"]')).not.toBeNull();
     environment.edge = "right"; render(); expect(chrome.hidden).toBe(false);

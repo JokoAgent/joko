@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -98,10 +98,12 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
       : action.id === "files" ? files : desktop) : undefined;
   const trailing = identity || detailsOnly ? [more] : [...(contextual ?? [desktop, files]), more];
   const titleWidth = mobileTaskHeaderTitleWidth(Math.max(0, window.width - window.insets.left - window.insets.right), !!list, detailsOnly);
-  const leading = <View style={styles.leading}>
-    {list && <MobileTaskHeaderButtons buttons={[list]} colors={colors} focusRef={quickSwitch?.ref} />}
-    <MobileTaskHeaderButtons buttons={[back]} colors={colors} focusRef={navigationRef} />
-  </View>;
+  // Keep the native leading host stable across unrelated timeline and role
+  // reads. Both actions consult the current, mounted header at dispatch time.
+  const leading = useMemo(() => <View style={styles.leading}>
+    {list && <MobileTaskHeaderButtons key="list" buttons={[list]} colors={colors} focusRef={quickSwitch?.ref} />}
+    <MobileTaskHeaderButtons key="back" buttons={[back]} colors={colors} focusRef={navigationRef} />
+  </View>, [list?.label, quickSwitch?.ref, navigationLabel, navigationRef, colors.ink, colors.surface, colors.dark]);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const heading = <View style={[styles.heading, readingSurface]}>
     <View style={[styles.titleRow, Platform.OS === "ios" && styles.centered]}>
