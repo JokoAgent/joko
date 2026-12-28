@@ -44,8 +44,29 @@ describe("Partner portrait v1", () => {
     expect(() => changePortraitChoice(value, "eyes", "invisible")).toThrow(RangeError);
   });
 
-  it("offers a new owner an unused preset before custom combinations without changing a legacy node", () => {
-    expect(suggestPartnerAvatar(legacy, ["orbit"])).toBe("orbit");
+  it("suggests only advertised looks on older nodes and balances them after every one is in use", () => {
+    expect(suggestPartnerAvatar(legacy, ["orbit"])).toBe("spark");
+    expect(suggestPartnerAvatar({ avatarPresets: ["orbit"] }, ["orbit"])).toBe("orbit");
+    expect(suggestPartnerAvatar({ avatarPresets: [] }, [])).toBeUndefined();
+    expect(suggestPartnerAvatar({ ...legacy, avatarPortraitVersion: 2 }, [...partnerAvatarPresets, "orbit"])).toBe("spark");
+  });
+
+  it("avoids a preset's editable alias and hidden edits when offering a new invitation", () => {
+    const original = decodePartnerPortrait("orbit")!;
+    expect(suggestPartnerAvatar(available, [encodePartnerPortrait(original)])).toBe("spark");
+    expect(suggestPartnerAvatar(available, [encodePartnerPortrait({ ...original, frameColor: "ink" })])).toBe("spark");
+    expect(suggestPartnerAvatar(legacy, [encodePartnerPortrait(original)])).toBe("spark");
+    const invited: string[] = [];
+    for (let i = 0; i < 32; i++) invited.push(suggestPartnerAvatar(available, invited)!);
+    expect(invited.slice(0, 4)).toEqual(partnerAvatarPresets);
+    expect(new Set(invited).size).toBe(invited.length);
+    for (const close of [false, true]) {
+      const drawings = invited.map(id => partnerPortraitSvg(id, close).replaceAll(/portrait1-[a-z0-9]+-[01]-/g, ""));
+      expect(new Set(drawings).size).toBe(invited.length);
+    }
+  });
+
+  it("offers a new owner an unused preset before custom combinations", () => {
     expect(suggestPartnerAvatar(available, ["orbit"])).toBe("spark");
     expect(suggestPartnerAvatar(available, partnerAvatarPresets)).toBe(portraitLooks[0]!.id);
     expect(new Set(portraitLooks.map(item => item.id)).size).toBe(20);

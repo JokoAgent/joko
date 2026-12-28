@@ -1,5 +1,5 @@
 import {
-  canTintPortraitFrame, changePortraitChoice, decodePartnerPortrait, encodePartnerPortrait, partnerAvatarAvailable, PARTNER_PORTRAIT_VERSION, portraitHasLenses,
+  canTintPortraitFrame, changePortraitChoice, decodePartnerPortrait, encodePartnerPortrait, partnerAvatarAvailable, PARTNER_PORTRAIT_VERSION, portraitChoices, portraitHasLenses,
   shufflePartnerPortrait, type PartnerPortrait, type PortraitField
 } from "./partner-portrait.js";
 
@@ -37,18 +37,47 @@ export const portraitLooks = styles.map(([en, zh, changes]) => ({
   en, zh, id: typeof changes === "string" ? changes : encodePartnerPortrait({ ...decodePartnerPortrait("orbit")!, ...changes })
 }));
 
-/** Choose a stable first suggestion only when starting a new invitation. */
+// Compare the visible parts only for a new suggestion. A preset, its editable
+// equivalent and edits to hidden controls can draw the same two portraits.
+// Never rewrite a saved choice or use a portrait to identify a partner.
+function suggestionKey(id: string): string {
+  const look = decodePartnerPortrait(id);
+  if (!look) return id;
+  const uncovered = look.head === "none";
+  return JSON.stringify([look.hair, look.fringe, look.eyes, look.left, look.right, look.glasses, look.head,
+    uncovered && look.tuft, uncovered && look.ears, uncovered && look.bridge]);
+}
+
 export function suggestPartnerAvatar(directory: { readonly avatarPortraitVersion?: number; readonly avatarPresets: readonly string[] },
   nearby: readonly string[]): string | undefined {
-  const first = directory.avatarPresets[0];
-  if (directory.avatarPortraitVersion !== PARTNER_PORTRAIT_VERSION) return first;
-  const used = new Set(nearby);
-  const primary = directory.avatarPresets.find(id => !used.has(id));
-  if (primary) return primary;
-  const next = portraitLooks.find(look => !used.has(look.id) && partnerAvatarAvailable(look.id, directory));
+  const counts = new Map<string, number>();
+  for (const id of nearby) {
+    const key = suggestionKey(id);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let leastUsed: string | undefined;
+  let min = Infinity;
+  for (const id of directory.avatarPresets) {
+    const count = counts.get(suggestionKey(id)) ?? 0;
+    if (!count) return id;
+    if (count < min) { leastUsed = id; min = count; }
+  }
+  if (directory.avatarPortraitVersion !== PARTNER_PORTRAIT_VERSION) return leastUsed;
+  const next = portraitLooks.find(look => !counts.has(suggestionKey(look.id)) && partnerAvatarAvailable(look.id, directory));
   if (next) return next.id;
-  const current = decodePartnerPortrait(first ?? "orbit") ?? decodePartnerPortrait("orbit")!;
-  return encodePartnerPortrait(shufflePartnerPortrait(current, new Set(), nearby));
+  let current = decodePartnerPortrait(leastUsed ?? "orbit") ?? decodePartnerPortrait("orbit")!;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    current = shufflePartnerPortrait(current, new Set(), nearby);
+    const id = encodePartnerPortrait(current);
+    if (!counts.has(suggestionKey(id))) return id;
+  }
+  // With many similar neighbours the component balancer can keep picking the
+  // same combination. Walk distinct hair and eye choices before conceding a tie.
+  for (const hair of portraitChoices.hair) for (const eyes of portraitChoices.eyes) {
+    const id = encodePartnerPortrait({ ...current, hair, eyes });
+    if (!counts.has(suggestionKey(id))) return id;
+  }
+  return encodePartnerPortrait(current);
 }
 
 type Selection = { readonly id: string; readonly locked: ReadonlySet<PortraitField> };

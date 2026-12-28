@@ -3,6 +3,15 @@ import { mobilePartnerCreationDraft, validateMobilePartnerCreationDraft } from "
 import { creationSnapshot } from "./test/mobile-partner-creation";
 
 describe("Partner creation draft", () => {
+  it("chooses a distinct advertised avatar on both generations and preserves an explicitly repeated choice", () => {
+    for (const avatarPortraitVersion of [undefined, 1]) {
+      const current = { ...creationSnapshot, options: { ...creationSnapshot.options, avatarPortraitVersion },
+        names: [{ partnerId: "ada", displayName: "Ada", avatarPreset: "orbit" }] };
+      const draft = mobilePartnerCreationDraft(current)!;
+      expect(draft.avatar).toBe("spark");
+      expect(validateMobilePartnerCreationDraft(current, { ...draft, displayName: "Beryl", avatar: "orbit" }).avatar).toBe("orbit");
+    }
+  });
   it("starts enabled for independent capability settings and retains an inherited disabled policy", () => {
     const base = { ...creationSnapshot, options: { ...creationSnapshot.options, defaultCapabilities: undefined } };
     expect(mobilePartnerCreationDraft(base)?.capabilities.inputHandoff).toBe(true);

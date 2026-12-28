@@ -711,6 +711,7 @@ describe("PartnersPage", () => {
     await act(async () => button(document.body, "partners.invite").click());
     const invite = required(document.body.querySelector<HTMLElement>("[role='dialog']"));
     expect(invite.querySelector(".partner-avatar-edit")).toBeNull();
+    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--spark")).toBeTruthy();
     const name = required(invite.querySelector<HTMLInputElement>("input[required]"));
     await act(async () => {
       setNativeValue(name, "Nova");
