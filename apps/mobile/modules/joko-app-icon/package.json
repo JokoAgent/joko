@@ -1,0 +1,9 @@
+{
+  "name": "@joko/mobile-app-icon",
+  "version": "0.1.0",
+  "description": "Device-local Home Screen icon choices for Joko on iOS.",
+  "private": true,
+  "peerDependencies": {
+    "expo": "*"
+  }
+}

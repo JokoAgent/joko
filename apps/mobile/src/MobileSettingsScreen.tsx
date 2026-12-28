@@ -24,6 +24,7 @@ import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
 import { ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
+import { MobileAppIconSettings } from "./MobileAppIconSettings";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
 import type { MobileDiagnosticsState } from "./mobile-diagnostics";
 import {
@@ -512,6 +513,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
         onPress={() => void changeTheme(preference)} />)}
     </View>
     {theme.error && <ErrorNotice colors={colors} text={t("settings.theme.error")} />}
+    <MobileAppIconSettings foreground={foreground} colors={colors} language={locale.effectiveLocale} />
     {props.wallpaper?.supported && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.section, { color: colors.muted }]}>{t("settings.wallpaper")}</Text>
       <View style={styles.actionRow}>

@@ -2,7 +2,7 @@ const { promises: fs } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { createRequire } = require("node:module");
-const { withAndroidManifest, withDangerousMod } = require("expo/config-plugins");
+const { withAndroidManifest, withDangerousMod, withXcodeProject, IOSConfig } = require("expo/config-plugins");
 const sharp = require("sharp");
 
 const expoRequire = createRequire(require.resolve("expo/package.json"));
@@ -18,6 +18,44 @@ const { setIconsAsync: setIosIconsAsync } = require(path.join(
 
 const lightOutput = "icon-light.png";
 const darkOutput = "icon-dark.png";
+const alternates = {
+  JokoNight: { source: "icon", fixedDark: true },
+  JokoCompact: { source: "icon", size: 768 },
+  JokoPortrait: { source: "avatar" }
+};
+
+function setJokoAlternateIconNames(project) {
+  const target = project.pbxNativeTargetSection()[project.getFirstTarget().uuid];
+  const list = project.pbxXCConfigurationList()[target.buildConfigurationList];
+  const configs = project.pbxXCBuildConfigurationSection();
+  for (const { value } of list.buildConfigurations) {
+    configs[value].buildSettings.ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = `"${Object.keys(alternates).join(" ")}"`;
+  }
+}
+
+async function writeJokoAlternateIcons(projectRoot, catalog) {
+  const root = path.resolve(projectRoot, "../../packages/brand-assets/src");
+  for (const [name, { source, fixedDark, size = 1024 }] of Object.entries(alternates)) {
+    const directory = path.join(catalog, name + ".appiconset");
+    await fs.mkdir(directory, { recursive: true });
+    const images = [];
+    for (const variant of fixedDark ? ["light"] : ["light", "dark"]) {
+      const dark = fixedDark || variant === "dark";
+      const file = path.join(root, source + (dark ? "-dark.svg" : "-light.svg"));
+      const background = dark ? "#0d0d0d" : "#f2f2f2";
+      const margin = (1024 - size) / 2;
+      const filename = variant + ".png";
+      await sharp(await fs.readFile(file), { density: 192 })
+        .resize(size, size, { fit: "contain", position: source === "avatar" ? "south" : "centre", background })
+        .extend({ top: margin, bottom: margin, left: margin, right: margin, background })
+        .flatten({ background }).png().toFile(path.join(directory, filename));
+      images.push({ idiom: "universal", platform: "ios", size: "1024x1024", filename,
+        ...(variant === "dark" && { appearances: [{ appearance: "luminosity", value: "dark" }] }) });
+    }
+    const contents = { images, info: { version: 1, author: "xcode" } };
+    await fs.writeFile(path.join(directory, "Contents.json"), JSON.stringify(contents, null, 2) + "\n");
+  }
+}
 
 /**
  * Expo's native icon pipeline accepts raster input only. Keep SVG as the sole
@@ -46,6 +84,10 @@ function withJokoNativeBrand(config) {
     }
     return modConfig;
   }]);
+  config = withXcodeProject(config, mod => {
+    setJokoAlternateIconNames(mod.modResults);
+    return mod;
+  });
   return withDangerousMod(config, ["ios", async (modConfig) => {
     if (!modConfig.modRequest.introspect) {
       await withTemporaryJokoNativeBrandAsync(modConfig.modRequest.projectRoot, (generated) =>
@@ -53,6 +95,9 @@ function withJokoNativeBrand(config) {
           ...modConfig,
           ios: { ...modConfig.ios, icon: { light: generated.light, dark: generated.dark } }
         }, modConfig.modRequest.projectRoot));
+      const { projectRoot, platformProjectRoot } = modConfig.modRequest;
+      await writeJokoAlternateIcons(projectRoot, path.join(platformProjectRoot,
+        IOSConfig.XcodeUtils.getProjectName(projectRoot), "Images.xcassets"));
     }
     return modConfig;
   }]);
@@ -98,4 +143,6 @@ async function render(source, output) {
 
 module.exports = withJokoNativeBrand;
 module.exports.generateJokoNativeBrandAsync = generateJokoNativeBrandAsync;
+module.exports.writeJokoAlternateIcons = writeJokoAlternateIcons;
+module.exports.setJokoAlternateIconNames = setJokoAlternateIconNames;
 module.exports.nativeBrandFileNames = Object.freeze({ lightOutput, darkOutput });

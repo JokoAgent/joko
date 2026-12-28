@@ -148,7 +148,7 @@ jobs:
           src/MobileAutomationsScreen.test.tsx src/MobileTaskSharingScreen.test.tsx src/MobilePartnerNetworkScreen.test.tsx src/MobileSharedConnectionScreen.test.tsx
           src/MobilePartnerDirectoryScreen.test.tsx src/mobile-computer-usage.test.ts src/MobileExtensionsScreen.test.tsx
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/MobileDeviceTerminalScreen.test.tsx src/mobile-release-artifact.test.mjs
-          src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts
+          src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts src/native-brand.test.mjs
           src/MobileMarkdownMessage.test.tsx src/MobilePendingSendBubble.test.tsx src/watch-voice/watch-voice.test.ts
 
       - name: Verify project editing, directory grants, original save receipts and task navigation
@@ -652,6 +652,14 @@ jobs:
 
       - name: Verify the Simulator application's local signature
         run: codesign --verify --deep --strict "$RUNNER_TEMP/joko-ios-simulator/Build/Products/Debug-iphonesimulator/Joko.app"
+
+      - name: Verify selectable icons in the built iOS application
+        run: |
+          app="$RUNNER_TEMP/joko-ios-simulator/Build/Products/Debug-iphonesimulator/Joko.app"
+          plutil -convert json -o - "$app/Info.plist" | jq -e '
+            (.CFBundleIcons.CFBundleAlternateIcons | keys) as $names |
+            (["JokoNight", "JokoCompact", "JokoPortrait"] - $names | length) == 0'
+          grep -q 'JokoAppIconModule' "$(find apps/mobile/ios/Pods -name ExpoModulesProvider.swift -path '*Pods-Joko/*' -print -quit)"
 
       - name: Verify opt-in voice entitlement, scene and audio background mode
         working-directory: apps/mobile

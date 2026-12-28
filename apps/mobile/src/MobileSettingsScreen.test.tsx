@@ -59,6 +59,7 @@ import type { TimelineRow } from "./timeline";
 const native = vi.hoisted(() => ({
   alert: vi.fn(),
   pickWallpaper: vi.fn(),
+  iconBinding: vi.fn<() => import("./mobile-app-icon").MobileAppIconBinding | undefined>(),
   copied: vi.fn(async (_value: string) => undefined),
   scan: undefined as ((event: { data: string }) => void) | undefined,
   requestCamera: vi.fn(async () => ({ granted: true })),
@@ -196,7 +197,11 @@ vi.mock("react-native", async () => {
 
 vi.mock("expo-clipboard", () => ({ setStringAsync: native.copied }));
 vi.mock("expo-crypto", async () => ({ randomUUID: (await import("node:crypto")).randomUUID }));
-vi.mock('react-native-svg', () => ({ default: 'svg', Rect: 'rect' }));
+vi.mock('react-native-svg', () => ({ default: 'svg', Rect: 'rect',
+  SvgXml: ({ width }: { width: number }) => createElement("svg", { width }) }));
+vi.mock("./mobile-app-icon", async original => ({
+  ...await original<typeof import("./mobile-app-icon")>(), mobileAppIconBinding: native.iconBinding
+}));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "0.1.0-test" } } }));
 
 const colors: MobileSettingsColors = {
@@ -366,6 +371,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   native.alert.mockReset();
+  native.iconBinding.mockReset();
   native.copied.mockClear();
   native.scan = undefined;
   native.hardwareBack = undefined;
@@ -529,6 +535,53 @@ function deferred<T>() {
 }
 
 describe("MobileSettingsScreen", () => {
+  it("offers only compiled iOS app icons, serializes selection and reads back the system choice", async () => {
+    const state = { current: "", available: ["JokoPortrait", "Unknown", "JokoNight"], dark: true };
+    const pending = deferred<void>();
+    const select = vi.fn(async (_name: string) => pending.promise);
+    const read = vi.fn(async () => ({ ...state }));
+    native.iconBinding.mockReturnValue({ read, select });
+    const view = mount({ foreground: false });
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => view.rerender({ foreground: true }));
+    const item = (name: string) => view.container.querySelector<HTMLButtonElement>(`[data-testid="settings.appIcon.${name}"]`)!;
+    expect(item("open").textContent).toContain("Default");
+    await act(async () => item("open").click());
+    expect(item("compact")).toBeNull();
+    expect(item("default").getAttribute("aria-checked")).toBe("true");
+    const portrait = item("portrait");
+    const night = item("night");
+    expect(portrait.querySelector("svg")).not.toBeNull();
+    await act(async () => { portrait.click(); night.click(); });
+    expect(select).toHaveBeenCalledExactlyOnceWith("JokoPortrait");
+    expect(item("open").disabled).toBe(true);
+    state.current = "JokoNight";
+    await act(async () => pending.resolve());
+    expect(item("open").textContent).toContain("Night");
+    await act(async () => item("open").click());
+    await act(async () => item("night").click());
+    expect(select).toHaveBeenCalledTimes(1);
+    select.mockRejectedValueOnce(new Error("not available"));
+    await act(async () => item("open").click());
+    await act(async () => item("default").click());
+    expect(select).toHaveBeenLastCalledWith("");
+    expect(native.alert).toHaveBeenCalledWith("App icon", expect.stringContaining("Try again"));
+    expect(item("open").textContent).toContain("Night");
+    state.available = [];
+    await act(async () => view.rerender({ foreground: false }));
+    await act(async () => view.rerender({ foreground: true }));
+    expect(item("open")).toBeNull();
+  });
+
+  it("hides iOS app icons when a read completes after the settings screen has left the foreground", async () => {
+    const pending = deferred<{ current: string; available: string[]; dark: boolean }>();
+    native.iconBinding.mockReturnValue({ read: () => pending.promise, select: vi.fn() });
+    const view = mount();
+    view.rerender({ foreground: false });
+    await act(async () => pending.resolve({ current: "", available: ["JokoNight"], dark: false }));
+    expect(view.container.querySelector('[data-testid="settings.appIcon.open"]')).toBeNull();
+  });
+
   it("only shows the last completed assistant's memory receipts and retires a late detail with the task", async () => {
     const scope = create(SavedMemoryScopeSchema, { count: 1 });
     const read = create(SavedMemoryReadSchema, { runId: "run", scope, entryId: "note", title: "Preference" });

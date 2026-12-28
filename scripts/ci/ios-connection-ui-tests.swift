@@ -1364,6 +1364,34 @@ final class JokoConnectionUITests: XCTestCase {
             tapModelControl(app.buttons["Settings"].firstMatch, "Settings")
         }
         openSettings()
+        let iconMenu = app.buttons.matching(identifier: "settings.appIcon.open").firstMatch
+        for (key, title) in [("portrait", "Portrait"), ("default", "Default")] {
+            tapModelControl(iconMenu, "the iOS app icon picker")
+            let option = app.descendants(matching: .any).matching(identifier: "settings.appIcon.\(key)").firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 10))
+            if key == "portrait" {
+                for id in ["night", "compact", "default"] {
+                    XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.appIcon.\(id)").firstMatch.exists)
+                }
+                screenshot("ios-app-icon-choices")
+            }
+            tapModelControl(option, "the \(title) Home Screen icon")
+            // Depending on iOS, the icon-change acknowledgement belongs to
+            // the app or SpringBoard. A settings error must still fail readback.
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                for ui in [self.app!, springboard] {
+                    let ok = ui.alerts.buttons["OK"].firstMatch
+                    if ok.exists && ok.isHittable { ok.tap(); return false }
+                }
+                return iconMenu.exists && iconMenu.isEnabled && (iconMenu.value as? String) == title
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed, "iOS did not apply the chosen icon.")
+            tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko after changing the icon")
+            openSettings()
+            wait(iconMenu, "exists == true AND value == '\(title)'")
+            screenshot("ios-app-icon-\(key)")
+        }
         let choosePhoto = app.buttons["Choose photo or video"].firstMatch
         for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
         tapModelControl(choosePhoto, "the system photo library picker")

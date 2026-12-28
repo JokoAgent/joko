@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const require = createRequire(import.meta.url);
 const sharp = require("sharp");
 const {
-  generateJokoNativeBrandAsync,
+  generateJokoNativeBrandAsync, writeJokoAlternateIcons, setJokoAlternateIconNames,
   nativeBrandFileNames
 } = require("../with-joko-native-brand.cjs");
 const temporaryDirectories = [];
@@ -18,6 +18,39 @@ afterEach(async () => {
 });
 
 describe("native brand packaging adapter", () => {
+  it("packages opaque iOS alternates only for the application target and retains the primary icon", async () => {
+    const catalog = await mkdtemp(path.join(tmpdir(), "joko-alternate-icons-"));
+    temporaryDirectories.push(catalog);
+    const configs = Object.fromEntries(["debug", "release", "widgets"].map(key =>
+      [key, { buildSettings: { ASSETCATALOG_COMPILER_APPICON_NAME: key === "widgets" ? "Widgets" : "AppIcon" } }]));
+    setJokoAlternateIconNames({
+      getFirstTarget: () => ({ uuid: "app" }),
+      pbxNativeTargetSection: () => ({ app: { buildConfigurationList: "primary" } }),
+      pbxXCConfigurationList: () => ({ primary: { buildConfigurations: [{ value: "debug" }, { value: "release" }] } }),
+      pbxXCBuildConfigurationSection: () => configs
+    });
+    for (const key of ["debug", "release"]) expect(configs[key].buildSettings).toEqual({
+      ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon",
+      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: '"JokoNight JokoCompact JokoPortrait"'
+    });
+    expect(configs.widgets.buildSettings).toEqual({ ASSETCATALOG_COMPILER_APPICON_NAME: "Widgets" });
+    await writeJokoAlternateIcons(path.resolve(import.meta.dirname, ".."), catalog);
+    const outputs = new Set();
+    for (const name of ["JokoNight", "JokoCompact", "JokoPortrait"]) {
+      const dir = path.join(catalog, name + ".appiconset");
+      const { images } = JSON.parse(await readFile(path.join(dir, "Contents.json"), "utf8"));
+      expect(images.map(image => image.filename)).toEqual(name === "JokoNight" ? ["light.png"] : ["light.png", "dark.png"]);
+      expect(images[0]).not.toHaveProperty("appearances");
+      if (images.length > 1) expect(images[1].appearances).toEqual([{ appearance: "luminosity", value: "dark" }]);
+      for (const image of images) {
+        const png = await readFile(path.join(dir, image.filename));
+        expect(await sharp(png).metadata()).toMatchObject({ format: "png", width: 1024, height: 1024, hasAlpha: false });
+        outputs.add(png.toString("base64"));
+      }
+    }
+    expect(outputs.size).toBe(5);
+  });
+
   it("keeps mobile brand derivatives out of the checked-in source layout", () => {
     const projectRoot = path.resolve(import.meta.dirname, "..");
     for (const fileName of Object.values(nativeBrandFileNames)) {
