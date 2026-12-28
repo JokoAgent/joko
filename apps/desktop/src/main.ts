@@ -8914,7 +8914,7 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         },
         desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
           auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
-          keepAwake: requireDesktopKeepAwakeCoordinator,
+          keepAwake: requireDesktopKeepAwakeCoordinator, translations: desktopRegionCapture?.translations,
           remoteDesktopEnabled: () => desktopRemoteDesktopSettings?.get().enabled,
           appearance: desktopSetupAppearance,
           window: createDesktopWindowSetupPort({ platform: process.platform, interaction: requireDesktopWindowInteractionSettings,

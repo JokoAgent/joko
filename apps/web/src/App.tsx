@@ -2875,7 +2875,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const shellOverlays = <>
     <VisionBridgeToasts t={t} />
     {!auxiliaryApplicationWindow && state.route.kind !== "settings" && controller.setupMigration?.firstPreview &&
-      <Suspense fallback={null}><FirstSetupPreview key={controller.setupMigration.owner} api={controller.setupMigration} t={t} /></Suspense>}
+      <Suspense fallback={null}><FirstSetupPreview locale={controller.state.effectiveLocale} key={controller.setupMigration.owner} api={controller.setupMigration} t={t} /></Suspense>}
     {state.extensionNotifications.length > 0 && (
       <div className="extension-notifications" aria-relevant="additions removals">
         {state.extensionNotifications.map((notification) => {

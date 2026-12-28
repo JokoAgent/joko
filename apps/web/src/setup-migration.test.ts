@@ -4,7 +4,7 @@ import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, Pro
   SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences,
   decodeRendererPreferences, rendererPreferenceCount, type RendererAppShortcuts } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
+import { createSetupMigrationPlan, hasDesktopSetupSettings, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
 
 it("copies explicit subscription speed choices only onto the exact unconfigured connection", () => {
   const document = (rows: [string, string, boolean?][]) => create(SetupSettingsOverridesSchema, {
@@ -112,6 +112,31 @@ it("offers keep-awake only on its receiving Desktop and applies just the reviewe
   await preview.apply(["keepAwake"], signal, vi.fn());
   expect(submit).toHaveBeenCalledWith(expect.objectContaining({ mutation: { case: "keepAwake",
     value: expect.objectContaining({ ownerDeviceId: "local-desktop", enabled: true }) } }), signal, expect.any(Number));
+});
+
+it("reviews an explicit screenshot target only for a capable Desktop and preserves an existing destination language", async () => {
+  const setting = (ownerDeviceId: string, targetLanguage?: string) =>
+    create(SetupSettingsOverridesSchema, { screenshotTranslation: { ownerDeviceId, targetLanguage } });
+  const source = setting("source", "pt-BR"), destination = setting("receiving");
+  expect(hasDesktopSetupSettings(source)).toBe(true);
+  for (const ignored of [destination, setting("", "he"), setting("source", "ui"), setting("source", "zz")]) {
+    expect(hasDesktopSetupSettings(ignored)).toBe(false);
+    expect(planSetupGroups(ignored, destination)).toHaveLength(0);
+  }
+  for (const unsupported of [create(SetupSettingsOverridesSchema), setting("receiving", "zh"), setting("", "he")]) {
+    expect(planSetupGroups(source, unsupported)).toMatchObject([{ id: "screenshotTranslation",
+      fields: [{ status: "unavailable", reason: "settings.desktopOnly" }] }]);
+  }
+  expect(planSetupGroups(source, setting("receiving", "pt-BR"))).toMatchObject([{ fields: [{ status: "same" }] }]);
+  expect(planSetupGroups(source, setting("receiving", "pt-PT"))).toMatchObject([{ fields: [{ status: "keep",
+    incoming: { screenshotLanguage: "pt-BR" }, local: { screenshotLanguage: "pt-PT" } }] }]);
+  const submit = vi.fn(async () => ({ state: "succeeded", appliedFields: 1, retainedFields: 0 } as const));
+  const preview = createSetupMigrationPlan({ sourceOwner: "origin", source, destination, assertCurrent() {}, readSource: async () => source, submit });
+  expect(preview.groups).toMatchObject([{ id: "screenshotTranslation", fields: [{ status: "ready" }] }]);
+  const signal = new AbortController().signal;
+  await preview.apply(["screenshotTranslation"], signal, vi.fn());
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ mutation: { case: "screenshotTranslation",
+    value: expect.objectContaining({ ownerDeviceId: "receiving", targetLanguage: "pt-BR" }) } }), signal, expect.any(Number));
 });
 
 it("keeps credential setup items tied to the exact Backend and account type and retains configured channels", () => {

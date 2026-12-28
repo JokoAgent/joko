@@ -4,9 +4,9 @@ import * as contract from "@joko/contracts";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 
-type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" | "windowBehavior" | "appearance" | "rendererPreferences" | "keepAwake" }>;
+type DesktopGroup = Extract<contract.ApplySetupSettingsGroupMutation["group"], { case: "autoUpdate" | "updateChannel" | "menubar" | "windowBehavior" | "appearance" | "rendererPreferences" | "keepAwake" | "screenshotTranslation" }>;
 export function isDesktopSetupGroup(group: contract.ApplySetupSettingsGroupMutation["group"]): group is DesktopGroup {
-  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake";
+  return group.case === "autoUpdate" || group.case === "updateChannel" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake" || group.case === "screenshotTranslation";
 }
 
 export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: ConnectionRecord, signal: AbortSignal,
@@ -19,18 +19,20 @@ export async function desktopSetupSnapshot(peers: DevicePeerOwner, controller: C
         capability, effect: contract.DevicePeerEffectKind.READ_ONLY, action: { case: "readDesktopSetupSettings", value: {} } }) });
     const result = response.outcome === "completed" ? response.value as contract.DevicePeerAgentResult["payload"] : undefined;
     if (result?.case !== "desktopSetupSettings" || !isMessage(result.value, contract.DevicePeerDesktopSetupSettingsResultSchema)) return { partial: true };
-    const { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake, remoteDesktopEnabled, partial } = result.value, id = owner.identity.targetDeviceId;
-    if ([autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake].some(group => group && group.ownerDeviceId !== id)
+    const { autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake, screenshotTranslation, remoteDesktopEnabled, partial } = result.value, id = owner.identity.targetDeviceId;
+    if ([autoUpdate, updateChannel, menubar, windowBehavior, appearance, rendererPreferences, keepAwake, screenshotTranslation].some(group => group && group.ownerDeviceId !== id)
       || keepAwake?.enabled === false || appearance && !contract.isDesktopAppearanceStoreId(appearance.clientStoreId)) return { partial: true };
     owner.assertCurrent(); signal.throwIfAborted();
-    const observed = { autoUpdate, updateChannel, menubar, windowBehavior, keepAwake, remoteDesktopEnabled };
+    const unsupportedLanguage = screenshotTranslation?.targetLanguage !== undefined && !contract.isScreenshotLanguage(screenshotTranslation.targetLanguage);
+    const observed = { autoUpdate, updateChannel, menubar, windowBehavior, keepAwake, remoteDesktopEnabled,
+      screenshotTranslation: unsupportedLanguage ? undefined : screenshotTranslation };
     if (appearance && contract.desktopAppearanceFields.some(key => appearance[key] !== undefined && !contract.isDesktopAppearanceValue(key, appearance[key]))) {
       return { ...observed, partial: true };
     }
     if (rendererPreferences) {
       try { contract.decodeRendererPreferences(rendererPreferences); } catch { return { ...observed, appearance, partial: true }; }
     }
-    return { ...observed, appearance, rendererPreferences, ...(partial || !autoUpdate || !updateChannel ? { partial: true } : {}) };
+    return { ...observed, appearance, rendererPreferences, ...(partial || unsupportedLanguage || !autoUpdate || !updateChannel ? { partial: true } : {}) };
   } catch { signal.throwIfAborted(); return { partial: true }; }
 }
 
@@ -46,7 +48,10 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   if ((group.case === "rendererPreferences" || group.case === "keepAwake") && controller.deviceId !== ownerDeviceId) {
     throw new ConnectError("Review these application preferences on their receiving Desktop.", Code.PermissionDenied);
   }
-  if (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences") {
+  if (group.case === "screenshotTranslation") {
+    if (!contract.isScreenshotLanguage(group.value.targetLanguage)) throw new ConnectError("Choose a supported screenshot translation target.", Code.InvalidArgument);
+    actionGroup = group;
+  } else if (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences") {
     try { fieldCount = group.case === "rendererPreferences" ? contract.rendererPreferenceCount(contract.decodeRendererPreferences(group.value, true))
       : Object.keys(group.case === "menubar" ? contract.menubarSetupPatch(group.value) : group.case === "windowBehavior"
         ? contract.desktopWindowSetupPatch(group.value) : contract.desktopAppearanceSetupPatch(group.value)).length; }
@@ -61,7 +66,7 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
   const check = () => { options.fence(); owner.assertCurrent(); signal.throwIfAborted(); };
   check();
   let bodyHash = options.startedBodyHash;
-  if (!bodyHash && (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake")) {
+  if (!bodyHash && (group.case === "screenshotTranslation" || group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences" || group.case === "keepAwake")) {
     const current = await desktopSetupSnapshot(peers, controller, signal, owner);
     check();
     if (current[group.case]?.ownerDeviceId !== ownerDeviceId || group.case === "windowBehavior" &&

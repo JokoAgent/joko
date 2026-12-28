@@ -1083,6 +1083,7 @@ message SetupSettingsOverrides {
   SetupBrowserBackend browser_backend = 32;
   ProviderFastPolicies provider_fast_policy = 33;
   SetupToggleSetting shared_global_skills = 34;
+  SetupDesktopScreenshotTranslation screenshot_translation = 35;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -1531,6 +1532,12 @@ message ApplySetupPluginCredentialTransferResponse {
 // An empty message advertises a supported toggle with no explicit choice.
 message SetupToggleSetting {
   optional bool enabled = 1;
+}
+
+message SetupDesktopScreenshotTranslation {
+  string owner_device_id = 1;
+  // Absent for "use app language". Migration never resets an existing target.
+  optional string target_language = 2;
 }
 
 // The actual managed Desktop supplies its own identity and optional local choice.

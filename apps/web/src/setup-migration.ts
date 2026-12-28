@@ -11,6 +11,7 @@ import {
   SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupDesktopMenubarSourceListSchema, menubarSetupPatch, menubarSourceLists, type SetupDesktopMenubarSetting,
   SetupDesktopWindowBehaviorSettingSchema, SetupDesktopWindowCloseSetting_Choice as CloseChoice, type SetupDesktopWindowBehaviorSetting,
   SetupDesktopAppearanceSettingSchema, desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, type SetupDesktopAppearanceSetting,
+  SetupDesktopScreenshotTranslationSchema, isScreenshotLanguage, type ScreenshotLanguage,
   SetupRendererPreferencesSchema, decodeRendererPreferences, encodeRendererPreferences, rendererPreferenceFields, type RendererPreferenceField, type SetupRendererPreferences,
   type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
   type SetupBaseModelDisplayEntries, type SetupCatalogModelPatch, type SetupLocalModelCatalog, type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
@@ -25,7 +26,7 @@ import { mergeSetupAppShortcuts } from "./setup-app-shortcuts.js";
 
 type SettingsGroup = Exclude<ApplySetupSettingsGroupMutation["group"], { case: undefined }>;
 export type SetupGroupId = SettingsGroup["case"];
-export const isDesktopSetupGroupId = (id: SetupGroupId | undefined) => id === "autoUpdate" || id === "updateChannel" || id === "menubar" || id === "windowBehavior" || id === "appearance" || id === "rendererPreferences" || id === "keepAwake";
+export const isDesktopSetupGroupId = (id: SetupGroupId | undefined) => id === "autoUpdate" || id === "updateChannel" || id === "menubar" || id === "windowBehavior" || id === "appearance" || id === "rendererPreferences" || id === "keepAwake" || id === "screenshotTranslation";
 export const setupGroupTitles = {
   agentResource: "settings.agentResource.title", collaboration: "settings.collaboration.title", gitSafety: "settings.gitSafety.title",
   silentEncryptedRetry: "settings.silentEncryptedRetry.label", sessionRuntimeFallback: "settings.sessionRuntimeFallback.label",
@@ -36,6 +37,7 @@ export const setupGroupTitles = {
   autoUpdate: "settings.aboutAutoUpdateLabel", updateChannel: "settings.betaChannel.title", menubar: "desktopMenuBar.title",
   windowBehavior: "settings.setupMigration.windowBehavior", appearance: "settings.appearance",
   rendererPreferences: "settings.setupMigration.rendererPreferences",
+  screenshotTranslation: "settings.setupMigration.screenshotTranslation",
   keepAwake: "settings.keepAwake",
   remoteControl: "settings.setupMigration.remoteControl",
   builtinTools: "settings.toolPolicies.title",
@@ -46,6 +48,7 @@ export const setupGroupTitles = {
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
 type FieldValue = MessageKey | number | boolean | { readonly text: string } | { readonly prices: readonly SetupModelPriceEntry[] }
+  | { readonly screenshotLanguage: ScreenshotLanguage }
   | { readonly menuSources: number; readonly unavailable: number }
   | { readonly catalogPatches: readonly SetupCatalogModelPatch[] } | { readonly localCatalog: SetupLocalModelCatalog } | { readonly baseModels: SetupBaseModelDisplayEntries };
 export interface SetupFieldPreview {
@@ -175,6 +178,7 @@ function hasWindowBehavior(value: SetupDesktopWindowBehaviorSetting | undefined)
 export function hasDesktopSetupSettings(source: SetupSettingsOverrides) {
   return source.autoUpdate?.enabled !== undefined || source.updateChannel?.enabled !== undefined
     || source.keepAwake?.enabled === true || source.remoteControl?.enabled === true
+    || Boolean(source.screenshotTranslation?.ownerDeviceId && isScreenshotLanguage(source.screenshotTranslation.targetLanguage))
     || hasMenubarSettings(source.menubar) || hasWindowBehavior(source.windowBehavior) || hasAppearance(source.appearance)
     || hasRendererPreferences(source.rendererPreferences);
 }
@@ -514,6 +518,18 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     groups.push({ id, fields: [row], mutation: { case: id, value: create(SetupDesktopToggleSettingSchema, {
       ownerDeviceId: target?.ownerDeviceId ?? "", enabled: row.status === "ready" ? true : undefined
     }) } });
+  }
+  const translation = source.screenshotTranslation;
+  if (translation?.ownerDeviceId && isScreenshotLanguage(translation.targetLanguage)) {
+    const target = local.screenshotTranslation, language = target?.targetLanguage;
+    const status = !target?.ownerDeviceId || language !== undefined && !isScreenshotLanguage(language) ? "unavailable"
+      : language === undefined ? "ready" : language === translation.targetLanguage ? "same" : "keep";
+    groups.push({ id: "screenshotTranslation", fields: [{ label: "settings.setupMigration.targetLanguage", status,
+      reason: status === "unavailable" ? "settings.desktopOnly" : undefined, incoming: { screenshotLanguage: translation.targetLanguage },
+      local: isScreenshotLanguage(language) ? { screenshotLanguage: language } : undefined }],
+      mutation: { case: "screenshotTranslation", value: create(SetupDesktopScreenshotTranslationSchema, {
+        ownerDeviceId: target?.ownerDeviceId ?? "", targetLanguage: status === "ready" ? translation.targetLanguage : undefined
+      }) } });
   }
   if (hasMenubarSettings(source.menubar)) groups.push(previewMenubar(source.menubar, local.menubar));
   if (hasWindowBehavior(source.windowBehavior)) groups.push(previewWindowBehavior(source.windowBehavior, local.windowBehavior));

@@ -5,7 +5,7 @@ import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
 import type { Translator } from "./types.js";
 import { Modal } from "./ui.js";
 
-export function FirstSetupPreview({ api, t }: { api: SetupMigrationApi; t: Translator }) {
+export function FirstSetupPreview({ api, t, locale }: { locale?: string; api: SetupMigrationApi; t: Translator }) {
   const latest = useRef(api);
   latest.current = api;
   const [preview, setPreview] = useState<Preview>();
@@ -24,6 +24,6 @@ export function FirstSetupPreview({ api, t }: { api: SetupMigrationApi; t: Trans
   }, [eligible, api.owner]);
   if (!preview || !api.sources.some(source => source.id === preview.sourceId)) return null;
   return <Modal open title={t("settings.setupMigration.firstTitle")} onClose={() => setPreview(undefined)} closeLabel={t("common.close")} showClose>
-    <SetupMigrationSettings api={api} t={t} initial={preview} />
+    <SetupMigrationSettings api={api} t={t} initial={preview} locale={locale} />
   </Modal>;
 }

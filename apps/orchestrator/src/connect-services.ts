@@ -18144,6 +18144,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "windowBehavior":
     case "appearance":
     case "rendererPreferences":
+    case "screenshotTranslation":
     case "keepAwake":
     case "remoteControl":
       throw new ConnectError("Desktop settings require their managed native owner.", Code.FailedPrecondition);

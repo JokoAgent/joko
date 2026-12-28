@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { ModelPriceCurrency, setupPluginCredentialId, type SetupBuiltinTool, type SetupLocalModelDisplayPatch } from "@joko/contracts";
+import { screenshotLanguageLabel, ModelPriceCurrency, setupPluginCredentialId, type SetupBuiltinTool, type SetupLocalModelDisplayPatch } from "@joko/contracts";
 import type { FirstSetupPreview } from "../setup-first-preview.js";
 import type { PendingSetupCredentialImport, SetupCredentialImportReceipts } from "../setup-credential-migration.js";
 import {
@@ -23,7 +23,7 @@ const localPermissionLabels = {
   remoteDesktop: "settings.remoteDesktop.title"
 } as const;
 
-export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigrationApi; t: Translator; initial?: FirstSetupPreview }): JSX.Element {
+export function SetupMigrationSettings({ api, t, initial, locale = "en" }: { locale?: string; api: SetupMigrationApi; t: Translator; initial?: FirstSetupPreview }): JSX.Element {
   const [sourceId, setSourceId] = useState(initial?.sourceId ?? "");
   const [plan, setPlan] = useState<SetupMigrationPlan | undefined>(initial?.plan);
   const [selected, setSelected] = useState<SetupGroupId[]>([]);
@@ -64,6 +64,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
   function show(value: SetupFieldPreview["incoming"]) {
     if (typeof value === "object") {
       if ("text" in value) return value.text;
+      if ("screenshotLanguage" in value) return screenshotLanguageLabel(value.screenshotLanguage, locale);
       if ("menuSources" in value) return t("desktopMenuBar.sourceCounts", { count: value.menuSources, unavailable: value.unavailable });
       if ("baseModels" in value) return value.baseModels.entries.map(row => [row.modelRef, row.name, row.description]
         .filter((field): field is string => field !== undefined).join(" · ")).join(" / ") || t("common.none");

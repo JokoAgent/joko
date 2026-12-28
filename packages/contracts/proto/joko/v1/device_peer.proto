@@ -592,6 +592,7 @@ message DevicePeerDesktopSetupSettingsResult {
   SetupRendererPreferences renderer_preferences = 7;
   SetupDesktopToggleSetting keep_awake = 8;
   optional bool remote_desktop_enabled = 9;
+  SetupDesktopScreenshotTranslation screenshot_translation = 10;
 }
 message DevicePeerApplyDesktopSetupSettingAction {
   string operation_id = 1;
@@ -605,6 +606,7 @@ message DevicePeerApplyDesktopSetupSettingAction {
     SetupDesktopAppearanceSetting appearance = 20;
     SetupRendererPreferences renderer_preferences = 21;
     bool keep_awake = 22;
+    SetupDesktopScreenshotTranslation screenshot_translation = 23;
   }
 }
 message DevicePeerDesktopSetupSettingResult {

@@ -17692,7 +17692,7 @@ export class OperationalStore {
         AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
         AND NOT EXISTS (SELECT 1 FROM session_worktree_reservations w WHERE w.activation_operation_id = operation.id)
         AND NOT (operation.kind = 'applySetupSettingsGroup' AND
-          COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
+          COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake', 'screenshotTranslation'))
         AND NOT EXISTS (
           SELECT 1 FROM schedule_deletion_cleanups AS cleanup
           WHERE cleanup.operation_id = operation.id AND cleanup.state = 'pending'
@@ -17799,7 +17799,7 @@ export class OperationalStore {
           AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
           AND NOT EXISTS (SELECT 1 FROM session_worktree_reservations w WHERE w.activation_operation_id = operation.id)
           AND NOT (operation.kind = 'applySetupSettingsGroup' AND
-            COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
+            COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake', 'screenshotTranslation'))
           AND NOT EXISTS (
             SELECT 1 FROM schedule_deletion_cleanups AS cleanup
             WHERE cleanup.operation_id = operation.id AND cleanup.state = 'pending'

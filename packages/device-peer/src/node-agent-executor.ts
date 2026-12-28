@@ -26,6 +26,7 @@ import { clone, create, toBinary } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import {
   isRemoteDesktopClipboardVersion,
+  isScreenshotLanguage,
   menubarSetupPatch,
   desktopWindowSetupPatch,
   desktopAppearanceSetupPatch,
@@ -2131,6 +2132,9 @@ function validateCommandInput(command: DevicePeerCommand): void {
       if (!command.action.value.group.case) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if (command.action.value.group.case === "keepAwake" && (command.controllerDeviceId !== command.action.value.ownerDeviceId
         || command.action.value.group.value !== true)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if (command.action.value.group.case === "screenshotTranslation"
+        && (command.action.value.group.value.ownerDeviceId !== command.action.value.ownerDeviceId
+          || !isScreenshotLanguage(command.action.value.group.value.targetLanguage))) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if (command.action.value.group.case === "rendererPreferences") {
         if (command.controllerDeviceId !== command.action.value.ownerDeviceId || command.action.value.group.value.ownerDeviceId !== command.controllerDeviceId) {
           throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);

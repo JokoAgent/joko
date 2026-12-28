@@ -309,6 +309,7 @@ message ApplySetupSettingsGroupMutation {
     SetupBrowserBackend browser_backend = 25;
     ProviderFastPolicies provider_fast_policy = 26;
     SetupToggleSetting shared_global_skills = 27;
+    SetupDesktopScreenshotTranslation screenshot_translation = 28;
   }
 }
 

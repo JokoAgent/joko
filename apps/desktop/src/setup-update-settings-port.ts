@@ -5,6 +5,7 @@ import { decodeRendererPreferences, desktopAppearanceSetupPatch, DevicePeerDeskt
 import type { DevicePeerDesktopSetupPort } from "@joko/device-peer";
 import type { DesktopManagedOrchestratorConnection, DesktopUpdateAutoRelaunchSettings } from "./channels.js";
 import type { DesktopUpdateAutoSettingsStore } from "./update-auto-settings.js";
+import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import type { DesktopMenuBar } from "./menu-bar.js";
 import type { DesktopKeepAwakeSettingsCoordinator } from "./keep-awake-settings-coordinator.js";
 import type { createDesktopWindowSetupPort } from "./setup-window-behavior-port.js";
@@ -18,6 +19,7 @@ export function createDesktopSetupUpdatePort(options: {
   auto: () => DesktopUpdateAutoSettingsStore;
   channel: () => DesktopUpdateChannelSettingsStore;
   keepAwake?: () => Pick<DesktopKeepAwakeSettingsCoordinator, "readPortable" | "applySetup">;
+  translations?: Pick<ScreenshotTranslationStore, "read" | "applySetup">;
   remoteDesktopEnabled?: () => boolean | undefined;
   menu?: () => Pick<DesktopMenuBar, "state" | "readSetup" | "applySetup"> | undefined;
   window?: ReturnType<typeof createDesktopWindowSetupPort>;
@@ -34,9 +36,10 @@ export function createDesktopSetupUpdatePort(options: {
     async read(check) {
       fence(check);
       const menu = options.menu?.(), supported = menu?.state().available === true;
-      const [auto, channel, menubar, window, appearance, preferences, keepAwake] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
+      const [auto, channel, menubar, window, appearance, preferences, keepAwake, translation] = await Promise.all([options.auto().readPortable(), options.channel().readPortable(),
         supported ? menu.readSetup(deviceId) : undefined, options.window?.read(deviceId), options.appearance?.read(() => fence(check)),
-        options.appearance?.readPreferences?.(() => fence(check)), options.keepAwake?.().readPortable()]);
+        options.appearance?.readPreferences?.(() => fence(check)), options.keepAwake?.().readPortable(),
+        options.translations?.read().catch(() => undefined)]);
       const remoteDesktopEnabled = options.remoteDesktopEnabled?.();
       fence(check);
       const platform = process.platform;
@@ -51,9 +54,10 @@ export function createDesktopSetupUpdatePort(options: {
         rendererPreferences: preferences && { ownerDeviceId: deviceId, clientStoreId: preferences.clientStoreId,
           ...encodeRendererPreferences({ ...preferences.values, ...(appShortcuts && { appShortcuts }) }) },
         keepAwake: keepAwake && { ownerDeviceId: deviceId, ...keepAwake },
+        screenshotTranslation: translation && { ownerDeviceId: deviceId, targetLanguage: translation === "ui" ? undefined : translation },
         remoteDesktopEnabled,
         partial: supported && !menubar || window?.partial === true || Boolean(options.appearance && !appearance
-          || options.appearance?.readPreferences && !preferences || options.keepAwake && !keepAwake)
+          || options.appearance?.readPreferences && !preferences || options.keepAwake && !keepAwake || options.translations && !translation)
       });
     },
     async apply(action, controllerDeviceId, check) {
@@ -61,6 +65,10 @@ export function createDesktopSetupUpdatePort(options: {
       current();
       if (action.ownerDeviceId !== deviceId || !action.group.case) throw new Error("The selected Desktop settings owner changed.");
       const scope = [serverId, deviceId, controllerDeviceId, action.connectionId, action.operationId];
+      if (action.group.case === "screenshotTranslation") {
+        if (action.group.value.ownerDeviceId !== deviceId || !options.translations) throw new Error("The original screenshot settings are unavailable.");
+        return options.translations.applySetup(scope, action.group.value.targetLanguage, current);
+      }
       if (action.group.case === "keepAwake") {
         if (controllerDeviceId !== deviceId || action.group.value !== true || !options.keepAwake) {
           throw new Error("Choose keep-awake on its receiving Desktop.");

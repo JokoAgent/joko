@@ -75,7 +75,12 @@ async function windowFixture(directory: string, platform: string, onInteraction:
     interaction: () => click, close: () => close, canChangeClose: () => true, notifyInteraction, notifyClose });
   return { port, click, close, notifyInteraction, notifyClose };
 }
-async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: string, loseReceipt: boolean | "menubar" | "appearance" | "rendererPreferences" | "keepAwake", supportedMenuFixture = false,
+interface NativeTranslations {
+  read(): Promise<contract.ScreenshotTranslation>;
+  set(language: contract.ScreenshotTranslation, check: () => void): Promise<contract.ScreenshotTranslation>;
+  subscribe(listener: (language: contract.ScreenshotTranslation) => void): () => void;
+}
+async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: string, loseReceipt: boolean | "menubar" | "appearance" | "rendererPreferences" | "keepAwake" | "screenshotTranslation", supportedMenuFixture = false,
   windowOptions?: { platform: string; interruptAfterClick?: boolean }, appearance?: AppearancePort, keepAwake?: NativeKeepAwake,
   remoteDesktopEnabled?: () => boolean) {
   const { createDesktopUpdateAutoSettingsStore } = await vi.importActual<{
@@ -84,10 +89,13 @@ async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: s
   const { createDesktopUpdateChannelSettingsStore } = await vi.importActual<{
     createDesktopUpdateChannelSettingsStore(path: string): Native & { setEnableBeta(enabled: boolean): Promise<Choice> }
   }>("../../desktop/src/update-channel-settings.js");
+  const { ScreenshotTranslationStore } = await vi.importActual<{ ScreenshotTranslationStore: new(file: string) => NativeTranslations }>(
+    "../../desktop/src/screenshot-translation-store.js");
+  const translations = new ScreenshotTranslationStore(join(node.rootDirectory, "desktop-prefs", "translations.json"));
   const { createDesktopSetupUpdatePort } = await vi.importActual<{ createDesktopSetupUpdatePort(options: {
     connection: { serverId: string; deviceId: string }; current(): boolean; auto(): Native; channel(): Native;
     notifyAuto(settings: Choice): void; notifyChannel(settings: Choice): void; menu(): NativeMenu | undefined; window?: NativeWindowPort;
-    appearance?: AppearancePort; keepAwake?(): NativeKeepAwake; remoteDesktopEnabled?(): boolean
+    translations: NativeTranslations; appearance?: AppearancePort; keepAwake?(): NativeKeepAwake; remoteDesktopEnabled?(): boolean
   }): DevicePeerDesktopSetupPort }>("../../desktop/src/setup-update-settings-port.js");
   const auto = createDesktopUpdateAutoSettingsStore(join(node.rootDirectory, "desktop-prefs", "updates.json"));
   const channel = createDesktopUpdateChannelSettingsStore(join(node.rootDirectory, "desktop-prefs", "channel.json"));
@@ -110,7 +118,7 @@ async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: s
   const window = windowOptions && await windowFixture(node.rootDirectory, windowOptions.platform, () => { if (windowOptions.interruptAfterClick) abort.abort(); });
   const port = createDesktopSetupUpdatePort({ connection: { serverId: node.application.serverId, deviceId: owner.deviceId },
     current: () => !abort.signal.aborted, auto: () => auto, channel: () => channel, menu: () => menu, window: window?.port,
-    appearance, keepAwake: keepAwake && (() => keepAwake), remoteDesktopEnabled, notifyAuto, notifyChannel });
+    translations, appearance, keepAwake: keepAwake && (() => keepAwake), remoteDesktopEnabled, notifyAuto, notifyChannel });
   const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(node.rootDirectory, "recent.json"), desktopSetup: {
     read: port.read, async apply(action, controller, check) {
       const copied = await port.apply(action, controller, check);
@@ -125,7 +133,7 @@ async function attach(node: RealPiSystemFixture, owner: PairedClient, hostKey: s
     readRouteAuthorization: async id => id === owner.connectionId ? hostKey : undefined, readDefaultDeviceName: () => "Setup Desktop",
     isAuthorityCurrent: candidate => !abort.signal.aborted && candidate.credentialId === owner.connectionId });
   void route.catch(() => {});
-  return { auto, channel, menuStore, window, notifyAuto, notifyChannel, close: async () => { abort.abort(); await route; await menu?.dispose(); } };
+  return { auto, channel, menuStore, window, translations, notifyAuto, notifyChannel, close: async () => { abort.abort(); await route; await menu?.dispose(); } };
 }
 function managed(node: RealPiSystemFixture) {
   const hostKey = randomBytes(32).toString("base64url");
@@ -562,6 +570,66 @@ it("uses the managed Desktop route, retains a late native setting and resumes th
     expect(targetHost.auto.get()).toMatchObject({ autoRelaunchOnIdle: false, isCustomized: false });
     expect(targetHost.notifyAuto).not.toHaveBeenCalled();
     expect((await submit(resumed, body, original)).operation?.result).toEqual(completed.result);
+  } finally {
+    await Promise.allSettled([sourceHost?.close(), targetHost?.close()]);
+    await Promise.allSettled([source.close({ removeRoot: true }), destination?.close({ removeRoot: true })]);
+  }
+});
+
+it("recovers a screenshot translation import after both services and Desktop stores restart without replacing a later choice", { timeout: 120_000 }, async () => {
+  let source = await RealPiSystemFixture.start();
+  let destination: RealPiSystemFixture | undefined, sourceHost: Awaited<ReturnType<typeof attach>> | undefined;
+  let targetHost: Awaited<ReturnType<typeof attach>> | undefined;
+  try {
+    destination = await RealPiSystemFixture.start();
+    const from = managed(source), to = managed(destination);
+    sourceHost = await attach(source, from.owner, from.hostKey, false);
+    await sourceHost.translations.set("pt-BR", () => {});
+    await sourceHost.close(); sourceHost = undefined;
+    const sourcePath = source.rootDirectory;
+    await source.close({ removeRoot: false });
+    source = await RealPiSystemFixture.start({ rootDirectory: sourcePath });
+    const origin = { ...from.owner, clients: source.clients(from.owner.authKey) };
+    sourceHost = await attach(source, origin, from.hostKey, false);
+    targetHost = await attach(destination, to.owner, to.hostKey, "screenshotTranslation");
+    const ready = await waitFor(() => read(origin), value => value.screenshotTranslation?.targetLanguage === "pt-BR", "source screenshot owner", 20_000);
+    expect(ready.screenshotTranslation?.ownerDeviceId).toBe(origin.deviceId);
+    const target = await waitFor(() => read(to.owner), value => value.screenshotTranslation?.ownerDeviceId === to.owner.deviceId, "receiving screenshot owner", 20_000);
+    expect(target.screenshotTranslation?.targetLanguage).toBeUndefined();
+    const request = (ownerDeviceId: string, targetLanguage?: string): Payload => ({ case: "applySetupSettingsGroup", value: { group: {
+      case: "screenshotTranslation", value: { ownerDeviceId, targetLanguage }
+    } } });
+    for (const [invalid, code] of [[request(origin.deviceId, "he"), Code.FailedPrecondition], [request(to.owner.deviceId, "ui"), Code.InvalidArgument],
+      [request(to.owner.deviceId, "zz"), Code.InvalidArgument], [request(to.owner.deviceId), Code.InvalidArgument]] as const) {
+      const id = randomUUID();
+      await expect(submit(to.owner, invalid, id)).rejects.toMatchObject({ code });
+      expect(destination.application.store.findOperation(id)).toBeUndefined();
+    }
+    const originalId = randomUUID(), body = request(to.owner.deviceId, ready.screenshotTranslation?.targetLanguage);
+    const live = vi.fn();
+    targetHost.translations.subscribe(live);
+    await expect(submit(to.owner, body, originalId)).rejects.toBeDefined();
+    expect(live.mock.calls).toEqual([["pt-BR"]]);
+    const pending = (await to.owner.clients.operation.getOperation({ operationId: originalId })).operation!;
+    expect(pending).toMatchObject({ state: contract.OperationState.RUNNING, mutation: { payload: body } });
+    await targetHost.translations.set("zh-TW", () => {});
+    await targetHost.close(); targetHost = undefined;
+    const directory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory: directory });
+    const reopened = { ...to.owner, clients: destination.clients(to.owner.authKey) };
+    targetHost = await attach(destination, reopened, to.hostKey, false);
+    const later = vi.fn();
+    targetHost.translations.subscribe(later);
+    await waitFor(() => read(reopened), value => value.screenshotTranslation?.targetLanguage === "zh-TW", "reopened receiving screenshot owner", 20_000);
+    const recovered = (await submit(reopened, body, originalId)).operation!;
+    expect(recovered).toMatchObject({ state: contract.OperationState.SUCCEEDED, requestSha256Hex: pending.requestSha256Hex,
+      result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } } } });
+    expect((await submit(reopened, body, originalId)).operation?.result).toEqual(recovered.result);
+    expect((await submit(reopened, body)).operation?.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+    expect(await targetHost.translations.read()).toBe("zh-TW");
+    expect(await sourceHost.translations.read()).toBe("pt-BR");
+    expect(later).not.toHaveBeenCalled();
   } finally {
     await Promise.allSettled([sourceHost?.close(), targetHost?.close()]);
     await Promise.allSettled([source.close({ removeRoot: true }), destination?.close({ removeRoot: true })]);

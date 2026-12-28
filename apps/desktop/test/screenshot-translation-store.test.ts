@@ -51,6 +51,47 @@ it("persists one local target before notifying active captures, resets follow-ap
   expect(second.mock.calls).toEqual([["zh-TW"], ["pt-BR"], ["ui"]]);
 });
 
+it("recovers committed and retained imports after later local choices without publishing them twice", async () => {
+  const { file, store } = await profile(), published = vi.fn(), check = () => {};
+  const scope = ["server", "destination", "controller", "connection", "op"];
+  store.subscribe(published);
+  expect(await store.applySetup(scope, "pt-BR", check)).toBe(true);
+  expect(await store.applySetup(scope, "pt-BR", check)).toBe(true);
+  await expect(store.applySetup(scope, "he", check)).rejects.toThrow("different");
+  const other = ["other-server", ...scope.slice(1)];
+  expect(await store.applySetup(other, "he", check)).toBe(false);
+  expect(published.mock.calls).toEqual([["pt-BR"]]);
+  await store.set("zh-TW", check);
+  const reopened = new ScreenshotTranslationStore(file), second = vi.fn();
+  reopened.subscribe(second);
+  expect(await reopened.applySetup(scope, "pt-BR", check)).toBe(true);
+  expect(await reopened.read()).toBe("zh-TW");
+  await reopened.set("ui", check);
+  expect(await reopened.applySetup(other, "he", check)).toBe(false);
+  await expect(reopened.applySetup(scope, "he", check)).rejects.toThrow("different");
+  expect(await reopened.read()).toBe("ui");
+  expect(second.mock.calls).toEqual([["ui"]]);
+  expect(await reopened.applySetup([...scope, "fresh"], "ar", check)).toBe(true);
+  expect(await reopened.read()).toBe("ar");
+});
+
+it("checks native import authority at the final write and rejects inconsistent receipts and reset requests", async () => {
+  const { file, store } = await profile(), published = vi.fn();
+  store.subscribe(published);
+  for (const bad of [false, null, {}, undefined, "ui", "en-GB", "zz"]) {
+    await expect(store.applySetup(["id"], bad, () => {})).rejects.toThrow("Unsupported");
+  }
+  let checks = 0;
+  await expect(store.applySetup(["id"], "he", () => { if (++checks > 1) throw new Error("Retired"); })).rejects.toThrow("Retired");
+  expect(await store.read()).toBe("ui");
+  const value = { version: 1, targetLanguage: "ar", setupReceipt: { key: "a".repeat(64), requested: "he", copied: true } };
+  await writeFile(file, JSON.stringify(value), { mode: 0o600 });
+  await expect(store.applySetup(["id"], "he", () => {})).rejects.toThrow("Inconsistent");
+  await expect(store.set("zh-TW", () => {})).rejects.toThrow("Inconsistent");
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual(value);
+  expect(published).not.toHaveBeenCalled();
+});
+
 it("keeps an unreadable preference file intact and never publishes an unconfirmed change", async () => {
   const { file, store } = await profile(), published = vi.fn();
   store.subscribe(published);
