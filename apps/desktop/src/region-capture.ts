@@ -143,7 +143,7 @@ export class DesktopRegionCapture {
       if (this.#requireSurface(event) !== surface) throw new Error("The capture window changed.");
       const attachAvailable = surface.mode === "screen" && this.#ownedNode() !== undefined;
       return { ...captureImage(surface.image), mode: surface.mode, locale: this.#options.locale(), dark: this.#options.dark(),
-        attachAvailable, translation: attachAvailable && value ? this.#menu(value) : undefined };
+        attachAvailable, copyToDraft: attachAvailable && !!this.#draftKey, translation: attachAvailable && value ? this.#menu(value) : undefined };
     });
     ipc.handle(REGION_CAPTURE_IPC.setTranslation, async (event, value: unknown) => {
       const surface = this.#requireScreen(event), generation = this.#generation;
@@ -385,8 +385,14 @@ export class DesktopRegionCapture {
     try {
       const image = captureImage(edited);
       const name = `Screenshot ${new Date().toISOString().slice(0, 19).replaceAll(":", "-").replace("T", " ")}.png`;
-      if (action === "copy") clipboard.writeImage(edited);
-      else if (action === "save") {
+      if (action === "copy") {
+        clipboard.writeImage(edited);
+        if (this.#draftKey) {
+          const owner = this.#ownedNode();
+          if (!owner || !this.#options.deliver(owner, { id: randomUUID(), bytes: image.png, name,
+            action: "attach", draftKey: this.#draftKey, language: "" })) return false;
+        }
+      } else if (action === "save") {
         const target = await dialog.showSaveDialog(surface.window, { defaultPath: name, filters: [{ name: "PNG", extensions: ["png"] }] });
         if (generation !== this.#generation || target.canceled || !target.filePath) return false;
         await writeFile(target.filePath, image.png);

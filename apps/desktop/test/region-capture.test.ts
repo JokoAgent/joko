@@ -26,7 +26,7 @@ const capture = vi.hoisted(() => {
     destroy = noop;
   }
   return { send, png, focused, url, event: { sender: contents, senderFrame: frame }, electron: {
-    BrowserWindow: Screen, nativeImage: { createFromBuffer: () => image },
+    BrowserWindow: Screen, nativeImage: { createFromBuffer: () => image }, clipboard: { writeImage: vi.fn() },
     powerMonitor: { on: noop, off: noop },
     screen: { on: noop, off: noop, getAllDisplays: () => [display], getCursorScreenPoint: noop, getDisplayNearestPoint: () => display },
     session: { fromPartition: () => ({ on: noop, setPermissionCheckHandler: noop, setPermissionRequestHandler: noop, setDisplayMediaRequestHandler: noop }) },
@@ -99,6 +99,22 @@ it("keeps translation in the focused capture and resolves its target from the De
   expect(await call("action", "ask", capture.png)).toBe(false);
   expect(await call("action", "translate", capture.png, "pt-BR")).toBe(false);
   expect(deliver).toHaveBeenCalledTimes(2);
+  expect(await call("action", "copy", capture.png)).toBe(true);
+  expect(capture.electron.clipboard.writeImage).toHaveBeenCalledOnce();
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(await host.begin({ owner: "node", draftKey: "text-with-image" })).toBe(true);
+  expect(await call("read")).toMatchObject({ copyToDraft: true });
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  expect(await call("action", "copy", capture.png)).toBe(true);
+  expect(capture.electron.clipboard.writeImage).toHaveBeenCalledTimes(2);
+  expect(deliver).toHaveBeenLastCalledWith(owner, expect.objectContaining({ action: "attach", draftKey: "text-with-image",
+    bytes: new Uint8Array(capture.png) }));
+  await expect(call("action", "copy", capture.png)).rejects.toThrow();
+  expect(await host.begin({ owner: "node", draftKey: "retired" })).toBe(true);
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  owner = { ...owner, owner: "other" };
+  expect(await call("action", "copy", capture.png)).toBe(false);
+  expect(deliver).toHaveBeenCalledTimes(3);
 });
 
 it("maps an exact dragged region using the captured display pixels and rejects out-of-bounds values", () => {

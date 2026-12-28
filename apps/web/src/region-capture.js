@@ -312,8 +312,15 @@ toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
 const handleEditorKey = (event) => {
   if (event.key === "Escape") { event.preventDefault(); void bridge.cancel().catch(() => undefined); }
-  if (mode !== "edit" || !(event.metaKey || event.ctrlKey) || event.altKey || event.target?.matches?.("input, textarea, select")) return;
+  if (mode !== "edit" || event.altKey || event.isComposing || event.target?.matches?.("input, textarea, select")) return;
   const key = event.key.toLowerCase();
+  const mod = event.metaKey || event.ctrlKey;
+  if (key === "enter" && !event.target?.closest?.("button, summary") || mod && ["c", "s", "t"].includes(key)) {
+    event.preventDefault();
+    if (!event.repeat) element(key === "s" ? "save" : key === "t" ? "pin" : "copy").click();
+    return;
+  }
+  if (!mod) return;
   if (key === "z" || key === "y") {
     event.preventDefault();
     if (key === "y" || event.shiftKey) moveMark(redoMarks, marks);
@@ -496,6 +503,7 @@ try {
     if (local && chinese[item.dataset.label]) item.textContent = chinese[item.dataset.label];
   }
   element("window-choices").setAttribute("aria-label", copy.select);
+  if (initial.copyToDraft) element("copy").textContent = local ? "复制并附加" : "Copy and attach";
   element("attach").hidden = !initial.attachAvailable;
   element("capture-task-actions").hidden = !initial.attachAvailable;
   showTranslation(initial.translation);

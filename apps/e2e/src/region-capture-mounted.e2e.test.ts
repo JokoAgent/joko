@@ -128,6 +128,12 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   expect((await evidence()).at(-1)?.language).toBeUndefined();
   expect(await exportPng("Explain", ++count)).toMatchObject({ action: "explain", signature });
   expect(await exportPng("Extract text", ++count)).toMatchObject({ action: "extract", signature });
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  for (const [key, action] of [["Control+c", "copy"], ["Enter", "copy"], ["Control+s", "save"], ["Control+t", "pin"]] as const) {
+    await page.keyboard.press(key);
+    await expect.poll(async () => (await evidence()).length).toBe(++count);
+    expect((await evidence()).at(-1)).toMatchObject({ action, signature });
+  }
 });
 
 mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from the packaged capture page", { timeout: 90_000 }, async () => {
