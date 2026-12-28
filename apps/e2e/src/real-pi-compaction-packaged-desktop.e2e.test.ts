@@ -288,7 +288,9 @@ describe("packaged Desktop Pi compaction", () => {
     await editor.getByRole("button", { name: "No authentication" }).click();
     await editor.getByLabel("Model ID").fill(REAL_PI_MODEL_ID);
     await editor.getByLabel("Display name").last().fill("Managed Pi compaction model");
-    await editor.getByLabel("Context window").fill("16384");
+    const contextWindow = editor.getByRole("textbox", { name: "Context window tokens", exact: true });
+    await contextWindow.fill("16384");
+    expect(await contextWindow.inputValue()).toBe("16384");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
     await editor.waitFor({ state: "hidden", timeout: 30_000 });
     recordLifecycle("provider-ready");
