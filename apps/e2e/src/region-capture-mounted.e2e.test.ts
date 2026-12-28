@@ -124,6 +124,8 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "en", signature });
   await language.selectOption("de");
   expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "de", signature });
+  expect(await exportPng("Ask in a new task", ++count)).toMatchObject({ action: "ask", signature });
+  expect((await evidence()).at(-1)?.language).toBeUndefined();
   expect(await exportPng("Explain", ++count)).toMatchObject({ action: "explain", signature });
   expect(await exportPng("Extract text", ++count)).toMatchObject({ action: "extract", signature });
 });

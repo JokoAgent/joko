@@ -383,6 +383,62 @@ describe("new-task native draft recovery", () => {
     expect(saveDraft).not.toHaveBeenCalled();
   });
 
+  it("retires the screenshot before a replacement backend can finish preparing the same workspace", async () => {
+    const preparation = deferred<void>();
+    const options = { discover: async () => [], prepareWorkspace: () => preparation.promise,
+      draft: { ...restoredDraft(), nativeStart: { kind: "fresh" as const } } };
+    const original = controller(options), onSubmit = vi.fn(async () => {}), onRegionCaptureConsumed = vi.fn();
+    const { rerender } = await renderPage(original, onSubmit, undefined, undefined, {
+      regionCaptureAttachment: { id: "region", action: "explain", language: "", file: new File(["image"], "region.png", { type: "image/png" }) },
+      onRegionCaptureConsumed
+    });
+    expect(original.prepareTargetWorkspace).toHaveBeenCalledOnce();
+    expect(onRegionCaptureConsumed).not.toHaveBeenCalled();
+    await rerender(controller({ ...options, snapshotValue: snapshot(2) }));
+    expect(onRegionCaptureConsumed).toHaveBeenCalledExactlyOnceWith("region");
+    await act(async () => preparation.resolve());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe(options.draft.text);
+  });
+
+  it.each(["ask", "explain", "translate", "extract"] as const)("handles screenshot %s without sending the restored new-task draft", async action => {
+    const model: ModelView = {
+      backendId: "backend-1", providerId: "source-one", providerName: "Source one", modelId: "image-model", name: "Image model",
+      available: true, supportsImages: true, supportsFast: false, inputModalities: ["text", "image"], outputModalities: ["text"],
+      efforts: [], contextWindow: 8_192, maximumOutputTokens: 2_048, inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD"
+    };
+    const base = snapshot();
+    const snapshotValue: AppSnapshot = { ...base, models: [model],
+      backends: base.backends.map(backend => ({ ...backend, capabilities: new Map([...backend.capabilities,
+        ["model.switch", { name: "model.switch", supported: true, options: [] }],
+        ["input.image", { name: "input.image", supported: true, options: [], maximumItems: 4 }]]) })) };
+    const previous = { id: "original", kind: "image" as const, file: new File(["original"], "original.png", { type: "image/png" }) };
+    const draft: NewSessionLocalDraft = { ...restoredDraft(), nativeStart: { kind: "fresh" }, providerId: model.providerId,
+      modelId: model.modelId, attachments: [previous], browserComments: [browserComment("kept", 1)] };
+    const api = controller({ discover: async () => [], snapshotValue, draft });
+    const onRegionCaptureConsumed = vi.fn(), onSubmit = vi.fn(async () => {});
+    const file = new File(["image"], "region.png", { type: "image/png" });
+    const { container, rerender } = await renderPage(api, onSubmit, undefined, undefined, { onRegionCaptureConsumed,
+      regionCaptureAttachment: { id: "region", action, language: action === "translate" ? "pt-BR" : "", file } });
+    await rerender(api);
+    expect(onRegionCaptureConsumed).toHaveBeenCalledExactlyOnceWith("region");
+    expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe(draft.text);
+    expect(container.querySelectorAll(".browser-comment-chip article")).toHaveLength(1);
+    if (action === "ask") {
+      expect(onSubmit).not.toHaveBeenCalled();
+      await act(async () => sendButton(container).click());
+      expect(onSubmit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: draft.text,
+        attachments: [expect.objectContaining({ file: previous.file }), expect.objectContaining({ file })],
+        browserComments: [expect.objectContaining({ id: "kept" })] }), expect.anything());
+    } else {
+      expect(container.textContent).not.toContain("composer.inputUnavailable");
+      const prompts = { explain: "composer.screenshotExplain", translate: "composer.screenshotTranslate", extract: "composer.screenshotExtract" };
+      expect(onSubmit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: prompts[action], browserComments: [],
+        attachments: [expect.objectContaining({ id: "region", file })] }), expect.objectContaining({ preserveSourceDraft: true }));
+    }
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
+
   it("restores, removes, and submits Browser annotations as first-class new-task input", async () => {
     const model: ModelView = {
       backendId: "backend-1", providerId: "source-one", providerName: "Source one", modelId: "image-model", name: "Image model",
@@ -1888,7 +1944,8 @@ async function renderPage(
   controllerValue: AppController,
   onSubmit: (session: DelayedNewSessionDraft, input: ComposerDraft) => Promise<void>,
   initialTargetId?: string,
-  initialDialogueBackendId?: string
+  initialDialogueBackendId?: string,
+  capture?: { regionCaptureAttachment: import("../new-session-flow.js").RegionCaptureTaskAttachment; onRegionCaptureConsumed(id: string): void }
 ) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -1899,6 +1956,7 @@ async function renderPage(
     snapshot={nextController.state.snapshot}
     initialTargetId={targetId}
     initialDialogueBackendId={initialDialogueBackendId}
+    {...capture}
     navigationOpen
     t={(key) => key}
     onOpenNavigation={vi.fn()}
@@ -1932,6 +1990,7 @@ function controller(options: {
     state: {
       connectionState: "connected",
       route: { kind: "newSession" },
+      effectiveLocale: "en",
       navigationRevision: 1,
       snapshot: options.snapshotValue ?? snapshot(),
       ...(options.profile === undefined ? {} : { activeProfile: options.profile }),

@@ -24,7 +24,7 @@ export type RegionCaptureNode = {
   readonly owner: string;
 };
 
-type CaptureTaskAction = "attach" | "translate" | "explain" | "extract";
+type CaptureTaskAction = "attach" | "ask" | "translate" | "explain" | "extract";
 
 interface CaptureOptions {
   readonly entryUrl: () => string;
@@ -381,7 +381,7 @@ export class DesktopRegionCapture {
         const target = await dialog.showSaveDialog(surface.window, { defaultPath: name, filters: [{ name: "PNG", extensions: ["png"] }] });
         if (generation !== this.#generation || target.canceled || !target.filePath) return false;
         await writeFile(target.filePath, image.png);
-      } else if (action === "attach" || action === "translate" || action === "explain" || action === "extract") {
+      } else if (action === "attach" || action === "ask" || action === "translate" || action === "explain" || action === "extract") {
         let target = "";
         if (action === "translate") {
           if (!isScreenshotLanguage(language)) throw new TypeError("The screenshot translation language is invalid.");

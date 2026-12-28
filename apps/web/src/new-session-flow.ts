@@ -26,7 +26,7 @@ export interface DelayedNewSessionDraft extends Omit<NewSessionDraft, "targetId"
 export interface RegionCaptureTaskAttachment {
   readonly id: string;
   readonly file: File;
-  readonly action: "attach" | "translate" | "explain" | "extract";
+  readonly action: "attach" | "ask" | "translate" | "explain" | "extract";
   readonly language: string;
 }
 

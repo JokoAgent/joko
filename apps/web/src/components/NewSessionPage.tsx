@@ -2477,10 +2477,24 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     files: attachmentPolicy.files
   });
   const consumedRegionCapture = useRef<string | undefined>(undefined);
+  const pendingCapture = useRef<{ id: string; destination: string } | undefined>(undefined);
+  const captureDestination = JSON.stringify([profileScope, controller.state.connectionGeneration, selectionKey, selected?.revision.toString(),
+    backend?.instanceGeneration, modelKey, taskModelGroupId, startKind, nativeReference]);
+  const preparingCapture = workspacePreparationLoading || worktreePreferenceRelevant && (!ownsWorktreeState || worktreeLoading || worktreePreferenceSaving)
+    || !groupCatalogReady;
   useEffect(() => {
-    if (!hydrated || submitting || voice.active || contactsDraft !== undefined || controller.state.connectionState !== "connected"
+    if (!hydrated || hydratedProfileScope !== profileScope || contactsDraft !== undefined || controller.state.connectionState !== "connected"
       || regionCaptureAttachment === undefined || consumedRegionCapture.current === regionCaptureAttachment.id) return;
-    consumedRegionCapture.current = regionCaptureAttachment.id;
+    const { id } = regionCaptureAttachment;
+    if (pendingCapture.current?.id !== id) pendingCapture.current = { id, destination: captureDestination };
+    if (pendingCapture.current.destination !== captureDestination) {
+      consumedRegionCapture.current = id;
+      setDraftError(t("composer.inputUnavailable"));
+      onRegionCaptureConsumed?.(id);
+      return;
+    }
+    if (submitting || voice.active || preparingCapture) return;
+    consumedRegionCapture.current = id;
     const { action, file, language } = regionCaptureAttachment;
     const translated = isScreenshotLanguage(language) ? screenshotLanguageLabel(language, controller.state.effectiveLocale) : undefined;
     if (action === "translate" && !translated) {
@@ -2488,8 +2502,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       onRegionCaptureConsumed?.(regionCaptureAttachment.id);
       return;
     }
-    if (action === "attach") addFiles([file]);
-    else {
+    if (action === "attach" || action === "ask") {
+      addFiles([file]);
+      richEditorRef.current?.focus("end");
+    } else {
       const prompt = action === "translate" ? t("composer.screenshotTranslate", {
         language: translated!
       })
@@ -2499,7 +2515,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }).catch(error => { if (mountedRef.current) setDraftError(messageOf(error)); });
     }
     onRegionCaptureConsumed?.(regionCaptureAttachment.id);
-  }, [regionCaptureAttachment, hydrated, submitting, voice.active, contactsDraft, controller.state.connectionState]);
+  }, [regionCaptureAttachment, hydrated, hydratedProfileScope, profileScope, submitting, voice.active, contactsDraft,
+    controller.state.connectionState, captureDestination, preparingCapture]);
   const openAttachmentPicker = (
     requirement: ComposerAttachmentPickerRequirement = "either",
     requireConnection = false

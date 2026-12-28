@@ -481,11 +481,11 @@ const desktopApi = Object.freeze({
       ipcRenderer.invoke("joko:region-capture:configure", mainDocumentOccurrence, owner, accelerator).then(parseDesktopBoolean),
     start: (): Promise<void> => ipcRenderer.invoke("joko:region-capture:start", mainDocumentOccurrence).then(() => undefined),
     onAttachment: (listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array;
-      action: "attach" | "translate" | "explain" | "extract"; language: string }) => void): (() => void) => {
+      action: "attach" | "ask" | "translate" | "explain" | "extract"; language: string }) => void): (() => void) => {
       const receive = (_event: unknown, value: unknown): void => {
         if (!exactRecord(value, ["documentOccurrence", "owner", "id", "name", "bytes", "action", "language"]) || value["documentOccurrence"] !== mainDocumentOccurrence
           || typeof value["owner"] !== "string" || typeof value["id"] !== "string" || typeof value["name"] !== "string"
-          || (value["action"] !== "attach" && value["action"] !== "translate" && value["action"] !== "explain" && value["action"] !== "extract")
+          || (value["action"] !== "attach" && value["action"] !== "ask" && value["action"] !== "translate" && value["action"] !== "explain" && value["action"] !== "extract")
           || typeof value["language"] !== "string" || (value["action"] === "translate" ? !/^(?:[a-z]{2}|zh-(?:CN|TW)|pt-(?:PT|BR))$/u.test(value["language"]) : value["language"] !== "")
           || !(value["bytes"] instanceof Uint8Array) || value["bytes"].byteLength < 33 || value["bytes"].byteLength > 24 * 1024 * 1024) return;
         listener({ id: value["id"], owner: value["owner"], name: value["name"], bytes: value["bytes"], action: value["action"], language: value["language"] });

@@ -77,12 +77,17 @@ it("keeps translation in the focused capture and resolves its target from the De
   expect(deliver).toHaveBeenCalledWith(owner, expect.objectContaining({ action: "translate", language: "pt-BR" }));
   await expect(call("setTranslation", "de")).rejects.toThrow();
   await host.begin();
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  expect(await call("action", "ask", capture.png)).toBe(true);
+  expect(deliver).toHaveBeenLastCalledWith(owner, expect.objectContaining({ action: "ask", language: "", bytes: new Uint8Array(capture.png) }));
+  await host.begin();
   expect(await call("read")).toMatchObject({ translation: { preference: "pt-BR" } });
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   owner = { ...owner, documentOccurrence: "replacement" };
   await expect(call("setTranslation", "de")).rejects.toThrow();
+  expect(await call("action", "ask", capture.png)).toBe(false);
   expect(await call("action", "translate", capture.png, "pt-BR")).toBe(false);
-  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver).toHaveBeenCalledTimes(2);
 });
 
 it("maps an exact dragged region using the captured display pixels and rejects out-of-bounds values", () => {

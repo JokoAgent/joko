@@ -228,6 +228,23 @@ function delivery(documentOccurrence: string, deliveryOccurrence = 1): unknown {
 
 const NATIVE_TASK_PROJECTION_REVISION = 7;
 
+it("relays a question as an unsent image only to its original application document", () => {
+  const page = loadPreload("main-document"), listener = vi.fn();
+  const release = (page.exposed["regionCapture"] as { onAttachment(fn: typeof listener): () => void }).onAttachment(listener);
+  const channel = "joko:region-capture:attachment";
+  const send = page.listeners.get(channel)!;
+  const image = { id: "capture", action: "ask", bytes: new Uint8Array(33), owner: "owner", name: "shot.png", language: "" };
+  const payload = { ...image, documentOccurrence: "main-document" };
+  send({}, { ...payload, documentOccurrence: "other" });
+  send({}, { ...payload, language: "pt-BR" });
+  send({}, { ...payload, action: "send" });
+  expect(listener).not.toHaveBeenCalled();
+  send({}, payload);
+  expect(listener).toHaveBeenCalledExactlyOnceWith(image);
+  release();
+  expect(page.listeners.has(channel)).toBe(false);
+});
+
 it("exposes X11 capture only to the primary document with the native session capability", async () => {
   const linux = (owner: string, ...args: string[]) => loadPreload(owner, undefined, "en", "linux", undefined, undefined, undefined, null, args);
   expect(linux("primary").exposed["regionCapture"]).toBeUndefined();

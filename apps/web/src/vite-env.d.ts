@@ -605,7 +605,7 @@ interface JokoDesktopApi {
     configure(owner: string | null, accelerator: string | null): Promise<boolean>;
     start(): Promise<void>;
     onAttachment(listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array;
-      action: "attach" | "translate" | "explain" | "extract"; language: string }) => void): () => void;
+      action: "attach" | "ask" | "translate" | "explain" | "extract"; language: string }) => void): () => void;
   };
   readonly awayGuard?: {
     get(): Promise<JokoDesktopAwayGuardState>;

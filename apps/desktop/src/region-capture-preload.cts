@@ -13,7 +13,7 @@ if (process.isMainFrame) {
       ipcRenderer.invoke("joko:region-capture:select", rectangle),
     listWindows: () => ipcRenderer.invoke("joko:region-capture:list-windows"),
     selectWindow: (id: string) => ipcRenderer.invoke("joko:region-capture:select-window", id),
-    action: (name: "copy" | "save" | "attach" | "pin" | "translate" | "explain" | "extract", bytes: Uint8Array, language?: string) =>
+    action: (name: "copy" | "save" | "attach" | "ask" | "pin" | "translate" | "explain" | "extract", bytes: Uint8Array, language?: string) =>
       ipcRenderer.invoke("joko:region-capture:action", name, bytes, language),
     startLive: (mode: "scroll" | "gif" | "video", microphone: boolean, systemAudio: boolean) =>
       ipcRenderer.invoke("joko:region-capture:live:start", mode, microphone, systemAudio),
