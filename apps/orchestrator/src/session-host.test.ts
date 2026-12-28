@@ -4018,6 +4018,242 @@ describe("SessionHost", () => {
     expect(fixture.store.getOperation("private-recovery-input").body).toMatchObject({ originSessionId: sender, partnerPrivateOrigin });
   });
 
+  describe("same-Backend model window", () => {
+    async function windowFixture(options: {
+      tokens?: number; adapterKind?: string; targetWindow?: number; displayOnly?: boolean; finalWindow?: number;
+    }) {
+      const current = { ...PI_LIKE_PROFILE.models[0]!, contextWindow: 100_000 };
+      const target = { ...current, providerId: "narrow", contextWindow: options.targetWindow ?? 20_000,
+        ...(options.displayOnly ? { contextWindowDisplayOnly: true as const } : {}) };
+      const newAdapter = () => new class extends FakeBackendAdapter {
+        tokens = options.tokens;
+        override async describe() { return { ...await super.describe(), adapterKind: options.adapterKind ?? "pi" }; }
+        override async createSession(input: CreateNativeSessionInput, context: AdapterContext) {
+          const binding = await super.createSession(input, context);
+          // Each native session owns its own history even on the same Backend.
+          return Object.assign(binding, { opaqueRef: "fake://history/" + binding.nativeSessionId });
+        }
+        override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
+          const state = await super.inspectSession(binding, context);
+          const contextWindow = state.providerId === target.providerId
+            ? options.finalWindow ?? target.contextWindow : current.contextWindow;
+          return { ...state, usage: { ...state.usage!, contextWindow, contextTokens: this.tokens } };
+        }
+      }({ ...PI_LIKE_PROFILE, id: "window-model", models: [current, target],
+        capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+          ? { ...capability, options: ["ask", "auto"] } : capability) });
+      const adapter = newAdapter();
+      const f = await createMultiAdapterFixture([adapter]);
+      await f.host.registerTarget({ id: "model-window-target", backendId: adapter.id, displayName: "Workspace",
+        workspaceRoot: f.directory, managed: false, trusted: true });
+      const connection = f.store.createConnection({ id: "model-window-device", name: "Owner", authKeyDigest: "digest" });
+      const { sessionId } = (await f.host.createSession({ operationId: "model-window-create", connection,
+        targetId: "model-window-target", title: "Keep the original conversation", providerId: current.providerId,
+        modelId: current.modelId, effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+      const send = async (operationId: string, text: string) => {
+        const { runId } = f.host.enqueueInput({ operationId, connection, sessionId,
+          prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+        await eventually(() => f.store.getRun(runId).descriptor.state === "completed", 5_000);
+      };
+      await send("window-original", "Preserve my original instruction.");
+      const binding = f.store.getSession(sessionId).descriptor.binding;
+      const patch = { backendId: adapter.id, providerId: target.providerId, modelId: target.modelId, effort: "medium", fastMode: false };
+      const select = (extra: Partial<Parameters<SessionHost["setSessionRuntimeControl"]>[0]> = {}) =>
+        f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+          patch, ownerOperationId: "window-selection", assertAuthority: () => undefined, allowNativeProviderHandoff: true, ...extra });
+      return { ...f, adapter, newAdapter, sessionId, send, binding, patch, select, handoffs: new SessionRuntimeHandoffStore(f.store) };
+    }
+
+    it.each([
+      { tokens: 18_000 }, { tokens: 20_001 }, { tokens: 10_000, finalWindow: 10_000 }, { tokens: 18_000, adapterKind: "claude-code" }
+    ])("stages a fresh, bounded handoff at actual pressure ($tokens/$finalWindow/$adapterKind)", async options => {
+      const { adapter, host, store, sessionId, send, binding, patch, select, handoffs } = await windowFixture(options);
+      const change = vi.spyOn(adapter, "setModel"), create = vi.spyOn(adapter, "createSession");
+      await expect(select()).resolves.toMatchObject({ status: "deferred", effectiveBoundary: "next_send",
+        pending: { profile: patch }, effective: { providerId: "test" } });
+      if (!options.finalWindow) expect(change).not.toHaveBeenCalled();
+      expect(handoffs.read(sessionId)?.pending).toMatchObject({ fresh: true, phase: "pending", routeActor: "user" });
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(create).not.toHaveBeenCalled();
+      const wire = vi.spyOn(adapter, "send");
+      await send("window-after", "Continue in the new window.");
+      expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nativeStart: { kind: "new" }, providerId: patch.providerId,
+        permissionMode: "ask", effort: "medium" }), expect.anything());
+      expect(wire.mock.calls[0]![0].text).toContain("Preserve my original instruction.");
+      expect(wire.mock.calls[0]![0].text).toContain("fresh context window in this task");
+      expect(wire.mock.calls[0]![0].text.endsWith("Continue in the new window.")).toBe(true);
+      const task = store.getSession(sessionId).descriptor;
+      expect(task.binding.nativeSessionId).not.toBe(binding.nativeSessionId);
+      expect(task.providerId).toBe("test");
+      expect(host.getSessionRuntimeControl(sessionId)).toMatchObject({ effective: patch, baseline: { providerId: "test" } });
+      const events = store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff");
+      expect(events).toHaveLength(1);
+      expect(events[0]!.payload).toMatchObject({ fromBackendId: adapter.id, toBackendId: adapter.id, resumed: false });
+      expect(handoffs.inspect(sessionId, events[0]!.id)).toMatchObject({ consumed: true });
+      await send("window-once", "Next.");
+      expect(wire.mock.calls[1]![0].text).toBe("Next.");
+    });
+
+    it.each([
+      { tokens: 17_999 }, { tokens: 18_000, adapterKind: "codex" }, { tokens: 0, targetWindow: 100_000 }
+    ])("keeps the original runtime below pressure, for a preserved window or native Codex ($tokens/$adapterKind)", async options => {
+      const { select, host, adapter, sessionId, store, binding, patch } = await windowFixture(options);
+      const change = vi.spyOn(adapter, "setModel");
+      await expect(select()).resolves.toMatchObject({ status: "applied", effective: patch });
+      expect(change).toHaveBeenCalledExactlyOnceWith(patch.providerId, patch.modelId, expect.anything());
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
+    });
+
+    it.each([{ tokens: 0 }, { tokens: undefined }, { tokens: 2_000, displayOnly: true }])(
+      "rejects a shrink with unknown usage or unverified target ($tokens/$displayOnly)", async options => {
+        const { select, host, adapter, sessionId, store, binding } = await windowFixture(options);
+        const change = vi.spyOn(adapter, "setModel"), close = vi.spyOn(adapter, "closeSession");
+        await expect(select()).rejects.toThrow(/context (usage|window)/iu);
+        expect(change).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
+        expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+        expect(host.getSessionRuntimeControl(sessionId)).toMatchObject({ generation: 0, effective: { providerId: "test" } });
+        expect(host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
+      });
+
+    it("commits an owner default only on durable adoption and restores the original intent after a restart", async () => {
+      const { newAdapter, host, store, artifacts, sessionId, binding, patch, handoffs } = await windowFixture({ tokens: 18_001 });
+      const assertOwner = vi.fn();
+      await expect(host.applyUserSessionModel({ sessionId, patch, assertOwner })).resolves.toEqual({ staged: true });
+      expect(assertOwner).toHaveBeenCalled();
+      expect(handoffs.read(sessionId)?.pending).toMatchObject({ windowSwitch: { scope: "session", targetWindow: 20_000 } });
+      expect(store.getSession(sessionId).descriptor).toMatchObject({ binding, providerId: "test" });
+      await host.dispose();
+      const adapter = newAdapter();
+      const restarted = new SessionHost(store, artifacts, [adapter]);
+      try {
+        await restarted.initialize();
+        expect(restarted.getSessionRuntimeControl(sessionId)).toMatchObject({ handoffState: "pending",
+          pending: { profile: patch }, effective: { providerId: "test" } });
+        const connection = store.createConnection({ id: "window-reopened", name: "Original owner", authKeyDigest: "new-digest" });
+        const wire = vi.spyOn(adapter, "send");
+        const { runId } = restarted.enqueueInput({ operationId: "window-resume", connection, sessionId,
+          prompt: { text: "After restart.", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+        await vi.waitFor(() => {
+          expect({ state: store.getRun(runId).descriptor.state, diagnostics: store.listDiagnostics({ limit: 3 }).map(row => row.code) })
+            .toMatchObject({ state: "completed" });
+        }, { timeout: 5_000 });
+        expect(wire.mock.calls[0]![0].text).toContain("Preserve my original instruction.");
+        expect(store.getSession(sessionId).descriptor).toMatchObject({ providerId: patch.providerId, modelId: patch.modelId });
+        expect(restarted.getSessionRuntimeControl(sessionId)).toMatchObject({ effective: patch, baseline: patch });
+        expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+      } finally { await restarted.dispose(); }
+    });
+
+    it("retires the changed Pi process if an apparently preserved window shrinks with unknown usage", async () => {
+      const { adapter, host, select, handoffs, sessionId, store, binding } =
+        await windowFixture({ tokens: 0, targetWindow: 100_000, finalWindow: 20_000 });
+      const close = vi.spyOn(adapter, "closeSession");
+      await expect(select()).rejects.toThrow(/context usage is unknown/iu);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(host.isSessionActive(sessionId)).toBe(false);
+      expect(host.getSessionRuntimeControl(sessionId)).toMatchObject({ generation: 0, effective: { providerId: "test" } });
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+    });
+
+    it("keeps a shared selection from replacing the local native history", async () => {
+      const { adapter, select, handoffs, sessionId, store, binding } = await windowFixture({ tokens: 18_001 });
+      const change = vi.spyOn(adapter, "setModel"), close = vi.spyOn(adapter, "closeSession");
+      await expect(select({ sharedTaskBackendId: adapter.id, ownerOperationId: undefined, allowNativeProviderHandoff: false }))
+        .rejects.toThrow(/owner|shared task/iu);
+      expect(change).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+    });
+
+    it("observes owner revocation before changing or staging a model", async () => {
+      const { adapter, select, handoffs, sessionId } = await windowFixture({ tokens: 18_000 });
+      const inspect = adapter.inspectSession.bind(adapter);
+      let current = true;
+      vi.spyOn(adapter, "inspectSession").mockImplementationOnce(async (binding, context) => {
+        const state = await inspect(binding, context);
+        current = false;
+        return state;
+      });
+      const change = vi.spyOn(adapter, "setModel");
+      await expect(select({ assertAuthority: () => { if (!current) throw new Error("Owner revoked"); } })).rejects.toThrow("Owner revoked");
+      expect(change).not.toHaveBeenCalled();
+      expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+    });
+
+    it("keeps the selected window across axis changes, a rejected replacement and a deferred control", async () => {
+      const { adapter, host, select, handoffs, sessionId, send, binding } =
+        await windowFixture({ tokens: 18_000, finalWindow: 12_500 });
+      await select();
+      await select({ patch: { effort: "off" } });
+      const intent = handoffs.read(sessionId)?.pending;
+      expect(intent).toMatchObject({ generation: 2, fresh: true, profile: { providerId: "narrow", effort: "off" },
+        windowSwitch: { scope: "runtime", targetWindow: 20_000 } });
+      await expect(select({ patch: { backendId: adapter.id, providerId: "absent", modelId: "text" } }))
+        .rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+      expect(handoffs.read(sessionId)?.pending).toEqual(intent);
+      const wire = vi.spyOn(adapter, "send");
+      await send("window-compact", "/compact");
+      expect(wire.mock.calls[0]![0].text).toBe("/compact");
+      const prepared = handoffs.read(sessionId)?.injection;
+      expect(prepared?.modelWindow).toBe(12_500);
+      expect(prepared?.binding.nativeSessionId).not.toBe(binding.nativeSessionId);
+      expect(host.getSessionRuntimeControl(sessionId).effective?.effort).toBe("off");
+      await send("window-fit", "x".repeat(9_000));
+      expect(wire.mock.calls[1]![0].text).toBe("x".repeat(9_000));
+      expect(handoffs.read(sessionId)?.injection?.text).toBe(prepared?.text);
+      await send("window-fit-short", "Continue.");
+      expect(wire.mock.calls[2]![0].text).toContain("Preserve my original instruction.");
+      expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+    });
+
+    it("rejects a reused history before configuring it or adopting the pending model", async () => {
+      const { adapter, host, select, handoffs, sessionId, store, binding } = await windowFixture({ tokens: 18_000 });
+      await select();
+      vi.spyOn(adapter, "createSession").mockImplementationOnce(async (_input, context) =>
+        ({ ...binding, opaqueRef: "fake://different-ref", generation: context.generation }));
+      const change = vi.spyOn(adapter, "setModel"), wire = vi.spyOn(adapter, "send");
+      const connection = store.createConnection({ id: "window-reuse", name: "Original owner", authKeyDigest: "reuse-digest" });
+      const { queueItemId } = host.enqueueInput({ operationId: "window-reuse", connection, sessionId,
+        prompt: { text: "Keep me queued.", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => handoffs.read(sessionId)?.pending?.phase === "unknown");
+      expect(change).not.toHaveBeenCalled();
+      expect(wire).not.toHaveBeenCalled();
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(store.getQueueItem(queueItemId).state).toBe("accepted");
+      expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(0);
+    });
+
+    it("rechecks live pressure before applying a deferred selection and rejects a stale generation", async () => {
+      const { adapter, host, sessionId, send, select, handoffs } = await windowFixture({ tokens: 500 });
+      let markStarted!: () => void, release!: () => void;
+      const started = new Promise<void>(resolve => { markStarted = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const originalSend = adapter.send.bind(adapter);
+      vi.spyOn(adapter, "send").mockImplementationOnce(async (input, context) => {
+        markStarted(); await released; return originalSend(input, context);
+      });
+      const turn = send("window-busy", "Use the remaining context.");
+      await started;
+      const change = vi.spyOn(adapter, "setModel");
+      try {
+        await expect(select()).resolves.toMatchObject({ status: "deferred", generation: 1 });
+        expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+        adapter.tokens = 19_000;
+      } finally { release(); }
+      await turn;
+      await eventually(() => host.getSessionRuntimeControl(sessionId).handoffState === "pending", 5_000);
+      expect(change).not.toHaveBeenCalled();
+      await expect(select({ expectedGeneration: 0 })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(handoffs.read(sessionId)?.pending).toMatchObject({ fresh: true, profile: { providerId: "narrow" } });
+      await send("window-deferred", "Continue.");
+      expect(host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("narrow");
+    });
+  });
+
   it.each([false, true])("sets the first explicit runtime model on the original task with an active turn %s", async (busy) => {
     let markTurnStarted!: () => void;
     let finishTurn!: () => void;

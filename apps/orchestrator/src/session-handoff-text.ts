@@ -23,6 +23,7 @@ export interface BuildHandoffOptions {
   readonly includeToolResults?: boolean;
   readonly targetContextWindow?: number;
   readonly crossBackend?: boolean;
+  readonly modelWindowSwitch?: boolean;
   readonly maxUtf8Bytes?: number;
   readonly parkedContextTokens?: number;
 }
@@ -695,6 +696,10 @@ function handoffHeader(opts: BuildHandoffOptions, providerClosedTurn: boolean, w
         `when the record, your own memory, and the workspace disagree, the workspace always wins; ` +
         `when you are unsure about something from while you were away, read the real files and code to confirm rather than guessing from the summary.`,
     );
+  } else if (opts.modelWindowSwitch) {
+    sections.push(HANDOFF_LABEL + "\n" +
+      "The selected model needs a fresh context window in this task. Continue from the records carried into this window. " +
+      "Use the history tools for missing details. Check the current workspace before changing files.");
   } else {
     sections.push(
       HANDOFF_LABEL + "\n" +

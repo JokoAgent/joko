@@ -21942,7 +21942,7 @@ async function dispatchMutation(
         readonly effort: string | null;
         readonly fastMode: boolean | "ultrafast";
       } | undefined;
-      let providerHandoff = false;
+      let stagedModel = false;
       let previousRoute: ReturnType<SessionHost["getSessionRuntimeControl"]>["effective"];
       const execution = await host.mutate({
         operationId,
@@ -21950,29 +21950,26 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         effect: async () => {
-          if (!axisOnly) {
+          let state;
+          if (axisOnly) {
+            state = await host.applyUserSessionRuntimeAxes(payload.value.sessionId, {
+              effort: selectedModel.thinkingLevels.length === 0 ? null : model.effortId || undefined,
+              fastMode: contract.decodeModelSpeed(model)
+            });
+          } else {
             previousRoute = host.getSessionRuntimeControl(payload.value.sessionId).effective;
-            providerHandoff = await host.stageUserModelProviderHandoff({
+            const result = await host.applyUserSessionModel({
               sessionId: payload.value.sessionId,
               patch: { providerId: modelKey.providerId, modelId: modelKey.modelId,
                 effort: model.effortId || undefined, fastMode: contract.decodeModelSpeed(model) },
               assertOwner: () => dependencies.connections.fence(connection)
             });
-            if (providerHandoff) return;
+            if (result.staged) {
+              stagedModel = true;
+              return;
+            }
+            state = result.state;
           }
-          const state = axisOnly
-            ? await host.applyUserSessionRuntimeAxes(payload.value.sessionId, {
-                effort: selectedModel?.thinkingLevels.length === 0
-                  ? null
-                  : model.effortId || undefined,
-                fastMode: contract.decodeModelSpeed(model)
-              })
-            : await host.applySessionSettings(payload.value.sessionId, {
-                providerId: modelKey.providerId,
-                modelId: modelKey.modelId,
-                effort: model.effortId || undefined,
-                fastMode: contract.decodeModelSpeed(model)
-              }, { requireNativeObservation: true });
           if (
             state === undefined || state.providerId !== modelKey.providerId ||
             state.modelId !== modelKey.modelId
@@ -21996,13 +21993,13 @@ async function dispatchMutation(
           };
         },
         commit: (store) => {
-          if (providerHandoff) return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
+          if (stagedModel) return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
           if (resolved === undefined) throw new Error("The resolved Backend model selection is missing.");
           store.updateSession(payload.value.sessionId, resolved);
           return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
         }
       });
-      if (!execution.replayed && !axisOnly && !providerHandoff) host.recordUserSessionRuntimeSelection(payload.value.sessionId, previousRoute);
+      if (!execution.replayed && !axisOnly && !stagedModel) host.recordUserSessionRuntimeSelection(payload.value.sessionId, previousRoute);
       return presented(execution);
     }
     case "setSessionPermission": {

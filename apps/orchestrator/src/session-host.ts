@@ -3198,7 +3198,8 @@ export class SessionHost {
     const stored = this.#store.getSession(sessionId);
     const handoff = this.#runtimeHandoffs.read(sessionId);
     if (handoff !== undefined) this.#sessionRuntimeControl.restoreDurableMutation(sessionId, handoff.generation,
-      handoff.pending === undefined ? undefined : { generation: handoff.pending.generation, source: handoff.pending.source, profile: handoff.pending.profile });
+      handoff.pending === undefined ? undefined : { generation: handoff.pending.generation, source: handoff.pending.source,
+        profile: handoff.pending.profile, routeActor: handoff.pending.routeActor });
     return { ...this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(stored.descriptor)),
       ...(handoff?.pending === undefined ? {} : { handoffState: handoff.pending.phase }) };
   }
@@ -3453,23 +3454,34 @@ export class SessionHost {
       if (handoff?.nativeProvider && !input.allowNativeProviderHandoff) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "An explicit owner selection is required to change this pending Provider.");
       }
-      if (handoff?.phase === "pending" && (input.patch.backendId === stored.descriptor.backendId
-        || handoff.nativeProvider && routeExplicit && input.patch.backendId === undefined)) {
-        this.#resolveRuntimeHandoffProfile(stored, input.patch, snapshot.effective!);
+      const sameBackend = input.patch.backendId === undefined || input.patch.backendId === stored.descriptor.backendId;
+      if (handoff?.windowSwitch && sameBackend
+        && (input.patch.providerId === undefined || input.patch.providerId === handoff.profile.providerId)
+        && (input.patch.modelId === undefined || input.patch.modelId === handoff.profile.modelId)) {
+        return this.#stageSessionRuntimeHandoff({ ...input, patch: { ...handoff.profile, ...input.patch }, fresh: true,
+          windowSwitch: handoff.windowSwitch }, stored, snapshot);
+      }
+      const replacing = handoff?.phase === "pending" && (input.patch.backendId === stored.descriptor.backendId
+        || (handoff.nativeProvider || handoff.windowSwitch) && routeExplicit && sameBackend);
+      // A rejected replacement cannot discard the accepted route. A new
+      // handoff replaces the old intent atomically in stage().
+      if (replacing) handoff = undefined;
+      const retireReplaced = () => {
+        if (!replacing) return;
         this.#store.transaction(() => {
           this.#runtimeHandoffs.cancel(input.sessionId, snapshot.generation + 1);
           this.#pairedWorkerRuntimeHandoffs?.cancel(input.sessionId, snapshot.generation, input.ownerOperationId);
         });
         this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
-        this.#sessionRuntimeControl.cancelPending(input.sessionId); handoff = undefined;
-      }
+        this.#sessionRuntimeControl.cancelPending(input.sessionId);
+      };
       if (input.patch.backendId !== undefined && (input.patch.backendId !== stored.descriptor.backendId || handoff !== undefined)
         || handoff !== undefined) {
         input.assertAuthority?.();
         return this.#stageSessionRuntimeHandoff({ ...input, nativeProvider: handoff?.nativeProvider
           && (input.patch.backendId === undefined || input.patch.backendId === stored.descriptor.backendId) }, stored, snapshot);
       }
-      const current = routeExplicit && input.patch.backendId !== stored.descriptor.backendId
+      const current = !replacing && routeExplicit && input.patch.backendId !== stored.descriptor.backendId
         ? snapshot.pending?.profile ?? snapshot.effective ?? stored.descriptor
         : snapshot.effective ?? stored.descriptor;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
@@ -3513,7 +3525,7 @@ export class SessionHost {
         }
         return this.#stageSessionRuntimeHandoff({ ...input, patch: profile, nativeProvider: true }, stored, snapshot);
       }
-      const pendingProfile = !routeExplicit && snapshot.pending !== undefined
+      const pendingProfile = !replacing && !routeExplicit && snapshot.pending !== undefined
         ? applySessionRuntimeAxisPatch(
             snapshot.pending.profile,
             resolveCompatibleSessionRuntimeAxisPatch({
@@ -3546,6 +3558,7 @@ export class SessionHost {
       };
       assertCurrent();
       if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
+        retireReplaced();
         if (routeExplicit) {
           this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, assertSharedRoute, routeActor);
         } else {
@@ -3573,8 +3586,14 @@ export class SessionHost {
         if (!this.#sessionRuntimeControl.generationMatches(input.sessionId, input.expectedGeneration)) {
           throw new SessionRuntimeControlError("CONFLICT", "The task runtime selection changed while it was being applied.");
         }
-        await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent);
+        const targetWindow = await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent);
         assertCurrent();
+        if (targetWindow !== undefined) {
+          if (assertSharedRoute) throw new AuthorizationError("Only the task owner can rebuild context for a smaller model window.");
+          return this.#stageSessionRuntimeHandoff({ ...input, patch: profile, fresh: true,
+            windowSwitch: { targetWindow, scope: "runtime" } }, this.#store.getSession(input.sessionId), snapshot);
+        }
+        retireReplaced();
         if (routeExplicit) {
           this.#sessionRuntimeControl.acceptApplied(input.sessionId, source, profile, snapshot.effective);
         } else {
@@ -3921,7 +3940,15 @@ export class SessionHost {
         }
         const active = await this.activate(sessionId);
         assertChoice();
-        await this.#applySessionRuntimeProfile(sessionId, active, profile, assertChoice);
+        const targetWindow = await this.#applySessionRuntimeProfile(sessionId, active, profile, assertChoice);
+        assertChoice();
+        if (targetWindow !== undefined) {
+          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch: profile,
+            onStaged: bind, fresh: true, windowSwitch: { targetWindow, scope: "session" }, routeActor: "model-group" },
+            this.#store.getSession(sessionId), snapshot);
+          if (this.#sessionRuntimeRecoveries.has(sessionId)) this.#clearSessionRuntimeRecovery(sessionId);
+          return;
+        }
         try {
           this.#store.transaction(store => {
             assertChoice();
@@ -4043,20 +4070,45 @@ export class SessionHost {
     return generation;
   }
 
-  /** Keep the existing model mutation receipt for older owner clients. */
-  async stageUserModelProviderHandoff(input: {
+  /** A default-model Operation owns both the native observation and any deferred change. */
+  async applyUserSessionModel(input: {
     readonly sessionId: string;
-    readonly patch: SessionRuntimePatch & { readonly providerId: string };
+    readonly patch: { readonly providerId: string; readonly modelId: string; readonly effort?: string; readonly fastMode?: boolean | "ultrafast" };
     readonly assertOwner: () => void;
-  }): Promise<boolean> {
+  }): Promise<{ readonly staged: true } | { readonly staged: false; readonly state: NativeSessionState | undefined }> {
     return this.#withSessionRuntimeControlLock(input.sessionId, async () => {
-      input.assertOwner();
-      const stored = this.#store.getSession(input.sessionId);
-      const snapshot = this.getSessionRuntimeControl(input.sessionId);
-      if (!snapshot.effective || !await this.#requiresNativeProviderHandoff(stored, input.patch.providerId, input.assertOwner)) return false;
-      this.#stageSessionRuntimeHandoff({ sessionId: input.sessionId, expectedGeneration: snapshot.generation,
-        patch: input.patch, nativeProvider: true, routeActor: "user" }, stored, snapshot);
-      return true;
+      const { sessionId, patch, assertOwner } = input;
+      assertOwner();
+      if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
+      this.assertWorkerRuntimeWritable(sessionId);
+      const stored = this.#store.getSession(sessionId);
+      const snapshot = this.getSessionRuntimeControl(sessionId);
+      if (snapshot.handoffState !== undefined && snapshot.handoffState !== "pending") {
+        throw new SessionRuntimeControlError("CONFLICT", "The previous native model change must be reconciled first.");
+      }
+      const assertCurrent = () => {
+        assertOwner();
+        if (!this.#sessionRuntimeControl.generationMatches(sessionId, snapshot.generation)) {
+          throw new SessionRuntimeControlError("CONFLICT", "The task model changed during selection.");
+        }
+      };
+      if (snapshot.effective && await this.#requiresNativeProviderHandoff(stored, patch.providerId, assertCurrent)) {
+        this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: snapshot.generation,
+          patch, nativeProvider: true, routeActor: "user" }, stored, snapshot);
+        return { staged: true };
+      }
+      assertCurrent();
+      let staged = false;
+      const state = await this.applySessionSettings(sessionId, patch, {
+        requireNativeObservation: true, assertSettingsAuthority: assertCurrent,
+        stageModelWindow: targetWindow => {
+          assertCurrent();
+          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: snapshot.generation, patch, fresh: true,
+            windowSwitch: { targetWindow, scope: "session" }, routeActor: "user" }, this.#store.getSession(sessionId), snapshot);
+          staged = true;
+        }
+      });
+      return staged ? { staged: true } : { staged: false, state };
     });
   }
 
@@ -4127,7 +4179,9 @@ export class SessionHost {
         active = await this.activate(input.sessionId);
         assertCurrent();
         if (axisOnly) await this.#applySessionRuntimeAxes(input.sessionId, active, current, profile, axes, assertCurrent);
-        else await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent);
+        else if (await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent) !== undefined) {
+          throw new AuthorizationError("Only the task owner can rebuild context for a smaller model window.");
+        }
         const result = this.#store.transaction(store => {
           assertCurrent();
           store.updateSession(input.sessionId, { ...(axisOnly ? {} : { providerId: profile.providerId, modelId: profile.modelId }),
@@ -8655,6 +8709,7 @@ export class SessionHost {
     readonly source?: SessionRuntimeMutationSource;
     readonly routeActor?: RuntimeRouteActor;
     readonly fresh?: boolean;
+    readonly windowSwitch?: PendingRuntimeHandoff["windowSwitch"];
     readonly nativeProvider?: boolean;
     readonly engineAccount?: EngineAccountHandoff;
     readonly pairedAccountQueueItemId?: string;
@@ -8663,7 +8718,7 @@ export class SessionHost {
     readonly onStaged?: () => void;
   }, stored: StoredSession, snapshot: SessionRuntimeControlSnapshot): SessionRuntimeMutationResult {
     this.#assertRuntimeHandoffSession(stored);
-    if ((input.engineAccount || input.pairedAccountQueueItemId || input.mediaContinuationQueueItemId)
+    if ((input.engineAccount || input.pairedAccountQueueItemId || input.mediaContinuationQueueItemId || input.windowSwitch)
       && !this.#sessionRuntimeControl.generationMatches(input.sessionId, input.expectedGeneration)) {
       throw new StoreError("The task runtime selection changed while choosing an account.");
     }
@@ -8675,8 +8730,10 @@ export class SessionHost {
     this.#store.transaction(() => {
       input.onStaged?.();
       this.#pairedWorkerRuntimeHandoffs?.stage(stored, snapshot.generation + 1, profile, input.ownerOperationId);
-      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider,
-        input.pairedAccountQueueItemId, routeActor, input.mediaContinuationQueueItemId);
+      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, {
+        fresh: input.fresh, nativeProvider: input.nativeProvider, windowSwitch: input.windowSwitch,
+        pairedAccountQueueItemId: input.pairedAccountQueueItemId, routeActor, mediaContinuationQueueItemId: input.mediaContinuationQueueItemId
+      });
       if (input.engineAccount) stageEngineAccountHandoff(this.#store, input.sessionId, input.engineAccount);
     });
     this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
@@ -8705,6 +8762,16 @@ export class SessionHost {
       let stored = this.#store.getSession(sessionId); this.#assertRuntimeHandoffSession(stored);
       const previousRoute = this.getSessionRuntimeControl(sessionId).effective;
       const nativeProvider = pending.nativeProvider === true;
+      const windowSwitch = pending.windowSwitch;
+      const verifiedRebuildWindow = () => {
+        if (!windowSwitch) return undefined;
+        const current = this.#store.getSession(sessionId);
+        const window = this.#runtimeHandoffWindow(this.contextFor(current), pending!.profile);
+        if (current.descriptor.backendId !== pending!.profile.backendId || !window || !Number.isSafeInteger(window) || window <= 0) {
+          throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The model context window can no longer be verified.");
+        }
+        return Math.min(window, windowSwitch.targetWindow);
+      };
       if (nativeProvider && !this.#taskModelGroupSwitchAllowed(stored)) {
         throw new StoreError("The ordinary local Provider handoff is no longer authorized.");
       }
@@ -8767,6 +8834,7 @@ export class SessionHost {
           ...(contextTokens !== undefined && Number.isSafeInteger(contextTokens) && contextTokens > 0 ? { contextTokens } : {}),
           ...(nativeHistoryEmpty ? { nativeHistoryEmpty: true } : {}) };
         this.#store.assertSessionRuntimeHandoffSource(sessionId, origin);
+        verifiedRebuildWindow();
         if (active !== undefined) {
           const sourcePrompt = this.#serviceRuntimePrompts.get(sessionId), sourceConfiguration = this.#serviceRuntimeConfigurations.get(sessionId);
           const sourceMemory = this.#ordinaryMemory.get(sessionId);
@@ -8833,28 +8901,32 @@ export class SessionHost {
         const provisional = this.provisionalContext(sessionId, target, generation, undefined,
           this.decorateRuntimePrompt(targetPrompt), targetBackendGeneration, stored.descriptor.worktree);
         const context = { ...provisional, emit: async () => undefined };
-        const targetContextWindow = this.#runtimeHandoffWindow(context, profile);
+        const targetContextWindow = verifiedRebuildWindow() ?? this.#runtimeHandoffWindow(context, profile);
         // Replacement verifies active sessions only. It cannot grant a new instance access to a parked native identity.
         const parked = parkedCandidate !== undefined && parkedCandidate.backendInstanceGeneration === targetBackendGeneration &&
           (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
           !shouldReplaceParkedHandoff(targetContextWindow, parkedCandidate.contextTokens) ? parkedCandidate : undefined;
-        const handoff = (resumed: boolean) => buildSessionHandoff(resumed && parked
+        const handoff = (resumed: boolean, window = targetContextWindow) => buildSessionHandoff(resumed && parked
           ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), ...projection }) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true,
-            targetContextWindow, crossBackend: origin.backendId !== profile.backendId,
+            targetContextWindow: window, crossBackend: origin.backendId !== profile.backendId, modelWindowSwitch: !!windowSwitch,
             ...(resumed ? { parkedContextTokens: parked?.contextTokens } : {}),
             ...(adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {}) });
         const createInput: CreateNativeSessionInput = { target, name: stored.descriptor.title, providerId: profile.providerId,
           modelId: profile.modelId, ...(profile.effort === undefined ? {} : { effort: profile.effort }), fastMode: profile.fastMode,
           permissionMode: stored.descriptor.permissionMode,
           ...(context.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: context.appendSystemPrompt }),
-          ...(nativeProvider || engineMove || pairedAccount || mediaQueue ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
+          ...(windowSwitch || nativeProvider || engineMove || pairedAccount || mediaQueue ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
         const create = async (): Promise<NativeSessionBinding> => {
           update({ ...pending!, phase: "effect", effect: "create", backendInstanceGeneration: targetBackendGeneration });
           const binding = engineMove && adapter instanceof ExtensionAcpAdapter ? await adapter.createSession(createInput, context, engineMove)
             : await adapter.createSession(createInput, context);
+          if (windowSwitch && (binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()
+            || binding.nativeSessionId !== undefined && binding.nativeSessionId === origin.binding.nativeSessionId)) {
+            throw new StoreError("A model window rebuild must own a new native history.");
+          }
           if ((engineMove || pairedAccount || mediaQueue) && binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()) {
             throw new StoreError("The plugin did not start a distinct native session.");
           }
@@ -8917,13 +8989,23 @@ export class SessionHost {
           await adapter.closeSession(binding, selected);
           await assertCurrent();
         }
-        update({ ...pending, phase: "ready" });
+        if (windowSwitch) {
+          const reported = state.usage?.contextWindow;
+          const verified = reported !== undefined && Number.isSafeInteger(reported) && reported > 0;
+          if (!verified && this.#store.getBackend(profile.backendId).descriptor.adapterKind === "pi") {
+            throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Pi did not report the rebuilt context window.");
+          }
+          const limit = Math.min(verifiedRebuildWindow()!, verified ? reported : windowSwitch.targetWindow);
+          update({ ...pending, phase: "ready", windowSwitch: { ...windowSwitch, targetWindow: limit },
+            ...(limit === targetContextWindow ? {} : handoff(false, limit)) });
+        } else update({ ...pending, phase: "ready" });
         if (this.#resolveServiceCreationPrompt !== undefined || liveResourceEpoch !== undefined) this.#preparedRuntimeHandoffPrompts.set(sessionId, {
           identity: JSON.stringify(pending), backendInstanceGeneration: targetBackendGeneration, baseDigest, text: targetPrompt,
           ...(liveResourceEpoch !== undefined && { liveResourceEpoch })
         });
       }
       await assertCurrent();
+      verifiedRebuildWindow();
       const generation = pending.generation;
       stored = this.#store.transaction(store => {
         const workerIntent = this.#pairedWorkerRuntimeHandoffs?.pending(stored, generation, profile);
@@ -9021,8 +9103,15 @@ export class SessionHost {
         const active = await this.activate(sessionId);
         assertCurrent();
         if (!this.#sessionRuntimeControl.generationMatches(sessionId, pending.generation)) return false;
-        await this.#applySessionRuntimeProfile(sessionId, active, pending.profile, assertCurrent);
+        const targetWindow = await this.#applySessionRuntimeProfile(sessionId, active, pending.profile, assertCurrent);
         assertCurrent();
+        if (targetWindow !== undefined) {
+          if (pending.assertSharedRoute) throw new AuthorizationError("Only the task owner can rebuild context for a smaller model window.");
+          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: pending.generation, patch: pending.profile,
+            source: pending.source, routeActor: pending.routeActor, fresh: true, windowSwitch: { targetWindow, scope: "runtime" } },
+            this.#store.getSession(sessionId), snapshot);
+          return forSend ? this.#performSessionRuntimeHandoff(sessionId, assertCurrent) : true;
+        }
         if (!this.#sessionRuntimeControl.settlePending(sessionId, pending.generation)) return false;
         this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId), { by: pending.routeActor ?? pending.source, from: snapshot.effective });
         return true;
@@ -9036,12 +9125,80 @@ export class SessionHost {
     });
   }
 
+  /** Read the original binding before changing any model axis. Zero after a turn
+   * can be a placeholder following resume, not proof of an empty conversation. */
+  async #modelWindowProtection(
+    sessionId: string, active: ActiveSession, current: SessionRuntimeProfile | undefined,
+    target: { readonly providerId: string; readonly modelId: string }, assertCurrent: () => void
+  ): Promise<{ readonly targetWindow: number; readonly tokens: number; readonly rebuild: boolean; readonly verifyPi: boolean; readonly preservedWindow?: number } | undefined> {
+    if (!current || current.providerId === target.providerId && current.modelId === target.modelId) return;
+    const stored = this.#store.getSession(sessionId);
+    const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
+    if (backend.adapterKind === "codex") return;
+    const hasMessages = this.#store.listEvents({ sessionId, activeNativeTimeline: true, messageCompleteOnly: true, order: "desc", limit: 1 }).length > 0;
+    const injection = this.#runtimeHandoffs.read(sessionId)?.injection;
+    if (injection?.queueItemId !== undefined) throw new SessionRuntimeControlError("CONFLICT", "The previous handoff still owns an input.");
+    const readings = this.getSessionRuntimeUsage(sessionId);
+    const observed = await this.refreshNativeStateObservation(sessionId, active);
+    assertCurrent();
+    if (observed.binding.opaqueRef !== stored.descriptor.binding.opaqueRef
+      || observed.binding.nativeSessionId !== stored.descriptor.binding.nativeSessionId
+      || observed.providerId !== current.providerId || observed.modelId !== current.modelId) {
+      throw new SessionRuntimeControlError("CONFLICT", "The active model changed while verifying the context window.");
+    }
+    const positive = (value: number | undefined) => value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+    const tokens = positive(observed.usage?.contextTokens) ?? positive(readings.live?.contextTokens)
+      ?? positive(readings.closed?.contextTokens) ?? 0;
+    if (!tokens && !hasMessages && !injection) return;
+    const context = this.contextFor(stored);
+    const targetWindow = positive(this.#runtimeHandoffWindow(context, target));
+    if (targetWindow === undefined) {
+      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The target model has no verified context window. Configure its window or select another model.");
+    }
+    const verifyPi = backend.adapterKind === "pi";
+    const liveWindow = positive(observed.usage?.contextWindow);
+    const currentWindow = verifyPi ? liveWindow : positive(this.#runtimeHandoffWindow(context, current)) ?? liveWindow;
+    if (!tokens) {
+      if (currentWindow !== undefined && targetWindow >= currentWindow) {
+        return { targetWindow, tokens, rebuild: false, verifyPi, preservedWindow: currentWindow };
+      }
+      if (injection && injection.binding.opaqueRef === observed.binding.opaqueRef
+        && injection.binding.nativeSessionId === observed.binding.nativeSessionId) {
+        return { targetWindow, tokens, rebuild: true, verifyPi };
+      }
+      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE",
+        "Current context usage is unknown. Keep the current model or choose a model with a verified window at least as large.");
+    }
+    if (verifyPi && !currentWindow) {
+      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Pi did not report its current context window.");
+    }
+    return { targetWindow, tokens, rebuild: tokens / targetWindow >= 0.9, verifyPi };
+  }
+
+  async #verifyPiModelWindow(sessionId: string, active: ActiveSession, protection: {
+    readonly tokens: number; readonly targetWindow: number; readonly preservedWindow?: number;
+  }, observed: NativeSessionState): Promise<number | undefined> {
+    const reported = observed.usage?.contextWindow;
+    const verified = reported !== undefined && Number.isSafeInteger(reported) && reported > 0;
+    const targetWindow = verified ? Math.min(reported, protection.targetWindow) : undefined;
+    const tokens = Math.max(protection.tokens, observed.usage?.contextTokens ?? 0);
+    const unknownShrink = tokens === 0 && protection.preservedWindow !== undefined
+      && targetWindow !== undefined && targetWindow < protection.preservedWindow;
+    if (targetWindow && !unknownShrink && tokens / targetWindow < 0.9) return;
+    const current = this.#store.getSession(sessionId);
+    try { await active.adapter.closeSession(current.descriptor.binding, this.contextFor(current)); }
+    finally { this.deleteActiveSession(sessionId, active); }
+    if (!targetWindow) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Pi did not confirm the requested context window.");
+    if (unknownShrink) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Context usage is unknown and Pi reported a smaller window.");
+    return targetWindow;
+  }
+
   async #applySessionRuntimeProfile(
     sessionId: string,
     active: ActiveSession,
     profile: SessionRuntimeProfile,
     assertAuthority: () => void = () => undefined
-  ): Promise<void> {
+  ): Promise<number | undefined> {
     const durable = this.#store.getSession(sessionId);
     if (durable.descriptor.backendId !== profile.backendId) {
       throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Runtime control cannot switch Backend.");
@@ -9059,6 +9216,11 @@ export class SessionHost {
       }
     }
     this.assertSessionRuntimeProfileCapabilities(backend, changes);
+    const protection = changes.model ? await this.#modelWindowProtection(sessionId, active,
+      this.#sessionRuntimeControl.snapshot(sessionId, baseline).effective, profile, assertAuthority) : undefined;
+    assertAuthority();
+    this.assertProviderAuthenticationAvailable(backend.id, profile.providerId);
+    if (protection?.rebuild) return protection.targetWindow;
     const lease = this.beginActiveBackendSideEffect(sessionId, active);
     const stored = lease.stored;
     const context = lease.context;
@@ -9102,6 +9264,10 @@ export class SessionHost {
           "The Backend did not report the requested runtime selection."
         );
       }
+      if (protection?.verifyPi) {
+        const targetWindow = await this.#verifyPiModelWindow(sessionId, active, protection, observed);
+        if (targetWindow !== undefined) return targetWindow;
+      }
       this.persistRuntimeUsage(
         sessionId,
         observed.binding.generation,
@@ -9112,8 +9278,10 @@ export class SessionHost {
       );
       this.touchActiveSession(sessionId);
     } catch (error) {
-      await active.adapter.closeSession(stored.descriptor.binding, context).catch(() => undefined);
-      this.deleteActiveSession(sessionId, active);
+      if (this.#active.get(sessionId) === active) {
+        await active.adapter.closeSession(stored.descriptor.binding, context).catch(() => undefined);
+        this.deleteActiveSession(sessionId, active);
+      }
       throw error;
     } finally {
       lease.release();
@@ -9976,6 +10144,7 @@ export class SessionHost {
     /** A cancelled handoff may have advanced desired modes ahead of the old native binding. */
     readonly reconcileNativePolicy?: boolean;
     readonly assertSettingsAuthority?: (session: StoredSession) => void;
+    readonly stageModelWindow?: (targetWindow: number) => void;
   } = {}): Promise<NativeSessionState | undefined> {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
     this.assertWorkerRuntimeWritable(sessionId);
@@ -10075,13 +10244,28 @@ export class SessionHost {
         "The selected Backend does not support task plan mode changes."
       );
     }
+    const requestRebuild = (targetWindow: number) => {
+      if (!options.stageModelWindow) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE",
+        "This model requires a fresh context. Select it from the task's model picker.");
+      options.stageModelWindow(targetWindow);
+    };
+    const asserted = () => options.assertSettingsAuthority?.(this.#store.getSession(sessionId));
+    const modelOwner = modelChanged ? await this.activate(sessionId) : undefined;
+    const protection = modelOwner && fields.providerId !== undefined && fields.modelId !== undefined
+      ? await this.#modelWindowProtection(sessionId, modelOwner, this.getSessionRuntimeControl(sessionId).effective,
+        { providerId: fields.providerId, modelId: fields.modelId }, asserted)
+      : undefined;
+    if (protection?.rebuild) {
+      requestRebuild(protection.targetWindow);
+      return;
+    }
     const dismissedPlanReviews = this.#dismissPendingInteractions(
       new Set([sessionId]),
       "Execution policy changed while the interaction was pending."
     );
     let lease: ActiveBackendSideEffectLease | undefined;
     try {
-      const active = await this.activate(sessionId);
+      const active = modelOwner ?? await this.activate(sessionId);
       lease = this.beginActiveBackendSideEffect(sessionId, active);
       options.assertSettingsAuthority?.(lease.stored);
       const currentBackend = this.#store.getBackend(lease.backendId).descriptor;
@@ -10113,11 +10297,19 @@ export class SessionHost {
         await active.adapter.setPlanMode(fields.planMode, context);
         this.assertActiveBackendSideEffectLease(lease);
       }
-      if (options.requireNativeObservation === true) {
+      if (options.requireNativeObservation === true || protection?.verifyPi) {
         const state = await this.refreshNativeStateObservation(sessionId, active);
         this.assertActiveBackendSideEffectLease(lease);
+        asserted();
+        if (protection?.verifyPi) {
+          const targetWindow = await this.#verifyPiModelWindow(sessionId, active, protection, state);
+          if (targetWindow !== undefined) {
+            requestRebuild(targetWindow);
+            return;
+          }
+        }
         this.persistRuntimeUsage(sessionId, state.binding.generation, state.usage, false, state.providerId, state.modelId);
-        return state;
+        return options.requireNativeObservation ? state : undefined;
       }
       await this.refreshNativeStateBestEffort(sessionId, active, "native_state_session_settings_sync");
       this.assertActiveBackendSideEffectLease(lease);
@@ -20568,10 +20760,12 @@ export class SessionHost {
         ? "The isolated checkout is ready at the pinned commit. Continue the original request in this workspace.\n\n" : "";
       if (checkoutPrefix && attemptId) sendContext = { ...sendContext, operationId: stableId("checkout-input", attemptId) };
       const refreshPrefix = checkoutPrefix + (worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`);
+      const dispatchWindow = preparedHandoff && this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection);
       const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff.text, {
         switchContext: preparedHandoff.switchContext,
         sessionId, input: voiceDictationPrefix + refreshPrefix + dispatchBody.text,
-        targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
+        targetContextWindow: preparedHandoff.modelWindow === undefined ? dispatchWindow
+          : Math.min(preparedHandoff.modelWindow, dispatchWindow ?? preparedHandoff.modelWindow),
         compactMode: run.descriptor.source === "schedule",
         ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
       });

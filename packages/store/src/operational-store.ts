@@ -10359,6 +10359,10 @@ export class OperationalStore {
         || pending.binding.opaqueRef.toLowerCase() === source.binding.opaqueRef.toLowerCase())) {
         throw new StoreError("A native provider handoff requires a distinct binding on the original Backend.");
       }
+      if (pending.windowSwitch && (pending.binding.opaqueRef.toLowerCase() === source.binding.opaqueRef.toLowerCase()
+        || source.binding.nativeSessionId !== undefined && pending.binding.nativeSessionId === source.binding.nativeSessionId)) {
+        throw new StoreError("A model window rebuild must own a new native history.");
+      }
       const duplicate = this.findLiveSessionByNativeBinding(pending.profile.backendId, pending.binding.opaqueRef);
       const historic = this.database.prepare("SELECT session_id FROM native_binding_adoptions WHERE backend_id = ? AND native_opaque_ref = ? COLLATE NOCASE")
         .get(pending.profile.backendId, pending.binding.opaqueRef) as Row | undefined;
@@ -10373,8 +10377,9 @@ export class OperationalStore {
         this.saveRetainedSessionContextCursors(sessionId, history.map(event => event.globalCursor), at);
       }
       this.database.prepare("UPDATE product_sessions SET backend_id = ? WHERE id = ?").run(pending.profile.backendId, sessionId);
-      const updated = this.updateSession(sessionId, { binding: pending.binding, providerId: pending.profile.providerId,
-        modelId: pending.profile.modelId, effort: pending.profile.effort ?? null, fastMode: pending.profile.fastMode }, current.revision, at);
+      const updated = this.updateSession(sessionId, { binding: pending.binding,
+        ...(pending.windowSwitch?.scope === "runtime" ? {} : { providerId: pending.profile.providerId,
+          modelId: pending.profile.modelId, effort: pending.profile.effort ?? null, fastMode: pending.profile.fastMode }) }, current.revision, at);
       this.recordNativeBindingAdoption(sessionId, pending.profile.backendId, pending.binding, at);
       this.database.prepare("DELETE FROM session_context_handoffs WHERE session_id = ?").run(sessionId);
       // The same Objective and accepted Queue survive; their next Attempt owns the new native generation.

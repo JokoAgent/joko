@@ -1730,7 +1730,7 @@ describe("Connect typed feature boundaries", () => {
         return { descriptor: { id: "session-model" } };
       }
     };
-    const applySessionSettings = vi.fn(async (_sessionId: string, fields: { readonly modelId: string }) => ({
+    const applyUserSessionModel = vi.fn(async ({ patch: fields }: { patch: { readonly modelId: string } }) => ({ staged: false, state: {
       binding: { opaqueRef: "opaque", generation: 1 },
       streaming: false,
       compacting: false,
@@ -1740,10 +1740,10 @@ describe("Connect typed feature boundaries", () => {
       effort: fields.modelId === "plain" ? "off" : "medium",
       fastMode: fields.modelId === "reasoning",
       permissionMode: "ask" as const
-    }));
+    } }));
     const services = createConnectServices(stubApplication({
       store,
-      sessionHost: immediateHost(store, { applySessionSettings, stageUserModelProviderHandoff: async () => false })
+      sessionHost: immediateHost(store, { applyUserSessionModel })
     }));
     const select = async (operationId: string, modelId: string) => invoke(services.operation.submitOperation, {
       operationId,
@@ -1766,12 +1766,10 @@ describe("Connect typed feature boundaries", () => {
     await select("operation-model-reasoning", "reasoning");
     await select("operation-model-plain", "plain");
 
-    expect(applySessionSettings).toHaveBeenNthCalledWith(1, "session-model", {
-      providerId: "provider",
-      modelId: "reasoning",
-      effort: undefined,
-      fastMode: true
-    }, { requireNativeObservation: true });
+    expect(applyUserSessionModel).toHaveBeenNthCalledWith(1, {
+      sessionId: "session-model", assertOwner: expect.any(Function),
+      patch: { providerId: "provider", modelId: "reasoning", effort: undefined, fastMode: true }
+    });
     expect(patches).toEqual([
       { providerId: "provider", modelId: "reasoning", effort: "medium", fastMode: true },
       { providerId: "provider", modelId: "plain", effort: null, fastMode: false }

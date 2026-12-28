@@ -1030,6 +1030,38 @@ describe("OperationalStore", () => {
     }
   });
 
+  it.each(["session", "runtime"] as const)("adopts only a distinct verified model window history for %s selections", scope => {
+    const f = createFixture(), store = f.store, handoffs = new SessionRuntimeHandoffStore(store);
+    const sessionId = "session-1";
+    const original = store.updateSession(sessionId, { providerId: "test", modelId: "wide" }).descriptor;
+    const origin = { backendId: "pi", binding: original.binding, backendInstanceGeneration: 0, cursor: "0",
+      targetId: "target-1", targetRevision: store.getTarget("target-1").revision.toString(), workspaceRoot: "D:/workspace", realWorkspaceRoot: "D:/workspace",
+      worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64),
+      contextTokens: 18_000, providerId: "test", modelId: "wide" };
+    const profile = { backendId: "pi", providerId: "test", modelId: "small", fastMode: false };
+    const windowSwitch = { scope, targetWindow: 20_000 };
+    handoffs.stage(sessionId, 1, profile, "agent", { fresh: true, windowSwitch, routeActor: "user" });
+    const ready = { ...handoffs.read(sessionId)!.pending!, phase: "ready" as const, origin, backendInstanceGeneration: 0,
+      binding: { ...original.binding, generation: original.binding.generation + 1 }, resumed: false, handoff: "Earlier messages" };
+    handoffs.transition(sessionId, 1, ready);
+    expect(() => store.adoptSessionRuntimeHandoff(sessionId, 1)).toThrow(/new native history/u);
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(original.binding);
+    expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(0);
+    const record = handoffs.read(sessionId)!;
+    for (const invalid of [{ fresh: false }, { resumed: true }, { nativeProvider: true },
+      { windowSwitch: { ...windowSwitch, targetWindow: 0 } }, { windowSwitch: { ...windowSwitch, scope: "guest" } }]) {
+      expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, ...invalid } })).toThrow(/current-v1/u);
+    }
+    const binding = { generation: ready.binding.generation, opaqueRef: "native/fresh-history", nativeSessionId: "fresh-history" };
+    handoffs.transition(sessionId, 1, { ...ready, binding, windowSwitch: { scope, targetWindow: 12_500 } });
+    handoffs.transition(sessionId, 1, { ...ready, binding });
+    const file = store.filePath;
+    store.close();
+    f.replaceStore(new OperationalStore(file));
+    expect(f.store.adoptSessionRuntimeHandoff(sessionId, 1).descriptor).toMatchObject({ binding, modelId: scope === "session" ? "small" : "wide" });
+    expect(new SessionRuntimeHandoffStore(f.store).claimInjection(sessionId, "first")).toEqual({ text: "Earlier messages", modelWindow: 12_500 });
+  });
+
   function adoptRuntime(f: ReturnType<typeof createFixture>) {
     const { store } = f, handoffs = new SessionRuntimeHandoffStore(store);
     const sessionId = "session-1", session = store.getSession(sessionId).descriptor;

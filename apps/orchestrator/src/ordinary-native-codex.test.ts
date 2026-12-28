@@ -145,7 +145,7 @@ describe.skipIf(!binary)("ordinary actual Codex native execution", () => {
       }
       await send("send-native", "FIRST NATIVE USER INPUT");
       const source = store.getSession(sessionId).descriptor.binding;
-      expect(await host.stageUserModelProviderHandoff({ sessionId, patch: { providerId: model.providerId, modelId: model.modelId }, assertOwner })).toBe(true);
+      expect(await host.applyUserSessionModel({ sessionId, patch: { providerId: model.providerId, modelId: model.modelId }, assertOwner })).toEqual({ staged: true });
       expect(store.getSession(sessionId).descriptor.binding).toEqual(source);
       expect(handoffs.read(sessionId)?.pending).toMatchObject({ phase: "pending", nativeProvider: true });
       await send("send-managed", "SECOND MANAGED USER INPUT");
