@@ -838,6 +838,16 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
       }
     }
   }
+  if (provider.catalogPresetId === "vllm" && api === "openai-completions" && piModel.reasoning) {
+    const override = provider.modelOverrides?.[model.id];
+    const explicit = override?.["compat"];
+    const compat = { ...provider.compat, ...piModel.compat };
+    if ((override?.["api"] ?? api) === api && override?.["reasoning"] !== false
+      && compat["thinkingTokenBudgetField"] === undefined && compat["supportsThinkingTokenBudget"] === undefined
+      && (!isPlainObject(explicit) || explicit["thinkingTokenBudgetField"] === undefined && explicit["supportsThinkingTokenBudget"] === undefined)) {
+      piModel.compat = { ...compat, thinkingTokenBudgetField: "thinking_token_budget" };
+    }
+  }
   const contextWindow = model.contextWindow ?? 128_000;
   return compactObject({
     ...piModel,

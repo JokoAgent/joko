@@ -16,6 +16,44 @@ import { copilotModelsUrl } from "./copilot-account.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("managed Pi catalog", () => {
+  it("sends the vLLM thinking budget only for reasoning Chat models of the selected preset and respects explicit compatibility", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-vllm-"));
+    const model = { id: "reasoning", reasoning: true, contextWindow: 32_768, maxTokens: 8192 };
+    const local = { id: "local-custom-id", baseUrl: "http://127.0.0.1:8000/v1", api: "openai-completions" as const,
+      catalogPresetId: "vllm", keyless: true, models: [model] };
+    const result = await provisionManagedCatalog(home, [
+      { ...local, models: [model, { ...model, id: "plain", reasoning: false },
+        { ...model, id: "responses", api: "openai-responses" },
+        { ...model, id: "disabled", compat: { supportsThinkingTokenBudget: false } },
+        { ...model, id: "custom", compat: { thinkingTokenBudgetField: "thinking_budget_tokens" } }] },
+      { ...local, id: "vllm", catalogPresetId: undefined },
+      { ...local, id: "declared", compat: { thinkingTokenBudgetField: "thinking_budget" } },
+      { ...local, id: "opt-out", compat: { supportsThinkingTokenBudget: false } },
+      { ...local, id: "overridden", modelOverrides: { reasoning: { compat: { supportsThinkingTokenBudget: false } } } },
+      { ...local, id: "routed", baseUrl: "https://local.example.test/v1", requestPath: "/chat/completions" }
+    ]);
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    const bodies: Record<string, unknown>[] = [];
+    for (const [provider, id] of [[local.id, model.id], [local.id, "disabled"], [local.id, "custom"],
+      ["vllm", model.id], ["declared", model.id], ["opt-out", model.id], ["routed", model.id], ["overridden", model.id]] as const) {
+      await runtime.completeSimple(runtime.getModel(provider, id)!, { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { env: result.keylessEnvironment, reasoning: "medium", thinkingBudgets: { medium: 1234 }, fetch: async (input, init) => {
+          bodies.push(await new Request(input, init).json() as Record<string, unknown>);
+          return Response.json({ error: { message: "Captured request" } }, { status: 400 });
+        } });
+    }
+    expect(bodies.map(body => body["thinking_token_budget"])).toEqual([1234, undefined, undefined, undefined, undefined, undefined, 1234, undefined]);
+    expect(bodies[2]?.["thinking_budget_tokens"]).toBe(1234);
+    expect(bodies[4]?.["thinking_budget"]).toBe(1234);
+    for (const id of ["plain", "responses"]) {
+      const selected = runtime.getModel(local.id, id)!;
+      expect(selected).toBeDefined();
+      expect(selected.compat ?? {}).not.toHaveProperty("thinkingTokenBudgetField");
+    }
+  });
+
   it("limits Command Code session affinity to verified Chat and Messages endpoints in the published runtime", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-affinity-"));
     const root = "https://api.commandcode.ai/provider";
