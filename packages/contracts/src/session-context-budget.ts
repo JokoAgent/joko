@@ -73,3 +73,31 @@ export function reconcileContextBreakdownForAccount<T extends AccountScopedConte
   if (!observed || !expected || observed !== expected) return undefined;
   return breakdown;
 }
+
+/** Only applies to verified working windows. Native admission rechecks usage
+ * independently of any displayed estimate, including after a Pi route change. */
+export function modelWindowRequiresRebuild(used: number, window: number): boolean {
+  return used / window >= 0.9;
+}
+
+export interface ModelSwitchContext {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly usedTokens: number | bigint;
+  readonly contextWindow: number | bigint;
+}
+
+/** The current conversation is not a size estimate for a different Backend's
+ * parked history. Never project from a catalog maximum or display-only limit. */
+export function modelWindowWarning(
+  current: ModelSwitchContext | undefined,
+  target: Pick<ModelSwitchContext, "backendId" | "providerId" | "modelId"> & { readonly ownerWorkingContextTokens?: number | bigint }
+): { readonly percent: number; readonly rebuild: boolean } | undefined {
+  if (!current || current.backendId !== target.backendId
+    || current.providerId === target.providerId && current.modelId === target.modelId) return;
+  const used = Number(current.usedTokens), original = Number(current.contextWindow), window = Number(target.ownerWorkingContextTokens);
+  if (!Number.isSafeInteger(used) || used <= 0 || !Number.isSafeInteger(window) || window <= 0
+    || Number.isSafeInteger(original) && original > 0 && window >= original || used / window < 0.7) return;
+  return { percent: Math.round(100 * (used / window)), rebuild: modelWindowRequiresRebuild(used, window) };
+}

@@ -53,6 +53,7 @@ export interface MobileModelRoute {
   readonly displayName: string;
   readonly family: string;
   readonly contextWindowTokens: bigint;
+  readonly ownerWorkingContextTokens?: bigint;
   readonly contextWindowMaxTokens?: bigint;
   readonly contextWindowSource?: "declared" | "estimated";
   readonly maximumOutputTokens: bigint;
@@ -212,7 +213,9 @@ export function resolveMobileRuntimeControls(
   const canSetFastMode = modelFastMode?.supportsFastMode === true;
 
   const providerGroups = groupBy(owner.providers.filter((provider) => provider.backendId === session.backendId), providerKey);
-  const modelGroups = groupBy((session.modelCatalog?.models ?? owner.models).filter((model) => model.backendId === session.backendId), modelKey);
+  const catalog = groupBy(owner.models.filter(model => model.backendId === session.backendId), modelKey);
+  const modelGroups = session.modelCatalog
+    ? groupBy(session.modelCatalog.models.filter(model => model.backendId === session.backendId), modelKey) : catalog;
   const validRoutes: MobileModelRoute[] = [];
   const structuralRoutes = new Map<string, MobileModelRoute>();
   for (const [key, models] of modelGroups) {
@@ -224,9 +227,12 @@ export function resolveMobileRuntimeControls(
     const provider = providers[0];
     const route = mobileModelRoute(model, provider);
     if (!route) continue;
-    structuralRoutes.set(key, route);
+    const ownerModels = catalog.get(key);
+    const working = ownerModels?.length === 1 ? ownerModels[0]!.ownerWorkingContextTokens : undefined;
+    const localRoute = working === undefined ? route : { ...route, ownerWorkingContextTokens: working };
+    structuralRoutes.set(key, localRoute);
     const currentRoute = session.model?.model?.providerId === route.providerId && session.model.model.modelId === route.modelId;
-    if (canListModels && (model.source?.grouped !== true || currentRoute) && modelRouteEnabled(owner, backendSettings[0], provider, route)) validRoutes.push(route);
+    if (canListModels && (model.source?.grouped !== true || currentRoute) && modelRouteEnabled(owner, backendSettings[0], provider, route)) validRoutes.push(localRoute);
   }
   validRoutes.sort(compareModelRoutes);
   if (unifiedSources && canSwitchModel) for (const candidate of owner.backends) {

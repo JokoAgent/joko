@@ -16,7 +16,7 @@ import {
   View
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ModelSourceKind, PermissionMode, foldDuplicateSubscriptionModels } from "@joko/contracts";
+import { ModelSourceKind, PermissionMode, foldDuplicateSubscriptionModels, modelWindowWarning } from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -499,6 +499,11 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
     && matchesFavorite(controls, route, candidate, favoriteConfiguration));
   const duplicateFavorite = matchingFavorite !== undefined;
   const favoriteUnchanged = favorite !== undefined && sameModelConfiguration(favorite, favoriteConfiguration);
+  const context = controls.session.context;
+  const warning = context && controls.currentModel && modelWindowWarning({
+    backendId: controls.session.backendId, providerId: controls.currentModel.providerId, modelId: controls.currentModel.modelId,
+    usedTokens: context.usedTokens, contextWindow: context.contextWindowTokens
+  }, route);
   const favoriteSelectionValid = route.providerId === selection.providerId && route.modelId === selection.modelId
     && (selection.effortId === undefined || (route.canSetEffort ?? controls.canSetEffort)
       && route.efforts.some((effort) => effort.id === selection.effortId))
@@ -509,6 +514,8 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
       <Text style={[styles.caption, { color: colors.muted }]}>{route.providerName} · {route.providerId}/{route.modelId}</Text>
       <Text style={[styles.caption, { color: colors.muted }]}>{formatMobileTokenLimit(route.contextWindowTokens, locale)}</Text>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, route.contextWindowSource === "declared" ? "controls.contextDeclared" : route.contextWindowSource === "estimated" ? "controls.contextEstimated" : "controls.contextUnknown")}</Text>
+      {warning && <Text style={[styles.warning, { color: colors.negative }]}>{mobileMessage(locale,
+        warning.rebuild ? "controls.modelWindowRebuild" : "controls.modelWindowPressure", { percent: String(warning.percent) })}</Text>}
       {route.contextWindowMaxTokens !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "controls.maximumContext", { tokens: formatMobileTokenLimit(route.contextWindowMaxTokens, locale) })}</Text>}
     </View>
     {(route.canSetEffort ?? controls.canSetEffort) && route.efforts.length > 0 && <>

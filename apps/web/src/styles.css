@@ -5615,6 +5615,7 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .model-picker__row-copy strong { overflow: hidden; font-size: var(--text-11); font-weight: 670; text-overflow: ellipsis; white-space: nowrap; }
 .model-picker__row-copy small { overflow: hidden; color: var(--text-faint); font-size: var(--text-10); text-overflow: ellipsis; white-space: nowrap; }
 .model-picker__row-copy > span small { border-radius: var(--radius-none); padding: 1px 4px; background: var(--surface-sunken); }
+.model-picker__row-copy small.model-picker__window-warning { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
 .model-picker__row-copy small.model-picker__group-usage { white-space: normal; overflow-wrap: anywhere; }
 .model-picker__price { min-width: 26px; color: var(--text-faint); font-size: var(--text-10); font-weight: 720; text-align: right; white-space: nowrap; }
 .model-picker__price.is-subscription { display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-none); padding: 2px 8px; background: var(--surface-sunken); color: var(--text-soft); font-weight: 600; }

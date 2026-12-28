@@ -47,6 +47,21 @@ afterEach(async () => {
 });
 
 describe("ModelPicker", () => {
+  it("warns before shrinking the working window on an existing task without guessing from advertised limits", async () => {
+    const [small, large, other] = models;
+    const onSelect = vi.fn();
+    await renderPicker(onSelect, "owner-one", undefined, false, undefined,
+      [{ ...small!, ownerWorkingContextTokens: 10_000 }, { ...large!, ownerWorkingContextTokens: 12_000 }, other!],
+      undefined, undefined, undefined, undefined, { backendId: small!.backendId, providerId: "original", modelId: "large",
+        usedTokens: 9_000, contextWindow: 100_000 });
+    await openPicker();
+    const warnings = [...document.querySelectorAll(".model-picker__window-warning")].map(node => node.textContent);
+    expect(warnings).toHaveLength(2);
+    expect(warnings).toContain("Current context would use 90% of this window. Earlier messages may be condensed.");
+    expect(warnings).toContain("Current context would use 75% of this window.");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it.each(["share", "device"] as const)("checks and opens the original route owner for a disconnected %s model", async kind => {
     const refresh = vi.fn(async () => undefined);
     const refreshProviderModels = vi.fn(async () => undefined);
@@ -1049,7 +1064,8 @@ async function renderPicker(
   value?: ModelPickerSelection,
   onConnectSource?: (destination?: "#/settings/providers" | "#/settings/sharing") => void,
   providerGroupUsage?: ModelPickerProps["providerGroupUsage"],
-  providerOrder?: ModelPickerProps["providerOrder"]
+  providerOrder?: ModelPickerProps["providerOrder"],
+  switchContext?: ModelPickerProps["switchContext"]
 ): Promise<void> {
   const container = document.createElement("div");
   document.body.append(container);
@@ -1067,6 +1083,7 @@ async function renderPicker(
     seedDefault={seedDefault}
     providerGroupUsage={providerGroupUsage}
     providerOrder={providerOrder}
+    switchContext={switchContext}
   />));
 }
 

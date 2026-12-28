@@ -51,7 +51,7 @@ import { resolveModelSpeed } from "../model-speed.js";
 import { isConversationModel, isRoutableConversationModel } from "../model-capabilities.js";
 import { applyProviderDisplayOrder } from "../provider-display-order.js";
 import { modelSourceLabel, modelSourceSelectable } from "../model-source-catalog.js";
-import { foldDuplicateSubscriptionModels } from "@joko/contracts";
+import { foldDuplicateSubscriptionModels, modelWindowWarning, type ModelSwitchContext } from "@joko/contracts";
 import { placeModelPickerConfigFlyout, type ModelPickerConfigFlyoutRect } from "./model-picker-config-flyout.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Tip, cx, CheckboxControl } from "./ui.js";
@@ -93,6 +93,7 @@ export interface ModelPickerProps {
   readonly retainCurrentSource?: boolean;
   readonly taskGroups?: { readonly choices: readonly { readonly id: string; readonly name: string }[];
     readonly selectedId?: string; readonly revision?: bigint; readonly select: (id: string) => Promise<void> };
+  readonly switchContext?: ModelSwitchContext;
   readonly providerGroupUsage?: {
     readonly group: { readonly backendId: string; readonly providerId: string };
     readonly memberRoute?: { readonly backendId: string; readonly providerId: string };
@@ -145,6 +146,7 @@ export function ModelPicker({
   effortEnabled = true,
   fastEnabled = true,
   useMorphPopover = false,
+  switchContext,
   providerGroupUsage,
   taskGroups,
   retainCurrentSource = false
@@ -741,6 +743,7 @@ export function ModelPicker({
               effortEnabled={effortEnabled}
               fastEnabled={fastEnabled}
               favoriteActionsDisabled={favoriteBusy || selectionBusy}
+              switchContext={switchContext}
               providerGroupUsage={providerGroupUsage}
             />
             {navigationRows.length === 0 && (connectSourceRequired
@@ -881,6 +884,7 @@ function ModelRows({
   effortEnabled,
   fastEnabled,
   favoriteActionsDisabled,
+  switchContext,
   providerGroupUsage
 }: {
   readonly rows: readonly PickerRow[];
@@ -903,6 +907,7 @@ function ModelRows({
   readonly effortEnabled: boolean;
   readonly fastEnabled: boolean;
   readonly favoriteActionsDisabled: boolean;
+  readonly switchContext?: ModelSwitchContext;
   readonly providerGroupUsage?: ModelPickerProps["providerGroupUsage"];
 }): JSX.Element {
   let previousSection = "";
@@ -915,6 +920,7 @@ function ModelRows({
     const tier = priceTiers.get(modelKey(row.model)) ?? 0;
     const rowEffortLabel = row.effort === undefined ? undefined : effortLabel(row.model, row.effort, t);
     const usage = groupUsageText(row.model, providerGroupUsage, t);
+    const warning = row.model.available && modelWindowWarning(switchContext, row.model);
     return <div className="model-picker__section-fragment" key={row.key}>
       {showSection && <div className="model-picker__section-label">{section}{row.favorite === undefined && usage ? ` · ${usage}` : ""}</div>}
       <div
@@ -961,6 +967,9 @@ function ModelRows({
           {layout !== "badge" && <small>{row.model.modelId}</small>}
           {row.model.source !== undefined && <small>{modelSourceLabel(row.model)}</small>}
           {usage && <small className="model-picker__group-usage">{usage}</small>}
+          {warning && <small className="model-picker__window-warning">{t(
+            warning.rebuild ? "controls.modelWindowRebuild" : "controls.modelWindowPressure", { percent: warning.percent }
+          )}</small>}
         </span>
         <PriceMark model={row.model} tier={tier} t={t} />
         <span className="model-picker__row-config-summary">

@@ -877,6 +877,8 @@ const mobileTaskMessageRows = [
   ["controls.fastUnsupported", "This model does not advertise Fast Mode.", "此模型未公布快速模式。", "此模型未公告快速模式。", "このモデルは高速モードを公開していません。", "이 모델은 빠른 모드를 제공하지 않습니다."],
   ["controls.applyModel", "Apply model settings", "应用模型设置", "套用模型設定", "モデル設定を適用", "모델 설정 적용"],
   ["controls.favorites", "Favorites", "收藏", "收藏", "お気に入り", "즐겨찾기"],
+  ["controls.modelWindowPressure", "Current context would use {percent}% of this window.", "当前上下文预计占用该模型窗口的 {percent}%。", "目前的上下文預計佔用此模型視窗的 {percent}%。", "現在のコンテキストはこのウィンドウの {percent}% を使用します。", "현재 컨텍스트가 이 창의 {percent}%를 사용합니다."],
+  ["controls.modelWindowRebuild", "Current context would use {percent}% of this window. Earlier messages may be condensed.", "当前上下文预计占用该模型窗口的 {percent}%，较早的消息可能被压缩。", "目前的上下文預計佔用此模型視窗的 {percent}%，較早的訊息可能會被壓縮。", "現在のコンテキストはこのウィンドウの {percent}% を使用します。以前のメッセージは要約される場合があります。", "현재 컨텍스트가 이 창의 {percent}%를 사용합니다. 이전 메시지는 요약될 수 있습니다."],
   ["controls.keepCurrentModel", "Keep current model", "保留当前模型", "保留目前模型", "現在のモデルを維持", "현재 모델 유지"],
   ["controls.modelUsageUnknown", "Couldn’t check context usage. Keep the current model or choose another to continue.", "无法确认当前上下文用量。请保留当前模型或另选模型后继续。", "無法確認目前的上下文用量。請保留目前模型或另選模型以繼續。", "コンテキスト使用量を確認できません。現在のモデルを維持するか、別のモデルを選択してください。", "컨텍스트 사용량을 확인할 수 없습니다. 현재 모델을 유지하거나 다른 모델을 선택하세요."],
   ["controls.pendingModel", "Next message", "下一条消息", "下一則訊息", "次のメッセージ", "다음 메시지"],

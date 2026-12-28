@@ -24,6 +24,7 @@ import {
   ProviderDisplayOrderSettingsSchema,
   ProviderConfigurationSchema,
   ProviderKind,
+  SessionModelCatalogSchema,
   SessionSchema,
   SnapshotSchema,
   TargetSchema,
@@ -63,6 +64,17 @@ describe("mobile runtime controls", () => {
     const controls = resolveMobileRuntimeControls(identity, owner, detail, "session");
     expect(controls?.models[0]).toMatchObject({ providerId: "alpha", modelId: "a", contextWindowTokens: 128_000n,
       contextWindowMaxTokens: 1_000_000n, contextWindowSource: "estimated" });
+  });
+
+  it("uses only the exact owner working window for a session-scoped choice", () => {
+    const original = model("alpha", "a", "Alpha Model");
+    const { owner, detail } = snapshots({ models: [create(ModelDescriptorSchema, { ...original, ownerWorkingContextTokens: 45_000n })] });
+    const scoped = create(SnapshotSchema, { ...detail, sessions: [{ ...detail.sessions[0]!, modelCatalog: create(SessionModelCatalogSchema, { models: [original] }) }] });
+    const project = () => resolveMobileRuntimeControls(identity, owner, scoped, "session")?.models[0];
+    expect(project()?.ownerWorkingContextTokens).toBe(45_000n);
+    owner.models[0]!.backendId = "other";
+    expect(project()?.ownerWorkingContextTokens).toBeUndefined();
+    expect(project()?.modelId).toBe("a");
   });
 
   it("keeps native Ultrafast readback distinct and rejects it when that exact capability is withdrawn", () => {

@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { readTaskMessageSource } from "@joko/contracts";
+import { modelWindowRequiresRebuild, readTaskMessageSource } from "@joko/contracts";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { taskReplyAddress } from "./task-reply.js";
@@ -9232,7 +9232,7 @@ export class SessionHost {
     if (verifyPi && !currentWindow) {
       throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Pi did not report its current context window.");
     }
-    return { targetWindow, tokens, rebuild: tokens / targetWindow >= 0.9, verifyPi };
+    return { targetWindow, tokens, rebuild: modelWindowRequiresRebuild(tokens, targetWindow), verifyPi };
   }
 
   async #verifyPiModelWindow(sessionId: string, active: ActiveSession, protection: {
@@ -9244,7 +9244,7 @@ export class SessionHost {
     const tokens = Math.max(protection.tokens, observed.usage?.contextTokens ?? 0);
     const unknownShrink = tokens === 0 && protection.preservedWindow !== undefined
       && targetWindow !== undefined && targetWindow < protection.preservedWindow;
-    if (targetWindow && !unknownShrink && tokens / targetWindow < 0.9) return;
+    if (targetWindow && !unknownShrink && !modelWindowRequiresRebuild(tokens, targetWindow)) return;
     const current = this.#store.getSession(sessionId);
     try { await active.adapter.closeSession(current.descriptor.binding, this.contextFor(current)); }
     finally { this.deleteActiveSession(sessionId, active); }

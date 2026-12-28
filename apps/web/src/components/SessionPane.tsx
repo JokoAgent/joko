@@ -2865,11 +2865,13 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       && candidate.capabilities.get("input.text")?.supported && candidate.capabilities.get("model.switch")?.supported)
     && controller.state.snapshot.settings.backendSettings.find(setting => setting.backendId === model.backendId)?.enabled !== false)
     : backendModels;
-  const scopedSessionModels = session.modelOptions?.map(model => ({
-    ...model,
-    routingEnabled: backendModels.find(candidate => candidate.providerId === model.providerId
-      && candidate.modelId === model.modelId)?.routingEnabled ?? model.routingEnabled
-  }));
+  const scopedSessionModels = session.modelOptions?.map(model => {
+    const route = backendModels.find(candidate => candidate.backendId === model.backendId
+      && candidate.providerId === model.providerId && candidate.modelId === model.modelId);
+    return { ...model, routingEnabled: route?.routingEnabled ?? model.routingEnabled,
+      ownerWorkingContextTokens: route?.ownerWorkingContextTokens };
+  });
+  const switchFrom = pickerRuntime?.effective ?? session.model;
   const pickerModels = scopedSessionModels === undefined ? unifiedSessionModels
     : [...scopedSessionModels, ...unifiedSessionModels.filter(model => model.backendId !== session.backendId)];
   const composerControls = partnerRuntimeLocked ? undefined : (
@@ -2915,6 +2917,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         }}
         t={t}
         providerGroupUsage={providerGroupUsage}
+        switchContext={!guest && switchFrom && session.context ? {
+          backendId: session.backendId, providerId: switchFrom.providerId, modelId: switchFrom.modelId,
+          usedTokens: session.context.usedTokens, contextWindow: session.context.contextWindow
+        } : undefined}
         taskGroups={pickerGroups}
         onOpen={() => Promise.allSettled([controller.refreshProviderModels(session.backendId, undefined, true), refreshTaskProviderGroupUsage(),
           refreshPickerRuntime(true)]).then(() => undefined)}

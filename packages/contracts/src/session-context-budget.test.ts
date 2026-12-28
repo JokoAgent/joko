@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { contextBudgetOptions, formatWorkingContextPresetTokens, reconcileContextBreakdownForAccount } from "./session-context-budget.js";
+import { modelWindowWarning, contextBudgetOptions, formatWorkingContextPresetTokens, reconcileContextBreakdownForAccount } from "./session-context-budget.js";
 
 it("keeps exact 25/50/100-percent tiers for full defaults and balanced midpoints for lowered defaults", () => {
   expect(contextBudgetOptions({ defaultWindow: 1_000_000, maximumWindow: 1_000_000 })).toEqual([
@@ -48,4 +48,20 @@ it("clears context breakdown projections whenever session or account fingerprint
   expect(reconcileContextBreakdownForAccount(breakdown, "session-2", "fp-account-a")).toBeUndefined();
   expect(reconcileContextBreakdownForAccount(breakdown, "session-1", "")).toBeUndefined();
   expect(reconcileContextBreakdownForAccount({ sessionId: "session-1", accountFingerprint: "" }, "session-1", "fp-account-a")).toBeUndefined();
+});
+
+it("warns before shrinking the working window at exact utilization thresholds without using rounded percentages", () => {
+  const target = { backendId: "pi", providerId: "account-b", modelId: "same", ownerWorkingContextTokens: 10_000n };
+  const current = { ...target, providerId: "account-a", contextWindow: 20_000n, usedTokens: 7_000 };
+  expect(modelWindowWarning({ ...current, usedTokens: 6_999 }, target)).toBeUndefined();
+  expect(modelWindowWarning(current, target)).toEqual({ percent: 70, rebuild: false });
+  expect(modelWindowWarning({ ...current, usedTokens: 8_999n }, target)).toEqual({ percent: 90, rebuild: false });
+  expect(modelWindowWarning({ ...current, usedTokens: 9_000 }, target)).toEqual({ percent: 90, rebuild: true });
+  expect(modelWindowWarning({ ...current, usedTokens: 11_000n }, target)).toEqual({ percent: 110, rebuild: true });
+  expect(modelWindowWarning(current, { ...target, providerId: current.providerId })).toBeUndefined();
+  expect(modelWindowWarning(current, { ...target, backendId: "other-pi" })).toBeUndefined();
+  expect(modelWindowWarning({ ...current, contextWindow: 10_000n }, target)).toBeUndefined();
+  for (const limit of [undefined, 0, -1, 0.7, NaN, Infinity, 2n ** 60n]) {
+    expect(modelWindowWarning(current, { ...target, ownerWorkingContextTokens: limit })).toBeUndefined();
+  }
 });

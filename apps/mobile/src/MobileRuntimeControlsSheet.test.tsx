@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, BackendDescriptorSchema, CapabilitySupport, ModelFavoriteSettingsSchema, ModelSourceDescriptorSchema, ModelSourceKind, PermissionMode,
-  ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, SessionSchema, capabilityNames, encodeModelSpeed, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+  ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ContextUsageSchema, SessionSchema, capabilityNames, encodeModelSpeed, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileRuntimeControls } from "./mobile-runtime-controls";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
@@ -495,6 +495,17 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
       expect(rows().some(text => text?.includes("Alpha Model"))).toBe(false);
     }
   });
+  it("warns before shrinking the working window in the actual model editor", async () => {
+    await render({ ...controls,
+      session: create(SessionSchema, { ...controls.session, context: create(ContextUsageSchema, { usedTokens: 9_000n, contextWindowTokens: 100_000n }) }),
+      currentModel: { ...controls.currentModel!, providerId: "other-account" },
+      models: controls.models.map(route => ({ ...route, ownerWorkingContextTokens: 10_000n, contextWindowMaxTokens: 1_000_000n }))
+    });
+    await click("Alpha Model, Saved favorite, Effort Low");
+    expect(host.textContent).toContain("Current context would use 90% of this window. Earlier messages may be condensed.");
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
   it("shows reported capacity separately from the estimated working window in the actual model editor", async () => {
     await render({ ...controls, models: controls.models.map(route => ({ ...route, contextWindowMaxTokens: 1_000_000n, contextWindowSource: "estimated" })) });
     await click("Alpha Model, Saved favorite, Effort Low");
