@@ -11,7 +11,7 @@ import type {
   UsageHistorySummaryView,
   UsageHistoryView
 } from "../model.js";
-import { homeUsageDashboardEnabled, readUsageDashboardPreference, setUsageDashboardCollapsed } from "../usage-dashboard-preferences.js";
+import { homeUsageDashboardEnabled, setUsageDashboardCollapsed, usageDashboardCollapsed } from "../usage-dashboard-preferences.js";
 import type { Translator } from "./types.js";
 import { IconButton, cx } from "./ui.js";
 
@@ -26,8 +26,7 @@ export function HomeUsageDashboard({ controller, ownerId, locale, t }: {
   readonly locale: Locale;
   readonly t: Translator;
 }): JSX.Element | null {
-  const ownerPreference = readUsageDashboardPreference(ownerId);
-  const [collapsed, setCollapsed] = useState(ownerPreference.collapsed);
+  const [collapsed, setCollapsed] = useState(() => usageDashboardCollapsed(ownerId));
   const [history, setHistory] = useState<UsageHistoryView>();
   const [error, setError] = useState<string>();
   const [refreshSequence, setRefreshSequence] = useState(0);
@@ -35,9 +34,8 @@ export function HomeUsageDashboard({ controller, ownerId, locale, t }: {
   const enabled = homeUsageDashboardEnabled(controller.state.preferences.homeUsageDashboardByOwner, ownerId);
 
   useEffect(() => {
-    const next = readUsageDashboardPreference(ownerId);
     requestGeneration.current += 1;
-    setCollapsed(next.collapsed);
+    setCollapsed(usageDashboardCollapsed(ownerId));
     setHistory(undefined);
     setError(undefined);
   }, [ownerId]);

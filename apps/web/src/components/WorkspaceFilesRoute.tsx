@@ -67,7 +67,6 @@ import {
   workspacePathStyleForRoot
 } from "./workspace-tree-state.js";
 import { WorkspaceSessionTabsBar, type WorkspaceSessionCreateOption } from "./WorkspaceSessionTabsBar.js";
-import { IGNORED_DIRECTORIES_KEY, showIgnoredDirectories } from "../ignored-directory-preference.js";
 import { Button, IconButton, Modal, Spinner, StatusDot, cx } from "./ui.js";
 import "./workspace-files-route.css";
 
@@ -183,18 +182,7 @@ export function WorkspaceFilesRoute({
   const [leavePrompt, setLeavePrompt] = useState<LeavePromptState | undefined>(undefined);
   const [previewState, setPreviewState] = useState<FilePreviewState>({ loading: false });
   const [previewRefreshSequence, setPreviewRefreshSequence] = useState(0);
-  const [legacyIgnored, setLegacyIgnored] = useState(() => showIgnoredDirectories(null));
-  const showIgnored = controller.state.preferences.showIgnoredDirectories ?? legacyIgnored;
-  useEffect(() => {
-    const ownerWindow = rootRef.current?.ownerDocument.defaultView;
-    const onStorage = (event: StorageEvent): void => {
-      if (event.key === null || event.key === IGNORED_DIRECTORIES_KEY) {
-        setLegacyIgnored(showIgnoredDirectories(null));
-      }
-    };
-    ownerWindow?.addEventListener("storage", onStorage);
-    return () => ownerWindow?.removeEventListener("storage", onStorage);
-  }, []);
+  const showIgnored = controller.state.preferences.showIgnoredDirectories;
   const [compactLayout, setCompactLayout] = useState(() => browserMatches(WORKSPACE_FILES_COMPACT_MEDIA_QUERY));
   const [railWidth, setRailWidth] = useState(() => readWorkspaceChatRailWidth(browserStorage()));
   const railWidthRef = useRef(railWidth);
@@ -913,10 +901,8 @@ export function WorkspaceFilesRoute({
           projectOptions={projectOptions}
           labels={workspaceSidebarLabels(t)}
           ignoredDirectories={{ shown: showIgnored, onToggle: () => {
-            void controller.setShowIgnoredDirectories(!showIgnored).then(
-              () => setLegacyIgnored(showIgnoredDirectories(null)),
-              error => onError(messageOf(error, t("settings.display.saveFailed")))
-            );
+            void controller.setShowIgnoredDirectories(!showIgnored).catch(error =>
+              onError(messageOf(error, t("settings.display.saveFailed"))));
           } }}
           documentActions={documentActions}
           systemPreview={systemPreviewShortcut === undefined ? undefined : {

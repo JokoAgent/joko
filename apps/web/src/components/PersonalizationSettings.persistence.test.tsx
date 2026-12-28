@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { emptySnapshot } from "../model.js";
 import { PersonalizationSettings } from "./SettingsPage.js";
@@ -84,6 +85,7 @@ describe("PersonalizationSettings persistence", () => {
       state: {
         activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
         preferences: {
+          ...DEFAULT_UI_PREFERENCES,
           locale: "en",
           webLinkOpenPreference: "sidebar",
           localLinkOpenPreference: "external",
@@ -170,6 +172,7 @@ describe("PersonalizationSettings persistence", () => {
       state: {
         activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
         preferences: {
+          ...DEFAULT_UI_PREFERENCES,
           locale: "en",
           webLinkOpenPreference: "external",
           localLinkOpenPreference: "sidebar",

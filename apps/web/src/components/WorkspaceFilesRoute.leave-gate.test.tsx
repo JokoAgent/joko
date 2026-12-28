@@ -1,20 +1,19 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { AppController } from "../controller.js";
 import { deferred } from "../deferred.test-support.js";
-import { mirrorIgnoredDirectories } from "../ignored-directory-preference.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type TargetView, type WorkspaceView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
 import { requestWorkspaceDocumentLeave } from "../workspace-document-lifecycle.js";
 import { workspaceOpenTabsStore } from "../workspace-open-tabs.js";
 import { WorkspaceFilesRoute } from "./WorkspaceFilesRoute.js";
-import { WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY } from "./workspace-tree-state.js";
+import { WORKSPACE_EXPANDED_STORAGE_KEY, WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY } from "./workspace-tree-state.js";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -103,11 +102,10 @@ describe("WorkspaceFilesRoute leave gate", () => {
     }
   });
 
-  it("keeps legacy Files expansions separate from the show-ignored view across toggles and collapse all", async () => {
+  it("keeps normal Files expansions separate from the show-ignored view across toggles and collapse all", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    const preference = "joko:workspace-files:show-ignored-directories:v1";
-    const legacy = "joko.workspaceFiles.expanded.v1";
-    const previous = [preference, legacy, WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY].map(key => [key, localStorage.getItem(key)] as const);
+    const previous = [WORKSPACE_EXPANDED_STORAGE_KEY, WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY]
+      .map(key => [key, localStorage.getItem(key)] as const);
     const view = workspace();
     const saved = JSON.stringify({ version: 1, workspaces: [{ workspaceId: view.id, paths: ["docs"] }] });
     const normal = { policy: "documentTree", includeHidden: true };
@@ -121,19 +119,18 @@ describe("WorkspaceFilesRoute leave gate", () => {
     const row = (path: string) => host.querySelector<HTMLButtonElement>(`[data-workspace-tree-row][data-relative-path="${path}"]`);
     const click = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="workspace.${label}"]`)!.click());
     try {
-      localStorage.removeItem(preference);
       localStorage.removeItem(WORKSPACE_EXPANDED_SHOW_IGNORED_STORAGE_KEY);
-      localStorage.setItem(legacy, saved);
-      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: list }, backend(), view)));
+      localStorage.setItem(WORKSPACE_EXPANDED_STORAGE_KEY, saved);
+      await act(async () => root.render(<FilesWithPreferences view={view} list={list} />));
       expect(row("docs")?.getAttribute("aria-expanded")).toBe("true");
       await click("showIgnoredDirectories");
       await act(async () => row("node_modules")!.click());
       expect(list).toHaveBeenCalledWith(view.id, "node_modules", reveal);
       await click("collapseFolders");
       expect(row("node_modules")?.getAttribute("aria-expanded")).toBe("false");
-      expect(localStorage.getItem(legacy)).toBe(saved);
+      expect(localStorage.getItem(WORKSPACE_EXPANDED_STORAGE_KEY)).toBe(saved);
       await act(async () => row("node_modules")!.click());
-      expect(localStorage.getItem(legacy)).toBe(saved);
+      expect(localStorage.getItem(WORKSPACE_EXPANDED_STORAGE_KEY)).toBe(saved);
 
       list.mockClear();
       await click("showIgnoredDirectories");
@@ -163,9 +160,6 @@ describe("WorkspaceFilesRoute leave gate", () => {
 
   it("reveals ignored directories on remote Files and drops a late tree when the same workspace switches nodes", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-    const preference = "joko:workspace-files:show-ignored-directories:v1";
-    const previous = localStorage.getItem(preference);
-    localStorage.removeItem(preference);
     const ssh: WorkspaceView = { ...workspace(), remoteWorkspace: {
       kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project"
     } };
@@ -186,14 +180,14 @@ describe("WorkspaceFilesRoute leave gate", () => {
     const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label="workspace.showIgnoredDirectories"]')!;
     const row = (path: string) => host.querySelector(`[data-workspace-tree-row][data-relative-path="${path}"]`);
     try {
-      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: sshList }, backend(), ssh)));
+      await act(async () => root.render(<FilesWithPreferences view={ssh} list={sshList} />));
       expect(toggle().getAttribute("aria-pressed")).toBe("false");
       expect(sshList).toHaveBeenCalledWith(ssh.id, "", { policy: "documentTree", includeHidden: true });
       await act(async () => toggle().click());
       expect(sshList).toHaveBeenCalledWith(ssh.id, "", { policy: "documentTreeShowIgnored", includeHidden: true });
-      expect(localStorage.getItem(preference)).toBe("true");
+      expect(toggle().getAttribute("aria-pressed")).toBe("true");
 
-      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: peerList }, backend(), peer)));
+      await act(async () => root.render(<FilesWithPreferences view={peer} list={peerList} />));
       expect(peerList).toHaveBeenCalledWith(peer.id, "", { policy: "documentTreeShowIgnored", includeHidden: true });
       expect(toggle().getAttribute("aria-pressed")).toBe("true");
       expect(row("build")).not.toBeNull();
@@ -207,8 +201,6 @@ describe("WorkspaceFilesRoute leave gate", () => {
     } finally {
       await act(async () => root.unmount());
       host.remove();
-      if (previous === null) localStorage.removeItem(preference);
-      else localStorage.setItem(preference, previous);
     }
   });
 
@@ -528,6 +520,16 @@ function routeView(controller: AppController, backendView = backend(), selectedW
     }} />;
 }
 
+function FilesWithPreferences({ view, list }: { view: WorkspaceView; list: AppController["listWorkspaceEntries"] }) {
+  const [preferences, setPreferences] = useState(DEFAULT_UI_PREFERENCES);
+  const current = controller();
+  return routeView({
+    ...current,
+    state: { ...current.state, preferences },
+    setShowIgnoredDirectories: async showIgnoredDirectories => setPreferences(value => ({ ...value, showIgnoredDirectories })),
+    listWorkspaceEntries: list
+  }, backend(), view);
+}
 function controller(): AppController {
   return {
     state: {
@@ -546,7 +548,6 @@ function controller(): AppController {
       extensionNotifications: []
     },
     navigate: vi.fn(),
-    setShowIgnoredDirectories: async (enabled: boolean) => mirrorIgnoredDirectories(enabled),
     probeRuntimeActivity: vi.fn(async () => false)
   } as unknown as AppController;
 }

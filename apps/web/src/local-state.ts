@@ -3,8 +3,7 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import { rendererValue, type RendererSection, type RendererValue, type RendererSnapshot } from "@joko/contracts";
-import { mirrorIgnoredDirectories, showIgnoredDirectories } from "./ignored-directory-preference.js";
-import { homeUsageDashboardEnabled, setUsageDashboardEnabled } from "./usage-dashboard-preferences.js";
+import { homeUsageDashboardEnabled } from "./usage-dashboard-preferences.js";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft, PairedNewDraftClear, PendingPairedNewDraftClear } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix, scheduleRunViewProfilePrefix, viewedPartnerConversationProfilePrefix,
@@ -162,8 +161,7 @@ export interface UiPreferences extends AppearancePreferences {
   readonly messageSearchSort: MessageSearchSortPreference;
   /** Local product preference for displaying the message navigation rail. */
   readonly messageNavRailEnabled: boolean;
-  /** null inherits the existing Files toggle until this client saves its own choice. */
-  readonly showIgnoredDirectories: boolean | null;
+  readonly showIgnoredDirectories: boolean;
   readonly worktreeModelNaming: boolean;
   readonly homeUsageDashboardByOwner: Readonly<Record<string, boolean>>;
   /** Owner-scoped custom instructions snapshotted into newly-created tasks. */
@@ -233,7 +231,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   composerFollowUpBehavior: "queue",
   messageSearchSort: "relevance",
   messageNavRailEnabled: true,
-  showIgnoredDirectories: null,
+  showIgnoredDirectories: false,
   worktreeModelNaming: false,
   homeUsageDashboardByOwner: {},
   personalizationPrompts: {},
@@ -355,7 +353,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || (record["composerFollowUpBehavior"] !== "queue" && record["composerFollowUpBehavior"] !== "steer")
     || (record["messageSearchSort"] !== "relevance" && record["messageSearchSort"] !== "activityDesc" && record["messageSearchSort"] !== "activityAsc")
     || typeof record["messageNavRailEnabled"] !== "boolean"
-    || record["showIgnoredDirectories"] !== null && typeof record["showIgnoredDirectories"] !== "boolean"
+    || typeof record["showIgnoredDirectories"] !== "boolean"
     || typeof record["worktreeModelNaming"] !== "boolean"
     || !validDashboardOverrides(homeUsageDashboardByOwner)
     || !samePersistedValue(personalizationPrompts, record["personalizationPrompts"])
@@ -539,7 +537,7 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.composerFollowUpBehavior === DEFAULT_UI_PREFERENCES.composerFollowUpBehavior) delete persisted.composerFollowUpBehavior;
   if (value.messageNavRailEnabled) delete persisted.messageNavRailEnabled;
   if (!value.worktreeModelNaming) delete persisted.worktreeModelNaming;
-  if (value.showIgnoredDirectories === null) delete persisted.showIgnoredDirectories;
+  if (!value.showIgnoredDirectories) delete persisted.showIgnoredDirectories;
   if (!Object.keys(value.homeUsageDashboardByOwner).length) delete persisted.homeUsageDashboardByOwner;
   if (value.webLinkOpenPreference === LINK_OPEN_DEFAULTS.web) delete persisted.webLinkOpenPreference;
   if (value.localLinkOpenPreference === LINK_OPEN_DEFAULTS.local) delete persisted.localLinkOpenPreference;
@@ -581,12 +579,6 @@ function rendererDefaults(raw: unknown): Set<RendererPreferenceField> {
 }
 
 function publishCommittedPreferences(current: UiPreferences, next: UiPreferences) {
-  if (current.showIgnoredDirectories !== next.showIgnoredDirectories && next.showIgnoredDirectories !== null) {
-    mirrorIgnoredDirectories(next.showIgnoredDirectories);
-  }
-  for (const [ownerId, enabled] of Object.entries(next.homeUsageDashboardByOwner)) {
-    if (current.homeUsageDashboardByOwner[ownerId] !== enabled) setUsageDashboardEnabled(ownerId, enabled);
-  }
   if (!sameAppearanceProjection(current, next)) publishAppearancePreferencesChange();
   if (!sameAppShortcutProjection(current, next)) publishAppShortcutPreferencesChange();
   if (!sameSessionNotificationPreference(current, next)) publishSessionNotificationPreferenceChange();
@@ -603,7 +595,7 @@ interface RendererReview {
 }
 
 function rendererSelection(section: RendererSection, prefs: UiPreferences, ownerId: string | undefined,
-  defaults: boolean, supported?: RendererValue) {
+  supported?: RendererValue) {
   return rendererValue(section, section === "appearance"
     ? Object.fromEntries(desktopAppearanceFields.map(key => [key, prefs[key]]))
     : { theme: prefs.theme, language: prefs.locale, notifications: prefs.sessionNotificationsEnabled,
@@ -612,16 +604,16 @@ function rendererSelection(section: RendererSection, prefs: UiPreferences, owner
       streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled,
       ...((!supported || "worktreeModelNaming" in supported) && { worktreeModelNaming: prefs.worktreeModelNaming }),
       ...((!supported || "showIgnoredDirectories" in supported)
-        && { showIgnoredDirectories: !defaults && showIgnoredDirectories(prefs.showIgnoredDirectories) }),
+        && { showIgnoredDirectories: prefs.showIgnoredDirectories }),
       ...(validDashboardOwner(ownerId) && (!supported || "homeUsageDashboard" in supported)
-        && { homeUsageDashboard: defaults || homeUsageDashboardEnabled(prefs.homeUsageDashboardByOwner, ownerId) }) });
+        && { homeUsageDashboard: homeUsageDashboardEnabled(prefs.homeUsageDashboardByOwner, ownerId) }) });
 }
 
 function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown, ownerId?: string,
   supported?: RendererValue): RendererSnapshot {
   if (storedRevision !== undefined && !isDesktopAppearanceStoreId(storedRevision)) throw new Error("Unreadable settings revision.");
-  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current, ownerId, false, supported),
-    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES, ownerId, true, supported) };
+  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current, ownerId, supported),
+    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES, ownerId, supported) };
 }
 
 function canonicalUiPreferencesCandidate(value: UiPreferences): UiPreferences {

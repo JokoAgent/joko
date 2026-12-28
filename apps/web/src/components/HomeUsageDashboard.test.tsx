@@ -7,20 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import type { UsageHistoryView, UsageTokensView } from "../model.js";
-import { readUsageDashboardPreference, resetUsageDashboardPreferencesForTests } from "../usage-dashboard-preferences.js";
+import { usageDashboardCollapsed } from "../usage-dashboard-preferences.js";
 import { HomeUsageDashboard } from "./HomeUsageDashboard.js";
 
 const roots: Root[] = [];
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  resetUsageDashboardPreferencesForTests();
+  localStorage.clear();
 });
 
 afterEach(async () => {
   for (const root of roots.splice(0).reverse()) await act(async () => root.unmount());
   document.body.replaceChildren();
-  resetUsageDashboardPreferencesForTests();
+  localStorage.clear();
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 });
 
@@ -73,8 +73,8 @@ describe("home usage dashboard", () => {
 
     expect(signals[0]?.aborted).toBe(true);
     expect(container.querySelector(".home-usage-dashboard__body")).toBeNull();
-    expect(readUsageDashboardPreference("owner-a").collapsed).toBe(true);
-    expect(readUsageDashboardPreference("owner-b").collapsed).toBe(false);
+    expect(usageDashboardCollapsed("owner-a")).toBe(true);
+    expect(usageDashboardCollapsed("owner-b")).toBe(false);
   });
 
   it("never adds different currencies and shows token-only cost when pricing is unknown", async () => {

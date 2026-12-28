@@ -63,7 +63,6 @@ import {
 import { routeFromHash, type AppController, type AppRoute } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES, LINK_OPEN_DEFAULTS, type LinkOpenKind, type LinkOpenPreference } from "../local-state.js";
 import { homeUsageDashboardEnabled } from "../usage-dashboard-preferences.js";
-import { showIgnoredDirectories } from "../ignored-directory-preference.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
 import { clampCodeSize, clampUiSize } from "../appearance-settings.js";
@@ -4090,7 +4089,7 @@ function DisplayPreferenceRow({ field, controller, runAction, t }: {
   const dashboard = field === "homeUsageDashboard";
   const ownerId = modelPreferenceOwnerId(activeProfile?.serverId);
   const enabled = dashboard ? homeUsageDashboardEnabled(preferences.homeUsageDashboardByOwner, ownerId)
-    : field === "worktreeModelNaming" ? preferences.worktreeModelNaming === true : showIgnoredDirectories(preferences.showIgnoredDirectories);
+    : preferences[field];
   const disabled = pending || dashboard && !ownerId;
   const save = (next: boolean) => {
     if (disabled) return;
