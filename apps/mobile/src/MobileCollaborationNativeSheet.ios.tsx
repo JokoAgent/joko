@@ -3,12 +3,12 @@ import { BottomSheet, Button, Form, Group, Picker, ProgressView, Section, Text, 
 import { mobileModelSpeedChoices } from "./MobileModelSpeedControl";
 import { accessibilityLabel, buttonBorderShape, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, onLongPressGesture, pickerStyle, presentationDragIndicator, tag } from "@expo/ui/swift-ui/modifiers";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
-import { CollaborationWorkerStatus, type PairedWorker } from "@joko/contracts";
+import { CollaborationWorkerStatus, type CollaborationWorker, type PairedWorker } from "@joko/contracts";
 import { useState } from "react";
 import { mobilePairedActions } from "./mobile-paired-workers";
 import type { MobileCollaborationNativeSheetProps } from "./MobileCollaborationNativeSheet";
-import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus, mobilePairedActionLabel, mobilePairedStatus, workerPermissionChoices } from "./MobileCollaborationView";
-import { mobileWorkerRoles, type MobileWorkerForm } from "./mobile-collaboration";
+import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus, mobilePairedActionLabel, mobilePairedStatus, useWorkerRuntimeSelection, workerPermissionChoices } from "./MobileCollaborationView";
+import { mobileWorkerRoles, mobileWorkerRuntimeScope, type MobileWorkerForm } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import { mobileMessage } from "./mobile-messages";
 
@@ -22,6 +22,7 @@ export function MobileCollaborationNativeSheet(props: MobileCollaborationNativeS
 }
 function Content(props: MobileCollaborationNativeSheetProps) {
   const copy = mobileCollaborationCopy(props.locale), block = props.disabled || props.busy;
+  const [editing, setEditing] = useState<string>();
   const action = (label: string, onPress: () => void, extra = false) => <Button key={label} label={label} onPress={onPress}
     modifiers={[buttonStyle("plain"), disabled(block || extra), frame({ minHeight: 44 })]} />;
   if (props.confirmation) return <Form><Section title={props.confirmation.title}>
@@ -53,6 +54,13 @@ function Content(props: MobileCollaborationNativeSheetProps) {
               <Text>{worker.label} · {worker.role}</Text><Text modifiers={[foregroundStyle(props.colors.muted)]}>{mobileWorkerStatus(worker, props.locale)}</Text>
             </Button>
             {!!worker.error?.message && <Text modifiers={[foregroundStyle(props.colors.negative)]}>{worker.error.message}</Text>}
+            {props.onWorkerRuntime && props.targets.some(target => !target.placement) && (() => {
+              const scope = mobileWorkerRuntimeScope(view, worker);
+              if (!scope) return null;
+              return editing === scope
+                ? <NativeWorkerRuntime key={scope} {...props} worker={worker} close={() => setEditing(undefined)} />
+                : action(`${copy.changeRuntime} · ${worker.label}`, () => setEditing(scope));
+            })()}
             {action(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
           </Group>)}
           {activePaired.map(worker => <NativePairedWorker key={worker.workerId} worker={worker} {...props} />)}
@@ -76,6 +84,46 @@ function Content(props: MobileCollaborationNativeSheetProps) {
     {!props.configure && <Section>{action(copy.refresh, props.onRefresh, props.loading)}</Section>}
   </Form>;
 }
+function NativeWorkerRuntime(props: MobileCollaborationNativeSheetProps & { worker: CollaborationWorker; close(): void }) {
+  const { worker, locale, close } = props, copy = mobileCollaborationCopy(locale), block = props.disabled || props.busy;
+  const { targets, target, model, effortId, fastMode, catalog, groupId, selection, selectTarget, selectModel,
+    setEffortId, setFastMode, selectGroup } = useWorkerRuntimeSelection(worker, props.targets);
+  const speeds = mobileModelSpeedChoices(locale, model?.supportsFastMode === true, model?.supportsUltrafastMode).filter(choice => choice.enabled);
+  const menu = [pickerStyle("menu"), disabled(block)];
+  return <Group>
+    {(!!groupId || !!catalog?.groups.length) && <Picker label={mobileMessage(locale, "models.group")} selection={groupId ?? ""}
+      onSelectionChange={id => selectGroup(id && catalog ? { groupId: id, revision: catalog.revision } : undefined)} modifiers={menu}>
+      <Text modifiers={[tag("")]}>{mobileMessage(locale, "models.exact")}</Text>
+      {groupId && !catalog?.groups.some(item => item.id === groupId) && <Text modifiers={[tag(groupId)]}>{groupId}</Text>}
+      {catalog?.groups.map(item => <Text key={item.id} modifiers={[tag(item.id)]}>{item.name}</Text>)}
+    </Picker>}
+    {!groupId && <>
+      <Picker label={copy.target} selection={target?.id ?? ""} onSelectionChange={selectTarget} modifiers={menu}>
+        {!target && <Text modifiers={[tag("")]}>{copy.unavailable}</Text>}
+        {targets.map(item => <Text key={item.id} modifiers={[tag(item.id)]}>{item.backendName} · {item.name}</Text>)}
+      </Picker>
+      {target && <Picker label={copy.model} selection={model?.key ?? ""} onSelectionChange={selectModel} modifiers={menu}>
+        {!model && <Text modifiers={[tag("")]}>{copy.unavailable}</Text>}
+        {target.models.map(item => <Text key={item.key} modifiers={[tag(item.key)]}>{item.providerName} · {item.displayName}</Text>)}
+      </Picker>}
+      {target?.canSetEffort && model && model.efforts.length > 0 && <Picker label={copy.effort} selection={effortId} onSelectionChange={setEffortId} modifiers={menu}>
+        <Text modifiers={[tag("")]}>{copy.defaultModel}</Text>
+        {effortId && !model.efforts.some(item => item.id === effortId) && <Text modifiers={[tag(effortId)]}>{copy.unavailable}</Text>}
+        {model.efforts.map(item => <Text key={item.id} modifiers={[tag(item.id)]}>{item.label || item.id}</Text>)}
+      </Picker>}
+      {target?.canSetFastMode && model && model.canSetFastMode !== false && speeds.length > 1 &&
+        <Picker label={locale === "zh-CN" ? "速度" : "Speed"} selection={String(fastMode)} modifiers={menu}
+          onSelectionChange={id => { const speed = speeds.find(choice => String(choice.value) === id); if (speed) setFastMode(speed.value); }}>
+          {speeds.map(choice => <Text key={String(choice.value)} modifiers={[tag(String(choice.value))]}>{choice.label}</Text>)}
+        </Picker>}
+    </>}
+    <Button label={copy.saveRuntime} modifiers={[disabled(block || !selection)]} onPress={() => {
+      if (!block && selection) { close(); props.onWorkerRuntime?.(worker, selection); }
+    }} />
+    <Button label={copy.cancel} modifiers={[disabled(block)]} onPress={close} />
+  </Group>;
+}
+
 function NativePairedWorker(props: MobileCollaborationNativeSheetProps & { readonly worker: PairedWorker }) {
   const { worker, locale } = props, [message, setMessage] = useState(""), [sent, setSent] = useState(0), copy = mobileCollaborationCopy(locale);
   const actions = props.onPaired ? mobilePairedActions(worker) : [], blocked = props.busy || props.disabled;

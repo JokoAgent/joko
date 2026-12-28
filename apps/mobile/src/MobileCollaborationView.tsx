@@ -2,13 +2,13 @@ import { CollaborationGoalStatus, CollaborationInterruptStopOutcome, Collaborati
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
-import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
+import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { mobileWorkerPermissionMode, mobileWorkerRoles, mobileWorkerRuntimeScope, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-runtime-controls";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { mobilePairedActions, sameWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
 import type { DevicePeerDescriptor, PairedWorker } from "@joko/contracts";
 import { mobileRadius } from "./mobile-surface-style";
@@ -123,9 +123,9 @@ export function MobileCollaborationViewContent(props: MobileCollaborationViewPro
               <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
               {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
             </Pressable>
-            {props.onWorkerRuntime && scope && props.targets.length > 0 && (
+            {props.onWorkerRuntime && scope && props.targets.some(target => !target.placement) && (
               runtimeWorkerScope === scope
-                ? <WorkerRuntimeEditor worker={worker} targets={props.targets} colors={colors} locale={locale} disabled={disabled} onSave={(selection) => { setRuntimeWorkerScope(undefined); props.onWorkerRuntime!(worker, selection); }} onCancel={() => setRuntimeWorkerScope(undefined)} />
+                ? <WorkerRuntimeEditor key={scope} worker={worker} targets={props.targets} colors={colors} locale={locale} disabled={disabled} onSave={(selection) => { setRuntimeWorkerScope(undefined); props.onWorkerRuntime!(worker, selection); }} onCancel={() => setRuntimeWorkerScope(undefined)} />
                 : button(`${copy.changeRuntime} · ${worker.label}`, () => setRuntimeWorkerScope(scope))
             )}
             {button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
@@ -242,6 +242,53 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
   </View>;
 }
 
+export function useWorkerRuntimeSelection(worker: CollaborationWorker, available: readonly MobileWorkerTarget[]) {
+  const targets = available.filter(candidate => !candidate.placement);
+  const original = targets.find(candidate => candidate.id === worker.route?.targetId);
+  const initial = original?.backendId === worker.route?.backendId ? original
+    : targets.find(candidate => candidate.backendId === worker.route?.backendId);
+  const [source, setSource] = useState(() => initial && { id: initial.id, backendId: initial.backendId });
+  const [modelKey, setModelKey] = useState(() => initial?.models.find(candidate =>
+    candidate.providerId === worker.route?.providerId && candidate.modelId === worker.route?.modelId)?.key);
+  const [effortId, setEffortId] = useState(worker.route?.effort ?? "");
+  const [fastMode, setFastMode] = useState<boolean | "ultrafast">(worker.route?.ultrafastMode ? "ultrafast" : worker.route?.fastMode === true);
+  const target = targets.find(candidate => candidate.id === source?.id && candidate.backendId === source.backendId);
+  const model = target?.models.find(candidate => candidate.key === modelKey);
+  const selectModel = (key?: string) => { setModelKey(key); setEffortId(""); setFastMode(false); };
+  const selectTarget = (id: string) => {
+    const next = targets.find(candidate => candidate.id === id);
+    setSource(next && { id, backendId: next.backendId });
+    selectModel(next?.models.length === 1 ? next.models[0]?.key : undefined);
+  };
+
+  const transport = original?.modelGroups;
+  const [loaded, setLoaded] = useState<{ owner: string; catalog: MobileTaskModelGroupCatalog }>();
+  const [groupId, setGroupId] = useState(worker.route?.taskModelGroupId);
+  const [choice, setChoice] = useState<MobileTaskModelGroupChoice>();
+  useEffect(() => {
+    if (!transport) return;
+    const controller = new AbortController();
+    void transport.list(controller.signal).then(catalog => {
+      if (!controller.signal.aborted && catalog) setLoaded({ owner: transport.ownerKey, catalog });
+    }).catch(() => { if (!controller.signal.aborted) setLoaded(undefined); });
+    return () => controller.abort();
+  }, [transport?.ownerKey]);
+  const catalog = loaded && loaded.owner === transport?.ownerKey ? loaded.catalog : undefined;
+  const selectGroup = (value?: MobileTaskModelGroupChoice) => { setGroupId(value?.groupId); setChoice(value); };
+  let selection: MobileWorkerRuntimeSelection | undefined;
+  if (groupId) {
+    if (choice && catalog?.revision === choice.revision && catalog.groups.some(item => item.id === groupId)) {
+      selection = { taskModelGroup: choice };
+    }
+  } else if (target && model && (!effortId || target.canSetEffort && model.efforts.some(item => item.id === effortId))
+    && (!fastMode || target.canSetFastMode && model.canSetFastMode !== false && mobileModelSupportsSpeed(model, fastMode))) {
+    selection = { backendId: target.backendId, providerId: model.providerId, modelId: model.modelId,
+      ...(effortId && { effortId }), fastMode };
+  }
+  return { targets, target, model, effortId, fastMode, catalog, groupId, selection,
+    selectTarget, selectModel, setEffortId, setFastMode, selectGroup };
+}
+
 function WorkerRuntimeEditor({ worker, targets, colors, locale, disabled, onSave, onCancel }: {
   readonly worker: CollaborationWorker;
   readonly targets: readonly MobileWorkerTarget[];
@@ -252,15 +299,9 @@ function WorkerRuntimeEditor({ worker, targets, colors, locale, disabled, onSave
   readonly onCancel: () => void;
 }) {
   const copy = mobileCollaborationCopy(locale);
-  const initialTarget = targets.find((candidate) => candidate.id === worker.route?.targetId) ?? targets.find((candidate) => candidate.backendId === worker.route?.backendId) ?? targets[0]!;
-  const initialModel = initialTarget.models.find((candidate) => candidate.providerId === worker.route?.providerId && candidate.modelId === worker.route?.modelId) ?? initialTarget.models[0];
-  const [targetId, setTargetId] = useState(initialTarget.id);
-  const [modelKey, setModelKey] = useState(initialModel?.key ?? "");
-  const [effortId, setEffortId] = useState(worker.route?.effort || "");
-  const [fastMode, setFastMode] = useState<boolean | "ultrafast">(worker.route?.ultrafastMode ? "ultrafast" : worker.route?.fastMode === true);
+  const { target, model, effortId, fastMode, catalog, groupId, selection, selectTarget, selectModel,
+    setEffortId, setFastMode, selectGroup, targets: local } = useWorkerRuntimeSelection(worker, targets);
   const [picker, setPicker] = useState<string>();
-  const target = targets.find((candidate) => candidate.id === targetId) ?? targets[0]!;
-  const model = target.models.find((candidate) => candidate.key === modelKey) ?? target.models[0];
   const choices = (id: string, label: string, options: readonly { readonly id: string; readonly label: string; readonly select: () => void }[]) => <View style={styles.stack}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={() => setPicker(picker === id ? undefined : id)} style={[styles.button, { borderColor: colors.border }]}>
       <Text style={{ color: colors.ink }}>{label} ▾</Text></Pressable>
@@ -269,24 +310,23 @@ function WorkerRuntimeEditor({ worker, targets, colors, locale, disabled, onSave
   </View>;
   return <View style={[styles.worker, { borderColor: colors.border }]}>
     <Text style={[styles.label, { color: colors.ink }]}>{copy.changeRuntime}</Text>
-    {choices("rt-target", `${target.backendName} · ${target.name}`, targets.map((candidate) => ({
-      id: candidate.id,
-      label: `${candidate.backendName} · ${candidate.name}`,
-      select: () => { setTargetId(candidate.id); setModelKey(candidate.models[0]?.key ?? ""); setEffortId(""); setFastMode(false); }
-    })))}
-    {model && choices("rt-model", `${model.providerName} · ${model.displayName}`, target.models.map((candidate) => ({
-      id: candidate.key,
-      label: `${candidate.providerName} · ${candidate.displayName}`,
-      select: () => { setModelKey(candidate.key); setEffortId(""); setFastMode(false); }
-    })))}
-    {model && target.canSetEffort && model.efforts.length > 0 && choices("rt-effort", `${copy.effort} · ${effortId || copy.defaultModel}`, [
-      { id: "default", label: copy.defaultModel, select: () => setEffortId("") },
-      ...model.efforts.map((effort) => ({ id: effort.id, label: effort.label || effort.id, select: () => setEffortId(effort.id) }))
-    ])}
-    {model && target.canSetFastMode && model.canSetFastMode !== false && <MobileModelSpeedControl value={fastMode} supportsFast={model.supportsFastMode === true} supportsUltrafast={model.supportsUltrafastMode === true} disabled={disabled} locale={locale} colors={colors} onChange={setFastMode} />}
-    <Pressable accessibilityRole="button" accessibilityLabel={copy.saveRuntime} disabled={disabled || !model}
-      onPress={() => { if (!model) return; onSave({ backendId: target.backendId, providerId: model.providerId, modelId: model.modelId, ...(effortId ? { effortId } : {}), fastMode }); }}
-      style={[styles.button, { borderColor: colors.border }, (disabled || !model) && styles.disabled]}><Text style={{ color: colors.ink }}>{copy.saveRuntime}</Text></Pressable>
+    <MobileTaskModelGroupPicker catalog={catalog} value={groupId} onSelect={selectGroup} colors={colors} locale={locale} disabled={disabled} />
+    {!groupId && <>
+      {choices("rt-target", target ? `${target.backendName} · ${target.name}` : copy.target, local.map(candidate => ({
+        id: candidate.id, label: `${candidate.backendName} · ${candidate.name}`, select: () => selectTarget(candidate.id)
+      })))}
+      {target && choices("rt-model", model ? `${model.providerName} · ${model.displayName}` : copy.model, target.models.map(candidate => ({
+        id: candidate.key, label: `${candidate.providerName} · ${candidate.displayName}`, select: () => selectModel(candidate.key)
+      })))}
+      {model && target?.canSetEffort && model.efforts.length > 0 && choices("rt-effort", `${copy.effort} · ${effortId || copy.defaultModel}`, [
+        { id: "default", label: copy.defaultModel, select: () => setEffortId("") },
+        ...model.efforts.map(effort => ({ id: effort.id, label: effort.label || effort.id, select: () => setEffortId(effort.id) }))
+      ])}
+      {model && target?.canSetFastMode && model.canSetFastMode !== false && <MobileModelSpeedControl value={fastMode} supportsFast={model.supportsFastMode === true} supportsUltrafast={model.supportsUltrafastMode === true} disabled={disabled} locale={locale} colors={colors} onChange={setFastMode} />}
+    </>}
+    <Pressable accessibilityRole="button" accessibilityLabel={copy.saveRuntime} disabled={disabled || !selection}
+      onPress={() => { if (selection) onSave(selection); }}
+      style={[styles.button, { borderColor: colors.border }, (disabled || !selection) && styles.disabled]}><Text style={{ color: colors.ink }}>{copy.saveRuntime}</Text></Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel={copy.cancel} disabled={disabled} onPress={onCancel} style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{copy.cancel}</Text></Pressable>
   </View>;
 }

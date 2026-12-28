@@ -5,7 +5,7 @@ import { CollaborationGoalStatus, CollaborationGoalTreeSchema, CollaborationWork
   type CollaborationGoal, type CollaborationGoalAccess, type CollaborationGoalTree, type CollaborationSettings, type CollaborationService,
   type CollaborationWorker, type CollaborationReportOrigin } from "@joko/contracts";
 import type { MobileModelControlSelection, MobileModelRoute } from "./mobile-runtime-controls";
-import type { MobileGroupCatalogTransport } from "./mobile-task-model-groups";
+import type { MobileGroupCatalogTransport, MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { mobileExecutionDevices, mobileExecutionTargets, validWorkerPlacement, type MobileWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
 import type { DevicePeerDescriptor, DevicePeerRouteIdentity, ManagePairedWorkerRequest, ManagePairedWorkerResponse, PairedWorker } from "@joko/contracts";
 import { resolveMobileNewTaskDefaultModelAuthority, resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
@@ -55,18 +55,19 @@ export function mobileWorkerRuntimeScope(view: MobileCollaborationView, worker: 
   const goal = view.tree?.goal;
   if (view.role !== "lead" || !goal?.goalId || !goal.leadSessionId || !goal.sessionGeneration || !goal.revision?.value
     || goal.status !== CollaborationGoalStatus.ACTIVE || worker.goalId !== goal.goalId || !worker.workerId
-    || !worker.sessionId || !worker.sessionGeneration || !worker.revision?.value
-    || [CollaborationWorkerStatus.STOPPING, CollaborationWorkerStatus.STOPPED, CollaborationWorkerStatus.ARCHIVED].includes(worker.status)) return undefined;
+    || !worker.sessionId || !worker.sessionGeneration || !worker.revision?.value || worker.runtimeReleased
+    || [CollaborationWorkerStatus.UNSPECIFIED, CollaborationWorkerStatus.PROVISIONING, CollaborationWorkerStatus.DISPATCH_UNKNOWN,
+      CollaborationWorkerStatus.STOPPING, CollaborationWorkerStatus.STOPPED, CollaborationWorkerStatus.ARCHIVED].includes(worker.status)) return undefined;
   return JSON.stringify([goal.goalId, goal.leadSessionId, goal.sessionGeneration.toString(), goal.revision.value.toString(),
-    worker.workerId, worker.sessionId, worker.sessionGeneration.toString(), worker.revision.value.toString()]);
+    worker.workerId, worker.sessionId, worker.sessionGeneration.toString(), worker.revision.value.toString(), worker.route]);
 }
-export interface MobileWorkerRuntimeSelection {
+export type MobileWorkerRuntimeSelection = { readonly taskModelGroup: MobileTaskModelGroupChoice } | {
   readonly backendId: string;
   readonly providerId: string;
   readonly modelId: string;
   readonly effortId?: string;
   readonly fastMode: boolean | "ultrafast";
-}
+};
 export interface MobileCollaborationApi {
   readonly workerDispatch?: WorkerDispatchApi;
   readonly ownerKey: string;

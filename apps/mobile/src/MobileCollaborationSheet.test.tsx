@@ -83,7 +83,7 @@ describe("mobile collaboration native form controller", () => {
     value.devices = vi.fn(async () => [device]); value.projects = vi.fn(async () => target);
     await render(value); await press("Create worker");
     if (platform === "ios") {
-      const choose = async (label: string, key: string) => act(() => { const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      const choose = async (label: string, key: string) => act(async () => { const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
         picker.value = key; picker.dispatchEvent(new Event("change", { bubbles: true })); });
       await choose("Execution computer", "E"); await choose("Speed", "ultrafast");
     } else { await press("Execution computer E"); await press("Ultrafast"); }
@@ -94,6 +94,49 @@ describe("mobile collaboration native form controller", () => {
         backendId: "native-E", serverId: "server-E", supportsWorkingDirectory: true }, model: { providerId: "provider-E", modelId: "model-E", fastMode: "ultrafast" }, permissionMode: PermissionMode.ASK }), expect.any(AbortSignal));
     expect(value.enable).not.toHaveBeenCalled();
   });
+  it.each(["android", "ios"] as const)("edits the existing Worker on %s without substituting a lost model or the original workspace Backend", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const tree = create(CollaborationGoalTreeSchema, {
+      goal: { goalId: "team", status: CollaborationGoalStatus.ACTIVE, leadSessionId: "task", sessionGeneration: 7n, revision: { value: 1n } },
+      workers: [{ workerId: "worker", goalId: "team", label: "Reviewer", role: "reviewer", sessionId: "worker-task", sessionGeneration: 3n,
+        revision: { value: 5n }, status: CollaborationWorkerStatus.IDLE, route: {
+          targetId: "target", backendId: "selected", providerId: "p", modelId: "withdrawn", permissionMode: PermissionMode.ASK
+        } }]
+    });
+    const view: MobileCollaborationView = { role: "lead", tree };
+    const value = api(view), change = vi.fn(async () => view);
+    const model = { key: "chosen", providerId: "p", providerName: "Provider", modelId: "chosen", displayName: "Chosen",
+      efforts: [], supportsFastMode: false, supportsUltrafastMode: true };
+    const original = { ...value.targets[0]!, models: [model], modelGroups: { ownerKey: "team",
+      list: async () => ({ revision: "23", groups: [{ id: "review", name: "Review group" }] }) } };
+    const selected = { ...value.targets[0]!, id: "second", backendId: "selected", backendName: "Selected", canSetFastMode: true, models: [model] };
+    await render({ ...value, targets: [original, selected], setWorkerRuntime: change });
+    const select = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    const choose = (label: string, key: string) => act(async () => {
+      const field = select(label); field.value = key; field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await press("Change runtime · Reviewer");
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Save runtime"]')!.disabled).toBe(true);
+    await press("Save runtime");
+    expect(change).not.toHaveBeenCalled();
+    if (platform === "ios") {
+      expect(select("Project and backend").value).toBe("second");
+      await choose("Model", "chosen");
+      await choose("Speed", "ultrafast");
+    } else {
+      expect(host.querySelector('[aria-label="Selected · Project"]')).not.toBeNull();
+      await press("Model"); await press("Provider · Chosen"); await press("Ultrafast");
+    }
+    await press("Save runtime");
+    expect(change).toHaveBeenCalledWith(view, tree.workers[0], { backendId: "selected", providerId: "p", modelId: "chosen", fastMode: "ultrafast" }, expect.any(AbortSignal));
+    await press("Change runtime · Reviewer");
+    if (platform === "ios") await choose("Model group", "review");
+    else { await press("Model group · Use a specific model"); await press("Review group"); }
+    await press("Save runtime");
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(change).toHaveBeenLastCalledWith(view, tree.workers[0], { taskModelGroup: { groupId: "review", revision: "23" } }, expect.any(AbortSignal));
+  });
+
   it.each(["android", "ios"] as const)("submits Ultrafast on %s for a worker route that has no ordinary Fast tier", async platform => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
     const value = api();
@@ -102,7 +145,7 @@ describe("mobile collaboration native form controller", () => {
     await render({ ...value, targets: [{ ...value.targets[0]!, canSetFastMode: true, models: [route] }] });
     if (platform === "ios") {
       const select = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
-      const choose = async (label: string, key: string) => act(() => { const picker = select(label); picker.value = key; picker.dispatchEvent(new Event("change", { bubbles: true })); });
+      const choose = async (label: string, key: string) => act(async () => { const picker = select(label); picker.value = key; picker.dispatchEvent(new Event("change", { bubbles: true })); });
       await choose("Model", "chosen");
       expect(Array.from(select("Speed").options, option => [option.value, option.text])).toEqual([["false", "Standard"], ["ultrafast", "Ultrafast"]]);
       await choose("Speed", "ultrafast");
@@ -256,7 +299,7 @@ describe("mobile collaboration native form controller", () => {
 
     await press("Create worker");
     if (platform === "ios") {
-      const choose = async (label: string, key: string) => act(() => {
+      const choose = async (label: string, key: string) => act(async () => {
         const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
         picker.value = key;
         picker.dispatchEvent(new Event("change", { bubbles: true }));

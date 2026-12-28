@@ -45,7 +45,10 @@ vi.mock("react-native", async () => {
   return {
     Pressable: element("button"),
     StyleSheet: { create: <T,>(styles: T) => styles },
-    Switch: element("input"),
+    Switch: ({ accessibilityLabel, disabled, value, onValueChange }: {
+      accessibilityLabel: string; disabled: boolean; value: boolean; onValueChange: (value: boolean) => void;
+    }) => React.createElement("input", { type: "checkbox", "aria-label": accessibilityLabel, disabled, checked: value,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => onValueChange(event.target.checked) }),
     Text: element("span"),
     TextInput: element("input"),
     View: element("div")
@@ -188,6 +191,7 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
     await clickLabel("Codex · Project Codex");
     await clickLabel("Reasoning effort · Backend default");
     await clickLabel("High");
+    await clickLabel("Ultrafast");
     await clickLabel("Save runtime");
 
     expect(onWorkerRuntime).toHaveBeenCalledWith(worker, {
@@ -195,7 +199,7 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
       providerId: "openai",
       modelId: "gpt-5.4",
       effortId: "high",
-      fastMode: false
+      fastMode: "ultrafast"
     });
 
     await clickLabel("Change runtime · Reviewer");

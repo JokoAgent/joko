@@ -16764,17 +16764,21 @@ export class MobileClient {
           if (control.handoffState === "unknown") {
             throw new Error("Recover the previous model source handoff before changing this worker runtime.");
           }
+          const route = "taskModelGroup" in selection ? (() => {
+            const group = mobileTaskModelGroupChoice(selection.taskModelGroup);
+            return { taskModelGroup: { groupId: group.groupId, expectedRevision: BigInt(group.revision) },
+              taskModelGroupSessionGeneration: exact.sessionGeneration! };
+          })() : {
+            backendId: selection.backendId, providerId: selection.providerId, modelId: selection.modelId,
+            effort: selection.effortId ?? "", ...encodeModelSpeed(selection.fastMode)
+          };
           const result = await this.#submitTerminal(create(OperationMutationSchema, {
             payload: { case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
               sessionId: exact.sessionId,
               expectedRuntimeGeneration: control.generation,
               workerTarget: { goalId: goal.goalId, leadSessionId: session.sessionId, expectedGoalRevision: goal.revision!,
                 workerId: exact.workerId, expectedWorkerRevision: exact.revision!, expectedSessionGeneration: exact.sessionGeneration! },
-              backendId: selection.backendId,
-              providerId: selection.providerId,
-              modelId: selection.modelId,
-              effort: selection.effortId ?? "",
-              ...encodeModelSpeed(selection.fastMode)
+              ...route
             }) }
           }), { kind: "session-model", sessionId: exact.sessionId }, undefined, false, false, {
             signal: request, isCurrent: () => this.#collaborationOwnerKey() === key, retireUndispatched: true

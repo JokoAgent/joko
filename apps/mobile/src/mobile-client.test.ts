@@ -10765,6 +10765,7 @@ describe("native mobile connection and operation ownership", () => {
       backendId: "backend", providerId: "provider", modelId: "model", effortId: "high", fastMode: "ultrafast"
     }, signal);
     for (const patch of [{ sessionGeneration: 12n }, { sessionId: "different" }, { status: CollaborationWorkerStatus.STOPPING },
+      { runtimeReleased: true }, { status: CollaborationWorkerStatus.DISPATCH_UNKNOWN },
       { revision: { ...worker.revision!, value: 8n } }]) {
       tree.workers[0] = { ...worker, ...patch };
       await expect(change()).rejects.toThrow("selected worker changed");
@@ -10780,6 +10781,17 @@ describe("native mobile connection and operation ownership", () => {
       effort: "high", ultrafastMode: true, workerTarget: { goalId: "team", leadSessionId: "session", expectedGoalRevision: { value: 5n },
         workerId: "worker", expectedWorkerRevision: { value: 7n }, expectedSessionGeneration: 11n }
     } });
+    const grouped = (revision: string) => api.setWorkerRuntime!(view, worker, { taskModelGroup: { groupId: "review", revision } }, signal);
+    await expect(grouped("0")).rejects.toThrow("current task model group");
+    await expect(grouped("9")).resolves.toMatchObject({ role: "lead" });
+    const mutation = vi.mocked(network.submit).mock.calls[1]![2].payload;
+    expect(mutation).toMatchObject({ case: "setSessionRuntime", value: { sessionId: "worker-session", expectedRuntimeGeneration: 23n,
+      workerTarget: { goalId: "team", leadSessionId: "session", expectedGoalRevision: { value: 5n },
+        workerId: "worker", expectedWorkerRevision: { value: 7n }, expectedSessionGeneration: 11n },
+      taskModelGroup: { groupId: "review", expectedRevision: 9n }, taskModelGroupSessionGeneration: 11n } });
+    for (const axis of ["backendId", "providerId", "modelId", "effort", "fastMode", "ultrafastMode"]) {
+      expect(mutation.value).not.toHaveProperty(axis);
+    }
     vi.mocked(network.submit).mockImplementationOnce(async (_, operationId) => create(OperationSchema, {
       operationId, connectionId: credential.connectionId, state: OperationState.CONFLICT, error: { message: "Worker changed" }
     }));
@@ -10789,7 +10801,8 @@ describe("native mobile connection and operation ownership", () => {
     await expect(change()).rejects.toThrow("not confirmed");
     expect(app.state.pending).toMatchObject([{ kind: "session-model", sessionId: "worker-session" }]);
     await expect(change()).rejects.toThrow("previous Worker runtime");
-    expect(network.submit).toHaveBeenCalledTimes(3);
+    await expect(grouped("9")).rejects.toThrow("previous Worker runtime");
+    expect(network.submit).toHaveBeenCalledTimes(4);
     app.dispose();
   });
 
