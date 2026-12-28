@@ -630,16 +630,19 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it("reads the paired project's profile and artwork through an approval on the original Pi task", { timeout: 150_000 }, async () => {
+it("reads paired project artwork and commits an ordered profile only after separate approvals on the original Pi task", { timeout: 150_000 }, async () => {
   const replies: unknown[] = [];
-  let device = "", project_key = "";
+  let device = "", project_key = "", extra = "";
   const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
       if (!replies.length) return tool("get_project_info", { device, project_key });
       if (replies.length === 1) return tool("get_project_icon", { device, project_key });
-      return { kind: "text", text: "Read the paired project." };
+      if (replies.length === 2) return tool("update_project_info", { device, project_key, field: "profile",
+        value: { name: "Remote review", icon: "text:RR:teal", directories: [{ path: extra, access: "write" }] } });
+      if (replies.length === 3) return tool("get_project_info", { device, project_key });
+      return { kind: "text", text: "Saved the paired project." };
     } });
   let remote: RealPiSystemFixture | undefined;
   try {
@@ -653,9 +656,11 @@ it("reads the paired project's profile and artwork through an approval on the or
       const root = project.descriptor.workspaceRoot;
       device = peer.deviceId;
       project_key = "local:" + root;
+      extra = join(await realpath(target.rootDirectory), "paired-extra");
+      await mkdir(extra);
       await writeFile(join(root, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>');
       const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-        sendInputMutation(caller, BigInt(task.binding.generation), "Check the profile and icon on the paired computer.")));
+        sendInputMutation(caller, BigInt(task.binding.generation), "Check the icon, update the paired project and add its requested directory.")));
       const review = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         Boolean, "the paired artwork permission on the sender", 30_000);
       expect(review!.payload).toMatchObject({ kind: "permission", toolName: "get_project_icon", summary: expect.stringContaining(root) });
@@ -668,12 +673,25 @@ it("reads the paired project's profile and artwork through an approval on the or
         decision: PermissionDecisionKind.ALLOW_ONCE }));
       await expect(decide(authorizeDesktop(local, "Another device"))).rejects.toMatchObject({ code: Code.Unauthenticated });
       expect((await decide(owner)).state).toBe(OperationState.SUCCEEDED);
+      const edit = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        current => !!current && current.id !== review!.id, "the paired profile approval on the sender", 30_000);
+      expect(edit!.payload).toMatchObject({ kind: "permission", toolName: "update_project_info", summary: expect.stringContaining(extra) });
+      expect(target.application.store.getTarget(project.descriptor.id)).toEqual(project);
+      expect(target.application.sessionHost.extraDirectories.projectSnapshot(project.descriptor.id).records).toHaveLength(0);
+      expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
+        connectionId: owner.connectionId, generation: BigInt(edit!.generation), interactionId: edit!.id,
+        decision: PermissionDecisionKind.ALLOW_ONCE }))).state).toBe(OperationState.SUCCEEDED);
       await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
         "the paired project profile and icon", 30_000);
       expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { icon: {
         kind: "local", source: "favicon.svg", image: expect.stringMatching(/^data:image\/png;base64,/u), candidate: false
       } } });
-      expect(target.application.store.getTarget(project.descriptor.id)).toEqual(project);
+      expect(replies[2]).toMatchObject({ ok: true, data: { saved: true, replayed: false } });
+      expect(replies[3]).toMatchObject({ ok: true, data: { project: { device, project_key, name: "Remote review",
+        icon: "text:RR:teal", directories: [{ path: extra, access: "write" }] } } });
+      expect(target.application.store.getTarget(project.descriptor.id).descriptor.displayName).toBe("Remote review");
+      expect(target.application.sessionHost.extraDirectories.projectSnapshot(project.descriptor.id).records)
+        .toMatchObject([{ path: extra, access: "read_write" }]);
       expect(store.getTarget(task.targetId)).toEqual(original);
       expect(JSON.stringify(replies)).not.toContain(original.descriptor.workspaceRoot);
     });

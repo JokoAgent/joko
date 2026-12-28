@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { create, equals, fromBinary, isMessage, toBinary } from "@bufbuild/protobuf";
 import {
+  taskControlLimits as limits, taskControlRequestLimit as requestLimit, projectPreviewRequestLimit as projectPreviewLimit,
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
@@ -20,7 +21,6 @@ import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from ".
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 
 const required = ["task_control"] as const;
-const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
 export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
@@ -241,7 +241,7 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       const request = create(TaskControlPeerRequestSchema, { requestId: randomUUID(), sessionId: id, change });
       if (!validRequest(request)) throw new TaskControlError("INVALID_ARGS");
       const requestBytes = toBinary(TaskControlPeerRequestSchema, request);
-      if (requestBytes.byteLength > requestLimit) throw new TaskControlError("INVALID_ARGS");
+      if (requestBytes.byteLength > limits(request).request) throw new TaskControlError("INVALID_ARGS");
       const timeout = AbortSignal.timeout(30_000);
       const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
       try { authority.assertCurrent(required); active.throwIfAborted(); }
@@ -259,7 +259,7 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         if (response.outcome !== "completed" || response.requestId !== request.requestId) throw failure(Failure.RESULT_UNKNOWN);
         const payload = response.value as { case?: unknown; value?: unknown } | undefined;
         if (payload?.case !== "hostedAgent" || !isMessage(payload.value, DevicePeerHostedAgentResultSchema)
-          || payload.value.responseBytes.byteLength > responseLimit) throw failure(Failure.RESULT_UNKNOWN);
+          || payload.value.responseBytes.byteLength > limits(request).response) throw failure(Failure.RESULT_UNKNOWN);
         const receipt = fromBinary(TaskControlPeerReceiptSchema, payload.value.responseBytes);
         if (receipt.$unknown?.length || !receipt.original || !validRequest(receipt.original)
           || !equals(TaskControlPeerRequestSchema, request, receipt.original)) throw failure(Failure.RESULT_UNKNOWN);
@@ -379,12 +379,12 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
     supportsTaskControl: true,
     async invoke(method, bytes, signal, principal) {
       if (method !== HostedAgentPeerMethod.TASK_CONTROL) return base.invoke(method, bytes, signal, principal);
-      if (!principal.controllerDeviceId || !bytes.byteLength || bytes.byteLength > requestLimit) throw new TaskControlError("INVALID_ARGS");
+      if (!principal.controllerDeviceId || !bytes.byteLength || bytes.byteLength > projectPreviewLimit) throw new TaskControlError("INVALID_ARGS");
       const current = capture?.(principal.controllerDeviceId);
       const assertCurrent = () => { lifetime.signal.throwIfAborted(); signal.throwIfAborted(); current?.(); };
       assertCurrent();
       const original = fromBinary(TaskControlPeerRequestSchema, bytes);
-      if (!validRequest(original)) throw new TaskControlError("INVALID_ARGS");
+      if (bytes.byteLength > limits(original).request || !validRequest(original)) throw new TaskControlError("INVALID_ARGS");
       const result = await execute(original.sessionId, original.change, assertCurrent, controllerServerId ? {
         serverId: controllerServerId, controllerDeviceId: principal.controllerDeviceId, route: lifetime.signal,
         signal: AbortSignal.any([signal, lifetime.signal])
@@ -392,7 +392,7 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
       assertCurrent();
       if (!validResult(original, result)) throw failure(Failure.RESULT_UNKNOWN);
       const receipt = toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original, result }));
-      if (receipt.byteLength > responseLimit) throw failure(Failure.RESULT_UNKNOWN);
+      if (receipt.byteLength > limits(original).response) throw failure(Failure.RESULT_UNKNOWN);
       return receipt;
     },
     retire() { lifetime.abort(); return base.retire(); }

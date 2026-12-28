@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { clone, create } from "@bufbuild/protobuf";
-import { DevicePeerCommandSchema, DevicePeerCapabilityKind, DevicePeerEffectKind, DevicePeerFailureCode, DevicePeerResponsePhase, HostedAgentPeerMethod } from "@joko/contracts";
+import { clone, create, toBinary } from "@bufbuild/protobuf";
+import { TaskControlPeerRequestSchema, DevicePeerCommandSchema, DevicePeerCapabilityKind, DevicePeerEffectKind, DevicePeerFailureCode, DevicePeerResponsePhase, HostedAgentPeerMethod } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { NodeDevicePeerAgentExecutor, type NodeDevicePeerAgentEmission } from "./node-agent-executor.js";
 
@@ -36,6 +36,19 @@ it("refuses task mutations on a history or generic agent grant and requires the 
     await controller.execute(request, signal, emit);
     expect(invoke).toHaveBeenCalledExactlyOnceWith(HostedAgentPeerMethod.TASK_CONTROL, new Uint8Array(), expect.any(AbortSignal),
       { controllerDeviceId: "authenticated-controller" });
+    const envelope = (confirm: boolean, size: number) => toBinary(TaskControlPeerRequestSchema, create(TaskControlPeerRequestSchema, {
+      change: { case: "projectAction", value: { action: { case: "edit", value: {
+        phase: confirm ? { case: "confirm", value: "x".repeat(size) } : { case: "preview", value: { icon: "x".repeat(size) } }
+      } } } }
+    }));
+    large.action.value.requestBytes = envelope(true, 36 * 1024);
+    await expect(controller.execute(large, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    large.action.value.requestBytes = envelope(false, 192 * 1024);
+    await expect(controller.execute(large, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    large.action.value.requestBytes = envelope(false, 36 * 1024);
+    await controller.execute(large, signal, emit);
+    expect(invoke).toHaveBeenCalledTimes(2);
   } finally {
     await reader.retire(); await controller.retire();
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup.");

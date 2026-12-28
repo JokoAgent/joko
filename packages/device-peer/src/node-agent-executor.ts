@@ -127,7 +127,8 @@ import {
   RemoteDesktopStartMode,
   type RemoteDesktopVideoSettings,
   RemoteDesktopVideoQuality,
-  RemoteDesktopVideoSettingsSchema
+  RemoteDesktopVideoSettingsSchema,
+  withinTaskControlEnvelope
 } from "@joko/contracts";
 import { isRemoteDesktopCredentialHandle, isRemoteDesktopCredentialRequest, isRemoteDesktopCredentialResult } from "./remote-desktop-credentials.js";
 import { remoteDesktopHostIceServersFromContract } from "./remote-desktop-ice-config.js";
@@ -465,9 +466,10 @@ export class NodeDevicePeerAgentExecutor {
             && command.action.value.workerSource && { workerSource: command.action.value.workerSource }) });
         if (!(bytes instanceof Uint8Array) || bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES
           || command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && bytes.byteLength > 96 * 1024
-          || (command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ || command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY
-            || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL)
-            && bytes.byteLength > 256 * 1024) throw agentError(DevicePeerFailureCode.INTERNAL, false);
+          || (command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ || command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY)
+            && bytes.byteLength > 256 * 1024
+          || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL
+            && !withinTaskControlEnvelope(command.action.value.requestBytes, bytes.byteLength)) throw agentError(DevicePeerFailureCode.INTERNAL, false);
         return { case: "hostedAgent", value: { $typeName: "joko.v1.DevicePeerHostedAgentResult", responseBytes: bytes } };
       }
       case "listRecentDirectories":
@@ -2148,9 +2150,9 @@ function validateCommandInput(command: DevicePeerCommand): void {
     case "invokeHostedAgent":
       remoteDesktopControllerId(command.controllerDeviceId);
       if (command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && command.action.value.requestBytes.byteLength > 96 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
-      if ((command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ
-        || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL)
-        && command.action.value.requestBytes.byteLength > 32 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if ((command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ)
+        && command.action.value.requestBytes.byteLength > 32 * 1024
+        || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL && !withinTaskControlEnvelope(command.action.value.requestBytes)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if (!(command.action.value.requestBytes instanceof Uint8Array) || command.action.value.requestBytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) {
         throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       }

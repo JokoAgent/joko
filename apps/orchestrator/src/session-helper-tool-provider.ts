@@ -676,7 +676,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     "control",
     "Review get_project_info first. Change name (blank restores default), icon (emoji, symbol:Rocket, text:AB:blue, PNG/JPEG/WebP data URI, null resets), or notificationsMuted (boolean, errors and requests stay enabled). A profile can combine name, icon and directories. Supply the entire ordered list to replace additional directories, [] to clear, or omit to preserve. Keep existing access, use write for new paths. Owner approval is required.",
     objectSchema({ project_key: { type: "string", minLength: 1, maxLength: 4096 },
-      device: { type: "string", enum: ["local"] },
+      device: { type: "string", minLength: 1, maxLength: 128, description: "Use the same device as get_project_info." },
       field: { type: "string", enum: ["name", "icon", "profile", "notificationsMuted"] },
       value: { anyOf: [{ type: "boolean" }, { type: ["string", "null"], maxLength: 300000 },
         objectSchema({ name: { type: "string", maxLength: 80 }, icon: { type: ["string", "null"], maxLength: 300000 },
@@ -1837,7 +1837,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           name === "rename_project" ? ["working_dir", "name"] :
           name === "create_project" ? ["working_dir", "device", "name", "icon", "directories", "repository_url"] : ["working_dir"]);
         const device = modelLocation(input)?.device ?? "local";
-        if (!readOnly && device !== "local") {
+        if (!readOnly && name !== "update_project_info" && device !== "local") {
           throw new SessionHelperError("INVALID_ARGS", "Choose a project on the task computer.");
         }
         const owner = this.#taskControlOwner(caller, context, signal, readOnly);
@@ -1851,7 +1851,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             throw new SessionHelperError("PERMISSION_DENIED", "Use an original local task to manage this project.");
           }
         };
-        if (readOnly && device !== "local") {
+        if ((readOnly || name === "update_project_info") && device !== "local") {
           assertCurrent();
           return service.remote(this.#taskControl, device, name, input, context,
             { connection: owner.connection, assertCurrent, localOnly: !!caller.planMode }, signal);

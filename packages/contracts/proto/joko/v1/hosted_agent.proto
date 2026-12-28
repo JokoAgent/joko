@@ -106,6 +106,8 @@ message TaskControlPeerReceipt {
     TaskControlPeerProjectProfile project_profile = 16;
     TaskControlPeerArtworkPrompt artwork_prompt = 17;
     TaskControlPeerArtwork artwork = 18;
+    TaskControlPeerProjectEditReview project_edit_review = 19;
+    TaskControlPeerProjectSaved project_saved = 20;
   }
 }
 
@@ -169,12 +171,45 @@ message TaskControlPeerProjectAction {
     bool read_profile = 3;
     bool prepare_artwork_online = 4;
     string confirm_artwork = 5;
+    TaskControlPeerProjectEdit edit = 6;
   }
 }
 
 message TaskControlPeerProjectDirectory {
   string path = 1;
   optional bool writable = 2;
+}
+
+message TaskControlPeerProjectDirectories {
+  repeated TaskControlPeerProjectDirectory entries = 1;
+}
+
+// Empty strings restore the default. Absent fields are left untouched.
+message TaskControlPeerProjectPatch {
+  optional string name = 1;
+  optional string icon = 2;
+  optional bool notifications_muted = 3;
+  TaskControlPeerProjectDirectories directories = 4;
+}
+
+message TaskControlPeerProjectEdit {
+  string operation_id = 1;
+  string input_digest = 2;
+  oneof phase {
+    TaskControlPeerProjectPatch preview = 3;
+    string confirm = 4;
+    bool status = 5;
+  }
+}
+
+message TaskControlPeerProjectEditReview {
+  string token = 1;
+  repeated TaskControlPeerProjectDirectory previous = 2;
+}
+
+message TaskControlPeerProjectSaved {
+  bool saved = 1;
+  bool runtime_refresh_pending = 2;
 }
 
 message TaskControlPeerProjectProfile {

@@ -11,6 +11,7 @@ import type { BridgeToolCallContext } from "./mcp-router.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import { receivePeerProjectEdit, sendPeerProjectEdit } from "./session-helper-peer-project-edits.js";
 import { peerReviews } from "./session-helper-peer-review.js";
 import type { HelperProjectServices } from "./session-helper-project-changes.js";
 import { captureProjectProfile, readProjectProfile } from "./session-helper-project-profile.js";
@@ -34,6 +35,7 @@ export async function receivePeerProject(services: HelperProjectServices, input:
   authority.assertCurrent();
   const { action, projectKey } = input;
   const project = captureProjectProfile(services, projectKey);
+  if (action.case === "edit") return receivePeerProjectEdit(services, action.value, projectKey, project, authority, route, origin.signal);
   const { before, target, capture } = project;
   const check = () => {
     authority.assertCurrent();
@@ -79,8 +81,8 @@ export async function receivePeerProject(services: HelperProjectServices, input:
   }
 }
 
-export async function sendPeerProject(services: HelperProjectServices, capture: CaptureTaskControl | undefined,
-  device: string, action: "get_project_info" | "get_project_icon", args: Readonly<Record<string, unknown>>,
+export async function sendPeerProject(services: HelperProjectServices, pending: Set<string>, capture: CaptureTaskControl | undefined,
+  device: string, action: "get_project_info" | "get_project_icon" | "update_project_info", args: Readonly<Record<string, unknown>>,
   context: BridgeToolCallContext, owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean },
   signal?: AbortSignal) {
   const { connection } = owner;
@@ -108,6 +110,10 @@ export async function sendPeerProject(services: HelperProjectServices, capture: 
       if (!validProjectResult(request, result)) throw unknown();
       return result;
     };
+    if (action === "update_project_info") {
+      if (owner.localOnly) throw denied();
+      return await sendPeerProjectEdit({ services, pending, device, args, context, ownerScope, connection, check, active, invoke }, path, hostId);
+    }
     if (action === "get_project_info") {
       const result = await invoke({ case: "readProfile", value: true });
       if (result.case !== "projectProfile") throw unknown();

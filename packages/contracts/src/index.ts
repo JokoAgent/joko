@@ -21,6 +21,7 @@ export * from "./schedule-script-capability.js";
 export * from "./schedule-result-delivery.js";
 export * from "./project-automation-review.js";
 export * from "./project-icons.js";
+export * from "./task-control-envelope.js";
 export * from "./project-repository.js";
 export * from "./schedule-pull-request.js";
 export * from "./schedule-plugin-events.js";

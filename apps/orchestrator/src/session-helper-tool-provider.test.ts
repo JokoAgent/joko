@@ -2040,6 +2040,65 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(f.taskControl).toHaveBeenCalledTimes(2);
   });
 
+  it("updates a paired project and ordered grants only once, recovering a lost save by status on the original peer", async ({ onTestFinished }) => {
+    const f = await pairedProjects();
+    onTestFinished(() => f.workspaces.close());
+    const { remote: { store, roots }, local, invoke, input, approve, manager, publish, refresh } = f;
+    const backend = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }) });
+    const id = "target-b", localProject = local.store.getTarget(id);
+    const extra = join(roots.base, "project-docs"), other = join(roots.base, "other-docs");
+    mkdirSync(extra); mkdirSync(other);
+    const change = { name: "Team docs", icon: "text:TD:teal", directories: [{ path: extra, access: "write" }] };
+    const write = (request: string, value: unknown, field = "profile") =>
+      callNested(f.provider, "update_project_info", { ...f.args, field, value }, { ...input, requestIdentity: request.repeat(64) });
+    const read = async () => resultData(await callNested(f.provider, "get_project_info", f.args, input));
+    const phases = () => invoke.mock.calls.flatMap(([value]) => value.action.case === "edit" ? [value.action.value.phase.case] : []);
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await write("1", change))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await write("1", change))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(phases()).toEqual(["preview"]);
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: f.connection.id, queueId: "owner-input",
+      risk: "high", summary: expect.stringContaining(extra) }), expect.anything());
+    expect(store.getTarget(id).descriptor.displayName).toBe("Remote alias");
+    expect(manager.projectSnapshot(id).records).toHaveLength(0);
+    approve.mockImplementationOnce(async () => {
+      await manager.add({ workspaceId: id, serverPath: other, access: "read_only" });
+      return true;
+    });
+    expect(errorData(await write("2", change))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.getTarget(id).descriptor.displayName).toBe("Remote alias");
+    expect(manager.projectSnapshot(id).records.map(row => row.path)).toEqual([other]);
+    const originalInvoke = invoke.getMockImplementation()!;
+    invoke.mockImplementationOnce(originalInvoke).mockImplementationOnce(async value => {
+      expect((await originalInvoke(value)).case).toBe("projectSaved");
+      throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    });
+    refresh.mockRejectedValueOnce(new Error("Native adapter is offline"));
+    expect(errorData(await write("3", change))).toMatchObject({ errorCode: "REMOTE_RESULT_UNKNOWN" });
+    const confirmation = invoke.mock.calls.at(-1)![0];
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ summary: expect.stringContaining(other) }), expect.anything());
+    expect(manager.projectSnapshot(id).records.map(row => row.path)).toEqual([extra]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(resultData(await write("3", change))).toMatchObject({ saved: true, replayed: true });
+    expect(phases().slice(-3)).toEqual(["preview", "confirm", "status"]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(approve).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(id, roots.b, "Team docs");
+    expect(await f.receive(confirmation)).toMatchObject({ case: "failure" });
+    expect(errorData(await write("3", { name: "Unexpected" }))).toMatchObject({ errorCode: "REQUEST_CONFLICT" });
+    expect((await read())).toMatchObject({ project: { ...change, notifications_muted: true } });
+    expect(resultData(await write("4", false, "notificationsMuted"))).toMatchObject({ saved: true, replayed: false });
+    expect(store.projectNotificationsMuted(id)).toBe(false);
+    expect(resultData(await write("5", { name: "", icon: null, directories: [] }))).toMatchObject({ saved: true });
+    expect((await read())).toMatchObject({ project: { name: null, icon: null, directories: [], notifications_muted: false } });
+    expect(local.store.getTarget(id)).toEqual(localProject);
+    const receipts = JSON.stringify([local.store.listOperations({ kind: "review_peer_update_project_info" }),
+      store.listOperations({ kind: "peer_project_edit" })], (_key, value) => typeof value === "bigint" ? String(value) : value);
+    expect(receipts).not.toContain("Team docs");
+    expect(receipts).not.toContain("project-docs");
+  });
+
   it("binds an SSH project profile and its automatic artwork to the encoded Host, remote path and original task", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "ssh-owner", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -2198,7 +2257,9 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(errorData(await write("1", bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
     }
     expect(errorData(await write("1", "true", "notificationsMuted"))).toMatchObject({ errorCode: "INVALID_ARGS" });
-    expect(errorData(await write("1", profile, "profile", { device: "foreign" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await write("1", profile, "profile", { device: "" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await write("1", profile, "profile", { device: "foreign" }))).toMatchObject({ errorCode: "REMOTE_UNSUPPORTED" });
+    expect(store.getTarget(id)).toEqual(target);
     expect(approve).not.toHaveBeenCalled();
     approve.mockResolvedValueOnce(false);
     expect(errorData(await write("2", profile))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
