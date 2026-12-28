@@ -269,6 +269,7 @@ import {
   type DesktopMainWindowCloseSettingsStore
 } from "./window-close-settings.js";
 import { DesktopWallpaperStore } from "./wallpaper-store.js";
+import { DesktopDockIcon } from "./dock-icon.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
 import { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { DesktopRegionCapture, supportsRegionCapture, type RegionCaptureNode } from "./region-capture.js";
@@ -1096,6 +1097,14 @@ let desktopKeepAwakeCoordinator: DesktopKeepAwakeSettingsCoordinator | undefined
 let desktopWindowInteractionSettings: DesktopWindowInteractionSettingsStore | undefined;
 let desktopMainWindowCloseSettings: DesktopMainWindowCloseSettingsStore | undefined;
 let desktopWallpaperStore: DesktopWallpaperStore | undefined;
+let desktopDockIcon: DesktopDockIcon | undefined;
+function refreshDesktopDockIcon(restore = false): void {
+  if (!desktopDockIcon || !desktopWallpaperStore || !desktopWindowAppearance || quitting) return;
+  void desktopDockIcon.refresh(desktopWallpaperStore.get().appIcon ?? "default", desktopWindowAppearance.theme(),
+    nativeTheme.shouldUseDarkColors, restore).catch(() => {
+    console.warn("The desktop Dock icon could not be applied.");
+  });
+}
 let mainWindowCloseController: DesktopMainWindowCloseController | undefined;
 let desktopNativeTaskStatusSettings: DesktopNativeTaskStatusSettingsStore | undefined;
 let desktopNativeTaskStatusLayoutSettings: DesktopNativeTaskStatusLayoutSettingsStore | undefined;
@@ -1293,6 +1302,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("activate", () => {
     showMainWindow();
+    refreshDesktopDockIcon(true);
     void globalVoiceShortcutRecovery.request();
   });
   app.on("browser-window-focus", () => {
@@ -1403,15 +1413,27 @@ if (!app.requestSingleInstanceLock()) {
     initializeDesktopUpdateAutoSettings();
     initializeDesktopAttentionBadge();
     await initializeDesktopWindowInteractionSettings();
-    if (process.platform === "win32") {
+    if (process.platform === "win32" || process.platform === "darwin") {
       desktopWindowAppearance = await openDesktopWindowAppearance(join(app.getPath("userData"), "window-appearance.txt"));
     }
     desktopMainWindowCloseSettings = createDesktopMainWindowCloseSettingsStore(
       join(app.getPath("userData"), "main-window-close-settings.json"), process.platform
     );
     await desktopMainWindowCloseSettings.initialize();
-    desktopWallpaperStore = new DesktopWallpaperStore({ directory: join(app.getPath("userData"), "wallpaper") });
+    const dock = process.platform === "darwin" ? app.dock : undefined;
+    desktopWallpaperStore = new DesktopWallpaperStore({ directory: join(app.getPath("userData"), "wallpaper"), dockAvailable: !!dock });
     await desktopWallpaperStore.initialize();
+    if (dock) {
+      desktopDockIcon = new DesktopDockIcon(app.isPackaged ? join(process.resourcesPath, "dock-icons")
+        : resolve(sourceDirectory, "../../../packages/brand-assets/src"), png => {
+        const image = nativeImage.createFromBuffer(png);
+        if (image.isEmpty()) throw new Error("Missing Dock icon.");
+        dock.setIcon(image);
+      });
+      desktopWallpaperStore.onChanged(() => refreshDesktopDockIcon());
+      nativeTheme.on("updated", () => refreshDesktopDockIcon());
+      refreshDesktopDockIcon();
+    }
     desktopWallpaperStore.onChanged(broadcastDesktopWallpaperSettings);
     protocol.handle(DESKTOP_WALLPAPER_SCHEME, createDesktopWallpaperProtocolHandler(desktopWallpaperStore));
     await initializeDesktopNativeTaskStatus();
@@ -4307,6 +4329,24 @@ async function verifyPackagedSmokeSystemHandoff(
   ].join("\n"), true);
   if (attention.count !== attentionBaseline) {
     throw new Error("Packaged smoke did not clear the exact primary attention key.");
+  }
+  if (process.platform === "darwin") {
+    if (!desktopDockIcon) throw new Error("The packaged Dock icon owner is missing.");
+    for (const [choice, artwork] of [["portrait", /^avatar-(light|dark)\.svg$/u], ["default", /^icon-light\.svg$/u]] as const) {
+      const confirmed: unknown = await owner.webContents.executeJavaScript(`(async () => {
+        const { wallpaper, capabilities } = window.jokoDesktop;
+        if (!capabilities.includes("appearance.dockIcon")) throw new Error("Missing packaged Dock capability.");
+        const before = await wallpaper.get();
+        const saved = await wallpaper.set({ expectedRevision: before.revision, appIcon: ${JSON.stringify(choice)} });
+        return saved.revision === before.revision + 1 && saved.appIcon === ${JSON.stringify(choice)}
+          && (await wallpaper.get()).appIcon === saved.appIcon;
+      })()`, true);
+      if (confirmed !== true) throw new Error("The packaged Dock choice was not persisted.");
+      const deadline = Date.now() + 10_000;
+      while (!artwork.test(desktopDockIcon.appliedArtwork ?? "") && Date.now() < deadline) await waitForPackagedSmokePoll();
+      if (!artwork.test(desktopDockIcon.appliedArtwork ?? "")) throw new Error("The native Dock icon was not installed.");
+    }
+    recordPackagedSmokeProgress("system_handoff_dock_icons_verified");
   }
   recordPackagedSmokeProgress("system_handoff_primary_surfaces_verified");
 
@@ -10235,6 +10275,11 @@ function registerIpc(): void {
     ipc: ipcMain,
     store: requireDesktopWallpaperStore,
     captureOwner: captureDesktopWallpaperOwner,
+    assertDockOwner: event => {
+      if (event.sender !== mainWindow?.webContents && !sessionWindows.hasContents(event.sender)) {
+        throw new Error("Dock icons require a main or task window.");
+      }
+    },
     pickFile: async event => {
       const owner = trustedApplicationWindowForContents(event.sender);
       if (owner === undefined) throw new Error("Wallpaper import requires its current application window.");
@@ -10374,6 +10419,7 @@ function registerIpc(): void {
       assertOwner();
       if (!appearance || !isDesktopWindowTheme(theme)) throw new TypeError("Invalid Desktop window appearance.");
       await appearance.save(theme, assertOwner);
+      refreshDesktopDockIcon();
       if (observation) recordPackagedSmokeProgress(`${observation}_saved`);
     } catch (error) {
       if (observation) {

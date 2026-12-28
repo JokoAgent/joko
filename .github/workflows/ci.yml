@@ -571,6 +571,8 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/subagent-model-settings.e2e.test.ts
           pnpm --filter @joko/contracts exec node --test test/renderer-settings.test.mjs
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/renderer-settings-bridge.test.ts src/local-state.test.ts src/local-state-indexeddb.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/dock-icon.test.ts src/wallpaper-store.test.ts test/wallpaper-ipc.test.ts test/wallpaper-preload.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/wallpaper-settings.test.tsx
           pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts -t 'preserves scope ownership until a cancelled remote spawn'
       - name: Check client draft protection and mobile archive receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

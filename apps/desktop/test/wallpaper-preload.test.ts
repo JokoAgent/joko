@@ -15,7 +15,7 @@ const image = { id: "a".repeat(64), url: `joko-wallpaper://image/${"a".repeat(64
 const settings: DesktopWallpaperSettings = { version: 1, revision: 3, mode: "custom", maskOpacity: 0.2, customImage: image };
 
 /** Execute the actual sandboxed preload source; only Electron's host transport is controlled. */
-function loadPreload() {
+function loadPreload(platform = "win32") {
   const output = compiledPreloadSource();
   const listeners = new Map<string, Set<(...parameters: unknown[]) => void>>();
   const invoke = vi.fn(async (channel: string, ..._parameters: unknown[]): Promise<unknown> =>
@@ -42,7 +42,7 @@ function loadPreload() {
       if (specifier !== "electron") throw new Error(`Unexpected preload dependency: ${specifier}`);
       return electron;
     },
-    process: { platform: "win32", argv: [] }, crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
+    process: { platform, argv: [] }, crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
     console, Object, Promise, Set, Map, WeakMap, BigInt, Number, String, Boolean, TypeError, RangeError, RegExp,
     URL, URLSearchParams, TextEncoder, Uint8Array, ArrayBuffer, structuredClone
   });
@@ -53,6 +53,19 @@ function loadPreload() {
 }
 
 describe("actual Desktop wallpaper preload bridge", () => {
+  it("advertises only the Mac Dock and rejects unrecognized artwork on both sides", async () => {
+    expect(loadPreload().exposed["capabilities"]).not.toContain("appearance.dockIcon");
+    const f = loadPreload("darwin");
+    expect(f.exposed["capabilities"]).toContain("appearance.dockIcon");
+    const result = { ...settings, appIcon: "night" };
+    f.invoke.mockResolvedValueOnce(result);
+    await expect(f.api.set({ expectedRevision: 3, appIcon: "night" })).resolves.toEqual(result);
+    expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 3, appIcon: "night" });
+    await expect(async () => f.api.set({ expectedRevision: 3, appIcon: "custom" })).rejects.toThrow();
+    expect(f.invoke).toHaveBeenCalledOnce();
+    f.invoke.mockResolvedValueOnce({ ...settings, appIcon: "../artwork" });
+    await expect(f.api.get()).rejects.toThrow();
+  });
   it("binds motion and MP4 metadata to the native picker without accepting paths or external media", async () => {
     const f = loadPreload();
     const customImage = { ...image, video: true, url: `joko-wallpaper://video/${image.id}.mp4` };

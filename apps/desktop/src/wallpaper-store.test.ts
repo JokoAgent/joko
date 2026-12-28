@@ -18,6 +18,25 @@ async function fixture(writeSettings?: DesktopWallpaperStoreOptions["writeSettin
   await writeFile(selected, source);
   return { root, directory, store, selected, source };
 }
+it("preserves the Dock choice across wallpaper resets and restarts only on supported devices", async () => {
+  const { directory, store } = await fixture();
+  expect(store.get()).not.toHaveProperty("appIcon");
+  await expect(store.set({ expectedRevision: 1, appIcon: "night" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  const mac = new DesktopWallpaperStore({ directory, dockAvailable: true });
+  expect(await mac.initialize()).toMatchObject({ revision: 1, appIcon: "default" });
+  await expect(mac.set({ expectedRevision: 1, appIcon: "../icon.svg" as "night" })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  const published: string[] = [];
+  mac.onChanged(value => published.push(value.appIcon!));
+  expect(await mac.set({ expectedRevision: 1, appIcon: "portrait" })).toMatchObject({ revision: 2, appIcon: "portrait" });
+  await expect(mac.set({ expectedRevision: 1, appIcon: "night" })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+  expect(await mac.reset(2)).toMatchObject({ revision: 3, appIcon: "portrait" });
+  expect(published).toEqual(["portrait", "portrait"]);
+  const reopened = new DesktopWallpaperStore({ directory, dockAvailable: true });
+  expect(await reopened.initialize()).toMatchObject({ revision: 3, appIcon: "portrait" });
+  expect(await reopened.set({ expectedRevision: 3, appIcon: "default" })).toMatchObject({ revision: 4, appIcon: "default" });
+  expect(await store.initialize()).not.toHaveProperty("appIcon");
+});
+
 it("keeps the approved MP4 private and preserves static or dynamic playback across resets and restarts", async () => {
   const { root, directory, store, selected } = await fixture();
   const box = (name: string, ...parts: Buffer[]) => {

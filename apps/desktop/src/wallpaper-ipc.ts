@@ -11,6 +11,7 @@ export interface DesktopWallpaperIpcOptions {
   readonly ipc: Pick<IpcMain, "handle">;
   readonly store: () => Pick<DesktopWallpaperStore, "get" | "set" | "importFromSelectedFile" | "remove" | "reset">;
   readonly captureOwner: (event: IpcMainInvokeEvent) => () => void;
+  readonly assertDockOwner: (event: IpcMainInvokeEvent) => void;
   readonly pickFile: (event: IpcMainInvokeEvent) => Promise<string | undefined>;
 }
 
@@ -39,8 +40,12 @@ export function registerDesktopWallpaperIpc(options: DesktopWallpaperIpcOptions)
   options.ipc.handle(DESKTOP_CHANNELS.wallpaperSet, (event, ...parameters: unknown[]) => request(event, async assertCurrent => {
     if (parameters.length !== 1) throw new TypeError("Wallpaper set requires one exact request.");
     const change = parseDesktopWallpaperSettingsChange(parameters[0]);
-    assertCurrent();
-    return options.store().set(change, assertCurrent);
+    const check = change.appIcon === undefined ? assertCurrent : () => {
+      assertCurrent();
+      options.assertDockOwner(event);
+    };
+    check();
+    return options.store().set(change, check);
   }));
   options.ipc.handle(DESKTOP_CHANNELS.wallpaperRemove, (event, ...parameters: unknown[]) => request(event, async assertCurrent => {
     if (parameters.length !== 1) throw new TypeError("Wallpaper remove requires one revision.");

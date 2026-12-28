@@ -3357,12 +3357,15 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .settings-page-section { scroll-margin-top: 12px; }
 .settings-page-section + .settings-page-section { margin-top: var(--settings-section-gap); }
 .settings-card-stack { display: grid; gap: var(--settings-card-gap); }
-.wallpaper-settings { display: grid; gap: 16px; }
+.wallpaper-settings, .dock-icon-settings { display: grid; gap: 16px; }
 .wallpaper-settings__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .wallpaper-settings__heading > div { min-width: 0; }
 .wallpaper-settings__heading p, .wallpaper-settings__actions p, .wallpaper-settings__error p { margin: 5px 0 0; font-size: var(--text-11); }
 .wallpaper-settings__heading > .button { flex-shrink: 0; }
 .wallpaper-settings__options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 520px; }
+.wallpaper-settings__options.dock-icon-options { grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); max-width: 368px; }
+.dock-icon-options .wallpaper-settings__preview { height: 76px; }
+.dock-icon-options > button strong { text-align: center; }
 .wallpaper-settings__options > button { min-width: 0; display: grid; gap: 8px; padding: 0; text-align: left; color: var(--text-soft); background: transparent; border-radius: var(--radius-sm); }
 .wallpaper-settings__options > button:disabled { opacity: .5; cursor: not-allowed; }
 .wallpaper-settings__options > button[aria-checked="true"] { color: var(--accent-strong); }

@@ -34,10 +34,51 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("selects the Dock icon in order, follows the theme and recovers the confirmed choice after failure", async () => {
+  const native = installNative({ ...settings(1), appIcon: "default" });
+  const view = await render(<AppearanceSettings controller={controller()} locale="en" theme="light" onSuccess={() => undefined} onOpenPi={() => undefined} t={t} />);
+  const section = required(view.host.querySelector<HTMLElement>('section[aria-label="Dock icon"]'));
+  expect(section.querySelectorAll('[role="radio"]')).toHaveLength(4);
+  const first = deferred<JokoDesktopWallpaperSettings>();
+  native.api.set.mockImplementationOnce(() => first.promise);
+  await click(section, "Night");
+  await click(section, "Mark");
+  expect(native.api.set).toHaveBeenCalledTimes(1);
+  expect(radio(section, "Mark").getAttribute("aria-checked")).toBe("true");
+  await act(async () => {
+    native.replace({ ...settings(2), appIcon: "night" });
+    first.resolve(native.current());
+  });
+  expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 2, appIcon: "mark" });
+  const mark = radio(section, "Mark");
+  const theme = document.documentElement.dataset.theme;
+  try {
+    await act(async () => { document.documentElement.dataset.theme = "light"; });
+    const preview = mark.querySelector("img")!.src;
+    await act(async () => { document.documentElement.dataset.theme = "dark"; });
+    expect(mark.querySelector("img")!.src).not.toBe(preview);
+  } finally {
+    if (theme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }
+  native.api.set.mockRejectedValueOnce(new Error("conflict"));
+  await act(async () => { mark.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+  expect(document.activeElement).toBe(radio(section, "Portrait"));
+  expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 3, appIcon: "portrait" });
+  expect(mark.getAttribute("aria-checked")).toBe("true");
+  expect(section.querySelector('[role="alert"]')?.textContent).toContain("Dock icon");
+  expect(wallpaper(view.host).querySelector('[role="alert"]')).toBeNull();
+  await act(async () => native.publish({ ...settings(4), appIcon: "portrait" }));
+  expect(radio(section, "Portrait").getAttribute("aria-checked")).toBe("true");
+  await click(wallpaper(view.host), "Restore default");
+  expect(native.current().appIcon).toBe("portrait");
+});
+
 it("exposes the native wallpaper controls through the actual Appearance settings and retains the image on reset", async () => {
   const native = installNative(settings(1, "custom", 0.4));
   const view = await render(<AppearanceSettings controller={controller()} locale="en" theme="light" onSuccess={() => undefined} onOpenPi={() => undefined} t={t} />);
   const section = wallpaper(view.host);
+  expect(view.host.querySelector(".dock-icon-settings")).toBeNull();
   expect(section.querySelectorAll('[role="radio"]')).toHaveLength(2);
   await click(section, "Restore default");
   expect(native.api.reset).toHaveBeenCalledWith(1);
@@ -272,7 +313,8 @@ function installNative(initial: JokoDesktopWallpaperSettings) {
     onChanged: vi.fn<Api["onChanged"]>((listener) => { order.push("subscribe"); listeners.add(listener); return () => listeners.delete(listener); })
   };
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-    capabilities: ["appearance.wallpaper"], platform: "win32", wallpaper: api,
+    capabilities: ["appearance.wallpaper", ...(initial.appIcon ? ["appearance.dockIcon"] : [])],
+    platform: initial.appIcon ? "darwin" : "win32", wallpaper: api,
     applicationMenu: { configure: async () => undefined, onCommand: () => () => undefined },
     sessionWindows: { getOwner: async () => ({ profileId: "profile", sessionId: "task" }) },
     extensionWindows: { getOwner: async () => ({ extensionId: "extension_" + "b".repeat(32) }) }

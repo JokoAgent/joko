@@ -42,18 +42,28 @@ function fixture() {
   const reset = vi.fn<StorePort["reset"]>(async (revision, assert) => commit(revision, { mode: "none", maskOpacity: 0.2 }, assert));
   const store: StorePort = { get, set, importFromSelectedFile: importImage, remove, reset };
   const handle: IpcMain["handle"] = (channel, listener) => { handlers.set(channel, listener); };
-  registerDesktopWallpaperIpc({ ipc: { handle }, store: () => store, captureOwner, pickFile });
+  const assertDockOwner = vi.fn<DesktopWallpaperIpcOptions["assertDockOwner"]>();
+  registerDesktopWallpaperIpc({ ipc: { handle }, store: () => store, captureOwner, pickFile, assertDockOwner });
   const invoke = async (channel: string, ...parameters: unknown[]): Promise<unknown> => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error("The requested handler was not registered.");
     return handler(event, ...parameters);
   };
-  return { handlers, invoke, event, get, set, importImage, remove, reset, pickFile, captureOwner, assertCurrent,
+  return { handlers, invoke, event, assertDockOwner, get, set, importImage, remove, reset, pickFile, captureOwner, assertCurrent,
     retire: () => { current = false; }, value: () => value,
     advanceRevision: () => { value = { ...value, revision: value.revision + 1 }; } };
 }
 
 describe("Desktop wallpaper IPC", () => {
+  it("rechecks the Dock owner immediately before committing and rejects a retired task", async () => {
+    const f = fixture();
+    f.assertDockOwner.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { throw new Error("retired"); });
+    await expect(f.invoke(DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 1, appIcon: "night" })).rejects.toThrow();
+    expect(f.value()).toMatchObject({ revision: 1 });
+    expect(f.assertDockOwner).toHaveBeenCalledTimes(2);
+    expect(await f.invoke(DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 1, appIcon: "mark" }))
+      .toMatchObject({ revision: 2, appIcon: "mark" });
+  });
   it("registers only the five request channels and returns the owning Store projections", async () => {
     const f = fixture();
     expect([...f.handlers.keys()].sort()).toEqual([...CHANNELS].sort());

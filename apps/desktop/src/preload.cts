@@ -408,6 +408,7 @@ const desktopCapabilities = Object.freeze([
   "app.update",
   "appearance.zoom",
   "appearance.wallpaper",
+  ...(process.platform === "darwin" ? ["appearance.dockIcon" as const] : []),
   "application.menu",
   "inspector.detach",
   "inspector.tabs",
@@ -451,7 +452,7 @@ const desktopCapabilities = Object.freeze([
 ] as const);
 
 const themeArgument = process.argv.findLast(arg => arg.startsWith("--joko-window-theme="))?.slice("--joko-window-theme=".length);
-const startupTheme = process.platform === "win32" && (themeArgument === "light" || themeArgument === "dark" || themeArgument === "system")
+const startupTheme = (process.platform === "win32" || process.platform === "darwin") && (themeArgument === "light" || themeArgument === "dark" || themeArgument === "system")
   ? themeArgument : undefined;
 
 const desktopApi = Object.freeze({
@@ -2549,7 +2550,9 @@ function requireDesktopWallpaperRevision(value: unknown): number {
 }
 
 function wallpaperEffects(entry: Record<string, unknown>) {
-  const { visibility, blur, motion } = entry;
+  const { visibility, blur, motion, appIcon } = entry;
+  if (Object.hasOwn(entry, "appIcon") && appIcon !== "default" && appIcon !== "night" && appIcon !== "mark"
+    && appIcon !== "portrait") throw new TypeError("Invalid Dock icon.");
   if (Object.hasOwn(entry, "motion") && motion !== "static" && motion !== "dynamic") throw new TypeError("Wallpaper motion is invalid.");
   if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
     || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
@@ -2559,6 +2562,7 @@ function wallpaperEffects(entry: Record<string, unknown>) {
     throw new TypeError("Wallpaper blur is invalid.");
   }
   return {
+    ...(Object.hasOwn(entry, "appIcon") && { appIcon: appIcon as NonNullable<DesktopWallpaperSettings["appIcon"]> }),
     ...(Object.hasOwn(entry, "motion") && { motion: motion as "static" | "dynamic" }),
     ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
     ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
@@ -2569,7 +2573,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur", "motion", "appIcon"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
@@ -2588,7 +2592,7 @@ function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSe
 function parseDesktopWallpaperSettings(value: unknown): DesktopWallpaperSettings {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper settings are invalid.");
   const entry = value as Record<string, unknown>;
-  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
+  if (Object.keys(entry).filter(key => key !== "visibility" && key !== "blur" && key !== "motion" && key !== "appIcon").sort().join(",") !== "customImage,maskOpacity,mode,revision,version" || entry["version"] !== 1
     || entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper settings are invalid.");
   const revision = requireDesktopWallpaperRevision(entry["revision"]);
   const maskOpacity = entry["maskOpacity"];

@@ -9,10 +9,12 @@ import { DesktopWallpaperError, WALLPAPER_MAXIMUM_BYTES, assertStoredWallpaperIm
 
 type Image = NonNullable<DesktopWallpaperSettings["customImage"]>;
 interface PersistedSettings { readonly version: 1; readonly revision: number; readonly mode: "none" | "custom";
+  readonly appIcon?: DesktopWallpaperSettings["appIcon"];
   readonly visibility?: number | null; readonly blur?: number | null; readonly motion?: "static" | "dynamic";
   readonly maskOpacity: number; readonly customImage: Omit<Image, "url"> | null }
 export interface DesktopWallpaperStoreOptions {
   readonly directory: string;
+  readonly dockAvailable?: boolean;
   /** Private file port: the writer must execute beforeCommit immediately before atomic rename. */
   readonly writeSettings?: (path: string, bytes: Uint8Array, beforeCommit: () => void) => Promise<void>;
 }
@@ -20,6 +22,7 @@ export interface DesktopWallpaperStoreOptions {
 /** One device-local writer; media and source paths never enter its public projection. */
 export class DesktopWallpaperStore {
   readonly #directory: string;
+  readonly #dockAvailable: boolean;
   readonly #mediaDirectory: string;
   readonly #settingsPath: string;
   readonly #writer: NonNullable<DesktopWallpaperStoreOptions["writeSettings"]>;
@@ -32,11 +35,15 @@ export class DesktopWallpaperStore {
 
   constructor(options: DesktopWallpaperStoreOptions) {
     if (!isAbsolute(options.directory) || resolve(options.directory) !== options.directory) throw new DesktopWallpaperError("UNAVAILABLE");
+    this.#dockAvailable = options.dockAvailable === true;
     this.#directory = options.directory; this.#mediaDirectory = join(options.directory, "images");
     this.#settingsPath = join(options.directory, "settings.json"); this.#writer = options.writeSettings ?? writeWallpaperSettings;
   }
-  initialize(): Promise<DesktopWallpaperSettings> { return this.#enqueue(async () => { await this.#load(); return this.#value; }); }
-  get(): DesktopWallpaperSettings { return this.#value; }
+  initialize(): Promise<DesktopWallpaperSettings> { return this.#enqueue(async () => { await this.#load(); return this.get(); }); }
+  get(): DesktopWallpaperSettings {
+    const { appIcon = "default", ...settings } = this.#value;
+    return Object.freeze(this.#dockAvailable ? { ...settings, appIcon } : settings);
+  }
   onChanged(listener: (settings: DesktopWallpaperSettings) => void): () => void { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
 
   set(change: DesktopWallpaperSettingsChange, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
@@ -45,6 +52,7 @@ export class DesktopWallpaperStore {
       let parsed: DesktopWallpaperSettingsChange;
       try { parsed = parseDesktopWallpaperSettingsChange(change); }
       catch { throw new DesktopWallpaperError("UNAVAILABLE"); }
+      if (parsed.appIcon !== undefined && !this.#dockAvailable) throw new DesktopWallpaperError("UNAVAILABLE");
       if (parsed.mode === "custom" && this.#value.customImage === null) throw new DesktopWallpaperError("UNAVAILABLE");
       const { expectedRevision: _, ...patch } = parsed;
       return this.#commit({ ...persisted(this.#value), ...patch }, assertCurrent);
@@ -167,11 +175,12 @@ export class DesktopWallpaperStore {
     this.#publish(updated);
     // Cleanup failure cannot reverse the confirmed preference or delete the source.
     await this.#collectUnusedImages().catch(() => undefined);
-    return this.#value;
+    return this.get();
   }
   #publish(settings: PersistedSettings): void {
     this.#value = projection(settings);
-    for (const listener of this.#listeners) { try { listener(this.#value); } catch { /* Other current observers still receive the committed value. */ } }
+    const published = this.get();
+    for (const listener of this.#listeners) { try { listener(published); } catch { /* Other current observers still receive the committed value. */ } }
   }
   async #collectUnusedImages(): Promise<void> {
     await this.#assertDirectories();
@@ -208,7 +217,7 @@ export async function writeWallpaperSettings(path: string, bytes: Uint8Array, be
   } finally { await handle?.close(); await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
 }
 function parseSettings(value: unknown): PersistedSettings {
-  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur", "motion"])) throw new DesktopWallpaperError("UNAVAILABLE");
+  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur", "motion", "appIcon"])) throw new DesktopWallpaperError("UNAVAILABLE");
   const record = value as Record<string, unknown>;
   if (record["version"] !== 1 || !Number.isSafeInteger(record["revision"]) || (record["revision"] as number) < 1
     || record["mode"] !== "none" && record["mode"] !== "custom" || !validOpacity(record["maskOpacity"])) throw new DesktopWallpaperError("UNAVAILABLE");

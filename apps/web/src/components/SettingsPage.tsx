@@ -67,7 +67,7 @@ import { showIgnoredDirectories } from "../ignored-directory-preference.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
 import { clampCodeSize, clampUiSize } from "../appearance-settings.js";
-import { WallpaperSection } from "./WallpaperSection.js";
+import { DockIconSection, WallpaperSection } from "./WallpaperSection.js";
 import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import { composerVoiceShortcutsConflict } from "../composer-voice-shortcut-conflict.js";
 import { isConversationModel } from "../model-capabilities.js";
@@ -874,6 +874,7 @@ export function AppearanceSettings({ controller, locale, theme, onSuccess, onOpe
         </label>}
         {layoutSave.error && <ErrorBanner message={layoutSave.error} dismissLabel={t("common.dismiss")} onClose={layoutSave.dismissError} />}
       </section>
+      <DockIconSection t={t} />
       <WallpaperSection t={t} />
       <section className="settings-card" aria-label={t("settings.layoutResetTitle")}>
         <div className="setting-row">

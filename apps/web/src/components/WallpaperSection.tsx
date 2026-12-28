@@ -1,10 +1,55 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { CSSProperties, JSX, KeyboardEvent } from "react";
+import lightIcon from "@joko/brand-assets/icon-light.svg?url";
+import darkIcon from "@joko/brand-assets/icon-dark.svg?url";
+import lightAvatar from "@joko/brand-assets/avatar-light.svg?url";
+import darkAvatar from "@joko/brand-assets/avatar-dark.svg?url";
 import { ImagePlus, RotateCcw } from "lucide-react";
 import type { MessageKey, translate } from "../i18n.js";
 import { useWallpaperSettings, wallpaperVeil } from "../wallpaper-settings.js";
 import { Button, Spinner } from "./ui.js";
 import { useWallpaperPlaybackFailure } from "./WallpaperVideo.js";
+
+const iconChoices = ["default", "night", "mark", "portrait"] as const;
+
+export function DockIconSection({ t }: { readonly t: (key: MessageKey) => string }): JSX.Element | null {
+  const { state, setAppIcon } = useWallpaperSettings();
+  const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
+  const controls = useRef<HTMLDivElement>(null);
+  const selected = state.settings?.appIcon;
+  if (!selected || !window.jokoDesktop?.capabilities.includes("appearance.dockIcon")) return null;
+  const disabled = state.loading || state.busy && state.operation !== "set";
+  const icons = { default: lightIcon, night: darkIcon, mark: dark ? darkIcon : lightIcon,
+    portrait: dark ? darkAvatar : lightAvatar };
+  const select = (index: number) => {
+    const next = iconChoices[index];
+    if (next && next !== selected && !disabled) void setAppIcon(next);
+  };
+  const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (disabled || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const count = iconChoices.length;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1
+      : event.key === "ArrowRight" || event.key === "ArrowDown" ? (index + 1) % count
+      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? (index + count - 1) % count : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    controls.current?.querySelectorAll("button")[next]?.focus();
+    select(next);
+  };
+  return <section className="settings-card settings-card--content dock-icon-settings" aria-label={t("settings.dockIcon.title")}>
+    <div className="wallpaper-settings__heading"><div><strong>{t("settings.dockIcon.title")}</strong>
+      <p className="muted">{t("settings.dockIcon.description")}</p></div></div>
+    <div className="wallpaper-settings__options dock-icon-options" role="radiogroup" ref={controls} aria-label={t("settings.dockIcon.title")}>
+      {iconChoices.map((choice, index) => <button key={choice} type="button" disabled={disabled} role="radio"
+        tabIndex={selected === choice ? 0 : -1} aria-checked={selected === choice}
+        onClick={() => select(index)} onKeyDown={event => move(event, index)}>
+        <span className="wallpaper-settings__preview"><img alt="" width={56} height={56} src={icons[choice]} /></span>
+        <strong>{t(`settings.dockIcon.${choice}`)}</strong>
+      </button>)}
+    </div>
+    {state.error === "dock" && <p className="wallpaper-settings__error" role="alert">{t("settings.dockIcon.saveFailed")}</p>}
+  </section>;
+}
 
 export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string }): JSX.Element {
   const { state, reload, setMode, setMaskOpacity, setVisibility, setBlur, setMotion, importImage, removeImage, reset } = useWallpaperSettings();
@@ -96,7 +141,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
         onChange={event => void setBlur(event.currentTarget.valueAsNumber)} />
       <output>{settings?.blur ?? 0}px</output>
     </label>
-    {state.error !== undefined && <div className="wallpaper-settings__error" role="alert"><p>{t(state.error === "load" ? "settings.wallpaper.loadFailed" : "settings.wallpaper.saveFailed")}</p><Button disabled={state.busy} onClick={() => void reload()}>{t("common.retry")}</Button></div>}
+    {state.error !== undefined && state.error !== "dock" && <div className="wallpaper-settings__error" role="alert"><p>{t(state.error === "load" ? "settings.wallpaper.loadFailed" : "settings.wallpaper.saveFailed")}</p><Button disabled={state.busy} onClick={() => void reload()}>{t("common.retry")}</Button></div>}
   </section>;
 }
 

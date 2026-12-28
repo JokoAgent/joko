@@ -246,6 +246,11 @@
     "binaries": ["Contents/Resources/native-remote-desktop/joko-macos-remote-credentials"],
     "extraResources": [
       {
+        "from": "../../packages/brand-assets/src",
+        "to": "dock-icons",
+        "filter": ["icon-light.svg", "icon-dark.svg", "avatar-light.svg", "avatar-dark.svg"]
+      },
+      {
         "from": "dist/native-trackpad",
         "to": "native-trackpad",
         "filter": ["manifest.json", "joko-macos-trackpad.node"]

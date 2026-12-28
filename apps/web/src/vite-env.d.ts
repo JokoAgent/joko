@@ -148,6 +148,7 @@ interface JokoDesktopWallpaperSettings {
   readonly mode: "none" | "custom";
   readonly maskOpacity: number;
   readonly motion?: "static" | "dynamic";
+  readonly appIcon?: "default" | "night" | "mark" | "portrait";
   readonly visibility?: number | null;
   readonly blur?: number | null;
   readonly customImage: {
@@ -164,6 +165,7 @@ interface JokoDesktopWallpaperSettingsChange {
   readonly mode?: JokoDesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
   readonly motion?: "static" | "dynamic";
+  readonly appIcon?: "default" | "night" | "mark" | "portrait";
   readonly visibility?: number | null;
   readonly blur?: number | null;
 }
@@ -286,6 +288,7 @@ type JokoDesktopCapability =
   | "attention.badge"
   | "appearance.zoom"
   | "appearance.wallpaper"
+  | "appearance.dockIcon"
   | "application.menu"
   | "extension.libraryGestures"
   | "extension.libraryLocationPicker"
