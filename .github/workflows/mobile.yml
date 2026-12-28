@@ -214,7 +214,8 @@ jobs:
   android-native:
     if: ${{ inputs.scope != 'js-exports' && inputs.scope != 'android-signer-diagnostics' && inputs.scope != 'ios-startup-diagnostics' && (github.event_name != 'workflow_dispatch' || inputs.platform != 'ios') }}
     name: Android x86_64 test-signed APK and native GUI
-    runs-on: ubuntu-latest
+    # Use the same supported Chromium host as the production browser checks.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       # A reserved example domain enables the build-time installer permission branch.
@@ -294,6 +295,9 @@ jobs:
       - name: Prepare the sandboxed browser for the paired computer's screen plugin
         timeout-minutes: 8
         run: |
+          apt_config=/etc/apt/apt.conf.d/99joko-playwright-sources
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' | sudo tee "$apt_config" >/dev/null
+          trap 'sudo rm -f -- "$apt_config"' EXIT
           pnpm --filter @joko/e2e exec playwright-core install --with-deps chromium
           node scripts/ci/prepare-browser.mjs --extension-runtime
 
