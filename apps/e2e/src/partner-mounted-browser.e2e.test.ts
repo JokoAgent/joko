@@ -278,7 +278,7 @@ describe("mounted Partner collaboration product chain", () => {
         await dialog.getByLabel("Name", { exact: true }).waitFor();
         return dialog;
       };
-      const receipts = () => first.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("joko.partner-routine-creation.v1:"))
+      const receipts = (page = first) => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("joko.partner-routine-creation.v1:"))
         .map(key => localStorage.getItem(key)));
       await pairPartnerBrowser(first, node, device);
       const original = await openRoutines(first);
@@ -310,20 +310,34 @@ describe("mounted Partner collaboration product chain", () => {
         await expect.poll(() => other.getByLabel("Name", { exact: true }).inputValue(), { timeout: 10_000 }).toBe("First routine");
         await submitRoutine(other, "Second routine");
         await other.getByRole("alert").filter({ hasText: "could not be confirmed" }).waitFor();
-        const successor = await receipts();
+        const successor = await receipts(second);
         expect(successor).toEqual([expect.any(String)]);
         expect(successor).not.toEqual(initial);
+        await expect.poll(() => receipts(), { timeout: 10_000 }).toEqual(successor);
         release();
         await expect.poll(() => original.getByRole("button", { name: "First routine", exact: true }).getAttribute("aria-pressed"), { timeout: 10_000 }).toBe("true");
         expect(await original.getByRole("alert").filter({ hasText: "could not be confirmed" }).count()).toBe(0);
         expect(await receipts()).toEqual(successor);
         await second.close();
+        // Confirm that the original renderer receives the deletion of this
+        // exact successor, independently of the recovering renderer's UI.
+        const removed = await first.evaluateHandle(expected => {
+          const events: string[] = [];
+          window.addEventListener("storage", event => {
+            if (event.storageArea === localStorage && event.key?.startsWith("joko.partner-routine-creation.v1:")
+              && event.oldValue === expected && event.newValue === null && event.oldValue) events.push(event.oldValue);
+          });
+          return () => events;
+        }, successor[0]);
         const reopened = await context.newPage();
         await connectSavedPartnerBrowser(reopened, node, device);
         const recovered = await openRoutines(reopened);
         await expect.poll(() => recovered.getByLabel("Name", { exact: true }).inputValue(), { timeout: 10_000 }).toBe("Second routine");
+        expect(await receipts(reopened)).toEqual([]);
+        await expect.poll(() => removed.evaluate(read => read()), { timeout: 10_000 }).toEqual(successor);
         expect(await receipts()).toEqual([]);
         expect(await storedNames()).toEqual(["First routine", "Second routine"]);
+        await removed.dispose();
       } finally { release(); }
     });
 
