@@ -66,7 +66,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
   const paged = preview.pages !== undefined && preview.pages.byteSize === preview.byteSize && preview.startByte === 0n;
   const complete = preview.pages ? paged : !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
-  const workspaceSnapshot = !!(workspaceHtmlNavigation && entry && client?.prepareFilesHtmlSnapshot && !groupAttachment);
+  const workspaceSnapshot = !!(workspaceHtmlNavigation && entry && client && !groupAttachment);
   const staticHtml = groupAttachment === true || (paged && preview.truncated && !workspaceSnapshot);
   const html = !mermaid && !drawio && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType))
     && (staticHtml || workspaceSnapshot ? complete : !preview.pages || !preview.truncated);

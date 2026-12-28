@@ -95,6 +95,12 @@ beforeEach(() => {
 it("keeps the active loopback origin and only admits HTML document and directory navigation", () => {
   expect(snapshotDocumentAddress(origin + "/docs/Caf%C3%A9.xhtml?q=1#test", bootstrap)).toBe("docs/Café.xhtml?q=1#test");
   expect(snapshotDocumentAddress(origin + "/docs/", bootstrap)).toBe("docs/index.html");
+  expect(snapshotDocumentAddress(origin + "/details.html#overview", bootstrap)).toBe("details.html#overview");
+  expect(snapshotDocumentAddress(origin + "/examples/", bootstrap)).toBe("examples/index.html");
+  expect(snapshotDocumentAddress(new URL("../Caf%C3%A9.html", origin + "/examples/index.html").href, bootstrap)).toBe("Café.html");
+  for (const link of ["#overview", "../other.html", "/docs/details.html", origin + "/draft.txt", origin + "/.private.html"]) {
+    expect(snapshotDocumentAddress(link, bootstrap)).toBeUndefined();
+  }
   for (const url of [bootstrap, "file:///secret.html", "https://example.invalid/", "http://127.0.0.1:55321/index.html",
     "http://u@127.0.0.1:55320/index.html", origin + "/%2Ehidden/a.html", origin + "/a%2fb.html", origin + "/a.svg",
     origin + "/bad%3Aname.html", origin + "/../escape.html", origin + "/%2e%2e/escape.html",

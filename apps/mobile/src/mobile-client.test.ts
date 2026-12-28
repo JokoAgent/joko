@@ -18942,7 +18942,7 @@ describe("native current-task Files ownership", () => {
     } finally { startup.mockRestore(); }
   });
 
-  it("reads each requested HTML page through the original Workspace and retires its pending document on close", async () => {
+  it.each(["close", "child change"])("reads each requested HTML page through the original Workspace and retires pending reads on %s", async retirement => {
     const originalHtml = '<a href="./details.html">Details</a>';
     const childHtml = "<h1>Current details</h1>";
     const file = (path: string, text: string) => {
@@ -18953,47 +18953,67 @@ describe("native current-task Files ownership", () => {
     const original = file("docs/index.html", originalHtml);
     const child = file("docs/details.html", childHtml);
     const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
+    let modified!: () => void;
+    vi.mocked(network.watchWorkspace).mockImplementation(async function* (_credential, _workspace, signal) {
+      await new Promise<void>(resolve => { modified = resolve; signal.addEventListener("abort", () => resolve(), { once: true }); });
+      if (signal.aborted) return;
+      yield create(WorkspaceFileChangeSchema, { workspaceId: "workspace", kind: WorkspaceFileChangeKind.MODIFIED,
+        relativePath: child.relativePath, sequence: 1n, streamRevision: "watch-1" });
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
     vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspaceId, parent) => ({
       entries: parent === "docs" ? [original, child] : [sourceDirectory], revision: "directory-" + parent }));
     vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: original,
       content: { case: "text", value: { utf8Text: originalHtml, startByte: 0n, endByte: original.revision!.byteSize, totalLines: 1 } } }));
-    const childSnapshot = { html: childHtml, file: { $typeName: "joko.v1.WorkspaceHtmlReference" as const,
-      workspaceId: "workspace", relativePath: child.relativePath, expectedRevision: "workspace-html:" + "a".repeat(64) } };
-    const snapshot = vi.mocked(network.readWorkspaceHtmlSnapshot).mockResolvedValue(childSnapshot);
+    const metadata = { html: "", file: { $typeName: "joko.v1.WorkspaceHtmlReference" as const,
+      workspaceId: "workspace", relativePath: original.relativePath, expectedRevision: "workspace-html-source:" + "a".repeat(64) } };
+    const snapshot = vi.mocked(network.readWorkspaceHtmlSnapshot).mockResolvedValue(metadata);
+    const childBlob = create(BlobRefSchema, { blobId: "details", fileName: "details.html", mediaType: "text/html",
+      sha256Hex: child.revision!.sha256Hex, byteSize: child.revision!.byteSize });
+    const materialize = vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValue({ entry: child, blob: childBlob });
+    vi.mocked(network.downloadBlob).mockResolvedValue({ bytes: new TextEncoder().encode(childHtml), mediaType: "text/html" });
     const app = client(network, memoryStorage(credential).storage);
     await app.start(); await app.openFiles(); await app.openFilesDirectory("docs");
     await app.previewWorkspaceEntry(app.state.files.entries.find((entry) => entry.relativePath === original.relativePath)!);
     const preview = app.state.files.preview; if (preview?.kind !== "text") throw new Error("HTML fixture missing");
-    const load = (path: string) => app.prepareFilesHtmlResources(preview, new AbortController().signal, path);
-    await expect(load("other/private.html")).rejects.toThrow(/current Workspace preview directory/u);
-    expect(snapshot).not.toHaveBeenCalled();
-    const page = await load(child.relativePath);
-    expect(page.html).toBe(childHtml); expect(app.state.files.preview).toBe(preview);
-    expect(snapshot).toHaveBeenCalledExactlyOnceWith(credential, handoffSnapshot.sessions[0]!.sessionId,
-      { workspaceId: "workspace", relativePath: child.relativePath, expectedRevision: "" }, expect.any(AbortSignal));
-    expect(() => app.assertFilesHtmlResourcesCurrent(page.leaseId)).not.toThrow();
-    app.releaseFilesHtmlResources(page.leaseId);
     const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockImplementation(async (source, signal) => {
       await source.revalidate(signal);
-      throw new Error("Unconfirmed source");
+      return "http://127.0.0.1:55320/__joko/" + "a".repeat(48);
     });
+    const load = () => app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn());
+    const resources = vi.spyOn(app, "prepareFilesHtmlResources");
     try {
-      const inline = { ...childSnapshot, file: { ...childSnapshot.file, relativePath: original.relativePath } };
-      const resources = vi.spyOn(app, "prepareFilesHtmlResources");
       for (const html of [childHtml, originalHtml]) {
-        snapshot.mockResolvedValueOnce({ ...inline, html });
-        await expect(app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn())).rejects.toThrow();
+        snapshot.mockResolvedValueOnce({ html, file: { ...metadata.file, expectedRevision: "workspace-html:" + "b".repeat(64) } });
+        await expect(load()).rejects.toThrow(/snapshot changed/u);
       }
       expect(resources).not.toHaveBeenCalled();
-      resources.mockRestore();
-    } finally { startup.mockRestore(); }
-    snapshot.mockResolvedValueOnce({ ...childSnapshot, html: "Unmatched document bytes" });
-    await expect(load(child.relativePath)).rejects.toThrow(/did not match the selected file/u);
-    let finish!: (value: typeof childSnapshot) => void;
-    snapshot.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    const late = expect(load(child.relativePath)).rejects.toThrow(/source changed|cancelled|aborted/iu);
-    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
-    app.closeFilesPreview(); finish(childSnapshot); await late;
+      const page = await load();
+      const [source, signal] = startup.mock.calls.at(-1)!;
+      expect(source.entry.content).toBe(originalHtml);
+      expect(app.state.files.preview).toBe(preview);
+      expect(snapshot).toHaveBeenLastCalledWith(credential, handoffSnapshot.sessions[0]!.sessionId,
+        { workspaceId: "workspace", relativePath: original.relativePath, expectedRevision: "" }, signal,
+        { sessionGeneration: handoffSnapshot.sessions[0]!.nativeBinding!.runtimeGeneration, byteSize: original.revision!.byteSize });
+      await expect(source.resolve("../other/private.html", 1024, signal)).rejects.toThrow();
+      expect(materialize).not.toHaveBeenCalled();
+      const resource = await source.resolve("details.html", 1024, signal);
+      expect(materialize).toHaveBeenCalledExactlyOnceWith(credential, "workspace", child.relativePath, child.revision, signal);
+      expect(new TextDecoder().decode(await resource.download(signal))).toBe(childHtml);
+      expect(() => app.assertFilesHtmlResourcesCurrent(page.leaseId)).not.toThrow();
+      materialize.mockResolvedValueOnce({ entry: child, blob: { ...childBlob, sha256Hex: "0".repeat(64) } });
+      await expect(source.resolve("details.html", 1024, signal)).rejects.toThrow();
+      let finish!: (value: { entry: WorkspaceEntry; blob: typeof childBlob }) => void;
+      materialize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const late = expect(source.resolve("details.html", 1024, signal)).rejects.toThrow(/source changed|cancelled|aborted/iu);
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      if (retirement === "close") app.closeFilesPreview();
+      else modified();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      finish({ entry: child, blob: childBlob });
+      await late;
+      expect(signal.aborted).toBe(true);
+    } finally { startup.mockRestore(); resources.mockRestore(); }
     expect(app.state.files.preview).toBeUndefined(); expect(network.submit).not.toHaveBeenCalled();
   });
 

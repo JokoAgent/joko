@@ -1283,7 +1283,7 @@ export class MobileClient {
   #markdownResources = new MobileMarkdownResourceReader();
   #fileHtmlResources = new MobileFileHtmlReader();
   #filesHtmlDocument?: { readonly id: string; readonly preview: Extract<MobileFilePreview, { kind: "text" }>;
-    readonly path: string; readonly controller: AbortController };
+    readonly pages: Set<string>; readonly controller: AbortController };
   #timelineImages = new MobileTimelineImageReader();
   #galleryBlobRead: ReturnType<MobileNetwork["downloadBlob"]> | undefined;
   #filesThumbnails: MobileFilesThumbnailReader;
@@ -10868,7 +10868,7 @@ export class MobileClient {
     const sessionGeneration = (this.#state.detail ?? this.#state.owner)?.sessions.find(item => item.sessionId === sessionId)?.nativeBinding?.runtimeGeneration;
     if (!owner || !sessionGeneration || this.#state.files.preview !== preview || !root?.revision || root.kind !== FileKind.REGULAR
       || root.workspaceId !== files.authority.workspace.workspaceId || root.relativePath !== preview.sourceLabel
-      || root.relativePath !== preview.workspacePath || !isMobileHtmlDocumentPath(root.relativePath, root.relativePath)
+      || root.relativePath !== preview.workspacePath || !isMobileHtmlDocumentPath(root.relativePath)
       || workspaceEntryRevisionKey(root.revision) !== preview.revisionKey || root.revision.byteSize !== preview.byteSize
       || preview.pages && !/^[a-f0-9]{64}$/u.test(root.revision.sha256Hex)
       || preview.byteSize > BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES) || preview.startByte !== 0n
@@ -10879,7 +10879,7 @@ export class MobileClient {
     let expectedRevision = "";
     const base = workspaceParentPath(relativePath);
     if (this.#filesHtmlDocument) this.releaseFilesHtmlResources(this.#filesHtmlDocument.id);
-    const navigation = { id: this.newId(), preview, path: relativePath, controller: new AbortController() };
+    const navigation = { id: this.newId(), preview, pages: new Set<string>(), controller: new AbortController() };
     this.#filesHtmlDocument = navigation;
     const assertCurrent = (current?: AbortSignal) => {
       current?.throwIfAborted();
@@ -10928,6 +10928,7 @@ export class MobileClient {
           if (!blob || blob.byteSize !== entry.revision.byteSize || blob.fileName !== workspaceBasename(path)) {
             throw new Error("The requested HTML resource changed.");
           }
+          if (isMobileHtmlDocumentPath(path)) navigation.pages.add(path);
           const mediaType = normalizeMediaType(blob.mediaType);
           return { byteSize: blob.byteSize, sha256Hex: blob.sha256Hex, mediaType, download: async downloadSignal => {
             const result = await read(downloadSignal, () => this.network.downloadBlob(credential, blob, downloadSignal));
@@ -10942,41 +10943,28 @@ export class MobileClient {
     }
   }
 
-  async prepareFilesHtmlResources(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal,
-    documentPath?: string): Promise<MobileFileHtmlDescriptor> {
+  async prepareFilesHtmlResources(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal): Promise<MobileFileHtmlDescriptor> {
     const credential = this.#ready(); const ownerKey = this.filesHtmlResourceOwnerKey(preview);
     if (!ownerKey || !mobileFileHtmlComplete(preview)) throw new Error("The HTML page has no current complete file source.");
     const root = preview.workspaceEntry;
     const id = this.newId();
-    const navigation = documentPath === undefined ? undefined : { id, preview, path: documentPath, controller: new AbortController() };
-    if (navigation) {
-      if (this.#state.files.preview !== preview || !root || !isMobileHtmlDocumentPath(root.relativePath, navigation.path)) {
-        throw new Error("Select an HTML document in the current Workspace preview directory.");
-      }
-      if (this.#filesHtmlDocument) this.releaseFilesHtmlResources(this.#filesHtmlDocument.id);
-      this.#filesHtmlDocument = navigation;
-    }
     const assertCurrent = (currentSignal?: AbortSignal): void => {
       currentSignal?.throwIfAborted();
-      if (this.#disposed || this.#credential !== credential || this.filesHtmlResourceOwnerKey(preview) !== ownerKey
-        || navigation && this.#filesHtmlDocument !== navigation) {
+      if (this.#disposed || this.#credential !== credential || this.filesHtmlResourceOwnerKey(preview) !== ownerKey) {
         throw new Error("The HTML file source changed.");
       }
     };
-    const readSignal = navigation ? AbortSignal.any([signal, navigation.controller.signal, AbortSignal.timeout(15_000)]) : signal;
     try {
-      const document = root ? await this.#prepareWorkspaceHtmlDocument(preview, root, navigation?.path, credential, assertCurrent, readSignal)
-        : { html: preview.text, context: { assertCurrent } };
-      assertCurrent(readSignal);
-      return await this.#fileHtmlResources.prepare(id, document.html, document.context, readSignal);
+      const context = root ? this.#workspaceHtmlContext(preview, root, credential, assertCurrent) : { assertCurrent };
+      return await this.#fileHtmlResources.prepare(id, preview.text, context, signal);
     } catch (error) {
       this.releaseFilesHtmlResources(id);
       throw error;
     }
   }
 
-  async #prepareWorkspaceHtmlDocument(preview: Extract<MobileFilePreview, { kind: "text" }>, root: WorkspaceEntry, documentPath: string | undefined,
-    credential: PairedCredential, assertCurrent: (signal?: AbortSignal) => void, signal: AbortSignal): Promise<{ html: string; context: MobileFileHtmlContext }> {
+  #workspaceHtmlContext(preview: Extract<MobileFilePreview, { kind: "text" }>, root: WorkspaceEntry,
+    credential: PairedCredential, assertCurrent: (signal?: AbortSignal) => void): MobileFileHtmlContext {
     const files = this.#filesContext();
     if (!root.revision || root.kind !== FileKind.REGULAR || root.workspaceId !== files.authority.workspace.workspaceId
       || root.relativePath !== preview.sourceLabel || workspaceEntryRevisionKey(root.revision) !== preview.revisionKey) {
@@ -10995,12 +10983,11 @@ export class MobileClient {
       }
       return { entry: fresh, revision: fresh.revision };
     };
-    const { entry, revision } = documentPath === undefined ? { entry: root, revision: root.revision } : await readEntry(documentPath, signal);
-    const relativePath = entry.relativePath;
+    const { relativePath, revision } = root;
     const base = workspaceParentPath(relativePath);
     const revalidateEntry = async (currentSignal: AbortSignal): Promise<void> => {
       const fresh = await readEntry(relativePath, currentSignal);
-      if (normalizeMediaType(fresh.entry.mediaType) !== normalizeMediaType(entry.mediaType) || fresh.revision.byteSize !== revision.byteSize
+      if (normalizeMediaType(fresh.entry.mediaType) !== normalizeMediaType(root.mediaType) || fresh.revision.byteSize !== revision.byteSize
         || !workspaceComposerRevisionMatches(fresh.revision, revision)) throw new Error("The authenticated HTML file changed.");
     };
     let snapshotRevision = "";
@@ -11017,23 +11004,11 @@ export class MobileClient {
       snapshotRevision = snapshot.file.expectedRevision;
       return snapshot.html;
     };
-    let html = preview.text;
-    if (documentPath !== undefined) {
-      if (normalizeMediaType(entry.mediaType) !== "text/html" || revision.byteSize < 0n || revision.byteSize > 2_097_152n) {
-        throw new Error("HTML previews require a complete file of at most 2 MiB.");
-      }
-      html = await readSnapshot(signal);
-      const bytes = new TextEncoder().encode(html);
-      if (BigInt(bytes.byteLength) !== revision.byteSize || revision.sha256Hex && bytesToHex(sha256(bytes)) !== revision.sha256Hex) {
-        throw new Error("The authenticated HTML snapshot did not match the selected file.");
-      }
-      await revalidateEntry(signal);
-    }
     const revalidateSource = async (currentSignal: AbortSignal): Promise<void> => {
       await revalidateEntry(currentSignal);
-      if (await readSnapshot(currentSignal) !== html) throw new Error("The authenticated HTML snapshot changed.");
+      if (await readSnapshot(currentSignal) !== preview.text) throw new Error("The authenticated HTML snapshot changed.");
     };
-    return { html, context: { baseDirectory: base, assertCurrent, revalidateSource,
+    return { baseDirectory: base, assertCurrent, revalidateSource,
       readResource: async (target, maximumBytes, currentSignal) => {
         await revalidateEntry(currentSignal);
         const path = canonicalWorkspacePath(target.relativePath);
@@ -11051,7 +11026,7 @@ export class MobileClient {
         assertCurrent(currentSignal);
         await revalidateEntry(currentSignal);
         return { blob, ...downloaded };
-      } } };
+      } };
   }
 
   assertFilesHtmlResourcesCurrent(leaseId: string): void { this.#fileHtmlResources.assertCurrent(leaseId); }
@@ -21022,7 +20997,9 @@ export class MobileClient {
     const path = this.#state.files.preview?.workspacePath;
     const html = this.#filesHtmlDocument;
     if (path !== undefined && workspaceWatchChangeAffectsPath(change, path)
-      || html && html.preview === this.#state.files.preview && workspaceWatchChangeAffectsPath(change, html.path)) this.closeFilesPreview();
+      || html && html.preview === this.#state.files.preview && [...html.pages].some(page => workspaceWatchChangeAffectsPath(change, page))) {
+      this.closeFilesPreview();
+    }
     if (signal.aborted || !this.#currentFiles(epoch, context.key) || this.#credential !== context.credential) return;
     if (this.#filesRefreshTimer !== undefined) clearTimeout(this.#filesRefreshTimer);
     this.#filesRefreshTimer = setTimeout(() => {

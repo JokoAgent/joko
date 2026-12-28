@@ -1,4 +1,4 @@
-import { canonicalWorkspacePath, workspaceParentPath } from "./workspace-files";
+import { canonicalWorkspacePath } from "./workspace-files";
 
 // Top-realm hardening precedes every author script. Child browsing contexts and actual OS permissions still require native acceptance.
 export const HTML_PREVIEW_CSP = [
@@ -44,44 +44,10 @@ export const HTML_SNAPSHOT_CSP = HTML_PREVIEW_CSP
     .replace(/(img|media|font|style|script)-src /gu, "$1-src 'self' ")
     .replace("connect-src 'none'", "connect-src 'self'");
 export const HTML_SNAPSHOT_PROLOG = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${HTML_SNAPSHOT_CSP}">${DEVICE_SURFACE_GUARD}`;
-export function withHtmlPreviewCsp(html: string, navigation?: { readonly token: string; readonly fragment: string }): string {
-    const navigationScript = navigation ? htmlNavigationScript(navigation.token, navigation.fragment) : "";
+export function withHtmlPreviewCsp(html: string): string {
     // A decoded transport BOM or leading XML declaration must not precede our doctype in string-based HTML loaders.
     const body = (html.charCodeAt(0) === 0xfeff ? html.slice(1) : html).replace(/^\s*<\?xml\b[\s\S]*?\?>\s*/iu, "");
-    return `${CSP_PROLOG}${navigationScript}${body}`;
-}
-
-function htmlNavigationScript(token: string, fragment: string): string {
-    const encoded = JSON.stringify([token, fragment]).replace(/</gu, "\\u003c");
-    return `<script>(function(config){
-        var script = document.currentScript;
-        if (script) script.remove();
-        var bridge = window.ReactNativeWebView;
-        if (!bridge || typeof bridge.postMessage !== 'function') return;
-        var post = bridge.postMessage.bind(bridge);
-        var stringify = JSON.stringify;
-        var recipient = stringify(config[0]);
-        var path = Function.call.bind(Event.prototype.composedPath);
-        var get = Function.call.bind(Element.prototype.getAttribute);
-        var prevent = Function.call.bind(Event.prototype.preventDefault);
-        window.addEventListener('click', function(event) {
-            var nodes = path(event);
-            for (var i = 0; i < nodes.length; i++) {
-                var node = nodes[i];
-                if (!node || node.localName !== 'a') continue;
-                var href = get(node, 'href');
-                if (href === null || /^\\s*#/.test(href)) return;
-                prevent(event);
-                var target = get(node, 'target');
-                if (event.isTrusted && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
-                    && (!target || /^_self$/i.test(target)) && get(node, 'download') === null && href.length <= 4096) {
-                    post('[' + recipient + ',' + stringify(href) + ']');
-                }
-                return;
-            }
-        }, true);
-        if (config[1]) window.addEventListener('load', function() { location.hash = config[1]; }, { once: true });
-    })(${encoded});</script>`;
+    return `${CSP_PROLOG}${body}`;
 }
 
 export function allowMobileHtmlNavigation(url: string, documentSettled: boolean): boolean {
@@ -89,36 +55,11 @@ export function allowMobileHtmlNavigation(url: string, documentSettled: boolean)
     return !documentSettled && (url === '' || url === 'about:blank');
 }
 
-export interface MobileHtmlDocumentLocation {
-    readonly path: string;
-    readonly fragment: string;
-}
-
-export function isMobileHtmlDocumentPath(sourcePath: string, path: string): boolean {
+export function isMobileHtmlDocumentPath(path: string): boolean {
     try {
-        const directory = workspaceParentPath(sourcePath);
-        return path.length <= 4096 && canonicalWorkspacePath(path) === path && /\.(?:html?|xhtml)$/iu.test(path)
-            && (path === sourcePath || (!directory || path.startsWith(`${directory}/`))
-                && path.slice(directory ? directory.length + 1 : 0).split("/").every((name) => !name.startsWith(".") && !name.includes(":")));
+        return path.length <= 4096 && canonicalWorkspacePath(path) === path && /\.(?:html?|xhtml)$/iu.test(path);
     } catch { return false; }
 }
-
-export function resolveMobileHtmlDocumentLink(sourcePath: string, currentPath: string, href: string): MobileHtmlDocumentLocation | undefined {
-    const link = href.trim();
-    if (!link || link.length > 4096 || /^[#/?\\]|^[a-z][a-z\d+.-]*:/iu.test(link) || /[\\\u0000-\u001f\u007f]/u.test(link)
-        || !isMobileHtmlDocumentPath(sourcePath, currentPath)) return undefined;
-    try {
-        const base = `https://html-preview.invalid/${currentPath.split("/").map(encodeURIComponent).join("/")}`;
-        const url = new URL(link, base);
-        if (url.origin !== "https://html-preview.invalid" || url.username || url.password) return undefined;
-        const parts = url.pathname.slice(1).split("/").map(decodeURIComponent);
-        if (parts.some((part) => /[/\\:\u0000-\u001f\u007f]/u.test(part))) return undefined;
-        if (parts.at(-1) === "") parts[parts.length - 1] = "index.html";
-        const path = parts.join("/");
-        return isMobileHtmlDocumentPath(sourcePath, path) ? { path, fragment: url.hash } : undefined;
-    } catch { return undefined; }
-}
-
 /** Only a native address-field submission starts a website visit. */
 export function mobileHtmlWebsiteAddress(input: string): string | undefined {
     const value = input.trim();

@@ -80,7 +80,8 @@ const base = { kind: "text" as const, title: "Source", sourceLabel: "source.txt"
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("native file reading", () => {
-  beforeEach(() => { native.platform = "android"; native.currentState = "active"; native.scrollToIndex.mockClear(); native.inject.mockClear(); native.openURL.mockClear(); });
+  beforeEach(() => { native.platform = "android"; native.currentState = "active"; native.scrollToIndex.mockClear(); native.inject.mockClear(); native.openURL.mockClear();
+    native.goBack.mockClear(); native.goForward.mockClear(); native.reload.mockClear(); });
 
   const { JSDOM } = createRequire(import.meta.url)("jsdom");
   function diagram(fileName: string, text: string) {
@@ -91,7 +92,7 @@ describe("native file reading", () => {
       revisionKey: workspaceEntryRevisionKey(workspaceEntry.revision) };
     let owner: string | undefined = "original-files-owner"; let update: (() => void) | undefined;
     const client = {
-      filesHtmlResourceOwnerKey: vi.fn(), prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
+      filesHtmlResourceOwnerKey: vi.fn(), prepareFilesHtmlSnapshot: vi.fn(), prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
       filesMarkdownResourceOwnerKey: () => owner, prepareFilesMarkdownResources: vi.fn(),
       assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn(),
       subscribe: (listener: Parameters<MobileClient["subscribe"]>[0]) => {
@@ -474,7 +475,7 @@ describe("native file reading", () => {
       key: '["image","pixel.png"]', kind: "image" as const, label: "Pixel", relativePath: "docs/pixel.png", image: { uri: "data:image/png;base64,AAAA", width: 1, height: 1 }
     }]]) };
     const client: Pick<MobileClient, "filesMarkdownResourceOwnerKey" | "prepareFilesMarkdownResources" | "assertMarkdownResourcesCurrent" | "releaseMarkdownResources" | "subscribe"> & MobileFileHtmlClient = {
-      filesHtmlResourceOwnerKey: () => undefined, prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
+      filesHtmlResourceOwnerKey: () => undefined, prepareFilesHtmlSnapshot: vi.fn(), prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
       filesMarkdownResourceOwnerKey: () => "file-owner", prepareFilesMarkdownResources: vi.fn(() => new Promise<MobileMarkdownResourceDescriptor>((resolve) => { finish = resolve; })),
       assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn(), subscribe: () => () => undefined
     };
@@ -642,7 +643,7 @@ describe("native file reading", () => {
     const container = document.createElement("div"); const root = createRoot(container); let finish!: (value: MobileFileHtmlDescriptor) => void;
     const text = '<img src="pixel.png"><p>HTML</p>'; const size = BigInt(new TextEncoder().encode(text).length);
     const preview = { ...base, sourceLabel: "docs/index.html", fileName: "index.html", text, byteSize: size, endByte: size };
-    const client = { filesHtmlResourceOwnerKey: () => "html-owner", prepareFilesHtmlResources: vi.fn(() => new Promise<MobileFileHtmlDescriptor>((resolve) => { finish = resolve; })),
+    const client = { filesHtmlResourceOwnerKey: () => "html-owner", prepareFilesHtmlSnapshot: vi.fn(), prepareFilesHtmlResources: vi.fn(() => new Promise<MobileFileHtmlDescriptor>((resolve) => { finish = resolve; })),
       assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(), subscribe: () => () => undefined,
       filesMarkdownResourceOwnerKey: () => undefined, prepareFilesMarkdownResources: vi.fn(), assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn() };
     await act(async () => { root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en", client })); });
@@ -660,11 +661,11 @@ describe("native file reading", () => {
     await act(async () => { root.unmount(); });
   });
 
-  it("opens a paged Workspace HTML in the authenticated origin and retires native navigation on source switch", async () => {
+  it.each([true, false])("opens a paged Workspace HTML or small page in the authenticated origin and retires native navigation on source switch (paged %s)", async paged => {
     const host = document.createElement("div"), root = createRoot(host);
-    const body = "<!--" + "x".repeat(2_100_000) + "--><p>last page</p>";
+    const body = paged ? "<!--" + "x".repeat(2_100_000) + "--><p>last page</p>" : '<a href="./examples/intro.htm#section">Details</a>';
     const { props } = diagram("index.html", body);
-    const pages = await mobileTextDocument(new TextEncoder().encode(body), new AbortController().signal);
+    const pages = paged ? await mobileTextDocument(new TextEncoder().encode(body), new AbortController().signal) : {};
     const preview = { ...props.preview, ...pages, mediaType: "text/html" };
     const origin = "http://127.0.0.1:58431", snapshotUrl = origin + "/__joko/" + "a".repeat(48);
     const prepareFilesHtmlSnapshot = vi.fn<MobileClient["prepareFilesHtmlSnapshot"]>().mockResolvedValue({
@@ -681,6 +682,8 @@ describe("native file reading", () => {
         javaScriptCanOpenWindowsAutomatically: false, mediaCapturePermissionGrantType: "deny" });
       expect(reader).not.toHaveProperty("onMessage");
       expect(client.prepareFilesHtmlResources).not.toHaveBeenCalled();
+      expect(native.address?.value).toBe("docs/index.html");
+      expect(prepareFilesHtmlSnapshot).toHaveBeenCalledOnce();
       expect(reader.onShouldStartLoadWithRequest({ url: snapshotUrl })).toBe(true);
       await act(async () => reader.onLoadEnd!());
       const next = origin + "/examples/intro.htm#section";
@@ -697,7 +700,9 @@ describe("native file reading", () => {
       await act(async () => reader.onNavigationStateChange!({ url: next, canGoBack: true, canGoForward: false }));
       await act(async () => native.address?.onChangeText("https://example.invalid/read"));
       await click("Open");
-      expect(native.web?.source).toEqual({ uri: "https://example.invalid/read" });
+      expect(native.web).toMatchObject({ source: { uri: "https://example.invalid/read" }, incognito: true, sharedCookiesEnabled: false, allowFileAccess: false });
+      expect(native.web).not.toHaveProperty("onMessage");
+      expect(reader.onShouldStartLoadWithRequest({ url: next })).toBe(false);
       expect(prepareFilesHtmlSnapshot.mock.calls[0]![1].aborted).toBe(true);
       expect(native.inject).not.toHaveBeenCalled();
       const restored = "http://127.0.0.1:58432";
@@ -716,54 +721,6 @@ describe("native file reading", () => {
       expect(reader.onShouldStartLoadWithRequest({ url: next })).toBe(false);
       expect(host.querySelector('[aria-label="Source"]')!.getAttribute("aria-pressed")).toBe("true");
     } finally { await act(async () => root.unmount()); }
-  });
-
-  it("uses file-reader history and fresh reads, and opens a separate WebView on native address submission", async () => {
-    const container = document.createElement("div"); const root = createRoot(container);
-    const initial = '<a href="./details.html#section">Details</a>';
-    const size = BigInt(new TextEncoder().encode(initial).length);
-    const documentPath = "docs/index.html", childPath = "docs/details.html";
-    const preview = { ...base, workspaceEntry: create(WorkspaceEntrySchema, { workspaceId: "workspace", kind: FileKind.REGULAR, relativePath: documentPath }),
-      workspacePath: documentPath, sourceLabel: documentPath, fileName: "index.html", text: initial, byteSize: size, endByte: size };
-    let childHtml = "<h1 id=section>Details document</h1>";
-    let nextLease = 0;
-    const client = { filesHtmlResourceOwnerKey: () => "html-owner",
-      prepareFilesHtmlResources: vi.fn(async (_preview: unknown, _signal: AbortSignal, path?: string): Promise<MobileFileHtmlDescriptor> => ({
-        leaseId: `html-${++nextLease}`, html: path === childPath ? childHtml : initial, total: 0, failed: 0, overBudget: 0, overLimit: 0
-      })), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(), subscribe: () => () => undefined,
-      filesMarkdownResourceOwnerKey: () => undefined, prepareFilesMarkdownResources: vi.fn(), assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn() };
-    const click = async (label: string) => act(async () => { container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(); });
-    const message = (view: NonNullable<typeof native.web>, lease: string, link: string) => act(async () => {
-      view.onMessage!({ nativeEvent: { data: JSON.stringify([lease, link]) } });
-    });
-    await act(async () => { root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en", client, workspaceHtmlNavigation: true })); });
-    const original = native.web!;
-    expect(original.source.html).toContain(initial);
-    expect(native.address?.value).toBe(documentPath);
-    await message(original, "html-1", "https://example.invalid/other.html");
-    expect(client.prepareFilesHtmlResources).toHaveBeenCalledOnce();
-    await message(original, "html-1", "./details.html#section");
-    expect(client.releaseFilesHtmlResources).toHaveBeenCalledWith("html-1");
-    expect(native.web?.source.html).toContain(childHtml);
-    expect(native.address?.value).toBe(childPath + "#section");
-    await message(original, "html-1", "outdated.html");
-    expect(client.prepareFilesHtmlResources).toHaveBeenCalledTimes(2);
-    await click("Previous page"); expect(native.web?.source.html).toContain(initial);
-    await click("Next page"); expect(native.web?.source.html).toContain(childHtml);
-    childHtml = "<h1 id=section>Refreshed details document</h1>";
-    await click("Refresh"); expect(native.web?.source.html).toContain(childHtml);
-    expect(client.prepareFilesHtmlResources.mock.calls.map(([, , path]) => path)).toEqual([documentPath, childPath, documentPath, childPath, childPath]);
-
-    const fileView = native.web!;
-    await act(async () => { native.address?.onChangeText("https://example.invalid/website"); });
-    await click("Open");
-    expect(client.releaseFilesHtmlResources).toHaveBeenCalledWith("html-5");
-    expect(native.web).toMatchObject({ source: { uri: "https://example.invalid/website" }, incognito: true, sharedCookiesEnabled: false, allowFileAccess: false });
-    expect(native.web).not.toHaveProperty("onMessage");
-    expect(fileView.onShouldStartLoadWithRequest({ url: "about:blank#retired" })).toBe(false);
-    await click("Previous page");
-    expect(native.web?.source.html).toContain(childHtml);
-    await act(async () => { root.unmount(); });
   });
 
   it("searches all pages, keeps absolute line numbers and retires a late copy after turning the page", async () => {
