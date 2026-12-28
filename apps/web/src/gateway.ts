@@ -2052,12 +2052,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       watch: async function* (backendId, signal, sessionId, providerId) {
         current(backendId, signal, true, sessionId ? undefined : providerId);
         const options = { signal: AbortSignal.any([signal, lifetime.signal]) };
-        try {
-          for await (const { pool } of client.watchPluginEngineAccounts({ backendId, sessionId, providerId }, options)) {
-            current(backendId, signal, true, sessionId ? undefined : providerId);
-            yield checked(pool, backendId, providerId);
-          }
-        } catch (error) { if (ConnectError.from(error).code !== Code.Unimplemented) throw error; }
+        for await (const { pool } of client.watchPluginEngineAccounts({ backendId, sessionId, providerId }, options)) {
+          current(backendId, signal, true, sessionId ? undefined : providerId);
+          yield checked(pool, backendId, providerId);
+        }
       },
       receipt: async (backendId, operationId, signal, providerId) => {
         current(backendId, signal, false);

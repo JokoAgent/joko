@@ -55,12 +55,14 @@ export function beginEngineAccountInput(pool: ExtensionEngineAccountPool, owner:
     relativeEndpoint: `/v1/credentials/upload/${encodeURIComponent(ticket.credentialUploadTicketId)}` } };
 }
 
-export function readEngineAccountReceipt(store: OperationalStore, owner: Owner, backendId: string, operationId: string, providerId?: string): Receipt | undefined {
+export function readEngineAccountReceipt(store: OperationalStore, owner: Owner, backendId: string, operationId: string,
+  providerId = backendId, expectedBodyHash?: string): Receipt | undefined {
   const operation = store.findOperation<Receipt>(operationId);
   if (!operation) return undefined;
   if (operation.connectionId !== owner.id || operation.kind !== kind || typeof operation.body !== "object"
     || !operation.body || Reflect.get(operation.body, "backendId") !== backendId) throw new ConnectError("The engine account receipt is unavailable.", Code.NotFound);
-  if (providerId !== undefined && (Reflect.get(operation.body, "providerId") ?? backendId) !== providerId) return undefined;
+  if (expectedBodyHash !== undefined && operation.bodyHash !== expectedBodyHash) invalid("The operation ID has different account inputs.");
+  if (Reflect.get(operation.body, "providerId") !== providerId) return undefined;
   if (operation.status === "completed" && operation.response) return operation.response;
   const unknown = !!(operation.error && typeof operation.error === "object" && Reflect.get(operation.error, "stateMayHaveChanged"));
   return { operationId, accountId: "", state: operation.status === "started" ? "pending" : unknown ? "outcome-unknown" : "failed", reason: "" };
@@ -73,15 +75,12 @@ export async function manageEngineAccount(pool: ExtensionEngineAccountPool, owne
   const { store, backendId, credentials } = pool.options;
   const operationId = selection.operationId;
   const providerId = selection.providerId ?? backendId;
-  const body = { backendId, authority: selection.expectedAuthority, revision: selection.expectedRevision.toString(), action: action.case,
+  const body = { backendId, providerId, authority: selection.expectedAuthority, revision: selection.expectedRevision.toString(), action: action.case,
     value: typeof action.value === "string" ? action.value : Object.fromEntries(Object.entries(action.value).filter(([key]) => key !== "$typeName")),
-    ...(providerId === backendId ? {} : { providerId }), ...(credentialUploadTicketId ? { ticketDigest: hash(credentialUploadTicketId) } : {}) };
+    ...(credentialUploadTicketId ? { ticketDigest: hash(credentialUploadTicketId) } : {}) };
   const bodyHash = operationBodyHash(body);
-  const prior = readEngineAccountReceipt(store, owner, backendId, operationId);
-  if (prior) {
-    if (store.getOperation(operationId).bodyHash !== bodyHash) invalid("The operation ID has different account inputs.");
-    return prior;
-  }
+  const prior = readEngineAccountReceipt(store, owner, backendId, operationId, providerId, bodyHash);
+  if (prior) return prior;
   assertSelection(pool, selection);
   const current = () => { store.authorizeConnection(owner.id, owner.authKeyDigest); pool.assertCurrent(); };
   const checkRevision = () => assertSelection(pool, selection);

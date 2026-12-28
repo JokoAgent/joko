@@ -14,7 +14,7 @@ const retiredStrategies = new Map<string, Parameters<Translator>[0]>([
 export function PluginEngineAccounts({ controller, runtime, t, sessionId, taskProvider }: { controller: AppController; runtime: ProviderRuntimeView; t: Translator; sessionId?: string; taskProvider?: string }) {
   const api = controller.pluginEngineAccounts?.();
   if (!api || !runtime.capabilities.has("provider.engine_accounts")) return null;
-  const providerId = taskProvider ?? runtime.id ?? runtime.backendId;
+  const providerId = taskProvider ?? runtime.id;
   const key = JSON.stringify([api.ownerKey, runtime.backendId, providerId, controller.state.connectionGeneration, sessionId]);
   const props = { api, backendId: runtime.backendId, providerId, locale: controller.state.effectiveLocale, t,
     openLink: (url: string) => { void controller.openHttpLink(url, { forceExternal: true }).catch(() => undefined); } };
@@ -40,11 +40,10 @@ function useAccountView(api: PluginEngineAccountsApi, backendId: string, provide
     if (!enabled) return;
     const lifetime = new AbortController();
     let active: AbortController | undefined, accountRetry: AbortController | undefined;
-    let streaming = false, unsupported = false, delivered = 0;
+    let streaming = false, delivered = 0;
     const read = (force: boolean, accountId?: string, kind?: AccountReadKind): void => {
       if (accountRetry || active && !force && !accountId) return;
       const api = apiRef.current;
-      if (kind === "usage" && !api.refreshUsage) return;
       active?.abort();
       const request = new AbortController(), before = delivered; active = request;
       const manual = accountId !== undefined && kind !== undefined ? { accountId, kind } : undefined;
@@ -52,7 +51,7 @@ function useAccountView(api: PluginEngineAccountsApi, backendId: string, provide
         accountRetry = request;
         setRetry({ ...manual, pending: true });
       }
-      const operation = manual?.kind === "usage" && api.refreshUsage
+      const operation = manual?.kind === "usage"
         ? api.refreshUsage(backendId, manual.accountId, request.signal, sessionId, providerId)
         : api.read(backendId, force, request.signal, sessionId, providerId, accountId);
       void operation.then(result => {
@@ -76,16 +75,14 @@ function useAccountView(api: PluginEngineAccountsApi, backendId: string, provide
     };
     const watch = async () => {
       const api = apiRef.current;
-      if (streaming || unsupported || !api.watch) return;
+      if (streaming) return;
       streaming = true;
-      let received = false;
       try {
         for await (const next of api.watch(backendId, lifetime.signal, sessionId, providerId)) {
           if (lifetime.signal.aborted) return;
-          received = true; delivered++;
+          delivered++;
           setPool(next); setFailed(false);
         }
-        if (!received) { unsupported = true; return; }
       } catch {
         // A dropped stream can still recover on this same connection.
       } finally { streaming = false; }
@@ -122,7 +119,7 @@ function TaskAccount({ api, backendId, providerId, sessionId, locale, t, openLin
       {!pool && !failed ? <Spinner label={t("common.loading")} /> : account ? <>
         <h3>{account.identity || t(account.original ? "engineAccounts.original" : "engineAccounts.task")}</h3>
         <AccountFacts row={account} locale={locale} t={t} openLink={url => { verifying.current = account.id; openLink(url); }} />
-        <AccountReadActions row={account} canRefreshUsage={pool?.canRefreshUsage === true && api.refreshUsage !== undefined}
+        <AccountReadActions row={account} canRefreshUsage={pool?.canRefreshUsage === true}
           retry={retry} refresh={refresh} t={t} />
       </> : <p>{t(!pool ? "engineAccounts.readFailed" : pool.boundAccountId ? "engineAccounts.taskUnavailable" : "engineAccounts.unassigned")}</p>}
     </Modal></>;
@@ -166,16 +163,13 @@ function AccountFacts({ row, locale, t, openLink }: Pick<ViewProps, "locale" | "
 }
 
 function AccountControls({ api, backendId, providerId, locale, t, openLink }: ViewProps) {
-  const legacyKey = `joko.engine-account-operation.v1:${api.ownerKey}:${backendId}`;
-  const key = `joko.engine-account-operation.v2:${JSON.stringify([api.ownerKey, backendId, providerId])}`;
+  const key = `joko.engine-account-operation:${JSON.stringify([api.ownerKey, backendId, providerId])}`;
   const apiRef = useRef(api); apiRef.current = api;
   const { pool, failed: readFailed, refresh, retry, verifying } = useAccountView(api, backendId, providerId, true);
-  const [saved] = useState(() => { try {
-    const scoped = sessionStorage.getItem(key);
-    return scoped ? { id: scoped } : { id: sessionStorage.getItem(legacyKey) ?? undefined, legacy: true };
-  } catch { return { id: undefined }; } });
-  const legacy = useRef(saved.legacy ? saved.id : undefined);
-  const [pending, setPending] = useState(saved.id);
+  const [pending, setPending] = useState(() => {
+    try { return sessionStorage.getItem(key) ?? undefined; }
+    catch { return undefined; }
+  });
   const [state, setState] = useState(""), [sending, setSending] = useState(false), [check, setCheck] = useState(0);
   const [login, setLogin] = useState<{ accountId?: string; methodId: string; authority: string; revision: bigint }>();
   const [remove, setRemove] = useState<PluginEngineAccount>();
@@ -205,18 +199,6 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
       try {
         const receipt = await apiRef.current.receipt(backendId, pending, owner.signal, providerId);
         if (owner.signal.aborted) return;
-        if (legacy.current === pending) {
-          if (!receipt) {
-            const other = providerId !== backendId || await apiRef.current.receipt(backendId, pending, owner.signal);
-            if (owner.signal.aborted) return;
-            if (other) { legacy.current = undefined; setPending(undefined); return; }
-          }
-          try {
-            sessionStorage.setItem(key, pending);
-            if (sessionStorage.getItem(legacyKey) === pending) sessionStorage.removeItem(legacyKey);
-          } catch { /* The active view retains its operation. */ }
-          legacy.current = undefined;
-        }
         if (!receipt) { setState("missing"); return; }
         adopted(receipt);
         if (receipt.state === "pending") timer = setTimeout(() => void poll(), 1000);
@@ -224,7 +206,7 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
     };
     timer = setTimeout(() => void poll(), 300);
     return () => { owner.abort(); clearTimeout(timer); };
-  }, [pending, backendId, providerId, key, legacyKey, check, sending]);
+  }, [pending, backendId, providerId, key, check, sending]);
   async function send(action: PluginEngineAccountAction, password?: string) {
     const owner = lifetime.current;
     if (!pool || !owner || posting.current || pending && action.case !== "cancelLoginId") return;
@@ -270,7 +252,7 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
     {pool?.accounts.map((row, index) => <fieldset key={row.id} disabled={busy}>
       <legend>{name(row, index)}</legend>
       <AccountFacts row={row} locale={locale} t={t} openLink={url => { verifying.current = row.id; openLink(url); }} />
-      <AccountReadActions row={row} canRefreshUsage={pool.canRefreshUsage && api.refreshUsage !== undefined}
+      <AccountReadActions row={row} canRefreshUsage={pool.canRefreshUsage}
         retry={retry} refresh={refresh} t={t} />
       {!!pool.methods.length && <>
         {pool.strategy === "weighted" && pool.accounts.length > 1 && <label>{t("engineAccounts.weight")} <select value={row.weight}

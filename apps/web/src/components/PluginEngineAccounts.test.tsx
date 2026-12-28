@@ -38,10 +38,14 @@ function fixture() {
     dispatch();
     return create(PluginEngineAccountReceiptSchema, { operationId, state: "pending" });
   });
-  const api = { ownerKey: "original-connection", read, receipt, manage };
+  const watch = vi.fn<PluginEngineAccountsApi["watch"]>(async function* (_, signal) {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const api = { ownerKey: "original-connection", read, receipt, manage, watch,
+    refreshUsage: vi.fn<PluginEngineAccountsApi["refreshUsage"]>(async () => pool) };
   const openHttpLink = vi.fn(async () => undefined);
   const controller = { state: { connectionGeneration: 1, effectiveLocale: "en" }, pluginEngineAccounts: () => api, openHttpLink } as unknown as AppController;
-  const runtime = { backendId: pool.backendId, capabilities: new Set(["provider.engine_accounts"]) } as unknown as ProviderRuntimeView;
+  const runtime = { id: "engine", backendId: pool.backendId, capabilities: new Set(["provider.engine_accounts"]) } as unknown as ProviderRuntimeView;
   const render = async (target = runtime, sessionId?: string) => {
     await act(async () => root.render(<PluginEngineAccounts controller={controller} t={t} runtime={target} sessionId={sessionId} />));
   };
@@ -80,7 +84,7 @@ it.each([undefined, "task-one"])("refreshes only the account with missing usage 
   const current = create(PluginEngineAccountPoolSchema, { ...f.pool, canRefreshUsage: true,
     accounts: [{ ...f.pool.accounts[0]!, state: "signed-out" }, { ...row, quota: expired }] });
   const refreshed = create(PluginEngineAccountPoolSchema, { ...current, accounts: [current.accounts[0]!, row] });
-  const refreshUsage = vi.fn<NonNullable<PluginEngineAccountsApi["refreshUsage"]>>()
+  const refreshUsage = vi.fn<PluginEngineAccountsApi["refreshUsage"]>()
     .mockRejectedValueOnce(new Error("Original update unavailable")).mockResolvedValueOnce(refreshed);
   Object.assign(f.api, { refreshUsage });
   f.read.mockResolvedValue(current);
@@ -119,7 +123,7 @@ it("keeps a newer streamed account over an old read and discards a late frame af
   const f = fixture(), live = create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [create(PluginEngineAccountSchema, { id: "default", identity: "Live identity", running: 2 })] });
   let releaseRead!: (value: typeof f.pool) => void, releaseFrame!: () => void;
   f.read.mockImplementationOnce(() => new Promise(resolve => { releaseRead = resolve; }));
-  const watch = vi.fn<NonNullable<PluginEngineAccountsApi["watch"]>>(async function* () {
+  const watch = vi.fn<PluginEngineAccountsApi["watch"]>(async function* () {
     yield live;
     await new Promise<void>(resolve => { releaseFrame = resolve; });
     yield f.pool;
@@ -136,9 +140,9 @@ it("keeps a newer streamed account over an old read and discards a late frame af
   expect(host.textContent).toBe("");
 });
 
-it("reads accounts from an older service and retries an interrupted stream on the next focus", async () => {
+it("reopens the account stream on focus after a connection error or a close before the first frame", async () => {
   const f = fixture();
-  const watch = vi.fn<NonNullable<PluginEngineAccountsApi["watch"]>>(async function* () {});
+  const watch = vi.fn<PluginEngineAccountsApi["watch"]>(async function* () {});
   watch.mockImplementationOnce(async function* () { throw new Error("Connection interrupted"); });
   Object.assign(f.api, { watch });
   await f.render();
@@ -148,7 +152,7 @@ it("reads accounts from an older service and retries an interrupted stream on th
   const changed = create(PluginEngineAccountPoolSchema, { ...f.pool, accounts: [create(PluginEngineAccountSchema, { id: "default", identity: "Original after sign-in" })] });
   f.read.mockResolvedValue(changed);
   await act(async () => window.dispatchEvent(new Event("focus")));
-  expect(host.textContent).toContain("Original after sign-in"); expect(watch).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Original after sign-in"); expect(watch).toHaveBeenCalledTimes(3);
   expect(f.manage).not.toHaveBeenCalled();
 });
 
@@ -179,7 +183,7 @@ it("keeps the submitted sign-in operation across remount without sending another
   const [submitted, action, originalId, , , secret] = f.manage.mock.calls[0]!;
   expect(submitted).toBe(f.pool); expect(action).toMatchObject({ case: "login", value: { methodId: "token" } });
   expect(secret).toBe("private-fixture-input"); expect(field.value).toBe("");
-  expect(sessionStorage.getItem('joko.engine-account-operation.v2:["original-connection","engine","engine"]')).toBe(originalId);
+  expect(sessionStorage.getItem('joko.engine-account-operation:["original-connection","engine","engine"]')).toBe(originalId);
   expect(JSON.stringify(sessionStorage)).not.toContain("private-fixture-input");
   await act(async () => root.render(null)); await f.render();
   await act(async () => vi.advanceTimersByTimeAsync(350));
@@ -188,22 +192,24 @@ it("keeps the submitted sign-in operation across remount without sending another
   expect(host.textContent).toContain(t("engineAccounts.saved"));
 });
 
-it("recovers a legacy pending login only on its original provider and never offers cancellation on another provider", async () => {
+it("only reads the selected provider's pending sign-in and never offers cancellation on another provider", async () => {
   vi.useFakeTimers();
   const f = fixture();
-  const old = "joko.engine-account-operation.v1:original-connection:engine";
-  sessionStorage.setItem(old, "old-login");
-  f.receipt.mockImplementation(async (_, id, __, providerId) => providerId === "engine" ? undefined
-    : create(PluginEngineAccountReceiptSchema, { operationId: id, state: "pending" }));
+  const key = 'joko.engine-account-operation:["original-connection","engine","split"]';
+  sessionStorage.setItem(key, "pending-login");
+  f.receipt.mockImplementation(async (_, operationId) => create(PluginEngineAccountReceiptSchema, { operationId, state: "pending" }));
   await f.render(); await act(async () => vi.advanceTimersByTimeAsync(350));
-  expect(sessionStorage.getItem(old)).toBe("old-login");
+  expect(f.receipt).not.toHaveBeenCalled();
   expect(host.textContent).not.toContain(t("engineAccounts.checkReceipt"));
   f.read.mockResolvedValue(create(PluginEngineAccountPoolSchema, { ...f.pool, providerId: "split" }));
   await f.render({ ...f.runtime, id: "split" }); await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(f.receipt).toHaveBeenCalledExactlyOnceWith("engine", "pending-login", expect.any(AbortSignal), "split");
   expect(host.textContent).toContain(t("providerLogin.cancel"));
-  expect(sessionStorage.getItem(old)).toBeNull();
-  expect(sessionStorage.getItem('joko.engine-account-operation.v2:["original-connection","engine","split"]')).toBe("old-login");
-  await f.render(); await act(async () => vi.advanceTimersByTimeAsync(350));
+  expect(sessionStorage.getItem(key)).toBe("pending-login");
+  f.read.mockResolvedValue(f.pool);
+  await f.render(); await act(async () => vi.advanceTimersByTimeAsync(1_500));
+  expect(f.receipt).toHaveBeenCalledOnce();
+  expect(host.textContent).not.toContain(t("providerLogin.cancel"));
   expect(host.textContent).not.toContain(t("engineAccounts.checkReceipt")); expect(f.manage).not.toHaveBeenCalled();
 });
 it("shows only the current task's bound account and retires a stale connection read", async () => {

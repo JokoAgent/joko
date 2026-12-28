@@ -198,7 +198,12 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
     await waitFor(named, result => result.providers.some(provider => provider.providerId === split), "the separate provider appeared in the formal model catalog");
     const splitLogin = selected(await providerPool(split), "start-split-login");
     expect((await restored.backend.managePluginEngineAccount({ selection: splitLogin, action: { case: "login", value: { methodId: "web" } } })).receipt?.state).toBe("pending");
+    expect((await restored.backend.getPluginEngineAccounts({ backendId, operationId: splitLogin.operationId })).receipt).toBeUndefined();
     expect((await restored.backend.getPluginEngineAccounts({ backendId, providerId: backendId, operationId: splitLogin.operationId })).receipt).toBeUndefined();
+    await expect(restored.backend.managePluginEngineAccount({ selection: { ...splitLogin, providerId: backendId },
+      action: { case: "login", value: { methodId: "web" } } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await restored.backend.managePluginEngineAccount({ selection: splitLogin,
+      action: { case: "login", value: { methodId: "web" } } })).receipt?.state).toBe("pending");
     expect((await restored.backend.managePluginEngineAccount({ selection: selected(await providerPool(backendId), "cancel-wrong-provider"),
       action: { case: "cancelLoginId", value: splitLogin.operationId } })).receipt).toMatchObject({ state: "failed", reason: "login-unavailable" });
     expect((await restored.backend.getPluginEngineAccounts({ backendId, providerId: split, operationId: splitLogin.operationId })).receipt?.state).toBe("pending");

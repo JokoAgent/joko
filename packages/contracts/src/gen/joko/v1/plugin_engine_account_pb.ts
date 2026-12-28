@@ -382,6 +382,9 @@ export type GetPluginEngineAccountsRequest = Message<"joko.v1.GetPluginEngineAcc
   operationId?: string | undefined;
 
   /**
+   * Receipt reads select the base provider when omitted. A split provider
+   * must be named explicitly. Task reads use the task's bound provider.
+   *
    * @generated from field: optional string provider_id = 5;
    */
   providerId?: string | undefined;

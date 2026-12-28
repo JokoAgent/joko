@@ -2,6 +2,7 @@ import { TransportFault, type RpcTransport, type RpcTransportHandlers } from "@j
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { EngineAccountUnavailable, ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
+import { readEngineAccountReceipt } from "./extension-engine-account-control.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
@@ -78,6 +79,24 @@ it("keeps an old isolated login inaccessible after an engine is approved for ori
     expect(publicView.accounts[0]?.paused).toBe(false);
     expect(launch).toHaveBeenCalledOnce();
   } finally { await pool.close(); store.close(); }
+});
+
+it("binds a sign-in receipt to the submitting connection, backend and exact provider", () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    const owner = store.createConnection({ id: "original", name: "Original", authKeyDigest: "original-digest" });
+    const backendId = "engine", providerId = "engine-abcdef01", id = "split-login";
+    store.claimAuthorizedDeferredEffectOperation(owner.id, owner.authKeyDigest, {
+      id, kind: "managePluginEngineAccount", body: { backendId, providerId, action: "login" }
+    }, () => {});
+    const { bodyHash } = store.getOperation(id);
+    expect(readEngineAccountReceipt(store, owner, backendId, id)).toBeUndefined();
+    expect(readEngineAccountReceipt(store, owner, backendId, id, backendId)).toBeUndefined();
+    expect(readEngineAccountReceipt(store, owner, backendId, id, providerId, bodyHash)).toMatchObject({ operationId: id, state: "pending" });
+    expect(() => readEngineAccountReceipt(store, owner, backendId, id, providerId, "another-selection")).toThrow("different account inputs");
+    expect(() => readEngineAccountReceipt(store, { ...owner, id: "other" }, backendId, id, providerId)).toThrow("unavailable");
+    expect(() => readEngineAccountReceipt(store, owner, "other", id, providerId)).toThrow("unavailable");
+  } finally { store.close(); }
 });
 
 function probeFixture() {
