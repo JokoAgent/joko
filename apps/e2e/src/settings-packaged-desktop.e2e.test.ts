@@ -818,6 +818,11 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   const shortcut = process.platform === "win32" ? "Alt+P" : "Space";
   await expect.poll(() => row(original).getAttribute("aria-keyshortcuts")).toBe(shortcut);
   await expect.poll(() => row(alternative).getAttribute("aria-selected")).toBe("true");
+  // The tree is interactive before the initial document and watch resync finish.
+  // Exercise the shortcut with the other file already open in the editor.
+  const documentLine = page.locator(".workspace-files-route__document .cm-line")
+    .filter({ hasText: `Packaged preview fixture for ${alternative}` });
+  await documentLine.waitFor({ state: "visible" });
   const nativeWindow = await application.browserWindow(page);
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
@@ -850,8 +855,21 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
       }]);
     } finally { await delivery.dispose(); }
   };
+  const expectPreview = async (name: string) => {
+    try {
+      await expect.poll(() => observe.opened(join(projectPath, name)), { timeout: 15_000 }).toBe(true);
+    } catch (cause) {
+      const state = {
+        ownerFocused: await nativeWindow.evaluate(owner => owner.isFocused()),
+        rowFocused: await row(name).evaluateAll(items => items.some(item => item.ownerDocument.activeElement === item)),
+        editorVisible: await documentLine.isVisible(),
+        previewError: await page.getByText(/This file cannot be previewed in Joko\.|Joko 无法预览此文件。/u).isVisible()
+      };
+      throw new Error(`Missing native preview for ${name} ${JSON.stringify(state)}`, { cause });
+    }
+  };
   await pressPreview(original);
-  await expect.poll(() => observe.opened(join(projectPath, original)), { timeout: 15_000 }).toBe(true);
+  await expectPreview(original);
   expect(await row(alternative).getAttribute("aria-selected")).toBe("true");
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await row(alternative).focus();
@@ -862,7 +880,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     expect(await observe.closed()).toBe(true);
   }
   await pressPreview(alternative);
-  await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
+  await expectPreview(alternative);
   if (process.platform === "win32") {
     // Each Alt+P starts a fresh hidden-console helper. Confirm the next
     // owned preview also becomes visible after retiring the previous one.
@@ -870,7 +888,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     await row(original).focus();
     await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
     await pressPreview(alternative);
-    await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
+    await expectPreview(alternative);
   }
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
   await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
