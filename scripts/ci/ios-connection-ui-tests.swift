@@ -1375,18 +1375,23 @@ final class JokoConnectionUITests: XCTestCase {
                 }
                 screenshot("ios-app-icon-choices")
             }
+            waitForStableLayout(option, requireButton: true)
             tapModelControl(option, "the \(title) Home Screen icon")
+            wait(option, "exists == false")
             // Depending on iOS, the icon-change acknowledgement belongs to
             // the app or SpringBoard. A settings error must still fail readback.
             let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                if self.app.alerts["App icon"].firstMatch.exists { return true }
                 for ui in [self.app!, springboard] {
                     let ok = ui.alerts.buttons["OK"].firstMatch
                     if ok.exists && ok.isHittable { ok.tap(); return false }
                 }
                 return iconMenu.exists && iconMenu.isEnabled && (iconMenu.value as? String) == title
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 20), .completed, "iOS did not apply the chosen icon.")
+            let result = XCTWaiter.wait(for: [settled], timeout: 20)
+            XCTAssertFalse(app.alerts["App icon"].firstMatch.exists, "Joko reported an icon change error for \(title).")
+            XCTAssertEqual(result, .completed, "iOS did not apply \(title), current value \(String(describing: iconMenu.value)).")
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko after changing the icon")
             openSettings()
             wait(iconMenu, "exists == true AND value == '\(title)'")

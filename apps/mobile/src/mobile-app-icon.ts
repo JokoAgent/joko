@@ -29,7 +29,8 @@ export async function readMobileAppIcon(binding: MobileAppIconBinding): Promise<
     if (!Array.isArray(state.available)) return;
     const available = choices.filter(key => key === "default" || state.available.includes(names[key]));
     if (available.length < 2) return;
-    const current = available.find(key => names[key] === state.current) ?? "default";
+    const current = available.find(key => names[key] === state.current);
+    if (!current) return;
     return { current, choices: available, darkArtwork: state.dark === true };
   } catch { return; }
 }

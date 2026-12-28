@@ -574,6 +574,25 @@ describe("MobileSettingsScreen", () => {
     expect(item("open")).toBeNull();
   });
 
+  it("reads a delayed return to the default icon without replaying the system request", async () => {
+    const current = { current: "JokoPortrait", available: ["JokoPortrait"], dark: true };
+    const read = vi.fn(async () => ({ ...current }))
+      .mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, current: "" });
+    const select = vi.fn(async () => undefined);
+    native.iconBinding.mockReturnValue({ read, select });
+    const view = mount();
+    await act(async () => {});
+    const item = (name: string) => view.container.querySelector<HTMLButtonElement>(`[data-testid="settings.appIcon.${name}"]`)!;
+    await act(async () => item("open").click());
+    await act(async () => item("default").click());
+    expect(item("open").textContent).toContain("Portrait");
+    expect(item("open").disabled).toBe(true);
+    await act(async () => { await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3)); });
+    expect(item("open").textContent).toContain("Default");
+    expect(select).toHaveBeenCalledExactlyOnceWith("");
+    expect(item("open").disabled).toBe(false);
+  });
+
   it("hides iOS app icons when a read completes after the settings screen has left the foreground", async () => {
     const pending = deferred<{ current: string; available: string[]; dark: boolean }>();
     native.iconBinding.mockReturnValue({ read: () => pending.promise, select: vi.fn() });

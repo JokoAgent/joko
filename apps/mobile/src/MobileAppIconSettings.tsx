@@ -42,18 +42,30 @@ export function MobileAppIconSettings({ foreground, colors, language }: {
     pending.current = true;
     ++request.current;
     setSaving(true);
-    let fallback = state;
+    let failed = false;
     try {
       await selectMobileAppIcon(binding, choice, state);
-      fallback = { ...state, current: choice };
     } catch {
-      if (active.current) Alert.alert(title, mobileMessage(language, "settings.appIcon.error"));
-    } finally {
-      const confirmed = await readMobileAppIcon(binding);
-      pending.current = false;
-      if (active.current) setState(confirmed ?? fallback);
-      setSaving(false);
+      failed = true;
     }
+    // UIKit's acknowledgement can straddle inactive → active. Re-read the owner
+    // after that transition without issuing another icon change. A successful
+    // callback alone cannot establish what the Home Screen currently displays.
+    let confirmed = await readMobileAppIcon(binding);
+    for (const delay of [100, 250, 500, 1000]) {
+      if (failed || !active.current || (confirmed && confirmed.current !== state.current)) break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (!active.current) break;
+      confirmed = await readMobileAppIcon(binding);
+    }
+    pending.current = false;
+    if (active.current) {
+      if (confirmed) setState(confirmed);
+      if (failed || !confirmed || confirmed.current === state.current) {
+        Alert.alert(title, mobileMessage(language, "settings.appIcon.error"));
+      }
+    }
+    setSaving(false);
   };
 
   return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
