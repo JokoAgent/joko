@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/renderer_settings.proto.
  */
 export const file_joko_v1_renderer_settings: GenFile = /*@__PURE__*/
-  fileDesc("Ch9qb2tvL3YxL3JlbmRlcmVyX3NldHRpbmdzLnByb3RvEgdqb2tvLnYxIjMKHFdhdGNoUmVuZGVyZXJTZXR0aW5nc1JlcXVlc3QSEwoLZG9jdW1lbnRfaWQYASABKAkiMwodV2F0Y2hSZW5kZXJlclNldHRpbmdzUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCSJHChxDbGFpbVJlbmRlcmVyU2V0dGluZ3NSZXF1ZXN0EhMKC2RvY3VtZW50X2lkGAEgASgJEhIKCnJlcXVlc3RfaWQYAiABKAki0QMKGlJlbmRlcmVyUHJlZmVyZW5jZVNldHRpbmdzEg0KBXRoZW1lGAEgASgJEhAKCGxhbmd1YWdlGAIgASgJEhoKDW5vdGlmaWNhdGlvbnMYAyABKAhIAIgBARIVCg1zZW5kX3Nob3J0Y3V0GAQgASgJEhoKEmZvbGxvd191cF9iZWhhdmlvchgFIAEoCRIRCgl3ZWJfbGlua3MYBiABKAkSEwoLbG9jYWxfbGlua3MYByABKAkSEwoLc3RyZWFtX2ZhZGUYCCABKAkSHwoSbWVzc2FnZV9uYXZpZ2F0aW9uGAkgASgISAGIAQESJQoYc2hvd19pZ25vcmVkX2RpcmVjdG9yaWVzGAogASgISAKIAQESIQoUaG9tZV91c2FnZV9kYXNoYm9hcmQYCyABKAhIA4gBARIiChV3b3JrdHJlZV9tb2RlbF9uYW1pbmcYDCABKAhIBIgBAUIQCg5fbm90aWZpY2F0aW9uc0IVChNfbWVzc2FnZV9uYXZpZ2F0aW9uQhsKGV9zaG93X2lnbm9yZWRfZGlyZWN0b3JpZXNCFwoVX2hvbWVfdXNhZ2VfZGFzaGJvYXJkQhgKFl93b3JrdHJlZV9tb2RlbF9uYW1pbmcihQIKGlJlbmRlcmVyQXBwZWFyYW5jZVNldHRpbmdzEhYKCXVpX2ZhbWlseRgBIAEoCUgAiAEBEhgKC2NvZGVfZmFtaWx5GAIgASgJSAGIAQESHAoPdGVybWluYWxfZmFtaWx5GAMgASgJSAKIAQESDwoHdWlfc2l6ZRgEIAEoDRIRCgljb2RlX3NpemUYBSABKA0SGgoNdGVybWluYWxfc2l6ZRgGIAEoDUgDiAEBEhMKC3dpbmRvd196b29tGAcgASgBQgwKCl91aV9mYW1pbHlCDgoMX2NvZGVfZmFtaWx5QhIKEF90ZXJtaW5hbF9mYW1pbHlCEAoOX3Rlcm1pbmFsX3NpemUimQEKFVJlbmRlcmVyU2V0dGluZ3NWYWx1ZRI6CgtwcmVmZXJlbmNlcxgBIAEoCzIjLmpva28udjEuUmVuZGVyZXJQcmVmZXJlbmNlU2V0dGluZ3NIABI5CgphcHBlYXJhbmNlGAIgASgLMiMuam9rby52MS5SZW5kZXJlckFwcGVhcmFuY2VTZXR0aW5nc0gAQgkKB3NlY3Rpb24ijAEKFVJlbmRlcmVyU2V0dGluZ3NTdGF0ZRIQCghyZXZpc2lvbhgBIAEoCRIvCgdjdXJyZW50GAIgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzVmFsdWUSMAoIZGVmYXVsdHMYAyABKAsyHi5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NWYWx1ZSKjAQoVUmVuZGVyZXJTZXR0aW5nc1dyaXRlEhYKDmludGVyYWN0aW9uX2lkGAEgASgJEjAKCGV4cGVjdGVkGAIgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzU3RhdGUSMQoJcmVxdWVzdGVkGAMgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzVmFsdWUSDQoFcmVzZXQYBCABKAgiqwEKHUNsYWltUmVuZGVyZXJTZXR0aW5nc1Jlc3BvbnNlEhQKDHJlbWFpbmluZ19tcxgBIAEoDRISCgpzZXNzaW9uX2lkGAIgASgJEjEKB3NlY3Rpb24YAyABKA4yIC5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NTZWN0aW9uEi0KBXdyaXRlGAQgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzV3JpdGUilgEKHFJlcGx5UmVuZGVyZXJTZXR0aW5nc1JlcXVlc3QSEwoLZG9jdW1lbnRfaWQYASABKAkSEgoKcmVxdWVzdF9pZBgCIAEoCRIvCgVzdGF0ZRgDIAEoCzIeLmpva28udjEuUmVuZGVyZXJTZXR0aW5nc1N0YXRlSAASEgoIY29uZmxpY3QYBCABKAhIAEIICgZyZXN1bHQiMQodUmVwbHlSZW5kZXJlclNldHRpbmdzUmVzcG9uc2USEAoIYWNjZXB0ZWQYASABKAgqmQEKF1JlbmRlcmVyU2V0dGluZ3NTZWN0aW9uEikKJVJFTkRFUkVSX1NFVFRJTkdTX1NFQ1RJT05fVU5TUEVDSUZJRUQQABIpCiVSRU5ERVJFUl9TRVRUSU5HU19TRUNUSU9OX1BSRUZFUkVOQ0VTEAESKAokUkVOREVSRVJfU0VUVElOR1NfU0VDVElPTl9BUFBFQVJBTkNFEAIy0wIKF1JlbmRlcmVyU2V0dGluZ3NTZXJ2aWNlEmgKFVdhdGNoUmVuZGVyZXJTZXR0aW5ncxIlLmpva28udjEuV2F0Y2hSZW5kZXJlclNldHRpbmdzUmVxdWVzdBomLmpva28udjEuV2F0Y2hSZW5kZXJlclNldHRpbmdzUmVzcG9uc2UwARJmChVDbGFpbVJlbmRlcmVyU2V0dGluZ3MSJS5qb2tvLnYxLkNsYWltUmVuZGVyZXJTZXR0aW5nc1JlcXVlc3QaJi5qb2tvLnYxLkNsYWltUmVuZGVyZXJTZXR0aW5nc1Jlc3BvbnNlEmYKFVJlcGx5UmVuZGVyZXJTZXR0aW5ncxIlLmpva28udjEuUmVwbHlSZW5kZXJlclNldHRpbmdzUmVxdWVzdBomLmpva28udjEuUmVwbHlSZW5kZXJlclNldHRpbmdzUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("Ch9qb2tvL3YxL3JlbmRlcmVyX3NldHRpbmdzLnByb3RvEgdqb2tvLnYxIjMKHFdhdGNoUmVuZGVyZXJTZXR0aW5nc1JlcXVlc3QSEwoLZG9jdW1lbnRfaWQYASABKAkiMwodV2F0Y2hSZW5kZXJlclNldHRpbmdzUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCSJHChxDbGFpbVJlbmRlcmVyU2V0dGluZ3NSZXF1ZXN0EhMKC2RvY3VtZW50X2lkGAEgASgJEhIKCnJlcXVlc3RfaWQYAiABKAki0QMKGlJlbmRlcmVyUHJlZmVyZW5jZVNldHRpbmdzEg0KBXRoZW1lGAEgASgJEhAKCGxhbmd1YWdlGAIgASgJEhoKDW5vdGlmaWNhdGlvbnMYAyABKAhIAIgBARIVCg1zZW5kX3Nob3J0Y3V0GAQgASgJEhoKEmZvbGxvd191cF9iZWhhdmlvchgFIAEoCRIRCgl3ZWJfbGlua3MYBiABKAkSEwoLbG9jYWxfbGlua3MYByABKAkSEwoLc3RyZWFtX2ZhZGUYCCABKAkSHwoSbWVzc2FnZV9uYXZpZ2F0aW9uGAkgASgISAGIAQESJQoYc2hvd19pZ25vcmVkX2RpcmVjdG9yaWVzGAogASgISAKIAQESIQoUaG9tZV91c2FnZV9kYXNoYm9hcmQYCyABKAhIA4gBARIiChV3b3JrdHJlZV9tb2RlbF9uYW1pbmcYDCABKAhIBIgBAUIQCg5fbm90aWZpY2F0aW9uc0IVChNfbWVzc2FnZV9uYXZpZ2F0aW9uQhsKGV9zaG93X2lnbm9yZWRfZGlyZWN0b3JpZXNCFwoVX2hvbWVfdXNhZ2VfZGFzaGJvYXJkQhgKFl93b3JrdHJlZV9tb2RlbF9uYW1pbmcivAIKGlJlbmRlcmVyQXBwZWFyYW5jZVNldHRpbmdzEhYKCXVpX2ZhbWlseRgBIAEoCUgAiAEBEhgKC2NvZGVfZmFtaWx5GAIgASgJSAGIAQESHAoPdGVybWluYWxfZmFtaWx5GAMgASgJSAKIAQESDwoHdWlfc2l6ZRgEIAEoDRIRCgljb2RlX3NpemUYBSABKA0SGgoNdGVybWluYWxfc2l6ZRgGIAEoDUgDiAEBEhMKC3dpbmRvd196b29tGAcgASgBEjUKCXdhbGxwYXBlchgIIAEoCzIiLmpva28udjEuUmVuZGVyZXJXYWxscGFwZXJTZXR0aW5nc0IMCgpfdWlfZmFtaWx5Qg4KDF9jb2RlX2ZhbWlseUISChBfdGVybWluYWxfZmFtaWx5QhAKDl90ZXJtaW5hbF9zaXplIo8BChlSZW5kZXJlcldhbGxwYXBlclNldHRpbmdzEgwKBG1vZGUYASABKAkSFAoHb3ZlcmxheRgCIAEoAUgAiAEBEhcKCnZpc2liaWxpdHkYAyABKAFIAYgBARIRCgRibHVyGAQgASgNSAKIAQFCCgoIX292ZXJsYXlCDQoLX3Zpc2liaWxpdHlCBwoFX2JsdXIimQEKFVJlbmRlcmVyU2V0dGluZ3NWYWx1ZRI6CgtwcmVmZXJlbmNlcxgBIAEoCzIjLmpva28udjEuUmVuZGVyZXJQcmVmZXJlbmNlU2V0dGluZ3NIABI5CgphcHBlYXJhbmNlGAIgASgLMiMuam9rby52MS5SZW5kZXJlckFwcGVhcmFuY2VTZXR0aW5nc0gAQgkKB3NlY3Rpb24ixAEKFVJlbmRlcmVyU2V0dGluZ3NTdGF0ZRIQCghyZXZpc2lvbhgBIAEoCRIvCgdjdXJyZW50GAIgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzVmFsdWUSMAoIZGVmYXVsdHMYAyABKAsyHi5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NWYWx1ZRIfChJ3YWxscGFwZXJfcmV2aXNpb24YBCABKARIAIgBAUIVChNfd2FsbHBhcGVyX3JldmlzaW9uIqMBChVSZW5kZXJlclNldHRpbmdzV3JpdGUSFgoOaW50ZXJhY3Rpb25faWQYASABKAkSMAoIZXhwZWN0ZWQYAiABKAsyHi5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NTdGF0ZRIxCglyZXF1ZXN0ZWQYAyABKAsyHi5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NWYWx1ZRINCgVyZXNldBgEIAEoCCKrAQodQ2xhaW1SZW5kZXJlclNldHRpbmdzUmVzcG9uc2USFAoMcmVtYWluaW5nX21zGAEgASgNEhIKCnNlc3Npb25faWQYAiABKAkSMQoHc2VjdGlvbhgDIAEoDjIgLmpva28udjEuUmVuZGVyZXJTZXR0aW5nc1NlY3Rpb24SLQoFd3JpdGUYBCABKAsyHi5qb2tvLnYxLlJlbmRlcmVyU2V0dGluZ3NXcml0ZSKWAQocUmVwbHlSZW5kZXJlclNldHRpbmdzUmVxdWVzdBITCgtkb2N1bWVudF9pZBgBIAEoCRISCgpyZXF1ZXN0X2lkGAIgASgJEi8KBXN0YXRlGAMgASgLMh4uam9rby52MS5SZW5kZXJlclNldHRpbmdzU3RhdGVIABISCghjb25mbGljdBgEIAEoCEgAQggKBnJlc3VsdCIxCh1SZXBseVJlbmRlcmVyU2V0dGluZ3NSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCCqZAQoXUmVuZGVyZXJTZXR0aW5nc1NlY3Rpb24SKQolUkVOREVSRVJfU0VUVElOR1NfU0VDVElPTl9VTlNQRUNJRklFRBAAEikKJVJFTkRFUkVSX1NFVFRJTkdTX1NFQ1RJT05fUFJFRkVSRU5DRVMQARIoCiRSRU5ERVJFUl9TRVRUSU5HU19TRUNUSU9OX0FQUEVBUkFOQ0UQAjLTAgoXUmVuZGVyZXJTZXR0aW5nc1NlcnZpY2USaAoVV2F0Y2hSZW5kZXJlclNldHRpbmdzEiUuam9rby52MS5XYXRjaFJlbmRlcmVyU2V0dGluZ3NSZXF1ZXN0GiYuam9rby52MS5XYXRjaFJlbmRlcmVyU2V0dGluZ3NSZXNwb25zZTABEmYKFUNsYWltUmVuZGVyZXJTZXR0aW5ncxIlLmpva28udjEuQ2xhaW1SZW5kZXJlclNldHRpbmdzUmVxdWVzdBomLmpva28udjEuQ2xhaW1SZW5kZXJlclNldHRpbmdzUmVzcG9uc2USZgoVUmVwbHlSZW5kZXJlclNldHRpbmdzEiUuam9rby52MS5SZXBseVJlbmRlcmVyU2V0dGluZ3NSZXF1ZXN0GiYuam9rby52MS5SZXBseVJlbmRlcmVyU2V0dGluZ3NSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message joko.v1.WatchRendererSettingsRequest
@@ -183,6 +183,13 @@ export type RendererAppearanceSettings = Message<"joko.v1.RendererAppearanceSett
    * @generated from field: double window_zoom = 7;
    */
   windowZoom: number;
+
+  /**
+   * Only a client with a device-local wallpaper owner can offer these fields.
+   *
+   * @generated from field: joko.v1.RendererWallpaperSettings wallpaper = 8;
+   */
+  wallpaper?: RendererWallpaperSettings | undefined;
 };
 
 /**
@@ -191,6 +198,40 @@ export type RendererAppearanceSettings = Message<"joko.v1.RendererAppearanceSett
  */
 export const RendererAppearanceSettingsSchema: GenMessage<RendererAppearanceSettings> = /*@__PURE__*/
   messageDesc(file_joko_v1_renderer_settings, 4);
+
+/**
+ * @generated from message joko.v1.RendererWallpaperSettings
+ */
+export type RendererWallpaperSettings = Message<"joko.v1.RendererWallpaperSettings"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional double overlay = 2;
+   */
+  overlay?: number | undefined;
+
+  /**
+   * Absence follows the theme and overlay or the default blur.
+   *
+   * @generated from field: optional double visibility = 3;
+   */
+  visibility?: number | undefined;
+
+  /**
+   * @generated from field: optional uint32 blur = 4;
+   */
+  blur?: number | undefined;
+};
+
+/**
+ * Describes the message joko.v1.RendererWallpaperSettings.
+ * Use `create(RendererWallpaperSettingsSchema)` to create a new message.
+ */
+export const RendererWallpaperSettingsSchema: GenMessage<RendererWallpaperSettings> = /*@__PURE__*/
+  messageDesc(file_joko_v1_renderer_settings, 5);
 
 /**
  * @generated from message joko.v1.RendererSettingsValue
@@ -219,7 +260,7 @@ export type RendererSettingsValue = Message<"joko.v1.RendererSettingsValue"> & {
  * Use `create(RendererSettingsValueSchema)` to create a new message.
  */
 export const RendererSettingsValueSchema: GenMessage<RendererSettingsValue> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 5);
+  messageDesc(file_joko_v1_renderer_settings, 6);
 
 /**
  * @generated from message joko.v1.RendererSettingsState
@@ -241,6 +282,13 @@ export type RendererSettingsState = Message<"joko.v1.RendererSettingsState"> & {
    * @generated from field: joko.v1.RendererSettingsValue defaults = 3;
    */
   defaults?: RendererSettingsValue | undefined;
+
+  /**
+   * The image and its location stay with the native store.
+   *
+   * @generated from field: optional uint64 wallpaper_revision = 4;
+   */
+  wallpaperRevision?: bigint | undefined;
 };
 
 /**
@@ -248,7 +296,7 @@ export type RendererSettingsState = Message<"joko.v1.RendererSettingsState"> & {
  * Use `create(RendererSettingsStateSchema)` to create a new message.
  */
 export const RendererSettingsStateSchema: GenMessage<RendererSettingsState> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 6);
+  messageDesc(file_joko_v1_renderer_settings, 7);
 
 /**
  * @generated from message joko.v1.RendererSettingsWrite
@@ -280,7 +328,7 @@ export type RendererSettingsWrite = Message<"joko.v1.RendererSettingsWrite"> & {
  * Use `create(RendererSettingsWriteSchema)` to create a new message.
  */
 export const RendererSettingsWriteSchema: GenMessage<RendererSettingsWrite> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 7);
+  messageDesc(file_joko_v1_renderer_settings, 8);
 
 /**
  * @generated from message joko.v1.ClaimRendererSettingsResponse
@@ -314,7 +362,7 @@ export type ClaimRendererSettingsResponse = Message<"joko.v1.ClaimRendererSettin
  * Use `create(ClaimRendererSettingsResponseSchema)` to create a new message.
  */
 export const ClaimRendererSettingsResponseSchema: GenMessage<ClaimRendererSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 8);
+  messageDesc(file_joko_v1_renderer_settings, 9);
 
 /**
  * @generated from message joko.v1.ReplyRendererSettingsRequest
@@ -353,7 +401,7 @@ export type ReplyRendererSettingsRequest = Message<"joko.v1.ReplyRendererSetting
  * Use `create(ReplyRendererSettingsRequestSchema)` to create a new message.
  */
 export const ReplyRendererSettingsRequestSchema: GenMessage<ReplyRendererSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 9);
+  messageDesc(file_joko_v1_renderer_settings, 10);
 
 /**
  * @generated from message joko.v1.ReplyRendererSettingsResponse
@@ -370,7 +418,7 @@ export type ReplyRendererSettingsResponse = Message<"joko.v1.ReplyRendererSettin
  * Use `create(ReplyRendererSettingsResponseSchema)` to create a new message.
  */
 export const ReplyRendererSettingsResponseSchema: GenMessage<ReplyRendererSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_renderer_settings, 10);
+  messageDesc(file_joko_v1_renderer_settings, 11);
 
 /**
  * @generated from enum joko.v1.RendererSettingsSection

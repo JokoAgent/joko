@@ -1,10 +1,12 @@
 import type { Client } from "@connectrpc/connect";
 import { PermissionDecisionKind, RendererSettingsService, isDesktopAppearanceStoreId, rendererSectionName,
-  rendererSettingsReview, rendererStateFromWire, rendererStateWire, rendererValueFromWire,
+  rendererSettingsReview, rendererStateFromWire, rendererStateWire, rendererValueFromWire, rendererValue,
+  rendererWallpaperFields, desktopAppearanceFields, type RendererWallpaper,
   type RendererSection, type RendererSnapshot, type RendererValue } from "@joko/contracts";
 import type { InteractionResolutionDraft, InteractionView } from "./model.js";
 import type { LocalState, UiPreferences } from "./local-state.js";
 import { randomUuid } from "./web-crypto.js";
+import { currentWallpaperApi, normalizeWallpaperSettings } from "./wallpaper-settings.js";
 
 interface Grant {
   title: string;
@@ -48,7 +50,7 @@ export class RendererSettingsApprovals {
     if (!grant || grant.sessionId !== sessionId || reset !== grant.reset || performance.now() >= grant.until
       || reset && (section !== "appearance" || JSON.stringify(requested) !== JSON.stringify(expected.defaults))) throw invalid();
     const matches = [false, true].some(zh => {
-      const review = rendererSettingsReview(section, expected.value, requested, reset, zh);
+      const review = rendererSettingsReview(section, expected.value, requested, reset, zh, expected.wallpaperRevision);
       return review.title === grant.title && review.summary === grant.summary;
     });
     if (!matches || !await grant.submitted) throw invalid();
@@ -66,6 +68,15 @@ interface Host {
   publish(settings: UiPreferences, themeChanged: boolean): Promise<void>;
 }
 
+const nativeDefaults: RendererWallpaper = {
+  wallpaperId: "none", wallpaperOverlay: 0.2, wallpaperVisibility: null, wallpaperBlur: null
+};
+
+function localAppearance(value: RendererValue) {
+  if (!("uiFamily" in value)) throw invalid();
+  return rendererValue("appearance", Object.fromEntries(desktopAppearanceFields.map(key => [key, value[key]])));
+}
+
 export function createRendererSettingsHandler(client: Client<typeof RendererSettingsService>, host: Host) {
   const { signal, approvals, local } = host;
   const documentId = randomUuid();
@@ -79,7 +90,25 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
       host.check();
       if (claim.remainingMs < 1 || claim.remainingMs > 5_000 || performance.now() >= deadline) throw invalid();
     };
-    let committed = false;
+    const wallpaper = currentWallpaperApi();
+    let hasImage = false;
+    const read = async (section: RendererSection) => {
+      const localState = await local.readRendererSettings(section, check, host.ownerId);
+      check();
+      if (section !== "appearance" || !wallpaper) return localState;
+      if (currentWallpaperApi() !== wallpaper) throw invalid();
+      const native = normalizeWallpaperSettings(await wallpaper.get());
+      hasImage = native.customImage !== null;
+      check();
+      if (currentWallpaperApi() !== wallpaper) throw invalid();
+      // Only public controls and the device revision leave this document.
+      const controls: RendererWallpaper = { wallpaperId: native.mode, wallpaperOverlay: native.maskOpacity,
+        wallpaperVisibility: native.visibility ?? null, wallpaperBlur: native.blur ?? null };
+      return { revision: localState.revision, wallpaperRevision: native.revision,
+        value: rendererValue(section, { ...localState.value, ...controls }),
+        defaults: rendererValue(section, { ...localState.defaults, ...nativeDefaults }) };
+    };
+    let mayHaveCommitted = false;
     try {
       check();
       const section = rendererSectionName(claim.section);
@@ -92,18 +121,42 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
         const themeChanged = "theme" in requested && "theme" in expected.value && requested.theme !== expected.value.theme;
         await host.mutate(themeChanged, async () => {
           check();
-          const saved = await local.commitRendererSettings({ section, expected, check, ownerId: host.ownerId }, requested);
-          committed = true;
+          let previous = expected, proposal = requested;
+          if (expected.wallpaperRevision !== undefined || "wallpaperId" in requested) {
+            if (!wallpaper || expected.wallpaperRevision === undefined || !("wallpaperId" in requested)
+              || !("wallpaperId" in expected.value)) throw invalid();
+            const before = expected.value;
+            const observed = await read(section);
+            if (observed.revision !== expected.revision || observed.wallpaperRevision !== expected.wallpaperRevision
+              || JSON.stringify(observed.value) !== JSON.stringify(before)
+              || JSON.stringify(observed.defaults) !== JSON.stringify(expected.defaults)) throw invalid();
+            previous = { revision: expected.revision, value: localAppearance(before), defaults: localAppearance(expected.defaults) };
+            proposal = localAppearance(requested);
+            if (rendererWallpaperFields.some(key => requested[key] !== before[key])) {
+              const next = requested as RendererWallpaper;
+              check();
+              if (currentWallpaperApi() !== wallpaper || (next.wallpaperId === "custom" && !hasImage)) throw invalid();
+              // The native store can publish before IPC loses its acknowledgement.
+              mayHaveCommitted = true;
+              const result = await wallpaper.set({ expectedRevision: expected.wallpaperRevision, mode: next.wallpaperId,
+                maskOpacity: next.wallpaperOverlay, visibility: next.wallpaperVisibility, blur: next.wallpaperBlur });
+              check();
+              if (currentWallpaperApi() !== wallpaper || normalizeWallpaperSettings(result).revision !== expected.wallpaperRevision + 1) throw invalid();
+              if (JSON.stringify(previous.value) === JSON.stringify(proposal)) return;
+            }
+          }
+          const saved = await local.commitRendererSettings({ section, expected: previous, check, ownerId: host.ownerId }, proposal);
+          mayHaveCommitted = true;
           check();
           await host.publish(saved, themeChanged);
         });
       }
-      const state = await local.readRendererSettings(section, check, host.ownerId);
+      const state = await read(section);
       check();
       await client.replyRendererSettings({ ...identity, result: { case: "state", value: rendererStateWire(section, state) } }, { signal });
     } catch {
       // A lost acknowledgement after a commit must remain outcome-unknown.
-      if (!committed && !signal.aborted) {
+      if (!mayHaveCommitted && !signal.aborted) {
         await client.replyRendererSettings({ ...identity, result: { case: "conflict", value: true } }, { signal });
       }
     }

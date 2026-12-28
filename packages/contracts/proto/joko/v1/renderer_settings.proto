@@ -50,6 +50,16 @@ message RendererAppearanceSettings {
   // Absence follows the code font size.
   optional uint32 terminal_size = 6;
   double window_zoom = 7;
+  // Only a client with a device-local wallpaper owner can offer these fields.
+  RendererWallpaperSettings wallpaper = 8;
+}
+
+message RendererWallpaperSettings {
+  string mode = 1;
+  optional double overlay = 2;
+  // Absence follows the theme and overlay or the default blur.
+  optional double visibility = 3;
+  optional uint32 blur = 4;
 }
 
 message RendererSettingsValue {
@@ -64,6 +74,8 @@ message RendererSettingsState {
   string revision = 1;
   RendererSettingsValue current = 2;
   RendererSettingsValue defaults = 3;
+  // The image and its location stay with the native store.
+  optional uint64 wallpaper_revision = 4;
 }
 
 message RendererSettingsWrite {

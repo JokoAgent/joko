@@ -18,7 +18,14 @@ export interface RendererPreferences {
   homeUsageDashboard?: boolean;
   worktreeModelNaming?: boolean;
 }
-export interface RendererAppearance {
+export interface RendererWallpaper {
+  wallpaperId: "none" | "custom";
+  wallpaperOverlay: number;
+  wallpaperVisibility: number | null;
+  wallpaperBlur: number | null;
+}
+export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur"] as const;
+export interface RendererAppearance extends Partial<RendererWallpaper> {
   uiFamily: string;
   codeFamily: string;
   terminalFamily: string;
@@ -30,6 +37,7 @@ export interface RendererAppearance {
 export type RendererValue = RendererAppearance | RendererPreferences;
 export interface RendererSnapshot {
   readonly revision: string;
+  readonly wallpaperRevision?: number;
   readonly value: RendererValue;
   readonly defaults: RendererValue;
 }
@@ -60,7 +68,8 @@ export function rendererSectionName(section: RendererSettingsSection): RendererS
  * the approval shown to the user and its one-use check in the owning window. */
 export function rendererValue(section: RendererSection, raw: unknown): RendererValue {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
-  const values = raw as Record<string, unknown>, fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(values);
+  const values = raw as Record<string, unknown>, fields = section === "appearance"
+    ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId") ? rendererWallpaperFields : [])] : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -69,8 +78,16 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
     if (section === "preferences") {
       const allowed: readonly unknown[] = preferences[key as keyof RendererPreferences];
       if (!allowed.includes(value)) throw invalid();
+    } else if (key === "wallpaperId") {
+      if (value !== "none" && value !== "custom") throw invalid();
+    } else if (key === "wallpaperBlur") {
+      if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 20)) throw invalid();
+    } else if (key === "wallpaperVisibility" || key === "wallpaperOverlay") {
+      const step = key === "wallpaperVisibility" ? 100 : 20;
+      if (!(value === null && key === "wallpaperVisibility") && (typeof value !== "number" || !Number.isFinite(value)
+        || value < 0 || value > 1 || Math.abs(value * step - Math.round(value * step)) > 1e-7)) throw invalid();
     } else if (key !== "terminalSize" || value !== null) {
-      if (!isDesktopAppearanceValue(key as keyof RendererAppearance, value)
+      if (!isDesktopAppearanceValue(key as typeof desktopAppearanceFields[number], value)
         || typeof value === "string" && /[\p{C}\u2028\u2029<>@;{}]/u.test(value)) throw invalid();
     }
     Object.assign(result, { [key]: value });
@@ -81,21 +98,28 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
 export function rendererValueWire(section: RendererSection, values: RendererValue): RendererSettingsValue {
   const clean = rendererValue(section, values);
   if ("theme" in clean) return create(RendererSettingsValueSchema, { section: { case: "preferences", value: clean } });
-  const { terminalSize, ...rest } = clean;
+  const { terminalSize, wallpaperId, wallpaperOverlay, wallpaperVisibility, wallpaperBlur, ...rest } = clean;
   return create(RendererSettingsValueSchema, { section: { case: "appearance",
-    value: { ...rest, ...(terminalSize !== null && { terminalSize }) } } });
+    value: { ...rest, ...(terminalSize !== null && { terminalSize }),
+      ...(wallpaperId && { wallpaper: { mode: wallpaperId, overlay: wallpaperOverlay,
+        visibility: wallpaperVisibility ?? undefined, blur: wallpaperBlur ?? undefined } }) } } });
 }
 
 export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
   if (!input || input.section.case !== section) throw invalid();
   const raw = input.section.value as unknown as Record<string, unknown>;
   const fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(raw, true);
-  return rendererValue(section, Object.fromEntries(fields.map(field =>
-    [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])));
+  const wallpaper = input.section.case === "appearance" && input.section.value.wallpaper;
+  return rendererValue(section, { ...Object.fromEntries(fields.map(field =>
+    [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])), ...(wallpaper && {
+      wallpaperId: wallpaper.mode, wallpaperOverlay: wallpaper.overlay,
+      wallpaperVisibility: wallpaper.visibility ?? null, wallpaperBlur: wallpaper.blur ?? null
+    }) });
 }
 
 export function rendererStateWire(section: RendererSection, snapshot: RendererSnapshot): RendererSettingsState {
   return create(RendererSettingsStateSchema, { revision: snapshot.revision,
+    ...(snapshot.wallpaperRevision !== undefined && { wallpaperRevision: BigInt(snapshot.wallpaperRevision) }),
     current: rendererValueWire(section, snapshot.value), defaults: rendererValueWire(section, snapshot.defaults) });
 }
 export function rendererStateFromWire(section: RendererSection, input?: RendererSettingsState): RendererSnapshot {
@@ -103,14 +127,21 @@ export function rendererStateFromWire(section: RendererSection, input?: Renderer
   const value = rendererValueFromWire(section, input.current), defaults = rendererValueFromWire(section, input.defaults);
   if (Object.keys(value).some(key => !Object.hasOwn(defaults, key))
     || Object.keys(value).length !== Object.keys(defaults).length) throw invalid();
-  return { revision: input.revision, value, defaults };
+  const revision = input.wallpaperRevision;
+  if (("wallpaperId" in value) !== (revision !== undefined)
+    || revision !== undefined && (revision < 1n || revision > BigInt(Number.MAX_SAFE_INTEGER))) throw invalid();
+  return { revision: input.revision, value, defaults, ...(revision !== undefined && { wallpaperRevision: Number(revision) }) };
 }
 
-export function rendererSettingsReview(section: RendererSection, current: RendererValue, requested: RendererValue, reset: boolean, zh: boolean) {
+export function rendererSettingsReview(section: RendererSection, current: RendererValue, requested: RendererValue, reset: boolean, zh: boolean,
+  wallpaperRevision?: number) {
   const title = zh ? reset ? "恢复此窗口的外观默认值？" : "修改此窗口的设置？"
     : reset ? "Restore this window’s appearance defaults?" : "Change settings in this window?";
-  const subject = section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
+  const subject = "wallpaperId" in current ? zh ? "字体、缩放与本机壁纸" : "Fonts, zoom and device wallpaper"
+    : section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
   const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
+    ...(wallpaperRevision !== undefined ? [zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除图片。`
+      : `Device wallpaper revision ${wallpaperRevision}. The image stays on this device.`] : []),
     ...("worktreeModelNaming" in requested && requested.worktreeModelNaming
       && !("worktreeModelNaming" in current && current.worktreeModelNaming)
       ? [zh ? "新建工作树时，辅助文本模型将收到首条消息的前 2,000 个字符。生成的分支名会显示在 Git 中。"

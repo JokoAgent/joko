@@ -16,6 +16,7 @@ import {
   ListSessionTimelineRequestSchema,
   MessageRole,
   OperationState,
+  PermissionMode,
   RunState,
   SessionState,
   SessionSnapshotScopeSchema,
@@ -299,6 +300,62 @@ describe("packaged Desktop Pi compaction", () => {
     const port = (providerServer.address() as AddressInfo).port;
     const { page, connection, clients, piSettingsFile } = await connectManagedDesktop({});
     await exercisePackagedExtensionForms(desktop!, page, { ...connection, clients, connectionId: connection.profileId }, dirname(piSettingsFile), `http://127.0.0.1:${port}/v1`);
+  });
+
+  packagedIt("reviews real Pi wallpaper edits and resets on the original packaged Desktop", { timeout: 150_000 }, async () => {
+    const replies: { ok: boolean; data?: { revision?: string }; errorCode?: string }[] = [];
+    const answer = "The desktop background settings were checked.";
+    const patch = { wallpaperVisibility: 0, wallpaperOverlay: 0.75, wallpaperBlur: 3 };
+    const defaults = { wallpaperId: "none", wallpaperVisibility: null, wallpaperOverlay: 0.2, wallpaperBlur: null };
+    fixture = await RealPiSystemFixture.start({ keepRoot: true, workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: ({ request }) => {
+        const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+        if (last?.role === "tool") replies.push(JSON.parse(last.content));
+        const call = (name: string, args: Record<string, unknown> = {}) => ({ kind: "tool" as const,
+          name: "mcp__joko_session_helper__call_tool", arguments: { name, args: { section: "appearance", ...args } },
+          callId: "wallpaper-" + replies.length });
+        switch (replies.length) {
+          case 0: case 3: case 5: return call("get_app_settings");
+          case 1: case 2: return call("update_app_settings", { expectedRevision: replies[0]?.data?.revision, patch });
+          case 4: return call("reset_app_settings", { expectedRevision: replies[3]?.data?.revision });
+          default: return { kind: "text", text: answer };
+        }
+      } });
+    const manager = await fixture.pair("Packaged wallpaper manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Original desktop wallpaper",
+      permissionMode: PermissionMode.BYPASS_PERMISSIONS, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    const page = await launchConnectedDesktop(fixture, "Packaged wallpaper Desktop");
+    const { application } = fixture;
+    await expect.poll(() => application.store.listConnections().some(({ id }) =>
+      id !== manager.connectionId && application.rendererSettings?.available(id)), { timeout: 30_000 }).toBe(true);
+    await page.locator(`.sidebar button[data-session-id="${sessionId}"]`).click({ timeout: 30_000 });
+    const pane = page.locator(".session-pane").filter({ has: page.locator(`[data-timeline-session-id="${sessionId}"]`) });
+    const wallpaper = () => page.evaluate(() => (window as unknown as { jokoDesktop: {
+      wallpaper: { get(): Promise<unknown> }
+    } }).jokoDesktop.wallpaper.get());
+    await pane.locator(".composer-rich-editor__content[contenteditable=true]").fill("Review and reset this device's wallpaper.");
+    await pane.locator(".composer__send").getByRole("button", { name: "Send", exact: true }).click();
+    for (const [count, choice] of [[1, "Deny"], [2, "Allow once"], [4, "Allow once"]] as const) {
+      await expect.poll(() => replies.length === count || replies.map(r => r.errorCode ?? r.ok), { timeout: 25_000 }).toBe(true);
+      const decision = page.locator(".decision-options .decision-option").filter({ hasText: choice });
+      await decision.waitFor({ timeout: 15_000 });
+      expect(await wallpaper()).toMatchObject(count === 4 ? { revision: 2, visibility: 0, maskOpacity: 0.75, blur: 3 }
+        : { revision: 1, mode: "none", maskOpacity: 0.2 });
+      await decision.click();
+    }
+    await pane.getByText(answer, { exact: true }).first().waitFor({ timeout: 25_000 });
+    expect(replies).toMatchObject([
+      { ok: true, data: { scope: "original_client", canReset: true, value: defaults } },
+      { ok: false, errorCode: "PERMISSION_DENIED" },
+      { ok: true, data: { approved: true, revision: replies[3]?.data?.revision } },
+      { ok: true, data: { value: patch } },
+      { ok: true, data: { approved: true, revision: replies[5]?.data?.revision } },
+      { ok: true, data: { value: defaults } }
+    ]);
+    expect(JSON.stringify(replies)).not.toMatch(/customImage|joko-wallpaper:/u);
+    expect(await wallpaper()).toMatchObject({ revision: 3, mode: "none", visibility: null, maskOpacity: 0.2, blur: null });
   });
 
   packagedIt("saves a real portable task only after the original Desktop window confirms a destination", { timeout: 150_000 }, async () => {

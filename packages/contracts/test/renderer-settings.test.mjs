@@ -16,6 +16,22 @@ test("smart sending survives setup migration without renumbering either previous
   }
 });
 
+test("native wallpaper fields stay together and retain explicit zero separately from theme inheritance", () => {
+  const defaults = { uiSize: 14, codeSize: 12, windowZoom: 1, uiFamily: "", codeFamily: "Mono", terminalFamily: "", terminalSize: null,
+    wallpaperId: "none", wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2 };
+  const value = { ...defaults, wallpaperId: "custom", wallpaperVisibility: 0, wallpaperOverlay: 1, wallpaperBlur: 0 };
+  const state = { revision: "initial", wallpaperRevision: 17, value, defaults };
+  const wire = fromBinary(RendererSettingsStateSchema, toBinary(RendererSettingsStateSchema, rendererStateWire("appearance", state)));
+  assert.deepEqual(rendererStateFromWire("appearance", wire), state);
+  for (const wallpaperRevision of [undefined, 0n, 2n ** 54n]) {
+    assert.throws(() => rendererStateFromWire("appearance", { ...wire, wallpaperRevision }));
+  }
+  for (const item of [{ wallpaperId: "file:///private" }, { wallpaperId: undefined }, { wallpaperOverlay: 0.33 },
+    { wallpaperBlur: -1 }, { wallpaperBlur: 2.5 }, { wallpaperVisibility: 0.005 }, { wallpaperVisibility: 1.01 }]) {
+    assert.throws(() => rendererValue("appearance", { ...value, ...item }));
+  }
+});
+
 test("renderer settings carry selected application fields, present false and an inherited terminal size across the wire", () => {
   const appearance = { uiSize: 14, codeSize: 12, windowZoom: 1.1, uiFamily: "", codeFamily: "Mono", terminalFamily: "", terminalSize: null };
   const preferences = { theme: "system", language: "zh-CN", notifications: false, sendShortcut: "enter", followUpBehavior: "steer",

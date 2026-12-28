@@ -21,7 +21,7 @@ interface PendingOperation {
 const UNAVAILABLE: WallpaperSettingsState = Object.freeze({ available: false, loading: false, busy: false });
 const stores = new WeakMap<WallpaperApi, WallpaperSettingsStore>();
 
-function currentWallpaperApi(): WallpaperApi | undefined {
+export function currentWallpaperApi(): WallpaperApi | undefined {
   const desktop = typeof window === "undefined" ? undefined : window.jokoDesktop;
   const api = desktop?.wallpaper;
   return Array.isArray(desktop?.capabilities) && desktop.capabilities.includes("appearance.wallpaper")

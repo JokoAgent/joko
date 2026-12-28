@@ -20,7 +20,9 @@ export const rendererPatches = {
   }).partial(),
   appearance: z.strictObject({
     uiFamily: family, codeFamily: family, terminalFamily: family, uiSize: z.int().min(12).max(24),
-    codeSize, terminalSize: codeSize.nullable(), windowZoom: z.number().min(0.5).max(3).multipleOf(0.1)
+    codeSize, terminalSize: codeSize.nullable(), windowZoom: z.number().min(0.5).max(3).multipleOf(0.1),
+    wallpaperId: z.enum(["none", "custom"]), wallpaperOverlay: z.number().min(0).max(1).multipleOf(0.05),
+    wallpaperVisibility: z.number().min(0).max(1).multipleOf(0.01).nullable(), wallpaperBlur: z.int().min(0).max(20).nullable()
   }).partial()
 };
 export function isRendererSetting(section: string): section is RendererSection {
@@ -129,7 +131,7 @@ export async function changeRenderer(services: Services, owner: Owner, operation
     } catch { throw new SessionHelperError("INVALID_ARGS", "Choose valid public application settings."); }
     if (!await services.approve({
       id: interactionId, queueId: inputId, connectionId: connection.id, generation, tool: operation.kind, risk: "high", assertCurrent,
-      ...rendererSettingsReview(section, value, proposed, reset, services.locale() === "zh-CN")
+      ...rendererSettingsReview(section, value, proposed, reset, services.locale() === "zh-CN", client.original.wallpaperRevision)
     }, signal)) return;
     return async () => preferencesView(services, await client.write(interactionId, proposed, reset));
   };

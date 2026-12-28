@@ -38,6 +38,17 @@ interface Live {
   notify(): void;
 }
 
+function confirmedRevisions(write: { expected: contract.RendererSnapshot; requested: contract.RendererValue }, state: contract.RendererSnapshot) {
+  const { expected, requested } = write, before = expected.value;
+  const localChanged = state.revision !== expected.revision && state.revision !== "initial";
+  if (expected.wallpaperRevision === undefined) return state.wallpaperRevision === undefined && localChanged;
+  if (!("wallpaperId" in before) || !("wallpaperId" in requested)) return false;
+  const deviceChange = contract.rendererWallpaperFields.some(key => requested[key] !== before[key]);
+  const localChange = !deviceChange || contract.desktopAppearanceFields.some(key => requested[key] !== before[key]);
+  return state.wallpaperRevision === expected.wallpaperRevision + Number(deviceChange)
+    && (localChange ? localChanged : state.revision === expected.revision);
+}
+
 function view(live: Live, section: contract.RendererSection, state: contract.RendererSnapshot) {
   const revision = createHash("sha256").update(JSON.stringify([live.identity, section, state])).digest("hex");
   return { ...state, revision, overrides: Object.fromEntries(Object.entries(state.value)
@@ -186,7 +197,7 @@ export class RendererSettingsCoordinator {
           const { write } = entry;
           if ([state.value, state.defaults].some(values => Object.values(values)
             .some(value => typeof value === "string" && containsRecognizedCredential(value)))
-            || write && (state.revision === write.expected.revision || state.revision === "initial"
+            || write && (!confirmedRevisions(write, state)
               || JSON.stringify(state.value) !== JSON.stringify(write.requested)
               || JSON.stringify(state.defaults) !== JSON.stringify(write.expected.defaults))) throw invalid();
           entry.accept(state);

@@ -208,6 +208,49 @@ it.each(["dedicated", "shared"])("fences application settings by connection, doc
   await stream.return?.();
 });
 
+it("reviews a native wallpaper in its original window, replays its receipt and rejects an intervening replacement", async () => {
+  const f = await settingsFixture();
+  const transport = createRouterTransport(router => router.service(RendererSettingsService, f.rendererSettings.service()));
+  const client = createClient(RendererSettingsService, transport), documentId = randomUUID();
+  const stream = client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
+  expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
+  const section = "appearance", fonts = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
+  const defaults = { ...fonts, wallpaperId: "none" as const, wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2 };
+  let state: RendererSnapshot = { revision: "initial", value: fonts, defaults: fonts };
+  const respond = async (change?: number) => {
+    const request = { documentId, requestId: (await stream.next()).value!.requestId };
+    const { write } = await client.claimRendererSettings(request, f.options);
+    if (change !== undefined) {
+      expect(rendererStateFromWire(section, write?.expected)).toEqual(state);
+      state = { ...state, value: rendererValueFromWire(section, write?.requested), wallpaperRevision: change };
+    } else expect(write).toBeUndefined();
+    return client.replyRendererSettings({ ...request, result: { case: "state", value: rendererStateWire(section, state) } }, f.options);
+  };
+  const revision = async () => {
+    const pending = f.call("get_app_settings", { section });
+    await respond();
+    return ((await pending)?.data as { revision: string }).revision;
+  };
+  const patch = { wallpaperVisibility: 0, wallpaperBlur: 20, wallpaperOverlay: 0.85 };
+  const unsupported = f.call("update_app_settings", { section, expectedRevision: await revision(), patch }, f.owner(1));
+  await respond();
+  expect(await unsupported).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(f.approve).not.toHaveBeenCalled();
+  state = { ...state, value: { ...defaults, wallpaperId: "custom" }, defaults, wallpaperRevision: 7 };
+  const args = { section, expectedRevision: await revision(), patch };
+  const update = f.call("update_app_settings", args, f.owner(2));
+  await respond();
+  expect((await respond(8)).accepted).toBe(true);
+  expect(await update).toMatchObject({ data: { approved: true, overrides: patch, replayed: false } });
+  expect(await f.call("update_app_settings", args, f.owner(2))).toMatchObject({ data: { replayed: true } });
+  expect(f.approve).toHaveBeenCalledTimes(1);
+  const stale = f.call("reset_app_settings", { section, expectedRevision: await revision() }, f.owner(3));
+  await respond();
+  await expect(respond(10)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  expect(await stale).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
+  await stream.return?.();
+});
+
 it("reviews Files and Home in the original document, rejects unadvertised controls and verifies present false on readback", async () => {
   const f = await settingsFixture();
   const transport = createRouterTransport(router => router.service(RendererSettingsService, f.rendererSettings.service()));

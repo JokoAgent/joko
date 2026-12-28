@@ -1,11 +1,12 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PermissionDecisionKind, rendererSettingsReview, rendererValue, type RendererSnapshot } from "@joko/contracts";
+import { PermissionDecisionKind, RendererSettingsSection, rendererSettingsReview, rendererValue, rendererValueWire,
+  rendererStateWire, rendererStateFromWire, type RendererSnapshot, type ReplyRendererSettingsRequest } from "@joko/contracts";
 import { LocalState, withHomeUsageDashboard } from "./local-state.js";
 import { IGNORED_DIRECTORIES_KEY } from "./ignored-directory-preference.js";
 import { readUsageDashboardPreference, resetUsageDashboardPreferencesForTests, setUsageDashboardCollapsed, setUsageDashboardEnabled } from "./usage-dashboard-preferences.js";
 import type { InteractionView } from "./model.js";
-import { RendererSettingsApprovals } from "./renderer-settings-bridge.js";
+import { createRendererSettingsHandler, RendererSettingsApprovals } from "./renderer-settings-bridge.js";
 import { randomUuid } from "./web-crypto.js";
 
 beforeEach(() => {
@@ -124,6 +125,81 @@ it("fences an expired review inside the write transaction and preserves layout w
   await local.commitRendererSettings(review, expected.defaults);
   const restored = await (await LocalState.open()).readPreferences();
   expect(restored).toMatchObject({ terminalSize: null, windowZoom: 1, chatWidthPercent: 90 });
+});
+
+it("edits only the reviewed device wallpaper, fences a replaced image and keeps the image private on reset", async () => {
+  const local = await LocalState.open();
+  await local.mutatePreferences(current => ({ ...current, uiSize: 16, chatWidthPercent: 90 }));
+  const id = "b".repeat(64), customImage = { id, url: `joko-wallpaper://image/${id}.webp`, width: 20, height: 20 };
+  let native: JokoDesktopWallpaperSettings = { version: 1, revision: 3, mode: "custom", maskOpacity: 0.2, customImage };
+  const set = vi.fn(async ({ expectedRevision, ...patch }: JokoDesktopWallpaperSettingsChange) => {
+    if (expectedRevision !== native.revision) throw new Error("changed");
+    native = { ...native, ...patch, revision: expectedRevision + 1 };
+    return native;
+  });
+  const denied = vi.fn();
+  const wallpaper = { get: async () => native, set, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper"], wallpaper } });
+  let write: unknown;
+  const approvals = new RendererSettingsApprovals();
+  const reply = vi.fn(async (request: ReplyRendererSettingsRequest) => request.result);
+  const client = {
+    claimRendererSettings: async () => ({ sessionId: "task", section: RendererSettingsSection.APPEARANCE, remainingMs: 5_000, write }),
+    replyRendererSettings: reply
+  } as unknown as Parameters<typeof createRendererSettingsHandler>[0];
+  const publish = vi.fn(async () => {});
+  const handler = createRendererSettingsHandler(client, { approvals, local, signal: new AbortController().signal, check,
+    mutate: (_, apply) => apply(), publish });
+  const invoke = async () => {
+    reply.mockClear();
+    await handler.handle(randomUuid());
+    expect(reply).toHaveBeenCalledOnce();
+    const result = reply.mock.calls[0]![0].result;
+    expect(JSON.stringify(result, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(id);
+    return result.case === "state" ? rendererStateFromWire("appearance", result.value) : undefined;
+  };
+  const prepare = async (before: RendererSnapshot, reset = false) => {
+    const requested = reset ? before.defaults : rendererValue("appearance", { ...before.value, wallpaperBlur: 12, wallpaperVisibility: 0 });
+    const review = rendererSettingsReview("appearance", before.value, requested, reset, false, before.wallpaperRevision);
+    expect(review.summary).not.toContain(id);
+    const decision = { kind: "permission" as const, decisionId: String(PermissionDecisionKind.ALLOW_ONCE) };
+    const interactionId = "renderer-settings-" + randomUuid();
+    write = { interactionId, reset, expected: rendererStateWire("appearance", before), requested: rendererValueWire("appearance", requested) };
+    await approvals.resolve({ id: interactionId, sessionId: "task", generation: 1n, kind: "permission", risk: "high", title: review.title,
+      message: review.summary, createdAt: Date.now(), fields: [], planSteps: [], options: [{ id: decision.decisionId, label: "Allow once" }],
+      permissionSubject: { kind: "customTool", toolId: reset ? "reset_app_settings" : "update_app_settings", displayName: "settings", arguments: [] }
+    }, decision, async () => {});
+  };
+  const before = (await invoke())!;
+  expect(before).toMatchObject({ wallpaperRevision: 3, value: { wallpaperId: "custom", wallpaperBlur: null, uiSize: 16 } });
+  await prepare(before);
+  native = { ...native, revision: 4 };
+  expect(await invoke()).toBeUndefined();
+  expect(set).not.toHaveBeenCalled();
+  write = undefined;
+  const fresh = (await invoke())!;
+  await prepare(fresh);
+  const changed = (await invoke())!;
+  expect(changed).toMatchObject({ revision: fresh.revision, wallpaperRevision: 5, value: { wallpaperBlur: 12, wallpaperVisibility: 0 } });
+  expect(await invoke()).toBeUndefined();
+  expect(set).toHaveBeenCalledOnce();
+  expect(publish).not.toHaveBeenCalled();
+  await prepare(changed, true);
+  const reset = (await invoke())!;
+  expect(reset).toMatchObject({ wallpaperRevision: 6, value: changed.defaults });
+  expect(native).toMatchObject({ mode: "none", visibility: null, blur: null, customImage });
+  expect(await local.readPreferences()).toMatchObject({ chatWidthPercent: 90 });
+  expect(denied).not.toHaveBeenCalled();
+  expect(publish).toHaveBeenCalledOnce();
+  await prepare(reset);
+  set.mockImplementationOnce(async () => {
+    native = { ...native, revision: 7, blur: 12, visibility: 0 };
+    throw new Error("IPC reply lost");
+  });
+  reply.mockClear();
+  await handler.handle(randomUuid());
+  expect(reply).not.toHaveBeenCalled();
+  expect(native.revision).toBe(7);
 });
 
 function consent(state: RendererSnapshot) {
