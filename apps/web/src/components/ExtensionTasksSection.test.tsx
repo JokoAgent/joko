@@ -2,7 +2,8 @@
 import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionTaskPreferencesSchema, ExtensionTaskImSettingsSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceReviewImPermissionResponseSchema,
+import { ExtensionInferenceConcurrencySchema, ExtensionTaskServiceSetInferenceConcurrencyResponseSchema,
+  ExtensionTaskPreferencesSchema, ExtensionTaskImSettingsSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceReviewImPermissionResponseSchema,
   ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceListBackgroundTasksResponseSchema,
   ExtensionTaskServiceRevealTaskResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema, ExtensionTaskWriteRequestSchema, PermissionMode, RevisionSchema } from "@joko/contracts";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -22,7 +23,7 @@ const preferences = () => create(ExtensionTaskPreferencesSchema, { extensionId: 
 async function render(patch: Partial<ExtensionTaskApi> = {}, targets = false) {
   const state = preferences(), api: ExtensionTaskApi = {
     reviewImPermission: vi.fn(),
-    setImBinding: vi.fn(),
+    setImBinding: vi.fn(), setInferenceConcurrency: vi.fn(),
     getPreferences: vi.fn(async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, { preferences: state })),
     updatePreferences: vi.fn(async () => create(ExtensionTaskServiceUpdatePreferencesResponseSchema, { preferences: state })),
     listBackgroundTasks: vi.fn(async () => create(ExtensionTaskServiceListBackgroundTasksResponseSchema)),
@@ -37,6 +38,30 @@ async function render(patch: Partial<ExtensionTaskApi> = {}, targets = false) {
     disabled={false} t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }} />;
   await act(async () => root.render(view)); return { root, container, controller, api };
 }
+it("edits and resets the host inference limit independently of a plugin's model and task permission form", async () => {
+  const before = { revision: { value: 3n }, extensionRevision: { value: 1n }, limit: 2n };
+  const update = vi.fn<ExtensionTaskApi["setInferenceConcurrency"]>(async request =>
+    create(ExtensionTaskServiceSetInferenceConcurrencyResponseSchema, {
+      concurrency: { ...before, limit: request.limit, revision: { value: request.expectedRevision!.value! + 1n } }
+    }));
+  const { container, api } = await render({ setInferenceConcurrency: update, getPreferences: async () =>
+    create(ExtensionTaskServiceGetPreferencesResponseSchema, { preferences: { ...preferences(), showPreferences: false, concurrency: create(ExtensionInferenceConcurrencySchema, before) } }) });
+  const save = async (value: string) => {
+    const form = container.querySelector<HTMLFormElement>('form[aria-label="Concurrent AI requests"]')!;
+    form.querySelector("input")!.value = value;
+    await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  };
+  expect(container.querySelector("input")!.value).toBe("2");
+  await save("0");
+  expect(update).not.toHaveBeenCalled();
+  await save("1");
+  expect(update.mock.calls[0]?.[0]).toMatchObject({ extensionId: "plugin", expectedRevision: { value: 3n },
+    expectedExtensionRevision: { value: 1n }, limit: 1n });
+  await save("");
+  expect(update.mock.calls[1]?.[0]).toMatchObject({ expectedRevision: { value: 4n }, limit: undefined });
+  expect(container.querySelector("input")!.value).toBe("");
+  expect(api.updatePreferences).not.toHaveBeenCalled();
+});
 it("keeps a group, an execution device and a concrete route distinct even when their fallback models match", async () => {
   const state = preferences(), route = state.model!;
   const group = { ...route, modelGroup: "review", selectionKey: "a".repeat(64) };

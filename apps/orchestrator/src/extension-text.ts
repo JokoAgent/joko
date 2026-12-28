@@ -1,3 +1,4 @@
+import { readInferenceConcurrency } from "./extension-inference-concurrency.js";
 import type { OperationalStore } from "@joko/store";
 import type { BackendAdapter } from "@joko/core";
 import type { ExtensionCatalogManager } from "./extension-catalog.js";
@@ -35,7 +36,8 @@ export class ExtensionText {
     };
     assertCurrent();
     const count = this.#active.get(owner.extensionId) ?? 0;
-    if (count >= 8 || [...this.#active.values()].reduce((a, b) => a + b, 0) >= 32) return { ok: false, errorCode: "RATE_LIMITED" };
+    const { limit } = readInferenceConcurrency(this.options.store, owner.extensionId);
+    if (count >= Math.min(limit ?? 8, 8) || [...this.#active.values()].reduce((a, b) => a + b, 0) >= 32) return { ok: false, errorCode: "RATE_LIMITED" };
     this.#active.set(owner.extensionId, count + 1);
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(60_000)]);
     try {

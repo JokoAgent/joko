@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { PermissionMode, encodeModelSpeed, decodeModelSpeed, type ExtensionTaskPreferences, type ExtensionTaskRoute } from "@joko/contracts";
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
@@ -21,11 +21,14 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   transportRef.current = transport;
   const canReadPreferences = transport.getTaskPreferences !== undefined;
   const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [transport.ownerKey, extension.extensionId, extension.revision]);
+  const [loadedFor, setLoadedFor] = useState<typeof lifetime>();
+  const [limitDraft, setLimitDraft] = useState<{ revision: bigint; value: string }>();
+  useEffect(() => { setBusy(false); setError(false); setLimitDraft(undefined); }, [lifetime]);
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]);
     void transportRef.current.getTaskPreferences?.(extension, signal).then(value => { if (!signal.aborted) {
-      setState(value); setModel(value.model); setPermission(value.permissionMode);
+      setLoadedFor(lifetime); setState(value); setModel(value.model); setPermission(value.permissionMode);
       setWorkerPermission(value.workerPermissionMode === PermissionMode.AUTO || value.workerPermissionMode === PermissionMode.BYPASS_PERMISSIONS ? value.workerPermissionMode : undefined);
     } }).catch(() => { if (!signal.aborted) setState(undefined); });
     return () => abort.abort();
@@ -52,7 +55,9 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   const review = targetsApproved && state?.imPermissionReview?.extensionRevision?.value === extension.revision && transport.reviewImPermission
     ? state?.imPermissionReview : undefined;
   const im = state?.im?.extensionRevision?.value === extension.revision && transport.setImBinding ? state?.im : undefined;
-  if (!state || !state.showPreferences && !state.writeRequests.length && !im?.partners.length && !review || state.extensionId !== extension.extensionId) return null;
+  const concurrency = state?.concurrency?.extensionRevision?.value === extension.revision
+    && state.concurrency.revision && transport.setInferenceConcurrency ? state.concurrency : undefined;
+  if (!state || loadedFor !== lifetime || !state.showPreferences && !concurrency && !state.writeRequests.length && !im?.partners.length && !review || state.extensionId !== extension.extensionId) return null;
   const zh = locale === "zh-CN", selected = state.models.find(value => value.route && model && key(value.route) === key(model));
   const approval = retry?.interaction();
   const label = (en: string, cn: string) => zh ? cn : en;
@@ -79,6 +84,18 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
     setPermission(next);
     if (next !== PermissionMode.AUTO && next !== PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(undefined);
     else if (next === PermissionMode.AUTO && workerPermission === PermissionMode.BYPASS_PERMISSIONS) setWorkerPermission(PermissionMode.AUTO);
+  };
+  const limit = concurrency?.revision && limitDraft?.revision === concurrency.revision.value
+    ? limitDraft.value : concurrency?.limit?.toString() ?? "";
+  const saveLimit = () => {
+    const signal = lifetime.abort.signal;
+    if (!concurrency || signal.aborted || disabled || lifetime.busy || !transport.setInferenceConcurrency) return;
+    if (limit && (!/^[1-9][0-9]*$/u.test(limit) || !Number.isSafeInteger(Number(limit)))) { setError(true); return; }
+    lifetime.busy = true; setBusy(true); setError(false);
+    void transport.setInferenceConcurrency(extension, state, limit ? BigInt(limit) : undefined, signal).then(value => {
+      if (signal.aborted) return;
+      setLimitDraft(undefined); setState(current => current && { ...current, concurrency: value });
+    }).catch(() => { if (!signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!signal.aborted) setBusy(false); });
   };
   const submitPreferences = () => {
     if (lifetime.busy || !transport.setTaskPreferences) return;
@@ -114,6 +131,15 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
         { text: label("Allow for one task", "仅允许一个任务"), style: "destructive", onPress: () => decide(true) }
       ]);
     })}
+    {concurrency?.revision && <>
+      <Text style={[styles.title, { color: colors.ink }]}>{label("Concurrent AI requests", "AI 请求并发上限")}</Text>
+      <Text style={{ color: colors.muted }}>{label("Enter a positive whole number. Leave blank for the default. The computer’s resource limits still apply.",
+        "填写正整数，留空恢复默认。仍受电脑资源上限约束。")}</Text>
+      <TextInput accessibilityLabel={label("Concurrent AI requests", "AI 请求并发上限")} value={limit} keyboardType="number-pad"
+        editable={!busy && !disabled} maxLength={16} onChangeText={value => setLimitDraft({ revision: concurrency.revision!.value, value })}
+        style={[styles.action, { borderColor: colors.border, color: colors.ink }]} />
+      {action(label("Save limit", "保存上限"), saveLimit)}
+    </>}
     {state.showPreferences && <><Text style={[styles.title, { color: colors.ink }]}>{label("Model & tasks", "模型与任务")}</Text>
     {action(model ? selected ? [selected.name, model.modelGroup ? label("Model group", "模型组") : model.providerId, selected.sourceName].filter(Boolean).join(" · ")
       : [label("Unavailable", "不可用"), model.modelGroup ?? model.modelId, model.agentDeviceId].filter(Boolean).join(" · ")

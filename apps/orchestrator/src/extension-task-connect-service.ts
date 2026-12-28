@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { inferenceConcurrencyState, setInferenceConcurrency } from "./extension-inference-concurrency.js";
 import type { ConnectionManager } from "./connection-manager.js";
 import {
   ExtensionTaskFailure,
@@ -58,6 +59,7 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
   const state = (id: string, value: ReturnType<ExtensionTasks["preferences"]>, connectionId: string) => {
     const review = tasks?.imProjects.pending(id, connectionId);
     return create(contract.ExtensionTaskPreferencesSchema, {
+    concurrency: tasks && inferenceConcurrencyState(tasks.options.store, tasks.options.catalog.get(id)),
     imPermissionReview: review && { ...review, projectPermission: toProtoPermissionMode(review.projectPermission),
       requestedPermission: toProtoPermissionMode(review.requestedPermission) },
     extensionId: id, revision: { value: value.revision }, model: value.config.model && { ...value.config.model, ...contract.encodeModelSpeed(value.config.model.fastMode) }, targetId: value.config.targetId,
@@ -77,6 +79,16 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
       owned.tasks.imProjects.decide(request.extensionId, owned.connectionId, request.reviewId, request.expectedExtensionRevision.value,
         request.expectedPreferencesRevision.value, request.allow);
       return { preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId, owned.deviceId), owned.connectionId) };
+    }),
+    setInferenceConcurrency: (request, context) => withOwner(context, owned => {
+      if (!request.expectedExtensionRevision || !request.expectedRevision) {
+        throw new ConnectError("Review the current plugin and concurrency limit.", Code.InvalidArgument);
+      }
+      owned.assertCurrent();
+      const { store, catalog } = owned.tasks.options;
+      const extension = catalog.get(request.extensionId);
+      return { concurrency: setInferenceConcurrency(store, extension,
+        request.expectedExtensionRevision.value, request.expectedRevision.value, request.limit) };
     }),
     setImBinding: (request, context) => withOwner(context, owned => {
       if (!request.expectedExtensionRevision || !request.expectedPartnerRevision || !request.expectedBindingRevision || !request.partnerId)

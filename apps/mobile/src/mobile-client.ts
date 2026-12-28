@@ -4636,6 +4636,19 @@ export class MobileClient {
         if (result.preferences?.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed.");
         return result.preferences;
       }),
+      setInferenceConcurrency: (expected, preferences, limit, signal) => owned(signal, async current => {
+        await readExactDetail(expected, current);
+        const api = this.network.extensionTaskApi?.(context.credential), concurrency = preferences.concurrency;
+        if (!api || preferences.extensionId !== expected.extensionId || !concurrency?.revision
+          || concurrency.extensionRevision?.value !== expected.revision) throw new Error("Review the current plugin concurrency settings.");
+        const result = await api.setInferenceConcurrency({ extensionId: expected.extensionId, limit,
+          expectedRevision: concurrency.revision, expectedExtensionRevision: concurrency.extensionRevision }, { signal: current });
+        requireCurrent(current);
+        if (!result.concurrency?.revision || result.concurrency.extensionRevision?.value !== expected.revision) {
+          throw new Error("Plugin concurrency settings changed.");
+        }
+        return result.concurrency;
+      }),
       setImBinding: (expected, preferences, partnerId, enabled, signal, ownerCandidateId) => owned(signal, async current => {
         await readExactDetail(expected, current);
         const api = this.network.extensionTaskApi?.(context.credential), im = preferences.im;

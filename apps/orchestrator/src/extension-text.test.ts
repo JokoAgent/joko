@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
 import { ExtensionText } from "./extension-text.js";
+import { inferenceConcurrencyState, setInferenceConcurrency } from "./extension-inference-concurrency.js";
 import { requestPluginTextInference } from "./personalization-inference.js";
 import type { ExtensionTaskPreferences, ExtensionTasks } from "./extension-tasks.js";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
@@ -27,6 +28,34 @@ async function fixture(selected?: ExtensionTaskPreferences["model"]) {
   cleanups.push(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   return { service, infer, owner, route, revoke: () => { current = false; }, changePreferences: () => { revision++; } };
 }
+it("limits concurrent plugin inference without canceling ongoing work or reserving another plugin's slots", async () => {
+  const { service, infer, owner } = await fixture();
+  const { store, catalog } = service.options;
+  const extension = { ...catalog.get(owner.extensionId), id: owner.extensionId, revision: 3n };
+  const request = { type: "text-oneshot", prompt: "Check" };
+  const first = setInferenceConcurrency(store, extension, 3n, 0n, 1n);
+  expect(first.limit).toBe(1n);
+  expect(() => setInferenceConcurrency(store, extension, 3n, 0n, undefined)).toThrow(/changed/u);
+  expect(() => setInferenceConcurrency(store, extension, 2n, first.revision!.value, undefined)).toThrow(/changed/u);
+  expect(() => setInferenceConcurrency(store, extension, 3n, first.revision!.value, 0n)).toThrow(/positive/u);
+  expect(() => setInferenceConcurrency(store, extension, 3n, first.revision!.value, 2n ** 53n)).toThrow(/positive/u);
+  let release!: (value: string) => void;
+  const held = new Promise<string>(resolve => { release = resolve; });
+  infer.mockImplementationOnce(() => held);
+  const running = service.oneshot(owner, request);
+  await expect(service.oneshot(owner, request)).resolves.toMatchObject({ ok: false, errorCode: "RATE_LIMITED" });
+  expect(infer).toHaveBeenCalledTimes(1);
+  await expect(service.oneshot({ ...owner, extensionId: "other" }, request)).resolves.toMatchObject({ ok: true });
+  const reset = setInferenceConcurrency(store, extension, 3n, first.revision!.value, undefined);
+  expect(reset.limit).toBeUndefined();
+  expect(inferenceConcurrencyState(store, extension)).toEqual(reset);
+  await expect(service.oneshot(owner, request)).resolves.toMatchObject({ ok: true });
+  setInferenceConcurrency(store, extension, 3n, reset.revision!.value, 1n);
+  await expect(service.oneshot(owner, request)).resolves.toMatchObject({ errorCode: "RATE_LIMITED" });
+  release("first");
+  await expect(running).resolves.toEqual({ ok: true, text: "first" });
+  await expect(service.oneshot(owner, request)).resolves.toMatchObject({ ok: true });
+});
 it("resolves one-shot model groups at use time and commits only a still-authorized selection", async () => {
   const f = await fixture({ backendId: "runtime", providerId: "primary", modelId: "answer", fastMode: false, modelGroup: "review" });
   const commitIsolated = vi.fn(), check = vi.fn();

@@ -3056,6 +3056,8 @@ message GetSetupSettingsOverridesRequest {
   bool include_local_model_packages = 2;
   // The receiving client requests supported tools and their local defaults.
   bool include_builtin_tool_defaults = 3;
+  // Include eligible local plugins even if the user has not customized them.
+  bool include_plugin_preferences_catalog = 4;
 }
 
 message GetSetupSettingsOverridesResponse {

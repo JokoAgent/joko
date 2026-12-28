@@ -1,6 +1,6 @@
 import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
-  BrowserAutomationTarget, SetupBrowserBackendSchema, ProviderFastPoliciesSchema,
+  BrowserAutomationTarget, SetupBrowserBackendSchema, ProviderFastPoliciesSchema, SetupPluginConcurrencySchema,
   SetupBuiltinTool, SetupBuiltinToolSettingSchema, SetupBuiltinToolSettingsSchema, type SetupBuiltinToolSettings,
   SetupCredentialHintsSchema, type SetupCredentialHints,
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
@@ -44,6 +44,7 @@ export const setupGroupTitles = {
   browserBackend: "settings.automationBrowserTarget",
   providerFastPolicy: "settings.providerFastPolicy",
   sharedGlobalSkills: "settings.sharedGlobalSkills.title",
+  pluginConcurrency: "settings.setupMigration.pluginConcurrency",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -538,6 +539,25 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
   if (source.memory) groups.push(previewMemory(source.memory, local.memory));
   if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
   if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
+  if (source.pluginConcurrency) {
+    const fields: SetupFieldPreview[] = [];
+    const patch = create(SetupPluginConcurrencySchema);
+    for (const entry of source.pluginConcurrency.entries) {
+      if (!entry.binding || entry.limit === undefined) continue;
+      const { backendId, packageName, marketName, bindingName, sourceDigest } = entry.binding;
+      const matches = local.pluginConcurrency?.entries.filter(({ binding }) => binding && binding.backendId === backendId
+        && binding.packageName === packageName && binding.marketName === marketName && binding.bindingName === bindingName
+        && binding.sourceDigest === sourceDigest);
+      const target = matches?.length === 1 ? matches[0] : undefined;
+      const status = !target?.receiverToken || !sourceDigest || entry.limit < 1n || !Number.isSafeInteger(Number(entry.limit)) ? "unavailable"
+        : target.limit === undefined ? "ready" : target.limit === entry.limit ? "same" : "keep";
+      fields.push({ label: "extensions.tasks.inferenceLimit", backend: [backendId, marketName, packageName, bindingName].filter(Boolean).join(" / "),
+        status, incoming: Number(entry.limit), local: target?.limit === undefined ? undefined : Number(target.limit),
+        reason: status === "unavailable" ? "settings.setupMigration.pluginUnavailable" : undefined });
+      if (status === "ready" && target) patch.entries.push({ ...target, limit: entry.limit });
+    }
+    if (fields.length) groups.push({ id: "pluginConcurrency", fields, mutation: { case: "pluginConcurrency", value: patch } });
+  }
   if (source.providerFastPolicy) {
     const fields: SetupFieldPreview[] = [];
     const patch = create(ProviderFastPoliciesSchema);

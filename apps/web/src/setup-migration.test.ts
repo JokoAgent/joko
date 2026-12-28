@@ -6,6 +6,24 @@ import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, Pro
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, hasDesktopSetupSettings, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
 
+it("offers only source-matched plugin limits and uses the reviewed destination witness", () => {
+  const entries = ["first", "saved", "same", "other", "duplicate", "absent", "default"].map((bindingName, i) => ({
+    binding: { backendId: "pi", marketName: "Plugins", packageName: "example", bindingName, sourceDigest: "catalog" },
+    limit: i === 6 ? undefined : 3n, receiverToken: "source"
+  }));
+  const source = create(SetupSettingsOverridesSchema, { pluginConcurrency: { entries } });
+  const local = create(SetupSettingsOverridesSchema, { pluginConcurrency: { entries: [0, 1, 2, 3, 4, 4, 6].map(i => ({
+    binding: { ...entries[i]!.binding, sourceDigest: i === 3 ? "different" : "catalog" },
+    limit: i === 1 ? 2n : i === 2 ? 3n : undefined, receiverToken: "current"
+  })) } });
+  const [group] = planSetupGroups(source, local);
+  expect(group?.fields.map(row => row.status)).toEqual(["ready", "keep", "same", "unavailable", "unavailable", "unavailable"]);
+  expect(group?.mutation).toMatchObject({ case: "pluginConcurrency", value: { entries: [
+    { binding: entries[0]!.binding, limit: 3n, receiverToken: "current" }
+  ] } });
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields.every(row => row.status === "unavailable")).toBe(true);
+});
+
 it("copies explicit subscription speed choices only onto the exact unconfigured connection", () => {
   const document = (rows: [string, string, boolean?][]) => create(SetupSettingsOverridesSchema, {
     providerFastPolicy: { entries: rows.map(([backendId, providerId, allowFast]) => ({ backendId, providerId, allowFast })) }

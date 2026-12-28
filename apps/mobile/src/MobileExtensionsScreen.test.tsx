@@ -463,6 +463,30 @@ describe("MobileExtensionsScreen", () => {
     expect(container.textContent).toContain("Calendar");
   });
 
+  it("saves a separate plugin inference limit even if the task form is hidden", async () => {
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, showPreferences: false,
+      concurrency: { revision: { value: 7n }, extensionRevision: { value: mail.revision }, limit: 3n } });
+    const setInferenceConcurrency = vi.fn<NonNullable<MobileExtensionTransport["setInferenceConcurrency"]>>(async (_plugin, _original, limit) =>
+      ({ ...preferences.concurrency!, limit, revision: { ...preferences.concurrency!.revision!, value: 8n } }));
+    await render({ ...transport(), getTaskPreferences: async () => preferences, setInferenceConcurrency });
+    await press("View Mail");
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Concurrent AI requests"]')!;
+    expect(input.value).toBe("3");
+    const edit = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await press("Save limit");
+    };
+    await edit("1.5");
+    expect(setInferenceConcurrency).not.toHaveBeenCalled();
+    await edit("2");
+    expect(setInferenceConcurrency).toHaveBeenCalledExactlyOnceWith(mail, preferences, 2n, expect.any(AbortSignal));
+    await edit("");
+    expect(setInferenceConcurrency.mock.calls[1]?.[1].concurrency?.revision?.value).toBe(8n);
+    expect(setInferenceConcurrency.mock.calls[1]?.[2]).toBeUndefined();
+  });
   it("retains the chosen plugin model group and displays the actual execution computer", async () => {
     const local = { backendId: "pi", providerId: "local", modelId: "pi-model" };
     const group = { ...local, modelGroup: "reviewers", selectionKey: "a".repeat(64) };

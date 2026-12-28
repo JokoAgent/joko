@@ -36,7 +36,7 @@ vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
 });
 
 const git = promisify(execFile), widget = "@fixture/widget", market = "fixture-plugin-market";
-async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false, userCredentials = false) {
+async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false, userCredentials = false, inference = false) {
   const folder = join(root, "fixture-directory"), entries = ["first.js", "second.js"];
   await Promise.all([mkdir(join(root, ".agents", "plugins"), { recursive: true }), mkdir(folder, { recursive: true })]);
   if (setup) await mkdir(join(folder, "view"));
@@ -45,7 +45,8 @@ async function writeCatalog(root: string, version: string, form: boolean, local 
   })), writeFile(join(folder, "package.json"), JSON.stringify({ ...(!local && { name: widget }), version, pi: { extensions: entries },
     ...((form || setup) && { joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0],
       ...(form && { library: { schemaVersion: 1 }, form: true }),
-      ...(setup && { runtime: { html: "view/index.html", tools: [{ name: "fixture_info", description: "Read fixture information",
+      ...(setup && { runtime: { html: "view/index.html", ...(inference && { text: { oneshot: true } }),
+        tools: [{ name: "fixture_info", description: "Read fixture information",
         inputSchema: { type: "object" }, readOnly: true }], network: { hosts: ["api.fixture.invalid"],
         ...(userCredentials && { secrets: [
           { key: "api_token", label: "Fixture access token", source: "user", inject: { header: "Authorization", format: "Bearer {value}" } },
@@ -111,6 +112,67 @@ async function savePluginKey(node: RealPiSystemFixture, owner: PairedClient, key
   await change(owner, { case: "commitExtensionSetupCredential", value: { extensionId: binding.extensionId, expectedRevision: binding.revision,
     attemptId, fieldId, credentialUploadTicketId: ticket.ticketId } });
 }
+
+it("migrates only the installed plugin inference limit and retains the receiving choice across replay and restart", { timeout: 150_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination = await RealPiSystemFixture.start();
+  const origin = "https://plugin-inference-fixture.invalid/catalog.git";
+  try {
+    const root = join(source.rootDirectory, "inference-catalog");
+    repositories.set(origin, root);
+    await writeCatalog(root, "1.0.0", false, false, true, false, true);
+    const from = managed(source), to = managed(destination);
+    const [left, right] = await Promise.all([add(from, { kind: gitSource(origin) }), add(to, { kind: gitSource(origin) })]);
+    await Promise.all([install(from, left.sourceId), install(to, right.sourceId)]);
+    const settings = async (owner: PairedClient) => {
+      const { extensionId } = await firstBinding(owner);
+      return (await owner.clients.extensionTasks.getPreferences({ extensionId })).preferences!;
+    };
+    const initial = await settings(from);
+    const before = { extensionId: initial.extensionId, expectedExtensionRevision: initial.concurrency!.extensionRevision,
+      expectedRevision: initial.concurrency!.revision, limit: 2n };
+    await expect(source.anonymous.extensionTasks.setInferenceConcurrency(before)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await from.clients.extensionTasks.setInferenceConcurrency(before);
+    await expect(from.clients.extensionTasks.setInferenceConcurrency({ ...before, limit: 1n })).rejects.toMatchObject({ code: Code.Aborted });
+    const exported = (await from.clients.settings.getSetupSettingsOverrides({})).overrides!.pluginConcurrency!;
+    expect(exported.entries).toMatchObject([{ binding: { packageName: widget, marketName: market, bindingName: "first.js" }, limit: 2n }]);
+    const entry = exported.entries[0]!;
+    expect(entry.receiverToken).toBeUndefined();
+    expect(JSON.stringify(entry.binding)).not.toContain(origin);
+    expect((await to.clients.settings.getSetupSettingsOverrides({})).overrides?.pluginConcurrency).toBeUndefined();
+    const receiving = async () => (await to.clients.settings.getSetupSettingsOverrides({ includePluginPreferencesCatalog: true }))
+      .overrides!.pluginConcurrency!.entries[0]!;
+    const local = await receiving();
+    expect(local.binding).toEqual(entry.binding);
+    expect(local.receiverToken).toBeTruthy();
+    const patch = create(OperationMutationSchema, { payload: { case: "applySetupSettingsGroup", value: { group: {
+      case: "pluginConcurrency", value: { entries: [{ ...local, limit: entry.limit }] }
+    } } } });
+    const requestId = randomUUID();
+    const apply = (id: string) => submit(to.clients.operation, to.connectionId, patch, id);
+    const receipt = await apply(requestId);
+    expect(receipt.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } });
+    const current = await settings(to);
+    expect(current.concurrency?.limit).toBe(2n);
+    expect(current.model).toBeUndefined();
+    await to.clients.extensionTasks.setInferenceConcurrency({ extensionId: current.extensionId, limit: 1n,
+      expectedExtensionRevision: current.concurrency!.extensionRevision, expectedRevision: current.concurrency!.revision });
+    expect((await apply(randomUUID())).result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+    const rootDirectory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory });
+    const receiver = { ...to, clients: destination.clients(to.authKey) };
+    const replay = await submit(receiver.clients.operation, receiver.connectionId, patch, requestId);
+    expect(replay.result).toEqual(receipt.result);
+    const restored = await settings(receiver);
+    expect(restored.concurrency?.limit).toBe(1n);
+    expect(restored.revision).toEqual(current.revision);
+    await receiver.clients.extensionTasks.setInferenceConcurrency({ extensionId: restored.extensionId,
+      expectedExtensionRevision: restored.concurrency!.extensionRevision, expectedRevision: restored.concurrency!.revision });
+    await expect(submit(receiver.clients.operation, receiver.connectionId, patch)).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await settings(receiver)).concurrency?.limit).toBeUndefined();
+  } finally { repositories.delete(origin); await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
 
 it("imports an approved user key only into the exact installed plugin field and adopts it through the normal setup attempt after restart", { timeout: 180_000 }, async () => {
   const source = await RealPiSystemFixture.start();

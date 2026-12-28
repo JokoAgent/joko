@@ -24,13 +24,15 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [extension.id, extension.revision, controller.state.connectionGeneration]);
+  const [loadedFor, setLoadedFor] = useState<typeof lifetime>();
+  useEffect(() => { setBusy(false); setError(false); setBackground([]); }, [lifetime]);
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]), api = controllerRef.current.extensionTaskApi?.();
     if (!api) return;
     void api.getPreferences({ extensionId: extension.id }, { signal }).then(result => {
       if (signal.aborted || !result.preferences) return;
-      setState(result.preferences); setModel(result.preferences.model); setTargetId(result.preferences.targetId); setPermission(result.preferences.permissionMode);
+      setLoadedFor(lifetime); setState(result.preferences); setModel(result.preferences.model); setTargetId(result.preferences.targetId); setPermission(result.preferences.permissionMode);
       setWorkerPermission(result.preferences.workerPermissionMode === PermissionMode.AUTO || result.preferences.workerPermissionMode === PermissionMode.BYPASS_PERMISSIONS ? result.preferences.workerPermissionMode : undefined);
       setConfirmFullAccess(false);
     }).catch(() => { if (!signal.aborted) setState(undefined); });
@@ -38,7 +40,9 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
       .catch(() => { if (!signal.aborted) setError(true); });
     return () => abort.abort();
   }, [extension.id, extension.revision, refresh, lifetime]);
-  const selected = state?.extensionId === extension.id ? state : undefined;
+  const selected = loadedFor === lifetime && state?.extensionId === extension.id ? state : undefined;
+  const concurrency = selected?.concurrency?.extensionRevision?.value === extension.revision
+    && selected.concurrency.revision ? selected.concurrency : undefined;
   const targetsApproved = extension.permissions.some(item => item.id === "runtime-targets" && item.granted);
   useEffect(() => {
     if (!targetsApproved || !selected || busy || disabled) return;
@@ -67,7 +71,7 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     && candidate.kind === "permission" && candidate.permissionSubject?.kind === "customTool"
     && candidate.permissionSubject.toolId === "plugin_managed_task" && !retry.existingIds.has(candidate.id));
   const im = selected?.im?.extensionRevision?.value === extension.revision ? selected?.im : undefined;
-  if (!selected?.showPreferences && !declared && !background.length && !selected?.writeRequests.length && !im?.partners.length && !review) return null;
+  if (!selected?.showPreferences && !concurrency && !declared && !background.length && !selected?.writeRequests.length && !im?.partners.length && !review) return null;
   const chosen = selected?.models.find(item => item.route && model && routeKey(item.route) === routeKey(model));
   const run = async (work: () => Promise<void>) => {
     if (disabled || lifetime.busy) return; lifetime.busy = true; setBusy(true); setError(false);
@@ -189,6 +193,33 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
         </div>
       </div>
     </Modal>
+    {concurrency && <form className="extension-network__slot" aria-label={t("extensions.tasks.inferenceLimit")}
+      key={concurrency.revision!.value.toString()} onSubmit={event => {
+        event.preventDefault();
+        const value = (event.currentTarget.elements.namedItem("inferenceLimit") as HTMLInputElement).value.trim();
+        if (value && (!/^[1-9][0-9]*$/u.test(value) || !Number.isSafeInteger(Number(value)))) { setError(true); return; }
+        void run(async () => {
+          const api = controller.extensionTaskApi?.();
+          if (!api) throw new Error("Connection unavailable.");
+          const signal = lifetime.abort.signal;
+          const result = await api.setInferenceConcurrency({ extensionId: extension.id, expectedRevision: concurrency.revision,
+            expectedExtensionRevision: concurrency.extensionRevision, limit: value ? BigInt(value) : undefined }, { signal });
+          signal.throwIfAborted();
+          if (result.concurrency?.extensionRevision?.value !== extension.revision || !result.concurrency.revision) {
+            throw new Error("Plugin concurrency settings changed.");
+          }
+          setState(current => current && { ...current, concurrency: result.concurrency });
+        });
+      }}>
+      <div className="extension-network__form">
+        <label><span>{t("extensions.tasks.inferenceLimit")}</span>
+          <input name="inferenceLimit" disabled={busy || disabled} inputMode="numeric" pattern="[1-9][0-9]*" maxLength={16}
+            defaultValue={concurrency.limit?.toString() ?? ""} />
+        </label>
+        <div className="extension-network__actions"><Button type="submit" disabled={busy || disabled}>{t("extensions.tasks.saveLimit")}</Button></div>
+      </div>
+      <p>{t("extensions.tasks.inferenceLimitHelp")}</p>
+    </form>}
     {!!im?.partners.length && <section aria-label={t("extensions.tasks.im")}>
       <h3>{t("extensions.tasks.im")}</h3><p>{t("extensions.tasks.imHelp")}</p>
       <Button disabled={busy || disabled} onClick={() => changeBinding()}>{t("common.refresh")}</Button>

@@ -1084,8 +1084,29 @@ message SetupSettingsOverrides {
   ProviderFastPolicies provider_fast_policy = 33;
   SetupToggleSetting shared_global_skills = 34;
   SetupDesktopScreenshotTranslation screenshot_translation = 35;
+  SetupPluginConcurrency plugin_concurrency = 36;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
+}
+
+// Public identity of an installed, unambiguous user-level plugin. No paths,
+// credentials, task model bindings or account settings are transferred.
+message SetupPluginBinding {
+  string backend_id = 1;
+  string package_name = 2;
+  string market_name = 3;
+  string binding_name = 4;
+  // Distinguishes same-name catalogs without transporting private source paths.
+  string source_digest = 5;
+}
+message SetupPluginConcurrencyEntry {
+  SetupPluginBinding binding = 1;
+  optional uint64 limit = 2;
+  // Destination-only witness of the reviewed installation and local preference.
+  optional string receiver_token = 3;
+}
+message SetupPluginConcurrency {
+  repeated SetupPluginConcurrencyEntry entries = 1;
 }
 
 // Only explicit service preferences. Browser data, plugins, and project grants stay local.

@@ -450,6 +450,7 @@ import {
 import type { SkillLearningManager, SkillLearningRun as NativeSkillLearningRun } from "./skill-learning-manager.js";
 import { setupGlobalSkill } from "./setup-global-skills.js";
 import { setupExtensionPackages } from "./setup-extension-packages.js";
+import { applySetupPluginConcurrency, setupPluginConcurrency, setupPluginLocations } from "./setup-plugin-preferences.js";
 import { setupExtensionGitSource } from "./setup-extension-git-source.js";
 import {
   SkillMarketError,
@@ -5797,6 +5798,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const overrides = setupSettingsOverrides(dependencies, { portable: true, includeLocalModelPackages: request.includeLocalModelPackages,
         includeBuiltinToolDefaults: request.includeBuiltinToolDefaults });
       if (overrides) {
+        try {
+          reconcileExtensionCatalog(dependencies);
+          overrides.pluginConcurrency = setupPluginConcurrency(dependencies.store, installedSetupPlugins(dependencies),
+            request.includePluginPreferencesCatalog);
+        } catch { overrides.partial = true; }
         if (overrides.credentialHints && application.setupPluginCredentials) {
           try {
             reconcileExtensionCatalog(dependencies);
@@ -5819,6 +5825,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const hints = overrides?.credentialHints;
       return { overrides,
         ...(request.inspectComputer ? setupComputerFacts(dependencies, overrides?.builtinTools?.entries.some(row => row.enabled !== undefined)
+          || overrides?.pluginConcurrency?.entries.some(row => row.limit !== undefined)
           || overrides?.keepAwake?.enabled === true || overrides?.remoteControl?.enabled === true
           || overrides?.computerAutomationEnabled === true || overrides?.androidAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
           || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
@@ -14048,6 +14055,11 @@ function mapMcpServerDescriptor(item: NativeMcpServerDescriptor): contract.McpSe
   });
 }
 
+function installedSetupPlugins(dependencies: ConnectServiceDependencies) {
+  return setupPluginLocations(dependencies.piResources?.list() ?? [], dependencies.extensionSources?.snapshot().sources ?? [],
+    dependencies.extensionCatalog?.snapshot().entries ?? [], value => dependencies.credentials?.redactText(value) ?? value);
+}
+
 function setupComputerFacts(dependencies: ConnectServiceDependencies, hasExplicitChoices?: boolean) {
   const configured = Boolean(dependencies.providers?.hasUserProviderConfiguration() || dependencies.mcpRouter?.list().length);
   const catalog = dependencies.extensionCatalog?.snapshot();
@@ -18220,6 +18232,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "subagentModels":
       if (!dependencies.subagentModels) throw new ConnectError("Subagent settings are unavailable on this node.", Code.FailedPrecondition);
       return applySetupSubagentSettings(dependencies.subagentModels, dependencies.store.listBackends().map(({ descriptor }) => descriptor), group.value);
+    case "pluginConcurrency": return applySetupPluginConcurrency(dependencies.store, installedSetupPlugins(dependencies), group.value);
     case "providerFastPolicy": return writeProviderFastPolicies(dependencies.store, group.value.entries, true);
     case "modelVisibility": {
       const backends = dependencies.store.listBackends().map(row => row.descriptor);
@@ -23707,6 +23720,7 @@ async function dispatchMutation(
     }
     case "applySetupSettingsGroup": {
       const group = payload.value.group;
+      if (group.case === "pluginConcurrency") reconcileExtensionCatalog(dependencies);
       if (group.case === "browserBackend") {
         const owner = dependencies.browserSettings;
         if (!owner || !dependencies.browserProvider) throw new ConnectError("Browser settings are unavailable on this node.", Code.FailedPrecondition);

@@ -310,6 +310,7 @@ message ApplySetupSettingsGroupMutation {
     ProviderFastPolicies provider_fast_policy = 26;
     SetupToggleSetting shared_global_skills = 27;
     SetupDesktopScreenshotTranslation screenshot_translation = 28;
+    SetupPluginConcurrency plugin_concurrency = 29;
   }
 }
 

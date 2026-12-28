@@ -15,6 +15,7 @@ import {
   HistoryMaintenanceService,
   HostedAgentService,
   ExtensionService,
+  ExtensionTaskService,
   InteractionService,
   InputHandoffService,
   ManagedModelRuntimeService,
@@ -59,6 +60,7 @@ export interface E2eClients {
   readonly event: Client<typeof EventService>;
   readonly externalSessionImport: Client<typeof ExternalSessionImportService>;
   readonly extension: Client<typeof ExtensionService>;
+  readonly extensionTasks: Client<typeof ExtensionTaskService>;
   readonly operation: Client<typeof OperationService>;
   readonly objective: Client<typeof ObjectiveService>;
   readonly partner: Client<typeof PartnerService>;
@@ -129,6 +131,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     event: createClient(EventService, transport),
     externalSessionImport: createClient(ExternalSessionImportService, transport),
     extension: createClient(ExtensionService, transport),
+    extensionTasks: createClient(ExtensionTaskService, transport),
     operation: createClient(OperationService, transport),
     objective: createClient(ObjectiveService, transport),
     partner: createClient(PartnerService, transport),

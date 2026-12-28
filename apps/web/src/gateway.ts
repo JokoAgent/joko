@@ -7951,6 +7951,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const guard = () => { scope.signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== lifetime) throw new GatewayError("Plugin task settings connection changed."); };
     return {
       getPreferences: async (request, options) => { guard(); const result = await client.getPreferences(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
+      setInferenceConcurrency: async (request, options) => {
+        guard();
+        const result = await client.setInferenceConcurrency(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal });
+        guard(); return result;
+      },
       setImBinding: async (request, options) => { guard(); const result = await client.setImBinding(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
       reviewImPermission: async (request, options) => { guard(); const result = await client.reviewImPermission(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
       updatePreferences: async (request, options) => { guard(); const result = await client.updatePreferences(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
@@ -14183,8 +14188,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return this.#transportFactory(this.#profile.origin, this.#authKey);
   }
 
-  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal, includeBuiltinToolDefaults = false) {
-    return createClient(SettingsService, this.setupTransport()).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true, includeBuiltinToolDefaults }, { signal, timeoutMs: 15_000 });
+  private readSetupSnapshot(inspectComputer: boolean, signal: AbortSignal, receiving = false) {
+    return createClient(SettingsService, this.setupTransport()).getSetupSettingsOverrides({ inspectComputer, includeLocalModelPackages: true,
+      includeBuiltinToolDefaults: receiving, includePluginPreferencesCatalog: receiving }, { signal, timeoutMs: 15_000 });
   }
 
   async readSetupOverrides(signal: AbortSignal, requireSetupItems = false, receiving = false) {
