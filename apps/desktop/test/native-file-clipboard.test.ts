@@ -19,6 +19,25 @@ const root = () => mkdtemp(join(tmpdir(), "joko-file-clipboard-"));
 const manifest = async (directory: string) => JSON.parse(await readFile(join(directory, "files.json"), "utf8")) as { version: number; entries: { id: string; name: string; bytes: number; state: string; pid?: number; retainUntil?: number }[] };
 
 describe("native file clipboard ownership", () => {
+  it("writes only the private retained recording URI when the X11 host supplies its own clipboard writer", async () => {
+    const directory = await root();
+    const owner = new NativeFileClipboard({ directory, platform: "linux" });
+    const caller = scope(), request = input("Screen recording #1.mp4");
+    const write = vi.fn<(uri: string) => void>();
+    await expect(owner.copy(request, caller)).resolves.toEqual({ status: "unavailable" });
+    await expect(owner.copy(request, caller, write)).resolves.toEqual({ status: "copied" });
+    const uri = write.mock.calls[0]![0];
+    expect(uri).toMatch(/\/Screen%20recording%20%231\.mp4$/u);
+    expect(await readFile(new URL(uri))).toEqual(Buffer.from(request.file.bytes));
+    expect((await manifest(directory)).entries[0]?.state).toBe("retained");
+    await owner.copy(request, caller, write);
+    owner.retireScope(caller.id);
+    await expect(owner.copy(input(), caller, write)).resolves.toEqual({ status: "cancelled" });
+    expect(write).toHaveBeenCalledOnce();
+    expect(spawn).not.toHaveBeenCalled();
+    owner.dispose();
+  });
+
   it("admits new copies after receipt rollover and file expiry without replaying an old unknown effect", async () => {
     const directory = await root();
     let now = 100;

@@ -1,9 +1,19 @@
 import { regionScrollOffset, regionScrollExtraRows } from "./region-capture-scroll.js";
 import { finalizeRecordedWebm } from "./region-capture-webm.js";
+import { finalizeRecordedMp4 } from "./region-capture-mp4.js";
 
 const maxBytes = 36 * 1024 * 1024;
 
-export async function beginRegionRecording(mode, grant, options) {
+export function mp4RecordingType(audio) {
+  const codecs = ["avc1", "avc1.4d002a", "avc1.42E01E"];
+  const types = codecs.map(codec => "video/mp4;codecs=" + codec + (audio ? ",mp4a.40.2" : ""));
+  if (audio) types.push("video/mp4;codecs=avc1,opus");
+  return [...types, "video/mp4"].find(type => window.MediaRecorder?.isTypeSupported(type));
+}
+
+export async function beginRegionRecording(format, grant, options) {
+  const mp4 = format === "mp4";
+  const mode = mp4 ? "video" : format;
   const tracks = new Set();
   const source = document.createElement("video");
   source.muted = true;
@@ -103,9 +113,9 @@ export async function beginRegionRecording(mode, grant, options) {
       }
       const formats = audio.length ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
         : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
-      const mimeType = formats.find(format => MediaRecorder.isTypeSupported(format));
-      if (!mimeType) throw new Error("WebM recording is unavailable.");
-      recorder = new MediaRecorder(content, { mimeType, videoBitsPerSecond: 3_500_000 });
+      const mimeType = mp4 ? mp4RecordingType(audio.length > 0) : formats.find(type => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) throw new Error("The requested video format is unavailable.");
+      recorder = new MediaRecorder(content, { mimeType, videoBitsPerSecond: mp4 ? 5_000_000 : 3_500_000 });
       recorder.addEventListener("dataavailable", ({ data }) => {
         if (!data.size || disposed) return;
         if (byteCount + data.size > maxBytes) {
@@ -116,7 +126,7 @@ export async function beginRegionRecording(mode, grant, options) {
         byteCount += data.size;
         if (byteCount > maxBytes - 3 * 1024 * 1024) options.finish();
       });
-      recorder.addEventListener("error", () => fail(new Error("WebM encoding failed.")));
+      recorder.addEventListener("error", () => fail(new Error("Video encoding failed.")));
       recorder.start(900);
     } else if (mode === "gif") {
       worker = new Worker(new URL("./region-capture-gif.worker.js", import.meta.url), { type: "module" });
@@ -214,9 +224,10 @@ export async function beginRegionRecording(mode, grant, options) {
               recorder.stop();
             });
             if (failure || !byteCount) throw failure ?? new Error("No video frames were recorded.");
-            const bytes = finalizeRecordedWebm(new Uint8Array(await new Blob(chunks).arrayBuffer()), duration);
-            if (bytes.byteLength > maxBytes) throw new Error("The recording exceeds the WebM size limit.");
-            return new Blob([bytes], { type: "video/webm" });
+            const raw = new Uint8Array(await new Blob(chunks).arrayBuffer());
+            const bytes = mp4 ? finalizeRecordedMp4(raw) : finalizeRecordedWebm(raw, duration);
+            if (bytes.byteLength > maxBytes) throw new Error("The recording exceeds the video size limit.");
+            return new Blob([bytes], { type: mp4 ? "video/mp4" : "video/webm" });
           }
           if (worker) {
             await frameRequest?.promise;

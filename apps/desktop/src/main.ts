@@ -7267,7 +7267,7 @@ function retireMainWindowDocument(window: BrowserWindow, contents: WebContents, 
   if (retired !== undefined) {
     if (desktopRegionCaptureOwner?.documentOccurrence === retired.occurrence) {
       desktopRegionCaptureOwner = undefined;
-      desktopRegionCapture?.closePins();
+      desktopRegionCapture?.closeDetached();
     }
     desktopCodeHostLogin.retire(retired.occurrence);
     recordPackagedSmokeNativeCleanup("main_document_notifications_retire_started");
@@ -9390,8 +9390,13 @@ function bindDesktopPageSearchResults(contents: WebContents): Map<number, number
   return tokens;
 }
 
+function getNativeFileClipboard(): NativeFileClipboard {
+  return nativeFileClipboard ??= new NativeFileClipboard({ directory: join(app.getPath("userData"), "clipboard-files"), platform: process.platform });
+}
+
 function initializeRegionCapture(): void {
   desktopRegionCapture = new DesktopRegionCapture({
+    fileClipboard: getNativeFileClipboard,
     entryUrl: () => new URL("./region-capture.html", navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL).href,
     preload: join(sourceDirectory, "region-capture-preload.cjs"),
     translations: new ScreenshotTranslationStore(join(app.getPath("userData"), "screenshot-translation.json")),
@@ -9533,7 +9538,7 @@ function registerIpc(): void {
     }
     const documentOccurrence = assertCurrentMainApplicationDocumentSender(event, occurrence);
     if (desktopRegionCaptureOwner && (desktopRegionCaptureOwner.owner !== owner
-      || desktopRegionCaptureOwner.documentOccurrence !== documentOccurrence)) desktopRegionCapture.closePins();
+      || desktopRegionCaptureOwner.documentOccurrence !== documentOccurrence)) desktopRegionCapture.closeDetached();
     desktopRegionCaptureOwner = owner === null ? undefined : { documentOccurrence, owner };
     selectedRegionCaptureShortcut = accelerator;
     return configureRegionCaptureShortcut();
@@ -11011,8 +11016,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.copyFile, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 1) throw new TypeError("Native file copy requires one request object.");
-    nativeFileClipboard ??= new NativeFileClipboard({ directory: join(app.getPath("userData"), "clipboard-files"), platform: process.platform });
-    return nativeFileClipboard.copy(parameters[0], nativeFileActionScope(event));
+    return getNativeFileClipboard().copy(parameters[0], nativeFileActionScope(event));
   });
   ipcMain.handle(DESKTOP_CHANNELS.cancelFileCopy, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

@@ -65,6 +65,7 @@ beforeEach(async () => {
   handlers.clear();
   owner = { owner: "node", documentOccurrence: "page" };
   host = new DesktopRegionCapture({ entryUrl: () => native.url, preload: "capture.cjs", locale: () => "en",
+    fileClipboard: () => { throw new Error("Unexpected recording"); },
     dark: () => false, node: () => owner, installResources: () => {}, canStopByShortcut: () => false,
     translations: new ScreenshotTranslationStore(join(directory, "preferences.json")), deliver });
   host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);

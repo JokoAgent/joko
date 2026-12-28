@@ -3,7 +3,7 @@ import { createCaptureInk } from "./region-capture-ink.js";
 import { markSize } from "./region-capture-annotations.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
-import { beginRegionRecording } from "./region-capture-live.js";
+import { beginRegionRecording, mp4RecordingType } from "./region-capture-live.js";
 
 const bridge = window.jokoRegionCapture;
 const element = (id) => document.getElementById(id);
@@ -72,6 +72,8 @@ const chinese = {
   languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", ask: "在新任务中提问", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
   unavailable: "无法完成截图操作。", noWindows: "没有可截取的窗口。", select: "选择窗口", closed: "操作未完成。",
   scroll: "滚动截图", video: "录制视频", audio: "音频", microphone: "麦克风", systemAudio: "电脑声音",
+  videoFormat: "视频格式", replay: "重新播放", minimize: "最小化", saved: "已保存", copied: "已复制",
+  playbackFailed: "无法预览录制内容，仍可保存文件。", videoFailed: "无法录制 MP4，请检查权限或尝试 WebM。",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
 };
@@ -79,6 +81,8 @@ const english = {
   languageFailed: "Could not save the translation language. Try again.", languageUnavailable: "Screenshot translation language unavailable.",
   unavailable: "Screen capture could not complete.", noWindows: "No capturable windows are available.",
   select: "Choose a window", closed: "The action did not complete.",
+  saved: "Saved", copied: "Copied", playbackFailed: "Preview unavailable. You can still save the recording.",
+  videoFailed: "Could not record MP4. Check permissions or try WebM.",
   pause: "Pause", resume: "Resume", scrolling: "Scroll within the selected area", joining: "Scroll a shorter distance to align the frames",
   recording: "Recording", recordingFailed: "The selected screen or audio could not be recorded."
 };
@@ -237,7 +241,7 @@ function changeMode(next) {
   element("live-actions").hidden = mode !== "live";
   element("recording-actions").hidden = mode !== "recording";
   canvas.hidden = mode === "recording";
-  for (const id of ["scroll", "gif", "video", "audio"]) element(id).hidden = !canRecord;
+  for (const id of ["scroll", "gif", "video", "video-format-field", "audio"]) element(id).hidden = !canRecord;
   paint();
 }
 
@@ -420,10 +424,12 @@ async function startRecording(format) {
   notice("");
   const recording = { format, abort: new AbortController(), runtime: undefined, paused: false, finishing: false };
   activeRecording = recording;
-  const microphone = format === "video" && element("microphone").checked;
-  const systemAudio = format === "video" && element("system-audio").checked;
+  const video = format === "video" || format === "mp4";
+  const microphone = video && element("microphone").checked;
+  const systemAudio = video && element("system-audio").checked;
   try {
     const capture = await bridge.startLive(format, microphone, systemAudio);
+    recording.dimensions = capture.width + " × " + capture.height;
     recording.abort.signal.throwIfAborted();
     recording.runtime = await beginRegionRecording(format, capture, {
       microphone, systemAudio, signal: recording.abort.signal,
@@ -443,7 +449,7 @@ async function startRecording(format) {
     await bridge.endLive(false).catch(() => undefined);
     activeRecording = undefined;
     changeMode("edit");
-    if (!recording.abort.signal.aborted) notice(copy.recordingFailed);
+    if (!recording.abort.signal.aborted) notice(format === "mp4" ? copy.videoFailed : copy.recordingFailed);
   } finally { busy = false; }
 }
 
@@ -473,12 +479,24 @@ async function finishRecording() {
       changeMode("edit");
       element("copy").focus();
     } else {
-      await bridge.endLive(true);
+      const bytes = new Uint8Array(await result.arrayBuffer());
       if (pageHidden) return;
+      await bridge.endLive(true, bytes);
+      if (pageHidden) return;
+      picture = undefined;
+      region.dispose();
+      ink.clear();
+      canvas.width = canvas.height = effectSample.width = effectSample.height = 1;
       recordedBlob = result;
       if (playbackUrl) URL.revokeObjectURL(playbackUrl);
       playbackUrl = URL.createObjectURL(result);
-      const target = element(recording.format === "gif" ? "animation" : "playback");
+      const gif = recording.format === "gif";
+      element("replay-recording").hidden = !gif;
+      element("minimize-recording").hidden = !bridge.minimizeRecording;
+      const format = gif ? "GIF" : recording.format === "mp4" ? "MP4" : "WebM";
+      element("clip-info").textContent = format + " · " + recording.dimensions + " · " + (result.size / 1024 / 1024).toFixed(2) + " MiB";
+      const target = element(gif ? "animation" : "playback");
+      target.onerror = () => notice(copy.playbackFailed);
       target.hidden = false;
       target.src = playbackUrl;
       changeMode("recording");
@@ -488,16 +506,29 @@ async function finishRecording() {
     if (pageHidden) return;
     await bridge.endLive(false).catch(() => undefined);
     changeMode("edit");
-    notice(copy.recordingFailed);
+    notice(recording.format === "mp4" ? copy.videoFailed : copy.recordingFailed);
   } finally {
     activeRecording = undefined;
     busy = false;
   }
 }
 
-for (const format of ["scroll", "gif", "video"]) {
-  element(format).addEventListener("click", () => { void startRecording(format); });
+if (!mp4RecordingType(false)) {
+  element("video-format").value = "video";
+  element("video-format").querySelector('[value="mp4"]').disabled = true;
 }
+for (const format of ["scroll", "gif", "video"]) {
+  element(format).addEventListener("click", () => { void startRecording(format === "video" ? element("video-format").value : format); });
+}
+element("replay-recording").addEventListener("click", () => {
+  if (busy || mode !== "recording" || recordedBlob?.type !== "image/gif") return;
+  URL.revokeObjectURL(playbackUrl);
+  playbackUrl = URL.createObjectURL(recordedBlob);
+  element("animation").src = playbackUrl;
+});
+element("minimize-recording").addEventListener("click", () => {
+  if (mode === "recording" && !busy) void bridge.minimizeRecording?.().catch(() => notice(copy.unavailable));
+});
 element("finish").addEventListener("click", () => { void finishRecording(); });
 element("pause").addEventListener("click", () => {
   const record = activeRecording;
@@ -511,7 +542,9 @@ for (const action of ["copy", "save"]) {
     if (busy || recordedBlob === undefined || mode !== "recording") return;
     busy = true;
     try {
-      if (!(await bridge.recordingAction(action, new Uint8Array(await recordedBlob.arrayBuffer())))) notice(copy.closed);
+      notice("");
+      if (!(await bridge.recordingAction(action))) notice(copy.closed);
+      else notice(action === "copy" ? copy.copied : copy.saved);
     } catch { notice(copy.unavailable); }
     finally { busy = false; }
   });

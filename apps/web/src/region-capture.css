@@ -149,7 +149,8 @@ nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-w
 [data-mode="live"] #stage { display: none; }
 [data-mode="live"] { background: var(--surface); }
 [data-mode="live"] nav { top: 6px; }
-[data-mode="recording"] #stage { padding: 72px 24px 28px; background: var(--veil); }
+[data-mode="recording"] #stage { padding: max(72px, calc(var(--editor-toolbar-height, 0px) + 24px)) 24px 28px; background: var(--veil); }
+#clip-info { -webkit-app-region: drag; font-variant-numeric: tabular-nums; }
 #playback, #animation { max-width: 100%; max-height: 100%; object-fit: contain; }
 #audio, #capture-task-actions { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 13px; }
 #audio[open] label, #capture-task-actions[open] label { display: inline-flex; align-items: center; }

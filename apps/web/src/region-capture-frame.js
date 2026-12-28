@@ -135,6 +135,11 @@ export function createRegionFrame({ view, canvas, stage, controls, bridge, activ
       } catch { fail(); }
       finally { applying = false; }
     },
-    dispose() { controller.abort(); observer.disconnect(); }
+    dispose() {
+      controller.abort();
+      observer.disconnect();
+      original?.remove();
+      original = rect = pixels = pending = undefined;
+    }
   };
 }

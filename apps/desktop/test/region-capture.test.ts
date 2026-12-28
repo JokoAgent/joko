@@ -10,7 +10,7 @@ const capture = vi.hoisted(() => {
   png.set([137,80,78,71,13,10,26,10]); png.writeUInt32BE(13, 8); png.write("IHDR", 12);
   png.writeUInt32BE(8, 16); png.writeUInt32BE(8, 20);
   const image = { isEmpty: () => false, getSize: () => ({ width: 8, height: 8 }), toPNG: () => png, crop() { return this; } };
-  const display = { id: 2, bounds: { x: 0, y: 0, width: 8, height: 8 }, scaleFactor: 1 };
+  const display = { id: 2, bounds: { x: 0, y: 0, width: 8, height: 8 }, workArea: { x: 0, y: 0, width: 8, height: 8 }, scaleFactor: 1 };
   const send = vi.fn(), noop = () => {};
   const frame = { url };
   const contents = { id: 8, getURL: () => url, mainFrame: frame, send, isDestroyed: () => false, on: noop, once: noop, setWindowOpenHandler: noop };
@@ -20,6 +20,14 @@ const capture = vi.hoisted(() => {
     isDestroyed = () => false;
     isFocused = focused;
     setAlwaysOnTop = noop;
+    getBounds = () => display.bounds;
+    setBounds = noop;
+    setSkipTaskbar = noop;
+    setMovable = noop;
+    setResizable = noop;
+    setContentProtection = noop;
+    show = noop;
+    minimize = noop;
     setVisibleOnAllWorkspaces = noop;
     once = noop;
     loadURL = async () => {};
@@ -57,6 +65,7 @@ it("keeps translation in the focused capture and resolves its target from the De
   const translations = new ScreenshotTranslationStore(join(home, "target.json")), deliver = vi.fn((_owner: unknown, _file: unknown) => true);
   let owner = { owner: "node", documentOccurrence: "window" };
   const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
+    fileClipboard: () => { throw new Error("Unexpected recording"); },
     dark: () => false, node: () => owner, installResources: () => {}, canStopByShortcut: () => false, translations, deliver });
   onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
   host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
@@ -115,6 +124,47 @@ it("keeps translation in the focused capture and resolves its target from the De
   owner = { ...owner, owner: "other" };
   expect(await call("action", "copy", capture.png)).toBe(false);
   expect(deliver).toHaveBeenCalledTimes(3);
+});
+
+it("detaches a validated recording from the screen and only copies the frozen preview until retirement", async () => {
+  const home = await mkdtemp(join(tmpdir(), "joko-recording-"));
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const copy = vi.fn(async (_value: unknown, _scope: { id: string }) => ({ status: "copied" as const }));
+  const retireScope = vi.fn();
+  const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
+    dark: () => false, node: () => undefined, installResources: () => {}, canStopByShortcut: () => true,
+    translations: new ScreenshotTranslationStore(join(home, "target.json")), deliver: () => false,
+    fileClipboard: () => ({ copy, retireScope }) });
+  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
+  host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
+  const call = async (name: keyof typeof REGION_CAPTURE_IPC, ...args: unknown[]) => handlers.get(REGION_CAPTURE_IPC[name])!(capture.event, ...args);
+  expect(await host.begin()).toBe(true);
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  await expect(call("saveRecording", "copy")).rejects.toThrow();
+  await call("startLive", "mp4", false, false);
+  await expect(call("endLive", true, capture.png)).rejects.toThrow();
+  await call("endLive", false);
+  await call("startLive", "gif", false, false);
+  const gif = Buffer.alloc(25);
+  gif.write("GIF89a"); gif.writeUInt16LE(8, 6); gif.writeUInt16LE(8, 8); gif[24] = 0x3b;
+  await call("endLive", true, gif);
+  const frozen = Uint8Array.from(gif);
+  gif.fill(0);
+  await expect(call("read")).rejects.toThrow();
+  await expect(call("action", "copy", capture.png)).rejects.toThrow();
+  await expect(call("saveRecording", "copy", gif)).rejects.toThrow();
+  capture.focused.mockReturnValueOnce(false);
+  await expect(call("saveRecording", "copy")).rejects.toThrow();
+  await call("minimizeRecording");
+  expect(await call("saveRecording", "copy")).toBe(true);
+  expect(await call("saveRecording", "copy")).toBe(true);
+  expect(copy.mock.calls).toHaveLength(2);
+  for (const [value] of copy.mock.calls) {
+    expect(value).toMatchObject({ file: { name: expect.stringMatching(/\.gif$/u), bytes: frozen, mediaType: "image/gif" } });
+  }
+  host.closeDetached();
+  expect(retireScope).toHaveBeenCalledWith(copy.mock.calls[0]![1].id);
+  await expect(call("saveRecording", "copy")).rejects.toThrow();
 });
 
 it("maps an exact dragged region using the captured display pixels and rejects out-of-bounds values", () => {

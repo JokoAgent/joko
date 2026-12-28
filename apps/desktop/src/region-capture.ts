@@ -2,9 +2,11 @@ import { BrowserWindow, clipboard, desktopCapturer, dialog, nativeImage, powerMo
   type DesktopCapturerSource, type Display, type IpcMain, type IpcMainInvokeEvent, type NativeImage, type Rectangle, type Session } from "electron";
 import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { isScreenshotLanguage, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
+import { isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
+import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
+import { validCaptureMp4 } from "./region-capture-mp4.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
 export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) {
@@ -36,6 +38,7 @@ interface CaptureOptions {
   readonly node: () => RegionCaptureNode | undefined;
   readonly installResources: (partition: Session) => void;
   readonly canStopByShortcut: () => boolean;
+  readonly fileClipboard: () => Pick<NativeFileClipboard, "copy" | "retireScope">;
   readonly deliver: (owner: RegionCaptureNode, file: { id: string; draftKey?: string; bytes: Uint8Array; name: string; action: CaptureTaskAction; language: string }) => boolean;
 }
 
@@ -53,7 +56,16 @@ interface CaptureSurface {
   pin?: ScreenshotPin;
   selected?: NativeImage;
   selection?: UnitRect;
-  output?: { readonly mode: "scroll" | "gif" | "video"; readonly width: number; readonly height: number };
+  output?: { readonly mode: LiveMode; readonly width: number; readonly height: number };
+}
+
+interface RecordingPreview {
+  readonly window: BrowserWindow;
+  readonly bytes: Uint8Array;
+  readonly format: "gif" | "webm" | "mp4";
+  readonly scope: NativeFileActionScope;
+  sequence: number;
+  pending: boolean;
 }
 
 export const REGION_CAPTURE_IPC = {
@@ -62,11 +74,12 @@ export const REGION_CAPTURE_IPC = {
   read: "joko:region-capture:read", clear: "joko:region-capture:clear", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
   selectWindow: "joko:region-capture:select-window", action: "joko:region-capture:action", cancel: "joko:region-capture:cancel",
   startLive: "joko:region-capture:live:start", showLive: "joko:region-capture:live:show", endLive: "joko:region-capture:live:end",
-  saveRecording: "joko:region-capture:recording:action", stopLive: "joko:region-capture:live:stop"
+  saveRecording: "joko:region-capture:recording:action", minimizeRecording: "joko:region-capture:recording:minimize",
+  stopLive: "joko:region-capture:live:stop"
 } as const;
 
 type UnitRect = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-type LiveMode = "scroll" | "gif" | "video";
+type LiveMode = "scroll" | "gif" | "video" | "mp4";
 interface RegionLiveCapture {
   readonly surface: CaptureSurface;
   readonly mode: LiveMode;
@@ -116,6 +129,7 @@ export class DesktopRegionCapture {
   #disposed = false;
   #actionPending = false;
   #live: RegionLiveCapture | undefined;
+  #preview: RecordingPreview | undefined;
 
   readonly #stopTranslation: () => void;
   #translationRevision = 0;
@@ -221,9 +235,17 @@ export class DesktopRegionCapture {
         window.showInactive();
       }
     });
-    ipc.handle(REGION_CAPTURE_IPC.endLive, (event, keepOutput: unknown) => {
+    ipc.handle(REGION_CAPTURE_IPC.endLive, (event, keepOutput: unknown, bytes: unknown) => {
       const live = this.#requireLive(event);
       if (typeof keepOutput !== "boolean") throw new TypeError("Screen recording outcome is invalid.");
+      const output = live.surface.output;
+      if (keepOutput && live.mode !== "scroll") {
+        if (!output || !(bytes instanceof Uint8Array) || !validRegionRecording(bytes, live.mode, output)) {
+          throw new Error("The recording result is unavailable.");
+        }
+        this.#showPreview(live, live.mode === "video" ? "webm" : live.mode, bytes);
+        return;
+      }
       this.#live = undefined;
       const window = live.surface.window;
       if (!keepOutput) live.surface.output = undefined;
@@ -231,9 +253,18 @@ export class DesktopRegionCapture {
       window.setContentProtection(false);
       window.show();
     });
-    ipc.handle(REGION_CAPTURE_IPC.saveRecording, (event, action: unknown, bytes: unknown) =>
-      this.#recordingAction(this.#requireScreen(event), action, bytes));
+    ipc.handle(REGION_CAPTURE_IPC.saveRecording, (event, action: unknown, ...extra: unknown[]) => {
+      if (extra.length) throw new TypeError("The preview owns its recording.");
+      return this.#recordingAction(this.#requirePreview(event), action);
+    });
+    ipc.handle(REGION_CAPTURE_IPC.minimizeRecording, event => {
+      this.#requirePreview(event).window.minimize();
+    });
     ipc.handle(REGION_CAPTURE_IPC.cancel, event => {
+      if (this.#preview?.window.webContents === event.sender) {
+        this.#requirePreview(event).window.destroy();
+        return;
+      }
       const surface = this.#requireSurface(event);
       if (surface.mode === "pin") surface.window.destroy();
       else this.retireSelection();
@@ -327,10 +358,15 @@ export class DesktopRegionCapture {
     }
   }
 
+  closeDetached(): void {
+    this.closePins();
+    this.#closePreview();
+  }
+
   #retireAll = (): void => {
     this.#lastRegions.clear();
     this.retireSelection();
-    this.closePins();
+    this.closeDetached();
   };
 
   #displayChanged = (_event: unknown, _display: Display, metrics: string[]): void => {
@@ -367,8 +403,9 @@ export class DesktopRegionCapture {
 
   #startLive(surface: CaptureSurface, mode: unknown, microphone: unknown, systemAudio: unknown) {
     const { display, selection, selected } = surface;
-    if ((mode !== "scroll" && mode !== "gif" && mode !== "video") || typeof microphone !== "boolean" || typeof systemAudio !== "boolean"
-      || (mode !== "video" && (microphone || systemAudio)) || !display || !selection || !selected || this.#live !== undefined || this.#actionPending) {
+    const video = mode === "video" || mode === "mp4";
+    if ((mode !== "scroll" && mode !== "gif" && !video) || typeof microphone !== "boolean" || typeof systemAudio !== "boolean"
+      || (!video && (microphone || systemAudio)) || !display || !selection || !selected || surface.output || this.#live !== undefined || this.#actionPending) {
       throw new Error("Select one display region before recording.");
     }
     const crop = regionCaptureCrop(selection, display.bounds);
@@ -377,9 +414,10 @@ export class DesktopRegionCapture {
       [display.workArea, ...screen.getAllDisplays().filter(candidate => candidate.id !== display.id).map(candidate => candidate.workArea)]);
     if (controls === undefined && !this.#options.canStopByShortcut()) throw new Error("The capture shortcut or room for recording controls is required.");
     const size = selected.getSize(1);
-    const edge = mode === "gif" ? 960 : mode === "video" ? 1920 : 1600;
+    const edge = mode === "gif" ? 960 : video ? 1920 : 1600;
     const scale = Math.min(1, edge / Math.max(size.width, size.height));
-    const width = Math.max(1, Math.round(size.width * scale)), height = Math.max(1, Math.round(size.height * scale));
+    const dimension = (n: number) => mode === "mp4" ? 2 * Math.max(1, Math.floor(n * scale / 2)) : Math.max(1, Math.round(n * scale));
+    const width = dimension(size.width), height = dimension(size.height);
     surface.output = { mode, width, height };
     this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls, grantAvailable: true };
     return { selection, width, height, shortcutStops: controls === undefined };
@@ -471,27 +509,63 @@ export class DesktopRegionCapture {
     }
   }
 
-  async #recordingAction(surface: CaptureSurface, action: unknown, bytes: unknown): Promise<boolean> {
-    const output = surface.output;
-    if (this.#live || this.#actionPending || !output || output.mode === "scroll" || !(bytes instanceof Uint8Array)
-      || !validRegionRecording(bytes, output.mode, output)) throw new Error("The recording result is unavailable.");
+  #closePreview() {
+    const preview = this.#preview;
+    if (!preview) return;
+    this.#preview = undefined;
+    if (preview.sequence) this.#options.fileClipboard().retireScope(preview.scope.id);
+    if (!preview.window.isDestroyed()) preview.window.destroy();
+  }
+
+  #showPreview(live: RegionLiveCapture, format: RecordingPreview["format"], bytes: Uint8Array) {
+    const { window, selection } = live.surface;
+    const area = live.display.workArea;
+    const width = Math.min(1080, area.width), height = Math.min(760, area.height);
+    const preview: RecordingPreview = { window, format, bytes: Uint8Array.from(bytes), sequence: 0, pending: false,
+      scope: { id: randomUUID(), isCurrent: () => this.#preview === preview && !window.isDestroyed() && window.isFocused() } };
+    window.setAlwaysOnTop(false);
+    if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(false);
+    window.setSkipTaskbar(false);
+    window.setMovable(true);
+    window.setResizable(true);
+    window.setBounds({ x: area.x + Math.floor((area.width - width) / 2), y: area.y + Math.floor((area.height - height) / 2), width, height });
+    window.setContentProtection(false);
+    this.#closePreview();
+    this.#preview = preview;
+    // Drop screen, draft and capture grants before revealing the detached preview.
+    this.#surfaces.delete(window.webContents.id);
+    this.retireSelection();
+    if (selection) this.#lastRegions.set(live.display.id, selection);
+    window.show();
+  }
+
+  #requirePreview(event: IpcMainInvokeEvent) {
+    const preview = this.#preview;
+    if (!preview || preview.pending || !preview.scope.isCurrent() || preview.window.webContents !== event.sender
+      || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== this.#options.entryUrl()
+      || event.sender.getURL() !== this.#options.entryUrl()) throw new Error("Open the current recording first.");
+    return preview;
+  }
+
+  async #recordingAction(preview: RecordingPreview, action: unknown): Promise<boolean> {
     if (action !== "copy" && action !== "save") throw new TypeError("Unknown recording action.");
-    const format = output.mode === "gif" ? "gif" : "webm", generation = this.#generation;
-    this.#actionPending = true;
+    const { bytes, format, scope } = preview;
+    const name = `Screen recording ${Date.now()}.${format}`;
+    preview.pending = true;
     try {
-      if (action === "copy") clipboard.writeBuffer(format === "gif" ? "image/gif" : "video/webm", Buffer.from(bytes));
-      else {
-        const target = await dialog.showSaveDialog(surface.window, { defaultPath: `Screen recording ${Date.now()}.${format}`,
-          filters: [{ name: format === "gif" ? "GIF" : "WebM", extensions: [format] }] });
-        if (generation !== this.#generation || target.canceled || !target.filePath) return false;
-        await writeFile(target.filePath, bytes);
+      if (action === "copy") {
+        const mediaType = format === "gif" ? "image/gif" : `video/${format}`;
+        const result = await this.#options.fileClipboard().copy({
+          requestId: nativeFileActionRequestId(++preview.sequence, randomUUID()), file: { name, mediaType, bytes }
+        }, scope, uri => clipboard.writeBuffer("text/uri-list", Buffer.from(uri + "\r\n")));
+        return this.#preview === preview && result.status === "copied";
       }
-      if (generation === this.#generation) {
-        if (surface.display && surface.selection) this.#lastRegions.set(surface.display.id, surface.selection);
-        this.retireSelection();
-      }
-      return true;
-    } finally { this.#actionPending = false; }
+      const target = await dialog.showSaveDialog(preview.window, { defaultPath: name,
+        filters: [{ name: format === "webm" ? "WebM" : format.toUpperCase(), extensions: [format] }] });
+      if (this.#preview !== preview || target.canceled || !target.filePath) return false;
+      await writeFile(target.filePath, bytes);
+      return this.#preview === preview;
+    } finally { preview.pending = false; }
   }
 
   #capturePartition(): Session {
@@ -585,6 +659,7 @@ export class DesktopRegionCapture {
     contents.on("will-attach-webview", event => event.preventDefault());
     contents.once("render-process-gone", () => { if (!window.isDestroyed()) window.destroy(); });
     window.once("closed", () => {
+      if (this.#preview?.window === window) this.#closePreview();
       const removed = this.#surfaces.get(contentsId);
       this.#surfaces.delete(contentsId);
       removed?.pin?.dispose();
@@ -617,13 +692,14 @@ export function regionCaptureControlBounds(selection: Rectangle, displays: reado
   return undefined;
 }
 
-export function validRegionRecording(bytes: Uint8Array, mode: "gif" | "video", size: { width: number; height: number }): boolean {
+export function validRegionRecording(bytes: Uint8Array, mode: "gif" | "video" | "mp4", size: { width: number; height: number }): boolean {
   if (bytes.byteLength < 16 || bytes.byteLength > MAX_RECORDING_BYTES) return false;
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (mode === "gif") {
     return ["GIF87a", "GIF89a"].includes(data.toString("ascii", 0, 6)) && data.readUInt16LE(6) === size.width
       && data.readUInt16LE(8) === size.height && data.at(-1) === 0x3b;
   }
+  if (mode === "mp4") return validCaptureMp4(data, size);
   return data.readUInt32BE(0) === 0x1a45dfa3 && data.subarray(4, 128).includes(Buffer.from("webm", "ascii"));
 }
 

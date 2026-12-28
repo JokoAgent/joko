@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { lstat, open, realpath, rmdir, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { atomicWritePrivateFile, ensurePrivateDirectory, readPrivateFile } from "@joko/device-peer/private-files";
 import { nativeFileActionSequence } from "@joko/contracts";
 import type { DesktopCopyFileRequest, DesktopCopyFileResult } from "./channels.js";
@@ -61,7 +62,7 @@ export class NativeFileClipboard {
     this.#manifest = join(options.directory, "files.json");
   }
 
-  copy(value: unknown, scope: NativeFileActionScope): Promise<DesktopCopyFileResult> {
+  copy(value: unknown, scope: NativeFileActionScope, writeX11Uri?: (uri: string) => void): Promise<DesktopCopyFileResult> {
     const input = parseDesktopCopyFileRequest(value);
     const digest = createHash("sha256").update(input.file.name).update("\0").update(input.file.mediaType).update("\0").update(input.file.bytes).digest("hex");
     try {
@@ -69,7 +70,8 @@ export class NativeFileClipboard {
       if (existing !== undefined) return existing === false ? Promise.resolve({ status: "cancelled" }) : existing;
     } catch (error) { return Promise.reject(error); }
     if (this.#closed || !scope.isCurrent()) return Promise.resolve({ status: "cancelled" });
-    if (!fileCopySupported(this.#options.platform)) return Promise.resolve({ status: "unavailable" });
+    const uriWriter = this.#options.platform === "linux" ? writeX11Uri : undefined;
+    if (!fileCopySupported(this.#options.platform) && !uriWriter) return Promise.resolve({ status: "unavailable" });
     if (this.#uncertainHelper) return Promise.resolve({ status: "blocked" });
     if (this.#pendingFiles >= FILE_COPY_MAXIMUM_FILES || this.#pendingBytes + input.file.bytes.byteLength > FILE_COPY_TOTAL_BYTES) {
       return Promise.resolve({ status: "failed", reason: "capacity" });
@@ -88,7 +90,7 @@ export class NativeFileClipboard {
         if (!current()) return { status: "cancelled" };
         if (this.#uncertainHelper) return { status: "blocked" };
         if (this.#entries.length + this.#pendingFiles > FILE_COPY_MAXIMUM_FILES || this.#entries.reduce((total, entry) => total + entry.bytes, 0) + this.#pendingBytes > FILE_COPY_TOTAL_BYTES) return { status: "failed", reason: "capacity" };
-        return await this.#execute(input.file.name, bytes, abort, current);
+        return await this.#execute(input.file.name, bytes, abort, current, uriWriter);
       } catch {
         return { status: "failed", reason: "storage" };
       }
@@ -162,7 +164,8 @@ export class NativeFileClipboard {
     for (const entry of [...this.#entries]) if (entry.state === "prepared" || (entry.state === "retained" && entry.retainUntil !== undefined && entry.retainUntil <= this.#now())) await this.#remove(entry);
   }
 
-  async #execute(name: string, bytes: Uint8Array, abort: AbortController, current: () => boolean): Promise<DesktopCopyFileResult> {
+  async #execute(name: string, bytes: Uint8Array, abort: AbortController, current: () => boolean,
+    uriWriter?: (uri: string) => void): Promise<DesktopCopyFileResult> {
     let entry: Entry = { id: randomUUID(), name, bytes: bytes.byteLength, state: "prepared" };
     this.#entries.push(entry);
     await this.#persist();
@@ -180,7 +183,14 @@ export class NativeFileClipboard {
       entry = reserved;
       await this.#persist();
       if (!current()) return { status: "cancelled" };
-      const execute = this.#options.execute ?? ((filePath, signal, recordSpawn) => runFileCopyHelper(this.#options.directory, this.#options.platform, filePath, signal, recordSpawn));
+      const execute: NonNullable<NativeFileClipboardOptions["execute"]> = uriWriter ? async filePath => {
+        if (!current()) return { status: "failed", dispatched: false, closed: true };
+        try {
+          uriWriter(pathToFileURL(filePath).href);
+          return { status: "copied", dispatched: true, closed: true };
+        } catch { return { status: "unknown", dispatched: true, closed: true }; }
+      } : this.#options.execute ?? ((filePath, signal, recordSpawn) =>
+        runFileCopyHelper(this.#options.directory, this.#options.platform, filePath, signal, recordSpawn));
       let recordedPid = false;
       const recordSpawn = async (pid: number): Promise<void> => {
         if (recordedPid || abort.signal.aborted || this.#closed || !Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid clipboard helper process identity.");

@@ -72,6 +72,10 @@
         <button id="redo" data-label="redo" disabled type="button">Redo</button>
         <button id="scroll" data-label="scroll" type="button">Scrolling capture</button>
         <button id="gif" type="button">GIF</button>
+        <label id="video-format-field"><span data-label="videoFormat">Video format</span><select id="video-format">
+          <option value="mp4">MP4</option>
+          <option value="video">WebM</option>
+        </select></label>
         <button id="video" data-label="video" type="button">Record video</button>
         <details id="audio">
           <summary data-label="audio">Audio</summary>
@@ -97,8 +101,11 @@
         <button id="finish" data-label="finish" type="button">Finish</button>
       </div>
       <div id="recording-actions" hidden>
+        <span id="clip-info"></span>
+        <button id="replay-recording" data-label="replay" type="button" hidden>Replay</button>
         <button id="copy-recording" data-label="copy" type="button">Copy</button>
         <button id="save-recording" data-label="save" type="button">Save</button>
+        <button id="minimize-recording" data-label="minimize" type="button" hidden>Minimize</button>
       </div>
       <button id="cancel" data-label="cancel" type="button">Close</button>
     </nav>

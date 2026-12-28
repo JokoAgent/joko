@@ -374,7 +374,7 @@ mounted("keeps pinned capture gestures and shortcuts separate from the selection
   expect(errors).toEqual([]);
 });
 
-mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from the packaged capture page", { timeout: 90_000 }, async () => {
+mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from the packaged capture page", { timeout: 90_000 }, async () => {
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });
   const page = await browser.newPage();
@@ -433,10 +433,17 @@ mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from 
       getUserMedia: async (options: MediaStreamConstraints) =>
         options.audio === true && options.video === false ? new MediaStream([await audio()]) : new MediaStream()
     } });
+    let preview: Uint8Array | undefined;
     Object.assign(window, { regionTest: evidence, jokoRegionCapture: {
       read: async () => ({ ...await initial(), mode: "screen", locale: "en", dark: false, attachAvailable: true }),
       select: initial, startLive: (mode: string) => { evidence.modes.push(mode); return { selection, width, height, shortcutStops: false }; },
-      action, recordingAction: action, showLive: async () => {}, endLive: async () => {}, onShortcutStop: () => () => {}
+      action, recordingAction: (name: string) => {
+        if (!preview) throw new Error("Missing validated preview");
+        return action(name, preview);
+      },
+      showLive: async () => {}, endLive: async (keep: boolean, bytes?: Uint8Array) => {
+        preview = keep ? bytes : undefined;
+      }, onShortcutStop: () => () => {}
     } });
   });
   const evidence = () => page.evaluate(() => {
@@ -464,6 +471,9 @@ mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from 
   await page.getByText("Recording · 1s", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByRole("img", { name: "Captured animation" }).waitFor();
+  const firstUrl = await page.locator("#animation").getAttribute("src");
+  await page.getByRole("button", { name: "Replay", exact: true }).click();
+  expect(await page.locator("#animation").getAttribute("src")).not.toBe(firstUrl);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(async () => (await evidence()).actions.length).toBe(1);
   const gif = Buffer.from((await evidence()).actions[0]!.data);
@@ -471,6 +481,7 @@ mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from 
   expect(gif.readUInt16LE(6)).toBe(160);
 
   await open();
+  await page.getByRole("combobox", { name: "Video format" }).selectOption("video");
   await page.getByText("Audio", { exact: true }).click();
   await page.getByRole("checkbox", { name: "Microphone" }).check();
   await page.getByRole("checkbox", { name: "Computer audio" }).check();
@@ -487,4 +498,33 @@ mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from 
   await expect.poll(async () => (await evidence()).actions.length).toBe(1);
   expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(0)).toBe(0x1a45dfa3);
   expect((await evidence()).audioStates).toEqual(["ended", "ended"]);
+
+  await open();
+  expect(await page.getByRole("combobox", { name: "Video format" }).inputValue()).toBe("mp4");
+  await page.getByText("Audio", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "Microphone" }).check();
+  await page.getByRole("checkbox", { name: "Computer audio" }).check();
+  await page.getByRole("button", { name: "Record video", exact: true }).click();
+  await page.getByText("Recording · 1s", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await page.getByText("Recording · 2s", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await video.waitFor({ state: "visible" });
+  await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => clip.readyState >= 2 && Number.isFinite(clip.duration)
+    && clip.duration > 1 && clip.seekable.length > 0 && clip.videoWidth === 160 && clip.videoHeight === 90)).toBe(true);
+  await video.evaluate((clip: HTMLVideoElement) => { clip.currentTime = clip.duration / 2; });
+  await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => !clip.seeking && clip.currentTime > 0.5)).toBe(true);
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await page.getByText("Copied", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved", { exact: true }).waitFor();
+  const completed = await evidence();
+  expect(completed.modes).toEqual(["mp4"]);
+  expect(completed.audioStates).toEqual(["ended", "ended"]);
+  expect(completed.actions.map(row => row.action)).toEqual(["copy", "save"]);
+  const mp4 = Buffer.from(completed.actions[0]!.data);
+  expect(mp4.toString("ascii", 4, 8)).toBe("ftyp");
+  expect(mp4.toString("ascii", mp4.readUInt32BE(0) + 4, mp4.readUInt32BE(0) + 8)).toBe("moov");
+  expect(completed.actions[1]!.data).toEqual(completed.actions[0]!.data);
 });
