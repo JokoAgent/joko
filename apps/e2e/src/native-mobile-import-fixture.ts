@@ -46,6 +46,7 @@ export function nativeMobileImportFixture() {
 
     return { externalSessionImport: new ExternalSessionImportManager({ store, dataDirectory, homeDir: home, env: {},
       destinations: { root: join(dataDirectory, "managed-workspaces"), workspaces: () => runtime().workspaces,
+        models: backend => runtime().sessionHost.listSelectableTaskModels(backend.id),
         validate: target => runtime().sessionHost.validateTarget(target) },
       jokoPaths: { dataDirectories: [dataDirectory], managedRuntimeHomes: [join(dataDirectory, "pi-agent-home")] },
       adapters: SOURCE_ADAPTERS.map(adapter => {

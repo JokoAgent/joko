@@ -11,6 +11,7 @@ import { EventSchema, ExternalSessionImportService, WatchExternalSessionImportRe
 import { EXTERNAL_IMPORT_NATIVE_PREFIX, OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { BackendDescriptor } from "@joko/core";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ConnectionManager } from "./connection-manager.js";
@@ -25,7 +26,8 @@ const workspaceServices: WorkspaceService[] = [];
 function destinationServices(dataDirectory: string) {
   const service = new WorkspaceService();
   workspaceServices.push(service);
-  return { root: join(dataDirectory, "managed-workspaces"), workspaces: () => service, validate: vi.fn(async () => {}) };
+  return { root: join(dataDirectory, "managed-workspaces"), workspaces: () => service,
+    models: (backend: BackendDescriptor) => backend.models, validate: vi.fn(async () => {}) };
 }
 
 afterEach(async () => {
@@ -616,6 +618,48 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       store.close();
     }
   });
+
+  it.each(["deepseek", "antigravity", "selected", "unavailable", "retired"] as const)(
+    "uses eligible local providers and rechecks the exact import route (%s)", async scenario => {
+      const home = await realpath(await makeTempDir()), dataDirectory = join(home, "data");
+      const store = new OperationalStore(":memory:");
+      registerLocalBackends(store);
+      const base = store.getBackend("pi").descriptor, model = base.models[0]!;
+      const pluginId = scenario === "antigravity" ? "acp-plugin:agy-acp:agy" : "acp-plugin:local:dsh";
+      store.upsertBackend({ ...base, id: pluginId, displayName: "Local plugin", adapterKind: "plugin-acp",
+        capabilities: new Map(["model.effort", "model.fast_mode"].map(key => [key, { key, supported: true }])), models: [
+        { ...model, providerId: "disabled" },
+        { ...model, providerId: pluginId, modelId: "selected", thinkingLevels: ["high"], supportsFastMode: true }
+      ] });
+      const [, cursor] = syntheticAdapters(home, home);
+      let retired = false;
+      const adapter: SourceAdapter = { ...cursor!, preferredPluginEngine: scenario === "selected" ? undefined
+        : scenario === "antigravity" ? "antigravity" : "deepseek", async *parse(source, context) {
+          yield* cursor!.parse(source, context);
+          if (scenario === "retired") retired = true;
+        } };
+      const manager = new ExternalSessionImportManager({ store, dataDirectory, homeDir: home, adapters: [adapter],
+        destinations: { ...destinationServices(dataDirectory), models: backend => backend.id !== pluginId ? backend.models
+          : retired || scenario === "unavailable" ? [] : backend.models.filter(candidate => candidate.providerId !== "disabled") },
+        defaultModel: () => scenario === "selected" ? {
+          backendId: pluginId, providerId: pluginId, modelId: "selected", effort: "high", fastMode: true
+        } : undefined
+      });
+      try {
+        const job = await manager.start(["cursor:cur-missing"]);
+        const imported = (await manager.waitForJob(job.requestId))!.items[0]!;
+        if (scenario === "retired") {
+          expect(imported.status).toBe("failed");
+          expect(store.listSessions()).toEqual([]);
+          return;
+        }
+        expect(imported.status).toBe("ready");
+        expect(store.getSession(imported.sessionId!).descriptor).toMatchObject(scenario === "unavailable"
+          ? { backendId: "pi", providerId: model.providerId } : { backendId: pluginId, providerId: pluginId,
+            modelId: "selected", permissionMode: "ask", ...(scenario === "selected" ? { effort: "high", fastMode: true } : {}) });
+      } finally { manager.close(); store.close(); }
+    }
+  );
 
   it("registers an unknown source project once without granting workspace trust to concurrent transcripts", async () => {
     const home = await realpath(await makeTempDir()), project = join(home, "unknown"), dataDirectory = join(home, "data");

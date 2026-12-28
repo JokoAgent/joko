@@ -1510,10 +1510,15 @@ export async function createOrchestratorApplication(
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
-    destinations: { ...managedDialogues, validate: async target => {
-      if (!sessionHostForHelperTools) throw new Error("The import host is unavailable.");
-      await sessionHostForHelperTools.validateTarget(target);
-    } },
+    defaultModel: () => appDefaultModels?.current(),
+    destinations: {
+      ...managedDialogues,
+      models: backend => sessionHostForHelperTools?.listSelectableTaskModels(backend.id) ?? [],
+      validate: async target => {
+        if (!sessionHostForHelperTools) throw new Error("The import host is unavailable.");
+        await sessionHostForHelperTools.validateTarget(target);
+      }
+    },
     images: { artifacts, readWorkspaceFile: (...args) => workspaceServiceForExternalImport?.readToolWorkspaceFile(...args)
       ?? Promise.reject(new Error("External import workspace reads are unavailable.")) },
     stageNativeHistory: request => sessionHostForHelperTools?.stageExternalNativeHistory(request) ?? Promise.resolve(undefined),

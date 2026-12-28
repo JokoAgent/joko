@@ -45,9 +45,10 @@ import {
   StartExternalSessionImportResponseSchema,
   CancelExternalSessionImportResponseSchema,
   WatchExternalSessionImportResponseSchema,
+  type AppDefaultModelRouteValue,
   type ExternalSessionImportJob
 } from "@joko/contracts";
-import type { BlobRef, EventPayload, MessageBlock, NativeSessionBinding } from "@joko/core";
+import type { BackendDescriptor, BlobRef, EventPayload, MessageBlock, NativeSessionBinding, ProviderModel } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
 import {
   EXTERNAL_IMPORT_NATIVE_PREFIX,
@@ -68,6 +69,7 @@ import { captureExternalNativeSource, type ExternalNativeImportRequest,
   type StagedExternalNativeImport } from "./external-import-native-source.js";
 import { assertCanonicalDirectory, moveManagedWorkspaceToTrash, sameDirectory } from "./managed-workspace-trash.js";
 import { prepareManagedDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
+import { isAntigravityProviderId } from "./session-runtime-recovery.js";
 import type { SessionHost } from "./session-host.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 
@@ -134,6 +136,7 @@ export interface ExternalSessionImportManagerOptions {
   readonly destinations: Omit<ManagedDialogues, "workspaces"> & {
     readonly workspaces: () => Pick<WorkspaceService, "register" | "unregister" | "registerImportedProject" | "prepareTrustChange"> | undefined;
     readonly validate: SessionHost["validateTarget"];
+    readonly models: (backend: BackendDescriptor) => readonly ProviderModel[];
   };
   readonly homeDir?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -143,6 +146,7 @@ export interface ExternalSessionImportManagerOptions {
   readonly adapters?: readonly SourceAdapter[];
   readonly now?: () => number;
   readonly isBackendEnabled?: (backendId: string) => boolean;
+  readonly defaultModel?: () => AppDefaultModelRouteValue | undefined;
   readonly stageNativeHistory?: (request: ExternalNativeImportRequest) => Promise<StagedExternalNativeImport | undefined>;
   readonly images?: {
     readonly artifacts: Pick<ArtifactStore, "maximumBlobBytes" | "ingestBytes">;
@@ -169,17 +173,21 @@ function importedTargetId(backendId: string, root: string): string {
 
 function nativeHarnessForBackend(backend: StoredBackend): NativeHarness | undefined {
   const kind = backend.descriptor.adapterKind;
-  const id = backend.descriptor.id.toLowerCase();
-  if (kind === "claude-code" || id === "claude-code" || id === "claude") return "claude";
-  if (kind === "codex" || id === "codex") return "codex";
-  if (kind === "pi" || id === "pi") return "pi";
+  if (kind === "claude-agent-sdk-stdio" || kind === "claude-code") return "claude";
+  if (kind === "codex" || kind === "pi") return kind;
   return undefined;
+}
+
+function preferredEngine(preferred: SourceAdapter["preferredPluginEngine"], backend: BackendDescriptor, providerId: string) {
+  const identities = [backend.id, backend.displayName, providerId];
+  if (preferred === "antigravity") return identities.some(isAntigravityProviderId);
+  return preferred === "deepseek" && identities.some(id => /deepseek|(?:^|[:_-])dsh(?:$|[:_-])/iu.test(id));
 }
 
 function isLocalUsableBackend(backend: StoredBackend, isEnabled: (id: string) => boolean): boolean {
   const d = backend.descriptor;
   if (!isEnabled(d.id)) return false;
-  if (d.health === "unavailable") return false;
+  if (d.health === "unavailable" || !["installed", "update_available"].includes(d.installationState)) return false;
   if (d.adapterKind === "hosted") return false;
   if (d.capabilities.get("model.remote_execution")?.supported === true) return false;
   return true;
@@ -276,6 +284,7 @@ export class ExternalSessionImportManager {
   readonly #adapters?: readonly SourceAdapter[];
   readonly #now: () => number;
   readonly #isBackendEnabled: (backendId: string) => boolean;
+  readonly #defaultModel?: ExternalSessionImportManagerOptions["defaultModel"];
   readonly #images?: ExternalSessionImportManagerOptions["images"];
   readonly #stageNativeHistory?: ExternalSessionImportManagerOptions["stageNativeHistory"];
   readonly #jobs = new Map<string, ActiveJob>();
@@ -289,6 +298,7 @@ export class ExternalSessionImportManager {
   constructor(options: ExternalSessionImportManagerOptions) {
     this.#store = options.store;
     this.#destinations = options.destinations;
+    this.#defaultModel = options.defaultModel;
     this.#homeDir = options.homeDir ?? homedir();
     this.#env = options.env ?? process.env;
     this.#platform = options.platform ?? process.platform;
@@ -975,39 +985,35 @@ export class ExternalSessionImportManager {
     this.#emit(job.view);
   }
 
-  #resolveBackend(adapter: SourceAdapter): {
-    readonly backend: StoredBackend;
-    readonly harness: ImportTargetHarness;
-    readonly harnessLabel: string;
-    readonly nativeMatch: boolean;
-  } | undefined {
-    const usable = this.#store.listBackends().filter(b => isLocalUsableBackend(b, this.#isBackendEnabled));
-    if (usable.length === 0) return undefined;
-
-    if (adapter.native) {
-      const exact = usable.find(b => nativeHarnessForBackend(b) === adapter.native);
-      if (exact) {
-        return { backend: exact, harness: adapter.native, harnessLabel: exact.descriptor.displayName, nativeMatch: true };
-      }
-    }
-    if (adapter.preferredPluginEngine) {
-      const needle = adapter.preferredPluginEngine;
-      const plugin = usable.find(b => b.descriptor.adapterKind === ACP_ENGINE_KIND
-        && `${b.descriptor.id} ${b.descriptor.displayName}`.toLowerCase().includes(needle));
-      if (plugin) {
-        return { backend: plugin, harness: "acp", harnessLabel: plugin.descriptor.displayName, nativeMatch: false };
-      }
-    }
-    const preferredOrder: readonly NativeHarness[] = ["pi", "claude", "codex"];
-    for (const h of preferredOrder) {
-      const candidate = usable.find(b => nativeHarnessForBackend(b) === h);
-      if (candidate) {
-        return { backend: candidate, harness: h, harnessLabel: candidate.descriptor.displayName, nativeMatch: false };
-      }
-    }
-    const fallback = usable[0]!;
-    const harness: ImportTargetHarness = nativeHarnessForBackend(fallback) ?? "acp";
-    return { backend: fallback, harness, harnessLabel: fallback.descriptor.displayName, nativeMatch: false };
+  #resolveBackend(adapter: SourceAdapter) {
+    const selected = this.#defaultModel?.();
+    const routes = this.#store.listBackends().filter(backend => isLocalUsableBackend(backend, this.#isBackendEnabled))
+      .map(backend => {
+        const d = backend.descriptor, native = nativeHarnessForBackend(backend);
+        const models = this.#destinations.models(d);
+        const preferred = !adapter.native && adapter.preferredPluginEngine && d.adapterKind === ACP_ENGINE_KIND
+          ? models.filter(model => preferredEngine(adapter.preferredPluginEngine, d, model.providerId)) : [];
+        const candidates = preferred.length ? preferred : models;
+        const chosen = selected?.backendId === d.id
+          ? candidates.find(model => model.providerId === selected.providerId && model.modelId === selected.modelId) : undefined;
+        const model = chosen ?? candidates.find(row => row.defaultVisible !== false) ?? candidates[0];
+        const tuning = chosen ? selected : undefined;
+        const effort = tuning?.effort && chosen?.thinkingLevels.includes(tuning.effort)
+          && d.capabilities.get("model.effort")?.supported ? tuning.effort : undefined;
+        const fastMode = tuning?.fastMode && d.capabilities.get("model.fast_mode")?.supported
+          && (tuning.fastMode === "ultrafast" ? chosen?.supportsUltrafastMode : chosen?.supportsFastMode) ? tuning.fastMode : false;
+        return { backend, model, effort, fastMode, selected: !!chosen, preferred: preferred.length > 0,
+          harness: native ?? "acp" as const, harnessLabel: d.displayName, nativeMatch: !!native && native === adapter.native };
+      });
+    // Preserve native import semantics. Other histories use a matching local
+    // plugin or the owner's current new-task choice before the local defaults.
+    const native = routes.filter(row => row.nativeMatch);
+    if (native.length) return native.find(row => row.selected) ?? native.find(row => row.model) ?? native[0];
+    const available = routes.filter(row => row.model);
+    return available.find(row => row.preferred && row.selected) ?? available.find(row => row.preferred)
+      ?? available.find(row => row.selected) ?? available.find(row => row.harness === "pi")
+      ?? available.find(row => row.harness === "claude") ?? available.find(row => row.harness === "codex")
+      ?? available.find(row => row.backend.descriptor.adapterKind !== ACP_ENGINE_KIND);
   }
 
   #findProject(backendId: string, workspaceRoot: string): StoredTarget | undefined {
@@ -1140,7 +1146,9 @@ export class ExternalSessionImportManager {
       signal.throwIfAborted();
       const backend = this.#store.getBackend(route.backend.descriptor.id);
       if (this.#disposed || !isLocalUsableBackend(backend, this.#isBackendEnabled)
-        || backend.descriptor.instanceGeneration !== route.backend.descriptor.instanceGeneration) {
+        || backend.descriptor.instanceGeneration !== route.backend.descriptor.instanceGeneration
+        || route.model && !this.#destinations.models(backend.descriptor).some(model =>
+          model.providerId === route.model?.providerId && model.modelId === route.model.modelId)) {
         throw new Error("The destination Backend changed during import.");
       }
     };
@@ -1250,7 +1258,7 @@ export class ExternalSessionImportManager {
         }
         if (current?.revision !== project?.revision) throw new Error("The destination workspace changed during import.");
       };
-      const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
+      const firstModel = route.model;
       const selectedNative = route.nativeMatch && !needsDirectory;
       if (selectedNative && target.trusted && nativeSource && this.#stageNativeHistory) {
         item.step = "copy";
@@ -1335,7 +1343,8 @@ export class ExternalSessionImportManager {
           archived: source.archived,
           permissionMode: "ask",
           planMode: false,
-          fastMode: false,
+          fastMode: route.fastMode,
+          ...(route.effort ? { effort: route.effort } : {}),
           ...(firstModel ? { providerId: firstModel.providerId, modelId: firstModel.modelId } : {}),
           createdAt,
           updatedAt
