@@ -5134,6 +5134,11 @@ export function providerSettingsEntries(snapshot: AppSnapshot): {
   readonly supplemental: readonly ProviderSettingsEntry[];
 } {
   const backendNames = new Map(snapshot.backends.map((backend) => [backend.id, backend.name] as const));
+  // An installed engine can be editable without owning credentials. Keep its
+  // root visible here even when the owner hid it from new task pickers.
+  const editableEngines = new Set(snapshot.settings.backendSettings.filter(item => item.pluginEngine?.editToken).map(item => item.backendId));
+  const editableRoot = (runtime?: ProviderRuntimeView) => runtime !== undefined && !runtime.ownerManaged
+    && runtime.id === runtime.backendId && editableEngines.has(runtime.backendId);
   const entries: ProviderSettingsEntry[] = [];
   for (const provider of snapshot.settings.providers) {
     const runtimes = snapshot.providers.filter((runtime) => runtime.ownerManaged && runtime.id === provider.id);
@@ -5144,14 +5149,15 @@ export function providerSettingsEntries(snapshot: AppSnapshot): {
     for (const runtime of runtimes) entries.push(providerSettingsEntry(provider, runtime, backendNames.get(runtime.backendId)));
   }
   for (const runtime of snapshot.providers) {
-    if (runtime.ownerManaged || isAccountlessLocalKeylessPluginHarness(runtime, snapshot.backends)) continue;
+    if (runtime.ownerManaged || !editableRoot(runtime) && isAccountlessLocalKeylessPluginHarness(runtime, snapshot.backends)) continue;
     entries.push(providerSettingsEntry(nativeProviderConfiguration(runtime, snapshot.models), runtime, backendNames.get(runtime.backendId)));
   }
   const primaryEntries = entries;
-  const configured = deduplicateConfiguredProviderEntries(primaryEntries.filter(providerSettingsEntryConfigured));
+  const configuredForSettings = (entry: ProviderSettingsEntry) => editableRoot(entry.runtime) || providerSettingsEntryConfigured(entry);
+  const configured = deduplicateConfiguredProviderEntries(primaryEntries.filter(configuredForSettings));
   return {
     configured,
-    available: primaryEntries.filter((entry) => !providerSettingsEntryConfigured(entry)
+    available: primaryEntries.filter((entry) => !configuredForSettings(entry)
       && entry.runtime?.supportsLogin === true
       && entry.runtime.loginMethods.length > 0),
     detected: [],

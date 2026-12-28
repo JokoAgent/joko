@@ -313,6 +313,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
           await visible.waitFor();
           expect(await visible.isChecked()).toBe(false);
           await visible.click();
+          await expect.poll(async () => (await settings()).preferences?.hidden, { timeout: 15_000 }).toBe(false);
+          await expect.poll(() => visible.isEnabled(), { timeout: 15_000 }).toBe(true);
           await expect.poll(() => visible.isChecked()).toBe(true);
           expect((await settings()).preferences?.hidden).toBe(false);
           const input = page.getByRole("textbox", { name: "Engine name" });

@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { create } from "@bufbuild/protobuf";
-import { ProviderModelWithdrawalReviewSchema, SetupSettingsOverridesSchema, type ProviderModelWithdrawalReview } from "@joko/contracts";
+import { PluginEngineSettingsSchema, ProviderModelWithdrawalReviewSchema, SetupSettingsOverridesSchema, type ProviderModelWithdrawalReview } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -395,6 +395,12 @@ describe("ProviderSettings model visibility", () => {
     expect(catalog.detected).toEqual([]);
     expect(catalog.configured.map((entry) => entry.provider.name)).toEqual(["Google Gemini Engine"]);
     expect(catalog.available.map((entry) => entry.provider.name)).toEqual(["Codex CLI"]);
+    const editable = (editToken: string) => providerSettingsEntries({ ...snapshot,
+      settings: { ...snapshot.settings, backendSettings: [{ backendId: "plugin-acp-pure", enabled: true, permissionMode: "ask", planMode: false,
+        pluginEngine: create(PluginEngineSettingsSchema, { editToken, preferences: { hidden: true } }) }] } });
+    expect(editable("").configured.map(item => item.provider.name)).toEqual(["Google Gemini Engine"]);
+    expect(editable("approved").configured.map(item => item.provider.name)).toEqual(["Pure ACP Harness", "Google Gemini Engine"]);
+    expect(editable("approved").available.map(item => item.provider.name)).toEqual(["Codex CLI"]);
 
     const container = document.createElement("div");
     document.body.append(container);

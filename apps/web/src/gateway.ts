@@ -15130,9 +15130,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const refreshed = this.refreshAfterOperation(signal).catch((error: unknown) => {
       if (!signal?.aborted) this.#callbacks.onError?.(normalizeError(error));
     });
-    // The directory editor pins a Target revision on open. Closing it while
-    // a pre-commit snapshot is still displayed would reopen with a stale grant.
-    if (payload.case === "updateTarget" && payload.value.projectDirectories) {
+    // The directory editor and plugin engine panel pin a revision on each
+    // edit. Keep them busy until a post-commit snapshot can supply the next one.
+    if (payload.case === "updateTarget" && payload.value.projectDirectories
+      || payload.case === "updateBackendSettings" && payload.value.patch?.pluginEngine) {
       await refreshed;
       callerSignal?.throwIfAborted();
     }
