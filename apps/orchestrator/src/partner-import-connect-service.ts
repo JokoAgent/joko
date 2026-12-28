@@ -59,8 +59,10 @@ export function createPartnerImportConnectService(manager: PartnerImportManager 
       create(contract.ReadPartnerImportPreviewResponseSchema, { preview: toProtoImportPage(owner().readPreview(request.previewId, controller), request.offset) })),
     startPartnerImport: (request, context) => invoke(context, request.controllerId, async controller => {
       const value = request.selection; if (!value) throw new AgentImportError("INVALID_SELECTION");
+      const avatar = contract.readPartnerAvatarInput(value.avatar);
+      if (value.avatar && avatar === undefined) throw new AgentImportError("INVALID_SELECTION");
       return create(contract.StartPartnerImportResponseSchema, { result: result(await owner().start({ previewId: value.previewId, requestId: value.requestId,
-        name: value.name, ...(value.avatarImageBase64 !== undefined ? { avatarImageBase64: value.avatarImageBase64 } : {}), entryIds: value.entryIds,
+        name: value.name, avatar, entryIds: value.entryIds,
         ...(value.entryRanges.length ? { entryRanges: value.entryRanges.map(range => [range.first, range.last] as const) } : {}),
         takeover: value.takeover, ...(value.takeoverBots ? { takeoverBots: true } : {}), deferSetup: value.deferSetup }, controller)) });
     }),
@@ -86,7 +88,7 @@ function toProtoImportPage(value: AgentImportPreview, offset: number): contract.
     skills: contract.PartnerImportCategory.SKILLS, connections: contract.PartnerImportCategory.CONNECTIONS,
     automations: contract.PartnerImportCategory.AUTOMATIONS, bots: contract.PartnerImportCategory.BOTS };
   return create(contract.PartnerImportPreviewPageSchema, { id: value.id, source: toProtoImportSource(value.source), name: value.name,
-    ...(value.avatarImageBase64 !== undefined ? { avatarImageBase64: value.avatarImageBase64 } : {}), total: value.entries.length,
+    avatar: contract.protoPartnerAvatar(value.avatar), total: value.entries.length,
     entries: value.entries.slice(offset, offset + 20).map((entry, index) => create(contract.PartnerImportEntrySchema, { ...entry, index: index + offset,
       category: categories[entry.category], dependsOn: [...(entry.dependsOn ?? [])], exclusiveWith: [...(entry.exclusiveWith ?? [])], issues: [...(entry.issues ?? [])] })),
     ...(offset + 20 < value.entries.length ? { nextOffset: offset + 20 } : {}) });

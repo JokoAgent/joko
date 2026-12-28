@@ -9,7 +9,7 @@ let root: Root; let container: HTMLDivElement;
 const changed = vi.fn(); const preparing = vi.fn(); const closeBitmap = vi.fn(); const draw = vi.fn();
 async function render(ownerKey = "owner") {
   if (!root) { container = document.createElement("div"); document.body.append(container); root = createRoot(container); }
-  await act(async () => root.render(<AvatarPicker value="orbit" ownerKey={ownerKey} options={["orbit", "spark"]}
+  await act(async () => root.render(<AvatarPicker value="mint-crane" ownerKey={ownerKey}
     t={((key: string) => key) as Translator} onChange={changed} onPreparing={preparing} />));
 }
 async function select(file?: File) {

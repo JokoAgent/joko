@@ -507,8 +507,6 @@ function toProtoDirectory(view: PartnerDirectoryView): contract.PartnerDirectory
     errorCount: view.state.errorCount,
     updatedAt: toProtoTimestamp(view.state.updatedAt),
     templates: view.templates.map((template) => create(contract.PartnerTemplateSchema, template)),
-    avatarPresets: [...view.avatarPresets],
-    avatarPortraitVersion: contract.PARTNER_PORTRAIT_VERSION,
     ...(view.state.defaultCapabilities === undefined
       ? {}
       : { defaultCapabilities: toProtoCapabilities(view.state.defaultCapabilities) })
@@ -516,8 +514,8 @@ function toProtoDirectory(view: PartnerDirectoryView): contract.PartnerDirectory
 }
 
 function fromProtoAvatarInput(value: contract.PartnerAvatarInput | undefined): PartnerAvatarInput {
-  if (value?.value.case === "presetId") return value.value.value;
-  if (value?.value.case === "imageBase64") return { base64: value.value.value };
+  const avatar = contract.readPartnerAvatarInput(value);
+  if (avatar !== undefined) return avatar;
   throw new ConnectError("A Partner avatar preset or image is required.", Code.InvalidArgument);
 }
 

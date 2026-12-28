@@ -35,6 +35,7 @@ export * from "./remote-desktop-clipboard-version.js";
 export * from "./extension-library-clipboard.js";
 export * from "./extension-library-sql.js";
 export * from "./partner-session-tasks.js";
+export * from "./partner-avatar-input.js";
 export * from "./partner-portrait.js";
 export * from "./partner-portrait-svg.js";
 export * from "./partner-portrait-messages.js";

@@ -29,22 +29,22 @@ describe("mobile Partner native conversation rows", () => {
   it("preserves original children/actions with the fixed reply portrait, gap, centered time and user bubble", async () => {
     const container = document.createElement("div"); const root = createRoot(container); const reply = row("geometry");
     try {
-      await act(async () => root.render(createElement(MobilePartnerConversationRow, { row: reply, ownerKey: "owner", preset: "orbit",
+      await act(async () => root.render(createElement(MobilePartnerConversationRow, { row: reply, ownerKey: "owner", preset: "mint-crane",
         timestamp: Date.now(), colors, locale: "en", animate: false, children: createElement("button", {}, "Original action") })));
-      expect(container.querySelector('[data-testid="partner.avatar.orbit"]')?.getAttribute("data-style")).toContain('"width":28');
+      expect(container.querySelector('[data-testid="partner.avatar.mint-crane"]')?.getAttribute("data-style")).toContain('"width":28');
       expect(container.innerHTML).toContain('gap&quot;:10');
       expect(container.querySelector('[data-testid="partner.conversation.time"]')?.textContent).toBeTruthy();
       expect(container.querySelector("button")?.textContent).toBe("Original action");
-      await act(async () => root.render(createElement(MobilePartnerConversationRow, { row: row("user", "user"), ownerKey: "owner", preset: "orbit",
+      await act(async () => root.render(createElement(MobilePartnerConversationRow, { row: row("user", "user"), ownerKey: "owner", preset: "mint-crane",
         colors, locale: "en", animate: false, children: "User message" })));
-      expect(container.querySelector('[data-testid="partner.avatar.orbit"]')).toBeNull();
+      expect(container.querySelector('[data-testid="partner.avatar.mint-crane"]')).toBeNull();
       expect(container.innerHTML).toContain('maxWidth&quot;:&quot;86%');
     } finally { act(() => root.unmount()); }
   });
 
   it("animates a fresh message once with native transforms and obeys reduced motion and history", async () => {
     const container = document.createElement("div"); let root = createRoot(container); const reply = row("fresh-once");
-    const props = { row: reply, ownerKey: "motion", preset: "spark", colors, locale: "en" as const, animate: true, children: "Reply" };
+    const props = { row: reply, ownerKey: "motion", preset: "peach", colors, locale: "en" as const, animate: true, children: "Reply" };
     const before = animations.length;
     try {
       environment.reduced = true;

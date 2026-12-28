@@ -4,7 +4,7 @@ import type { MobilePartnerDirectoryProfile } from "../mobile-partner-directory"
 import type { MobilePartnerProfileSnapshot } from "../mobile-partner-profile";
 
 export const profilePartner: MobilePartnerDirectoryProfile = {
-  partnerId: "partner-a", revision: 2n, profileVersion: 3n, displayName: "Ada", description: "", avatar: "orbit",
+  partnerId: "partner-a", revision: 2n, profileVersion: 3n, displayName: "Ada", description: "", avatar: "mint-crane",
   identitySource: "Product work", templateId: "general", lifecycle: "active", initializationState: "ready",
   invitationStage: "ready", homeTargetId: "target", canonicalSessionId: "session", usesDirectoryDefaults: false,
   capabilities: { modelChain: [{ backendId: "backend", providerId: "alpha", modelId: "a", effort: "low", fastMode: false }],
@@ -14,7 +14,7 @@ export const profilePartner: MobilePartnerDirectoryProfile = {
 };
 export const profileSnapshot: MobilePartnerProfileSnapshot = {
   ownerKey: "owner", partner: profilePartner,
-  options: { revision: 4n, avatarPresets: ["orbit", "spark", "leaf", "wave"], defaultCapabilities: profilePartner.capabilities },
+  options: { revision: 4n, defaultCapabilities: profilePartner.capabilities },
   names: [{ partnerId: "partner-a", displayName: "Ada" }, { partnerId: "partner-b", displayName: "Bea" }],
   models: ["a", "b"].map((modelId, index) => ({ key: `route-${modelId}`, backendId: "backend",
     providerId: index === 0 ? "alpha" : "beta", modelId, providerName: index === 0 ? "Alpha Provider" : "Beta Provider",

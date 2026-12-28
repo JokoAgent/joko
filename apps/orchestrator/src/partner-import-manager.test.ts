@@ -7,7 +7,7 @@ import { Code, ConnectError, createClient, createRouterTransport, type HandlerCo
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalStore, PartnerStore, PartnerRoutineStore, TaskShareStore, partnerHomeDirectoryName } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { createPartnerImportApi, PartnerImportService, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportEditor, PartnerImportReceipts,
+import { createPartnerImportApi, protoPartnerAvatar, PartnerImportService, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportEditor, PartnerImportReceipts,
   PartnerImportStatus, PartnerImportSourceKind, GROK_BOT_EXPORT_CHUNK_BYTES, grokBotExportByteLimit, StartPartnerImportRequestSchema, GetPartnerImportStatusRequestSchema,
   DeletePartnerMemoryRequestSchema, DeletePartnerSkillRequestSchema, UpdatePartnerMemoryRequestSchema, UpdatePartnerSkillRequestSchema,
   PermissionRisk, PolicyEffect, PolicySettingsSchema, PolicySubjectKind } from "@joko/contracts";
@@ -22,7 +22,7 @@ import { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { PartnerImportManager } from "./partner-import-manager.js";
 import { PartnerImportRuntime } from "./partner-import-runtime.js";
 import { PartnerImportStorage } from "./partner-import-storage.js";
-import { adoptPartnerImportSettings, createPartnerImportEffects, importedPartnerId, isSavedPackageMissingDefault, preparePartnerImportCreation } from "./partner-import-effects.js";
+import { adoptPartnerImportSettings, createPartnerImportEffects, importedPartnerId, isSavedPackageMissingDefault, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { createPartnerImportConnectService } from "./partner-import-connect-service.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { SessionHost } from "./session-host.js";
@@ -71,6 +71,7 @@ async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolea
   const makeImportManager = (importStorage: PartnerImportStorage) => new PartnerImportManager({ storage: importStorage, home: root, environment: {}, assertServiceOwner: () => {},
     getPartner: id => partners.getPartner(id),
     ...(options.currentCanonicalSession ? { currentCanonicalSession: options.currentCanonicalSession } : {}),
+    suggestPortrait: () => suggestImportPortrait(partners),
     nativeRuntimeReady: id => partners.getPartner(id).initializationState === "ready",
     prepareCreation: (selection, nativePackage) => {
     const frozen = preparePartnerImportCreation(partners, selection, nativePackage);
@@ -294,6 +295,29 @@ describe("native import service and owning effects", () => {
     }, signal, { sessionId: task.id, targetId: task.targetId, generation: task.binding.generation });
     expect(result).toEqual({ isError: false, content: [{ type: "text", text: JSON.stringify({ exitCode: 0, stdout: "quoted argument" }) }] });
   }, 20_000);
+
+  it("binds a paginated import portrait to its original node, request, saved profile and reopened receipt", async () => {
+    const f = await fixture();
+    const signal = new AbortController().signal;
+    const source = (await f.api.sources(signal))[0]!;
+    const preview = await f.api.preview(source.id, signal);
+    expect(preview.entries.length).toBeGreaterThan(20);
+    expect(preview.avatar).toEqual(protoPartnerAvatar("mint-crane"));
+    const selection = { previewId: preview.id, requestId: "owner_import_portrait_001", name: "Beryl", avatar: protoPartnerAvatar("peach"),
+      entryIds: preview.entries.filter(entry => entry.category === PartnerImportCategory.PERSONALITY).map(entry => entry.id),
+      takeover: false, deferSetup: true };
+    await expect(f.api.start({ ...selection, avatar: protoPartnerAvatar("unknown-look") }, signal)).rejects.toThrow("INVALID_SELECTION");
+    await expect(f.api.start({ ...selection, avatar: {} }, signal)).rejects.toThrow("INVALID_SELECTION");
+    await f.api.start(selection, signal);
+    const saved = await f.imports.waitForRequest(selection.requestId);
+    expect(f.partners.getPartner(saved.partnerId).avatar).toBe("peach");
+    const next = await f.api.preview(source.id, signal);
+    expect(next.avatar).toEqual(protoPartnerAvatar("mint-crane"));
+    const reopened = await f.reopenImports();
+    await expect(reopened.api.start({ ...selection, avatar: protoPartnerAvatar("mint-crane") }, signal)).rejects.toThrow("REQUEST_ALREADY_USED");
+    expect((await reopened.api.start(selection, signal)).partnerId).toBe(saved.partnerId);
+    expect(f.partners.getPartner(saved.partnerId).avatar).toBe("peach");
+  });
 
   it("releases a definitively rejected name and retries the same preview with a new request", async () => {
     const f = await fixture();
@@ -579,7 +603,7 @@ describe("native import service and owning effects", () => {
     }
     expect(f.storage.readReceipt(saved.requestId)?.result.canonicalSessionId).toBeUndefined();
     await expect(f.partners.createPartner({ requestId: "manual_empty_model_request", expectedDirectoryRevision: f.partners.directory().state.revision,
-      displayName: "Manual", templateId: "general", avatar: "orbit", identitySource: "Manual identity", usesDirectoryDefaults: false,
+      displayName: "Manual", templateId: "general", avatar: "mint-crane", identitySource: "Manual identity", usesDirectoryDefaults: false,
       capabilities: { modelChain: [], permissionMode: "ask", planMode: false } })).rejects.toMatchObject({ code: "PARTNER_INVALID" });
     await f.imports.recover();
     expect((await f.api.invitePackage!(entry, "zh-CN", signal)).requestId).toBe(saved.requestId);

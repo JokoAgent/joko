@@ -1,3 +1,4 @@
+import { portraitLooks } from "@joko/contracts";
 import { createHash } from 'node:crypto';
 
 import path from 'node:path';
@@ -150,8 +151,8 @@ export async function readNativePartnerPackage(root: string, packageId: string):
   const tools = (detail: Detail) => detail.tools.map(tool => ({ ...tool, requiresUserAuthorization: plugins.get(tool.id)! }));
   const identity = { packageId, packageVersion: PARTNER_PACKAGE_VERSION, packageHash: sha(canonicalPackageJson(manifest)) };
   const avatar = record(profile.avatar);
-  if (avatar.kind !== 'preset' || !['orbit', 'spark', 'leaf', 'wave'].includes(String(avatar.id))) invalid();
-  const avatarPreset = avatar.id as 'orbit' | 'spark' | 'leaf' | 'wave';
+  if (avatar.kind !== 'preset') invalid();
+  const avatarPreset = portraitLooks.find(look => look.id === avatar.id)?.id ?? invalid();
   const name = text(profile.name, 200), description = text(profile.description);
   const identitySource = text(profile.identitySource);
   const items: ImportItem[] = [{ view: { id: 'package-identity', name, category: 'personality', selected: true }, text: identitySource, role: 'identity' }];

@@ -12,7 +12,7 @@ let root: Root | undefined;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 const entry = () => create(PartnerPackageEntrySchema, { packageId: "engineer", packageVersion: "0.5.0", packageHash: "a".repeat(64),
-  name: "Engineering partner", description: "Keeps delivery moving", bubble: "Review the current delivery", avatar: "orbit",
+  name: "Engineering partner", description: "Keeps delivery moving", bubble: "Review the current delivery", avatar: "mint-crane",
   capabilities: [{ icon: "code", label: "Review code" }, { icon: "check", label: "Check evidence" }, { icon: "file", label: "Report results" }],
   skills: [{ name: "Review", description: "Review selected work" }], knowledge: [{ name: "Evidence", description: "What counts as evidence" }], remembers: ["Repository"],
   tools: [{ id: "gitlab", purpose: "Read selected merge requests", requiresUserAuthorization: true }],

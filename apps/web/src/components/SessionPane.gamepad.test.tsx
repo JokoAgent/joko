@@ -555,7 +555,7 @@ describe("session gamepad actions", () => {
 async function mount(overrides: AppShortcutOverrides = {}) {
   const api = { setModel: vi.fn<AppController["setModel"]>(async () => undefined), setPlanMode: vi.fn(async () => undefined),
     getPortableReplacementCleanup: vi.fn(async () => undefined),
-    listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
+    listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } })),
     pinSession: vi.fn(async () => undefined), abort: vi.fn(async () => undefined), forkMessage: vi.fn<AppController["forkMessage"]>(async () => "forked"),
     readPendingMessageFork: vi.fn<AppController["readPendingMessageFork"]>(async () => undefined),
     readHistoryForkSource: vi.fn<NonNullable<AppController["readHistoryForkSource"]>>(async () => undefined),

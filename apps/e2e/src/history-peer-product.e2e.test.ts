@@ -1509,7 +1509,7 @@ it("pages the saved teammate and its original task from a separate Pi owner task
     const owner = authorizeDesktop(fixture, "Directory owner");
     const directory = await owner.clients.partner.getPartnerDirectory({});
     const profile = (await owner.clients.partner.createPartner({ requestId: randomUUID(), expectedDirectoryRevision: directory.directory!.revision,
-      draft: create(PartnerDraftSchema, { displayName: "History reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+      draft: create(PartnerDraftSchema, { displayName: "History reviewer", avatar: { value: { case: "presetId", value: "mint-crane" } },
         identitySource: "Review changes in your own home.", templateId: "general", usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
           permissionMode: PermissionMode.AUTO, planMode: false } }) })).partner!;

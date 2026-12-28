@@ -91,7 +91,7 @@ describe("durable task lifecycle cleanup", () => {
     const session = { ...base, id: "partner-task", binding: { opaqueRef: "native/partner-task", generation: 1 } };
     fixture.store.createSession(session);
     const profile = profiles.createPartner({ requestId: "canonical-archive-partner", expectedDirectoryRevision: profiles.directoryState().revision,
-      displayName: "Partner", avatar: "orbit", identitySource: "Manage work through the Partner owner.",
+      displayName: "Partner", avatar: "mint-crane", identitySource: "Manage work through the Partner owner.",
       homeTargetId: session.targetId, templateId: "general", usesDirectoryDefaults: false, capabilities: {
         modelChain: [{ backendId: session.backendId, providerId: "provider", modelId: "model", fastMode: false }],
         permissionMode: "ask", planMode: false

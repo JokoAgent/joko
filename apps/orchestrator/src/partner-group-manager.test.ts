@@ -15,7 +15,7 @@ async function fixture(withPlan = false) {
   const profiles = new PartnerStore(join(root, "profiles.db")), storage = new PartnerGroupStore(join(root, "groups.db"));
   const members = ["Writer", "Reviewer"].map(name => {
     const created = profiles.createPartner({ requestId: `group-profile-${name}`, expectedDirectoryRevision: profiles.directoryState().revision,
-      displayName: name, avatar: "orbit", templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
+      displayName: name, avatar: "mint-crane", templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "agent", providerId: "local", modelId: "text", fastMode: false }], permissionMode: "ask", planMode: false } });
     const linked = profiles.bindCanonicalSession({ partnerId: created.id, expectedRevision: created.revision, expectedProfileVersion: created.profileVersion, sessionId: `${name}-canonical` });
     return profiles.markReady(linked.id, linked.revision);

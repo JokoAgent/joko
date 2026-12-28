@@ -134,7 +134,7 @@ const empty = Object.freeze([]);
 let activePartner: MobilePartnerDirectoryProfile | undefined;
 let taskReadFailed = false;
 const peer: MobilePartnerDirectoryProfile = {
-  partnerId: "bea", revision: 3n, profileVersion: 1n, displayName: "Current Bea", description: "", avatar: "leaf",
+  partnerId: "bea", revision: 3n, profileVersion: 1n, displayName: "Current Bea", description: "", avatar: "nightfall",
   identitySource: "Help", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready",
   homeTargetId: "target", canonicalSessionId: "peer-session", usesDirectoryDefaults: true,
   capabilities: { modelChain: [{ backendId: "backend", providerId: "provider", modelId: "model", fastMode: false }], permissionMode: "ask", planMode: false },

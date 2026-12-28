@@ -487,7 +487,7 @@ describe("Orchestrator application composition", () => {
         models: [{ id: modelId, contextWindow: 16_384, maxTokens: 1_024 }] } });
     await app.refreshPiGeneration!();
     const partner = await app.partners!.createPartner({ requestId: randomUUID(), expectedDirectoryRevision: app.partners!.directory().state.revision,
-      displayName: "Reviewer", avatar: "orbit", identitySource: "Review the project.", templateId: "general", usesDirectoryDefaults: false,
+      displayName: "Reviewer", avatar: "mint-crane", identitySource: "Review the project.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "pi", providerId, modelId, fastMode: false }], permissionMode: "ask", planMode: false } });
     const workbench = app.partnerWorkbenches!;
     const initial = await workbench.readState(partner.id);

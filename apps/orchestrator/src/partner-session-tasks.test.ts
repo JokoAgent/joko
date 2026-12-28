@@ -955,7 +955,7 @@ describe("Partner independent Session tasks", () => {
     const sync = (hidden: string[] = []) => defaults!.sync(connection.id, owner, primary, hidden, []);
     sync();
     const following = await f.partners.createPartner({ requestId: "review-following", expectedDirectoryRevision: f.partnerStore.directoryState().revision,
-      displayName: "Following model", avatar: "orbit", identitySource: "Keep permissions", templateId: "general",
+      displayName: "Following model", avatar: "mint-crane", identitySource: "Keep permissions", templateId: "general",
       capabilities: f.partners.directory().state.defaultCapabilities!, usesDirectoryDefaults: true });
     const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
     const group = "authors", groupId = JSON.stringify(["group", group]);
@@ -1041,7 +1041,7 @@ describe("Partner independent Session tasks", () => {
       expect((await ui.syncAppDefaultModel({ uiOwnerId: owner, current: primaryWire })).accepted).toBe(true);
       const capabilities = f.partners.directory().state.defaultCapabilities!;
       const following = await f.partners.createPartner({ requestId: "following-create", expectedDirectoryRevision: f.partnerStore.directoryState().revision,
-        displayName: "Following default", avatar: "orbit", identitySource: "Keep the configured modes.", templateId: "general", capabilities, usesDirectoryDefaults: true });
+        displayName: "Following default", avatar: "mint-crane", identitySource: "Keep the configured modes.", templateId: "general", capabilities, usesDirectoryDefaults: true });
       const selected = defaults.select({ sessionId: f.parent, id: secondary.id, assertCaller: () => undefined });
       const requested = (await watch.next()).value!.requestId;
       expect(f.store.listEvents({ sessionId: f.parent }).at(-1)?.payload).toMatchObject({ type: "app_default_model_requested", requestId: requested });
@@ -1261,7 +1261,7 @@ async function fixture(streamDelayMs = 30_000, appDefaultModel?: () => SessionRu
     ...(appDefaultModel === undefined ? {} : { appDefaultModel }),
     ownedIndependentSessions: partnerId => tasks?.ownedSessions(partnerId) ?? [], forgetIndependentTasks: partnerId => tasks?.forgetPartner(partnerId),
     resumeIndependentReturns: async partnerId => tasks?.refreshPartner(partnerId) });
-  const partner = await partners.createPartner({ requestId: "task-partner-create", expectedDirectoryRevision: partnerStore.directoryState().revision, displayName: "Aster", avatar: "orbit", identitySource: "You help with projects.", templateId: "general", usesDirectoryDefaults: false,
+  const partner = await partners.createPartner({ requestId: "task-partner-create", expectedDirectoryRevision: partnerStore.directoryState().revision, displayName: "Aster", avatar: "mint-crane", identitySource: "You help with projects.", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: primary.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
   let now = Date.now(); const clock = () => now;
   tasks = new PartnerSessionTaskManager(store, partners, host, workspaces, managed, clock); await tasks.initialize();

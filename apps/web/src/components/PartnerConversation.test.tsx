@@ -156,7 +156,7 @@ describe("mounted Partner conversation", () => {
   it("keeps an explicit Partner route failed when its canonical relationship disappears instead of adopting an ordinary task", async () => {
     const original = controller();
     const app = controller({ state: { ...original.state, route: { kind: "session", sessionId: "session", profileId: "profile", partnerId: "partner" } },
-      listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [], avatarPresets: ["orbit"] } })) });
+      listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [] } })) });
     const host = document.body.appendChild(document.createElement("div")), root = createRoot(host); roots.push(root);
     function Probe() { const view = usePartnerConversation(); return <output>{JSON.stringify({ kind: view?.kind, failed: view?.failed, confirmed: view?.confirmed })}</output>; }
     const session: SessionView = { id: "session", targetId: "home", backendId: "backend", name: "Task", state: "idle", generation: 1n, pinned: false, archived: false, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1 };
@@ -165,7 +165,7 @@ describe("mounted Partner conversation", () => {
   });
   it("renders the canonical avatar, frozen unread boundary and Reply while retaining ordinary message actions", async () => {
     const view = await mount();
-    expect(view.host.querySelector(".partner-message-avatar .partner-avatar--orbit")).not.toBeNull();
+    expect(view.host.querySelector(".partner-message-avatar .partner-avatar--mint-crane")).not.toBeNull();
     expect(view.host.querySelector(".partner-time-group")).not.toBeNull();
     expect(view.host.querySelector(".partner-unread-divider")?.textContent).toBe("partners.unreadDivider");
     expect(view.host.querySelector("[aria-label='timeline.forkFromHere']")).toBeNull();
@@ -301,7 +301,7 @@ describe("mounted Partner conversation", () => {
       listPartnerPrivateThreads: vi.fn(async () => [{ ...thread, id: "another-thread" }, thread]),
       markPartnerPrivateThreadRead: vi.fn(async (partnerId, threadId, throughSequence) => ({ partnerId, threadId, throughSequence, updatedAt: 2_000 })),
       listPartnerDelegations: vi.fn(async () => []), listSessionArtifacts: vi.fn(async () => []) });
-    const output = JSON.stringify({ thread_id: thread.id, message_id: messageId, target_partner: { id: "recipient", display_name: "Birch", avatar: "leaf", status: "active", ready: true },
+    const output = JSON.stringify({ thread_id: thread.id, message_id: messageId, target_partner: { id: "recipient", display_name: "Birch", avatar: "nightfall", status: "active", ready: true },
       delivery_status: "delivered", remaining_messages: 11, conversation_ended: false });
     const timeline = mapSnapshot(create(SnapshotSchema, { timeline: [false, true].map((truncated, index) => ({
       eventId: `event-${index}`, identity: { sessionId: "session", runId: "run", attemptId: "attempt" }, cursor: { sequence: BigInt(index + 1) },
@@ -369,14 +369,14 @@ function controller(overrides: Partial<AppController> = {}): AppController {
       list: vi.fn(async () => create(ListPartnerHomeTargetsResponseSchema)), inspect: vi.fn(async () => create(InspectPartnerHomeTargetResponseSchema)),
       move: vi.fn(async () => create(MovePartnerHomeResponseSchema)), status: vi.fn(async () => create(GetPartnerHomeMoveResponseSchema)),
       retry: vi.fn(async () => create(RetryPartnerHomeMoveResponseSchema)) }),
-    listPartners: vi.fn(async () => ({ partners: [partner()], directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [], avatarPresets: ["orbit"] } })),
+    listPartners: vi.fn(async () => ({ partners: [partner()], directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [] } })),
     listPartnerSessions: vi.fn(async () => [{ partnerId: "partner", sessionId: "session", role: "canonical", available: true, deleted: false, profileVersion: 1n }]),
     getPartner: vi.fn(async () => partner()), markPartnerRead: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n })),
     listPartnerSessionTasks: vi.fn(async () => []), ...overrides
   } as unknown as AppController;
 }
 function partner(): PartnerProfileView {
-  return { id: "partner", canonicalSessionId: "session", homeTargetId: "home", displayName: "Aster", description: "", avatar: "orbit", revision: 1n, profileVersion: 1n,
+  return { id: "partner", canonicalSessionId: "session", homeTargetId: "home", displayName: "Aster", description: "", avatar: "mint-crane", revision: 1n, profileVersion: 1n,
     lifecycle: "active", initializationState: "ready", invitationStage: "ready", identitySource: "Aster", templateId: "general", usesDirectoryDefaults: true,
     capabilities: { modelChain: [], permissionMode: "ask", planMode: false }, createdAt: 1, updatedAt: 1,
     activity: { partnerId: "partner", readThroughCursor: 10n, readUpdatedAt: 1, unreadReplyCount: 1, artifactCount: 0, activeDelegationCount: 0 } };

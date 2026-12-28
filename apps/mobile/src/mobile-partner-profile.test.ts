@@ -55,7 +55,7 @@ describe("mobile Partner profile validation", () => {
     expect(validateMobilePartnerProfileDraft(snapshot, draft)).toMatchObject({ taskModelOverride: task, capabilities: profilePartner.capabilities });
     const wire = profilePartnerWire({ ...profilePartner, taskModelOverride: task });
     expect(projectMobilePartnerProfileUpdate(profilePartner.partnerId, profilePartner.revision, create(UpdatePartnerResponseSchema, {
-      partner: wire, directory: { revision: { value: 4n }, avatarPresets: ["orbit"] }
+      partner: wire, directory: { revision: { value: 4n } }
     })).taskModelOverride).toEqual(task);
     expect(() => validateMobilePartnerProfileDraft({ ...snapshot, taskModels: [] }, draft)).toThrow(/task model/u);
     const selected = { ...snapshot, partner: { ...profilePartner, taskModelOverride: task }, taskModels: [] };
@@ -93,7 +93,7 @@ describe("mobile Partner profile validation", () => {
     const snapshot = { ...profileSnapshot, partner, models };
     expect(validateMobilePartnerProfileDraft(snapshot, mobilePartnerProfileDraft(partner)).capabilities.modelChain).toHaveLength(5);
     const response = create(UpdatePartnerResponseSchema, { partner: profilePartnerWire(partner),
-      directory: { revision: { value: 4n }, avatarPresets: ["orbit"] } });
+      directory: { revision: { value: 4n } } });
     expect(projectMobilePartnerProfileUpdate(partner.partnerId, 1n, response).capabilities.modelChain).toEqual(partner.capabilities.modelChain);
     expect(() => validateMobilePartnerProfileDraft(snapshot, { ...mobilePartnerProfileDraft(partner),
       capabilities: { ...partner.capabilities, modelChain } })).toThrow(/1–5/u);
@@ -109,14 +109,14 @@ describe("mobile Partner profile validation", () => {
       ...profileSnapshot.options, defaultCapabilities: undefined } }, draft)).toThrow(/defaults/u);
   });
 
-  it("projects current choices and requires an exact non-regressing update acknowledgement", () => {
-    const directory = create(PartnerDirectorySchema, { revision: { value: 4n }, avatarPresets: ["orbit", "spark"] });
-    expect(projectMobilePartnerProfileOptions(directory).avatarPresets).toEqual(["orbit", "spark"]);
+  it("projects the current directory revision and requires an exact non-regressing update acknowledgement", () => {
+    const directory = create(PartnerDirectorySchema, { revision: { value: 4n } });
+    expect(projectMobilePartnerProfileOptions(directory).revision).toBe(4n);
     const response = create(UpdatePartnerResponseSchema, { partner: profilePartnerWire(), directory });
     expect(projectMobilePartnerProfileUpdate("partner-a", 2n, response).displayName).toBe("Ada");
     expect(() => projectMobilePartnerProfileUpdate("partner-b", 2n, response)).toThrow(/mismatched/u);
     expect(() => projectMobilePartnerProfileUpdate("partner-a", 3n, response)).toThrow(/mismatched/u);
-    directory.avatarPresets.push("orbit");
+    directory.revision!.value = 0n;
     expect(() => projectMobilePartnerProfileOptions(directory)).toThrow(/invalid/u);
   });
 });

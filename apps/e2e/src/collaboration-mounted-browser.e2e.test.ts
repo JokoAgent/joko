@@ -64,7 +64,7 @@ describe("mounted Collaboration Goal product chain", () => {
     const profile = required((await partner.createPartner({
       requestId: "team-setup-identity", expectedDirectoryRevision: directory.revision,
       draft: create(PartnerDraftSchema, { displayName: "Violet", description: "Test reviewer", identitySource,
-        avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", usesDirectoryDefaults: false,
+        avatar: { value: { case: "presetId", value: "mint-crane" } }, templateId: "general", usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }],
           permissionMode: PermissionMode.AUTO } })
     })).partner, "new task Worker profile");
@@ -214,7 +214,7 @@ describe("mounted Collaboration Goal product chain", () => {
     const original = required((await partner.createPartner({
       requestId: "mounted-worker-partner", expectedDirectoryRevision: directory.revision,
       draft: create(PartnerDraftSchema, {
-        displayName: "Indigo", description, identitySource, avatar: { value: { case: "presetId", value: "orbit" } },
+        displayName: "Indigo", description, identitySource, avatar: { value: { case: "presetId", value: "mint-crane" } },
         templateId: "general", usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }],
           permissionMode: PermissionMode.AUTO }
@@ -238,7 +238,7 @@ describe("mounted Collaboration Goal product chain", () => {
     const picker = form.getByRole("group", { name: "Worker Partner", exact: true });
     const standard = picker.getByRole("radio", { name: "Standard Worker", exact: true });
     const indigo = picker.getByRole("radio", { name: original.displayName, exact: true });
-    await picker.locator(".partner-avatar--orbit").waitFor({ state: "visible" });
+    await picker.locator(".partner-avatar--mint-crane").waitFor({ state: "visible" });
     expect(await standard.isChecked()).toBe(true);
     await withAnnouncement("local standard", ["Standard Worker"], standard);
     await withAnnouncement("local partner", [original.displayName, description], indigo, standard);

@@ -85,7 +85,7 @@ async function fixture() {
   cleanups.push(async () => { await owner.close(); await host.dispose(); peers.shutdown(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const capabilities: PartnerCapabilitiesRecord = { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false };
   const profile = await partners.createPartner({ requestId: "create-home-owner-partner", expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: "Home owner", avatar: "orbit", identitySource: "Help with durable work.", templateId: "general", capabilities, usesDirectoryDefaults: false });
+    displayName: "Home owner", avatar: "mint-crane", identitySource: "Help with durable work.", templateId: "general", capabilities, usesDirectoryDefaults: false });
   expect(profile.initializationErrorCode).toBeUndefined(); expect(profile.initializationState).toBe("ready");
   const projects = new PartnerHomeProjects({ execution: { files: async () => ({ files: { realpath: async (path: string) => path,
     stat: async () => ({ kind: "directory", size: 0, modifiedAt: 1 }) }, assertCurrent: () => undefined }) } as unknown as RemoteExecutionRouter,

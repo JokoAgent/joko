@@ -753,7 +753,7 @@ describe("MessagingManager", () => {
     const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host,
       homesRoot: join(fixture.root, "homes"), workspaceService: { register: async input => input, unregister: () => undefined } });
     const partner = await partners.createPartner({ requestId: "telegram-topic-partner", expectedDirectoryRevision: profiles.directoryState().revision,
-      displayName: "Ada", avatar: "orbit", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
+      displayName: "Ada", avatar: "mint-crane", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }],
         permissionMode: "ask", planMode: false } });
     const attachRuntime = (messaging: MessagingManager) => {
@@ -865,7 +865,7 @@ describe("MessagingManager", () => {
       const partners = new PartnerManager({ store: profiles, operationalStore: fixture.store, sessionHost: fixture.host,
         homesRoot: join(fixture.root, "homes"), workspaceService: { register: async input => input, unregister: () => undefined } });
       const partner = await partners.createPartner({ requestId: "discord-recovery-create", expectedDirectoryRevision: profiles.directoryState().revision,
-        displayName: "Ada", avatar: "orbit", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
+        displayName: "Ada", avatar: "mint-crane", identitySource: "A Partner who replies to the owner.", templateId: "general", usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }],
           permissionMode: "ask", planMode: false } });
       expect(partner.initializationState).toBe("ready");
@@ -2009,7 +2009,7 @@ describe("MessagingManager", () => {
     const partners = new PartnerManager({ store: profiles, operationalStore: f.store, sessionHost: f.host, homesRoot: join(f.root, "homes"),
       workspaceService: { register: async input => input, unregister: () => undefined } });
     const partner = await partners.createPartner({ requestId: "wechat-partner-create", expectedDirectoryRevision: profiles.directoryState().revision,
-      displayName: "Ada", avatar: "orbit", identitySource: "A Partner who shares this private WeChat conversation.", templateId: "general", usesDirectoryDefaults: false,
+      displayName: "Ada", avatar: "mint-crane", identitySource: "A Partner who shares this private WeChat conversation.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: f.adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
     expect(partner.initializationErrorCode).toBeUndefined();
     expect(partner.initializationState).toBe("ready");

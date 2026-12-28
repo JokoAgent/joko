@@ -8,8 +8,6 @@ import { mobileModelSupportsSpeed } from "./mobile-runtime-controls";
 export interface MobilePartnerProfileOptions {
   readonly modelGroups?: import("./mobile-task-model-groups").MobileTaskModelGroupCatalog;
   readonly revision: bigint;
-  readonly avatarPresets: readonly string[];
-  readonly avatarPortraitVersion?: number;
   readonly defaultCapabilities?: MobilePartnerCapabilities;
 }
 export interface MobilePartnerProfileDraft {
@@ -62,13 +60,10 @@ export class MobilePartnerProfileValidationError extends Error {
 }
 
 export function projectMobilePartnerProfileOptions(value: PartnerDirectory | undefined): MobilePartnerProfileOptions {
-  if (!value || !value.revision || value.revision.value < 1n || value.avatarPresets.length > 100
-    || value.avatarPresets.some((preset) => !/^[a-z][a-z0-9-]{0,31}$/u.test(preset))
-    || new Set(value.avatarPresets).size !== value.avatarPresets.length) {
+  if (!value || !value.revision || value.revision.value < 1n) {
     throw new Error("The Joko node returned invalid Partner profile options.");
   }
-  return { revision: value.revision.value, avatarPresets: [...value.avatarPresets],
-    ...(value.avatarPortraitVersion === undefined ? {} : { avatarPortraitVersion: value.avatarPortraitVersion }),
+  return { revision: value.revision.value,
     ...(value.defaultCapabilities === undefined ? {} : {
       defaultCapabilities: projectMobilePartnerCapabilities(value.defaultCapabilities)
     }) };
@@ -113,7 +108,7 @@ export function validateMobilePartnerDraftFields(snapshot: MobilePartnerDraftFie
   if (identitySource.length < 1 || identitySource.length > 8_000 || !TEXT.test(identitySource)) {
     throw new MobilePartnerProfileValidationError("identity", "Enter a Partner identity of 1–8,000 characters without control characters.");
   }
-  if (typeof draft.avatar === "string" ? !partnerAvatarAvailable(draft.avatar, snapshot.options)
+  if (typeof draft.avatar === "string" ? !partnerAvatarAvailable(draft.avatar)
     : "base64" in draft.avatar ? !mobilePartnerPhotoValid(draft.avatar.base64)
       : !original || JSON.stringify(draft.avatar) !== JSON.stringify(original.avatar)) {
     throw new MobilePartnerProfileValidationError("avatar", "Select a current Partner avatar.");

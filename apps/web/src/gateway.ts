@@ -107,7 +107,8 @@ import { savedMemoryApi } from "./saved-memory.js";
 import { projectPartnerLearningFeedback } from "@joko/contracts";
 import { createPartnerConnectionsApi, createPartnerSkillsApi } from "@joko/contracts";
 import { base64Encode } from "@bufbuild/protobuf/wire";
-import { mapPartnerAvatar, protoPartnerAvatar, type PartnerAvatarImageView } from "./partner-avatar.js";
+import { protoPartnerAvatar } from "@joko/contracts";
+import { mapPartnerAvatar, type PartnerAvatarImageView } from "./partner-avatar.js";
 import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
@@ -27067,9 +27068,7 @@ function mapPartnerDirectory(value: ProtoPartnerDirectory | undefined): PartnerD
     };
   });
   const templateIds = new Set(templates.map((template) => template.id));
-  const avatars = value.avatarPresets.map((avatar) => avatar.trim());
-  if (templateIds.size !== templates.length || avatars.some((avatar) => avatar === "")
-    || new Set(avatars).size !== avatars.length) {
+  if (templateIds.size !== templates.length) {
     throw new GatewayError("Orchestrator returned a duplicate Partner directory option.");
   }
   return {
@@ -27079,8 +27078,6 @@ function mapPartnerDirectory(value: ProtoPartnerDirectory | undefined): PartnerD
     errorCount: value.errorCount,
     updatedAt: requiredContactTimestamp(value.updatedAt, "Partner directory update"),
     templates,
-    avatarPresets: avatars,
-    ...(value.avatarPortraitVersion === undefined ? {} : { avatarPortraitVersion: value.avatarPortraitVersion }),
     ...(value.defaultCapabilities === undefined
       ? {} : { defaultCapabilities: mapPartnerCapabilities(value.defaultCapabilities) })
   };

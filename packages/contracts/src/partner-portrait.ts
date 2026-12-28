@@ -1,8 +1,5 @@
-// Field order and choice indices are part of the v1 preset_id format. Append
-// choices only. A new field layout needs a new version and a separate decoder.
-export const PARTNER_PORTRAIT_VERSION = 1;
-export const partnerAvatarPresets = ["orbit", "spark", "leaf", "wave"] as const;
-const prefix = "portrait1-";
+// The custom portrait ID encodes each choice in field order.
+const prefix = "portrait-";
 const pins = ["none", "bars", "bow", "star", "heart", "daisy", "moon", "clover", "cloud", "wing", "diamond", "gamepad", "crane",
   "bolt", "paw", "bandage", "butterfly", "leaf", "circle", "ribbon", "square", "jelly", "eclipse", "iris", "sail", "leafDuo", "rays"] as const;
 const colors = ["cherry", "white", "graphite", "lemon", "coral", "lilac", "blue", "green", "pink", "orange", "navy", "sand",
@@ -36,14 +33,34 @@ const base: PartnerPortrait = {
   ears: "none", tuft: "curl", otherEye: "match", rightColor: "lemon", head: "none", bridge: "none", gearColor: "navy", effect: "none",
   frameColor: "cherry"
 };
-const presets: Record<typeof partnerAvatarPresets[number], PartnerPortrait> = {
-  orbit: base,
-  spark: { ...base, fringe: "parted", hair: "peach", eyes: "red", left: "daisy", accent: "white", ears: "cat" },
-  leaf: { ...base, hair: "ink", eyes: "gold", left: "moon", accent: "lemon", tuft: "loop" },
-  wave: { ...base, hair: "lilac", eyes: "violet", left: "none", right: "bow", rightColor: "navy" }
-};
+const looks = [
+  ["mint-crane", "Mint Crane", "薄荷纸鹤", {}],
+  ["peach", "Peach", "桃花", { fringe: "parted", hair: "peach", eyes: "red", left: "daisy", accent: "white", ears: "cat" }],
+  ["nightfall", "Nightfall", "夜航星", { hair: "ink", eyes: "gold", ears: "cat", left: "rays", accent: "lemon", tuft: "loop" }],
+  ["moonstone", "Moonstone", "月光石", { hair: "lilac", eyes: "violet", left: "none", right: "bow", rightColor: "navy" }],
+  ["skipper", "Skipper", "小船长", { hair: "silver", eyes: "teal", left: "bars", accent: "graphite", tuft: "none", fringe: "parted", glasses: "pirate" }],
+  ["berry-pop", "Berry Pop", "草莓糖", { hair: "silver", left: "bow", glasses: "candy" }],
+  ["night-ops", "Night Ops", "夜巡", { hair: "silver", eyes: "teal", left: "bars", accent: "graphite", tuft: "none", fringe: "parted", glasses: "optic" }],
+  ["crush", "Crush", "心动", { hair: "peach", eyes: "pink", left: "heart", accent: "berry", glasses: "candy", effect: "love" }],
+  ["starstruck", "Starstruck", "追星", { hair: "indigo", eyes: "gold", left: "star", accent: "lemon", tuft: "loop", glasses: "candy", effect: "shine" }],
+  ["dizzy", "Dizzy", "晕乎乎", { hair: "sky", left: "rays", accent: "lemon", glasses: "candy", effect: "dizzy" }],
+  ["payday", "Payday", "财迷", { hair: "ink", eyes: "gold", left: "bow", accent: "cherry", tuft: "loop", glasses: "candy", effect: "cash" }],
+  ["disguise", "Disguise", "假胡子", { hair: "silver", left: "bow", glasses: "clown" }],
+  ["scarlet", "Scarlet", "绯红缎带", { hair: "ink", eyes: "gold", ears: "cat", left: "rays", accent: "lemon", tuft: "loop", bridge: "veil", gearColor: "cherry" }],
+  ["catnap", "Catnap", "午睡时间", { hair: "sky", left: "bars", head: "kitten" }],
+  ["sea-salt", "Sea Salt", "海盐汽水", { hair: "silver", left: "bow", glasses: "gold", frameColor: "champagne" }],
+  ["june", "June", "初夏", { hair: "sage", eyes: "olive", left: "wing", accent: "berry", tuft: "none", bridge: "arc", gearColor: "green", rightColor: "white" }],
+  ["bubblegum", "Bubblegum", "莓果泡泡", { hair: "sky", left: "bars", head: "octopus", gearColor: "pink" }],
+  ["earl-grey", "Earl Grey", "红茶", { hair: "cocoa", eyes: "brown", left: "daisy", accent: "white", fringe: "parted", tuft: "none" }],
+  ["galaxy", "Galaxy", "星河", { hair: "indigo", eyes: "aqua", left: "none", bridge: "comet", gearColor: "violet", tuft: "none" }],
+  ["sakura", "Sakura", "薄樱", { hair: "rose", eyes: "pink", left: "butterfly", accent: "berry", rightColor: "white", ears: "cat", tuft: "none" }]
+] as const satisfies readonly (readonly [string, string, string, Partial<PartnerPortrait>])[];
 
-export function encodePartnerPortrait(value: PartnerPortrait): string {
+export const portraitLooks = looks.map(([id, en, zh]) => ({ id, en, zh }));
+export const portraitQuickPicks = portraitLooks.slice(0, 4);
+const presets = new Map<string, PartnerPortrait>(looks.map(([id, , , parts]) => [id, { ...base, ...parts }]));
+
+function encodeParts(value: PartnerPortrait): string {
   return prefix + portraitFields.map(field => {
     const index = (portraitChoices[field] as readonly string[]).indexOf(value[field]);
     if (index < 0 || index >= 36) throw new RangeError("Invalid portrait choice");
@@ -51,8 +68,16 @@ export function encodePartnerPortrait(value: PartnerPortrait): string {
   }).join("");
 }
 
+const presetIds = new Map([...presets].map(([id, parts]) => [encodeParts(parts), id]));
+
+export function encodePartnerPortrait(value: PartnerPortrait): string {
+  const parts = encodeParts(value);
+  return presetIds.get(parts) ?? parts;
+}
+
 export function decodePartnerPortrait(id: string): PartnerPortrait | undefined {
-  if (Object.hasOwn(presets, id)) return { ...presets[id as keyof typeof presets] };
+  const preset = presets.get(id);
+  if (preset) return { ...preset };
   if (id.length !== prefix.length + portraitFields.length || !id.startsWith(prefix) || !/^[a-z0-9]+$/u.test(id.slice(prefix.length))) return;
   const value = { ...base };
   for (const [index, field] of portraitFields.entries()) {
@@ -61,15 +86,11 @@ export function decodePartnerPortrait(id: string): PartnerPortrait | undefined {
     if (choice === undefined) return;
     Object.assign(value, { [field]: choice });
   }
-  return value;
+  return presetIds.has(id) ? undefined : value;
 }
 
-export function partnerAvatarAvailable(id: string, directory: {
-  readonly avatarPresets: readonly string[];
-  readonly avatarPortraitVersion?: number;
-}): boolean {
-  return directory.avatarPresets.includes(id)
-    || (directory.avatarPortraitVersion === PARTNER_PORTRAIT_VERSION && id.startsWith(prefix) && !!decodePartnerPortrait(id));
+export function partnerAvatarAvailable(id: string): boolean {
+  return !!decodePartnerPortrait(id);
 }
 
 export function portraitHasLenses(glasses: PartnerPortrait["glasses"]): boolean {
@@ -99,8 +120,7 @@ const accentColors: Record<PartnerPortrait["hair"], PartnerPortrait["accent"][]>
   copper: ["white", "navy", "lemon"], ink: ["ice", "lemon", "white", "coral"], plum: ["white", "lemon", "ice"], indigo: ["pink", "lemon", "ice", "white"]
 };
 
-/** Balance variety against the last few looks and nearby partners. Only the
- * editor requests a shuffle. Rendering an existing id never uses randomness. */
+/** Balance variety against the last few looks and nearby partners. */
 export function shufflePartnerPortrait(
   current: PartnerPortrait, locked: ReadonlySet<PortraitField>, nearby: readonly string[] = [], random: () => number = Math.random
 ): PartnerPortrait {

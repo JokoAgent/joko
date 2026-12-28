@@ -345,7 +345,7 @@ import { PartnerImportCommandTools } from "./partner-import-command-tools.js";
 import { partnerPackageOpening, partnerPackageOpeningText, partnerPackageStarterAvailable } from "./partner-package-opening.js";
 import { PartnerImportStorage } from "./partner-import-storage.js";
 import { PartnerImportRuntime } from "./partner-import-runtime.js";
-import { adoptPartnerImportSettings, createPartnerImportEffects, isSavedPackageMissingDefault, preparePartnerImportCreation } from "./partner-import-effects.js";
+import { adoptPartnerImportSettings, createPartnerImportEffects, isSavedPackageMissingDefault, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { ExtensionRoutineRuntime } from "./extension-routine-runtime.js";
 import { ExtensionCardRuntime } from "./extension-cards/runtime.js";
 import { githubAskpassRecovery } from "./input-handoff/askpass/github-recovery.js";
@@ -3862,6 +3862,7 @@ export async function createOrchestratorApplication(
   partnerImports = new PartnerImportManager({ storage: partnerImportStorage, ...agentImportSources,
     getPartner: partnerId => partners.getPartner(partnerId),
     currentCanonicalSession: partnerId => { try { const profile = partners.getPartner(partnerId); return profile.lifecycle === "deleted" ? undefined : profile.canonicalSessionId; } catch { return undefined; } },
+    suggestPortrait: () => suggestImportPortrait(partners),
     prepareCreation: (selection, native) => preparePartnerImportCreation(partners, selection, native),
     nativeRuntimeReady: id => { const profile = partners.getPartner(id); return profile.lifecycle === "active" && profile.initializationState === "ready" && !!profile.canonicalSessionId; },
     adoptSettings: (id, assertOwner) => adoptPartnerImportSettings(partners, store, partnerImportStorage, id, assertOwner),

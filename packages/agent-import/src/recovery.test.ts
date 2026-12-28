@@ -5,12 +5,22 @@ import { createImportedEnvironmentStore, emptyImportedEnvironment } from "./envi
 import { deserializeImportSnapshotAsync, indexImportSnapshot, serializeImportSnapshotAsync } from "./snapshot.js";
 import { previewImportRedactions, retainedImportRedactions, selectedImportEnvironment } from "./environmentSelection.js";
 import { redactEnvironmentValues } from "./process.js";
-import { validateImportSelection } from "./transfer.js";
+import { importSubmissionFingerprint, validateImportSelection } from "./transfer.js";
 import type { AgentImportSelection, ImportItem, ImportSnapshot } from "./types.js";
 
 const assertOwner = () => {};
 const source = { kind: "hermes" as const, agentId: "default", name: "Reports", root: resolve("source"), workspace: resolve("source"), configFile: resolve("source", "config.yaml") };
 const selection = (entryIds: string[], changes: Partial<AgentImportSelection> = {}): AgentImportSelection => ({ previewId: "preview", requestId: "import_request_000001", name: "Reports", entryIds, takeover: false, deferSetup: true, ...changes });
+it("binds the selected portrait to its import request", () => {
+  const request = selection(["memory"]);
+  const preset = { ...request, avatar: "mint-crane" };
+  expect(importSubmissionFingerprint(preset)).not.toBe(importSubmissionFingerprint(request));
+  expect(importSubmissionFingerprint(preset)).not.toBe(importSubmissionFingerprint({ ...preset, avatar: "peach" }));
+  expect(importSubmissionFingerprint(preset)).not.toBe(importSubmissionFingerprint({ ...preset, avatar: { base64: "photo" } }));
+  expect(() => importSubmissionFingerprint({ ...preset, avatar: { base64: "" } })).toThrow("INVALID_SELECTION");
+  expect(() => importSubmissionFingerprint({ ...preset, avatar: "../image" })).toThrow("INVALID_SELECTION");
+});
+
 const view = (id: string) => ({ id, category: "connections" as const, name: id, selected: false });
 const snapshot = (items: ImportItem[]): ImportSnapshot => indexImportSnapshot({ source, items, fingerprint: createHash("sha256").update("snapshot").digest("hex") });
 

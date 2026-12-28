@@ -308,7 +308,6 @@ describe("MobilePartnerProfileSheet", () => {
   });
   it("applies both poses to a profile draft, respects locks and sends only the selected preset ID", async () => {
     const active = transport();
-    vi.mocked(active.load).mockResolvedValue({ ...profileSnapshot, options: { ...profileSnapshot.options, avatarPortraitVersion: 1 } });
     await render(active);
     await press("Customize avatar");
     await press("Berry Pop");
@@ -332,15 +331,15 @@ describe("MobilePartnerProfileSheet", () => {
     expect(pair).toEqual([partnerPortraitSvg(id), partnerPortraitSvg(id, true)]);
   });
 
-  it("retires an open portrait editor on owner change and hides it on older nodes", async () => {
+  it("retires an open portrait editor on owner change and lets the new owner edit their own portrait", async () => {
     const active = transport();
-    vi.mocked(active.load).mockResolvedValue({ ...profileSnapshot, options: { ...profileSnapshot.options, avatarPortraitVersion: 1 } });
     await render(active);
     await press("Customize avatar");
     await press("Shuffle");
     const next = transport("next");
     await render(next);
-    expect(container.querySelector('[aria-label="Customize avatar"], [aria-label="Use avatar"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Use avatar"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Customize avatar"]')).not.toBeNull();
     expect(active.save).not.toHaveBeenCalled();
     expect(next.save).not.toHaveBeenCalled();
   });

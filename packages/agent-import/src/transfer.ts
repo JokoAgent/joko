@@ -62,7 +62,9 @@ function validateSelectionShape(value: AgentImportSelection): void {
   if (!value || typeof value.previewId !== 'string' || !value.previewId || value.previewId.length > 200 || typeof value.requestId !== 'string' || !/^[A-Za-z0-9_-]{16,100}$/.test(value.requestId) || typeof value.name !== 'string' || !value.name.trim() || value.name.length > 200 || typeof value.takeover !== 'boolean' || typeof value.deferSetup !== 'boolean'
     || value.takeoverBots !== undefined && typeof value.takeoverBots !== 'boolean'
     || !Array.isArray(value.entryIds) || value.entryIds.some(id => typeof id !== 'string') || new Set(value.entryIds).size !== value.entryIds.length
-    || value.avatarImageBase64 !== undefined && (typeof value.avatarImageBase64 !== 'string' || !value.avatarImageBase64.length || value.avatarImageBase64.length > 2_000_000))
+    || value.avatar !== undefined && (typeof value.avatar === 'string'
+      ? !/^[a-z][a-z0-9-]{0,31}$/.test(value.avatar)
+      : typeof value.avatar?.base64 !== 'string' || !value.avatar.base64.length || value.avatar.base64.length > 2_000_000))
     throw new AgentImportError('INVALID_SELECTION');
   if (value.entryRanges !== undefined) {
     if (value.entryIds.length || !Array.isArray(value.entryRanges)) throw new AgentImportError('INVALID_SELECTION');
@@ -77,7 +79,7 @@ function validateSelectionShape(value: AgentImportSelection): void {
 /** Safe intent binding remains available after private checkpoints have been removed. */
 export function importSubmissionFingerprint(value: AgentImportSelection): string {
   validateSelectionShape(value);
-  return fingerprint([value.requestId, value.previewId, value.name, value.avatarImageBase64, [...value.entryIds].toSorted(), value.entryRanges,
+  return fingerprint([value.requestId, value.previewId, value.name, value.avatar, [...value.entryIds].toSorted(), value.entryRanges,
     value.takeover, value.deferSetup, ...(value.takeoverBots ? ['takeover-bots'] : [])]);
 }
 
@@ -107,7 +109,7 @@ export function validateImportSelection(value: AgentImportSelection, snapshot: I
 /** The durable request always binds the original current-v1 setup and source intent. */
 export async function validateImportRequestIdentity(snapshot: ImportSnapshot, selection: AgentImportSelection, existing: ImportReceipt | undefined): Promise<string> {
   const items = validateImportSelection(selection, snapshot);
-  const selectionHash = fingerprint([selection.name, selection.avatarImageBase64, items.map(item => item.view.id).toSorted(),
+  const selectionHash = fingerprint([selection.name, selection.avatar, items.map(item => item.view.id).toSorted(),
     selection.takeover, snapshot.source.kind, snapshot.source.agentId, snapshot.source.root, selection.deferSetup,
     ...(selection.takeoverBots ? ['takeover-bots'] : [])]);
   if (existing && (existing.selectionHash !== selectionHash || existing.submissionHash !== importSubmissionFingerprint(selection) || existing.deferSetup !== selection.deferSetup))

@@ -44,7 +44,8 @@ import { createMobileCollaborationRpc, type MobileCollaborationRpc } from "./mob
 import type { CollaborationDraftLead, GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse } from "@joko/contracts";
 import type { CollaborationSettings } from "@joko/contracts";
 import { mobileTaskHeaderRole, type MobileTaskHeaderRole } from "./mobile-task-header-role";
-import { protoMobilePartnerAvatar, type MobilePartnerAvatarIdentity } from "./mobile-partner-avatar";
+import { protoPartnerAvatar } from "@joko/contracts";
+import type { MobilePartnerAvatarIdentity } from "./mobile-partner-avatar";
 import { MobilePartnerCreationRejected, projectMobilePartnerCreationOptions, projectMobilePartnerCreationResult,
   type MobilePartnerCreationOptions, type MobilePartnerCreationDraft, type MobilePartnerCreationResult } from "./mobile-partner-creation";
 import { createConnectTransport, createConnectionFetch, rememberEndpointTrust, trustedEndpointPublicKey, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
@@ -2449,7 +2450,7 @@ export const mobileNetwork: MobileNetwork = {
       const response = await createClient(PartnerService, credentialTransport(credential)).createPartner({ requestId,
         expectedDirectoryRevision: { value: expectedDirectoryRevision }, draft: { displayName: draft.displayName,
           description: draft.description,
-          avatar: protoMobilePartnerAvatar(draft.avatar), identitySource: draft.identitySource, templateId: draft.templateId,
+          avatar: protoPartnerAvatar(draft.avatar), identitySource: draft.identitySource, templateId: draft.templateId,
           usesDirectoryDefaults: draft.usesDirectoryDefaults, ...(draft.usesDirectoryDefaults ? {} : { capabilities: {
             modelChain: capabilities.modelChain.map(route => ({ ...route, ...encodeModelSpeed(route.fastMode) })), permissionMode: mobilePartnerPermissionToProto(capabilities.permissionMode),
             planMode: capabilities.planMode, inputHandoff: capabilities.inputHandoff ?? true } }) } }, options(signal));
@@ -2576,7 +2577,7 @@ export const mobileNetwork: MobileNetwork = {
         displayName: draft.displayName, description: draft.description, identitySource: draft.identitySource,
         taskModelPreference: draft.taskModelOverride === undefined ? { case: "inheritTaskModel", value: true }
           : { case: "taskModelOverride", value: { ...draft.taskModelOverride, ...encodeModelSpeed(draft.taskModelOverride.fastMode) } },
-        ...(typeof draft.avatar === "string" || "base64" in draft.avatar ? { avatar: protoMobilePartnerAvatar(draft.avatar) } : {}),
+        ...(typeof draft.avatar === "string" || "base64" in draft.avatar ? { avatar: protoPartnerAvatar(draft.avatar) } : {}),
         usesDirectoryDefaults: draft.usesDirectoryDefaults,
         ...(draft.usesDirectoryDefaults ? {} : { modelChain: { routes: draft.capabilities.modelChain.map(route => ({ ...route, ...encodeModelSpeed(route.fastMode) })) },
           permissionMode: mobilePartnerPermissionToProto(draft.capabilities.permissionMode),

@@ -167,7 +167,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
         return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows: [independentTask(value)] });
       } }),
       refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], taskGroups: [assistantTask(value).group],
-        directory: { revision: 1n, templates: [], avatarPresets: ["orbit"], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
+        directory: { revision: 1n, templates: [], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
       getPartner: async () => { reads.push((active ? "active:" : "source:") + value.serverId); return { ...currentProfile(), ...(drift && active && value.id === second.id ? preparing ? { homeTargetId: "changed-home" } : { canonicalSessionId: "changed" } : {}) }; },
       listPartnerSessions: async () => { linkReads(); return [{ partnerId: "same-partner", sessionId: "session-" + value.serverId, role: "canonical", profileVersion: 1n, available: true, readOnly: false, archived: false, deleted: false, displayName: "Task", createdAt: 1 }]; }
     } as unknown as OrchestratorGateway;
@@ -180,7 +180,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
   return { app: () => app, reads, linkReads, taskReads };
 }
-function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "orbit", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
+function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
   activity: { partnerId: "same-partner", unreadReplyCount: 0, artifactCount: 0, activeDelegationCount: 0, readThroughCursor: 0n, readUpdatedAt: 1 } }; }
 function ownerSnapshot(owner: ConnectionProfile): AppSnapshot { return { ...emptySnapshot(), generation: 1n,

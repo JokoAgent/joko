@@ -726,7 +726,7 @@ describe("mobile Partner creation network", () => {
       connectionId: "connection", deviceId: "phone", displayName: "Joko node", authKey: "partner-fixture-key" };
     const fullPartner = { ...profilePartner, capabilities: { ...profilePartner.capabilities, permissionMode: "bypassPermissions" as const } };
     const wire = profilePartnerWire(fullPartner); wire.capabilities!.permissionMode = PermissionMode.BYPASS_PERMISSIONS;
-    const directory = { revision: { value: 5n }, templates: [...creationSnapshot.options.templates], avatarPresets: [...creationSnapshot.options.avatarPresets] };
+    const directory = { revision: { value: 5n }, templates: [...creationSnapshot.options.templates] };
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname; const headers = { "content-type": "application/proto" };
       if (path.endsWith("/CreatePartner")) {
@@ -758,8 +758,7 @@ describe("mobile Partner creation network", () => {
       expect(request).toMatchObject({ requestId, expectedDirectoryRevision: { value: 4n }, draft: { displayName: "Nova",
         avatar: { value: { case: "imageBase64", value: "/9j/2w==" } }, templateId: "general", identitySource: "Product work" } });
       return new Response(toBinary(CreatePartnerResponseSchema, create(CreatePartnerResponseSchema, {
-        partner: profilePartnerWire(), directory: { revision: { value: 5n }, templates: [...creationSnapshot.options.templates],
-          avatarPresets: [...creationSnapshot.options.avatarPresets] }
+        partner: profilePartnerWire(), directory: { revision: { value: 5n }, templates: [...creationSnapshot.options.templates] }
       })), { headers: { "content-type": "application/proto" } });
     });
     try {
@@ -892,7 +891,7 @@ describe("mobile Partner catalog network", () => {
       if (path.endsWith("/UpdatePartner")) {
         patches.push(fromBinary(UpdatePartnerRequestSchema, body));
         return new Response(toBinary(UpdatePartnerResponseSchema, create(UpdatePartnerResponseSchema, {
-          partner: profilePartnerWire(current), directory: { revision: { value: 4n }, avatarPresets: ["orbit"] }
+          partner: profilePartnerWire(current), directory: { revision: { value: 4n } }
         })), { headers });
       }
       expect(path).toBe("/joko.v1.PartnerService/ReadPartnerAvatar");
@@ -925,7 +924,7 @@ describe("mobile Partner catalog network", () => {
       const request = fromBinary(RetryPartnerInitializationRequestSchema, new Uint8Array(init?.body as Uint8Array));
       expect(request).toMatchObject({ partnerId: "partner-a", expectedRevision: { value: 2n } });
       return new Response(toBinary(RetryPartnerInitializationResponseSchema, create(RetryPartnerInitializationResponseSchema, {
-        partner: returned, directory: { revision: { value: 5n }, avatarPresets: ["orbit"] }
+        partner: returned, directory: { revision: { value: 5n } }
       })), { headers: { "content-type": "application/proto" } });
     });
     try {
@@ -943,7 +942,7 @@ describe("mobile Partner catalog network", () => {
   it("uses generated profile options and CAS patches without dual-writing inherited capabilities", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", origin: "https://node.example", serverId: "server",
       connectionId: "connection", deviceId: "phone", displayName: "Joko node", authKey: "partner-fixture-key" };
-    const directory = { revision: { value: 4n }, avatarPresets: ["orbit", "spark"] };
+    const directory = { revision: { value: 4n } };
     const patches: UpdatePartnerRequest[] = [];
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname;

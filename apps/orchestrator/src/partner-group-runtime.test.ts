@@ -64,7 +64,7 @@ async function fixture(onGroupMemberPresentationChanged?: (partnerId: string) =>
   cleanups.push(async () => { await host.dispose(); profiles.close(); groups.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const members: PartnerProfileRecord[] = [];
   for (const name of ["Author", "Editor"]) members.push(await partners.createPartner({ requestId: `group-profile-${name}`, expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: name, avatar: "orbit", templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
+    displayName: name, avatar: "mint-crane", templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } }));
   expect(members.map(member => ({ state: member.initializationState, error: member.initializationErrorCode }))).toEqual([{ state: "ready", error: undefined }, { state: "ready", error: undefined }]);
   const group = groups.create({ requestId: "runtime-group-create", expectedDirectoryRevision: groups.directoryRevision(), name: "Review", memberIds: members.map(member => member.id) });
@@ -100,7 +100,7 @@ describe("Local Partners in collaboration Goals", () => {
     for (const [option, member] of [[leadPartner, author], [partner, editor]] as const) {
       expect(option).toEqual(create(contract.CollaborationPartnerSchema, {
         id: member.id, profileVersion: BigInt(member.profileVersion), displayName: member.displayName, description: member.description,
-        avatar: { value: { case: "presetId", value: "orbit" } },
+        avatar: { value: { case: "presetId", value: "mint-crane" } },
         avatarRevision: { value: member.revision, etag: `W/"rev-${member.revision}"` }
       }));
     }
@@ -416,7 +416,7 @@ describe("Hidden Partner group native execution", () => {
       expect(changed.members.some(item => item.name === "Revised author")).toBe(true);
       expect(changed.projectionDigest).not.toBe(original.projectionDigest);
       expect(f.groups.changes(cursor)).toContainEqual(expect.objectContaining({ groupId, change: "projection" }));
-      await f.partners.updatePartner(renamed.id, renamed.revision, { avatar: "leaf" });
+      await f.partners.updatePartner(renamed.id, renamed.revision, { avatar: "nightfall" });
       const avatar = await readGroup();
       expect(avatar.projectionDigest).not.toBe(changed.projectionDigest);
       expect(avatar.revision).toEqual(original.revision);

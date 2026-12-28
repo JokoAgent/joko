@@ -1,5 +1,5 @@
 import { base64Decode, base64Encode } from "@bufbuild/protobuf/wire";
-import type { PartnerAvatar, PartnerAvatarInput } from "@joko/contracts";
+import { partnerAvatarAvailable, type PartnerAvatar } from "@joko/contracts";
 
 export interface PartnerAvatarImageView {
   readonly sha256: string;
@@ -12,7 +12,7 @@ export type PartnerAvatarDraft = PartnerAvatarView | PartnerAvatarInputView;
 export const PARTNER_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
 export function mapPartnerAvatar(value: PartnerAvatar | undefined): PartnerAvatarView {
-  if (value?.value.case === "presetId" && /^[a-z][a-z0-9-]{0,31}$/u.test(value.value.value)) return value.value.value;
+  if (value?.value.case === "presetId" && partnerAvatarAvailable(value.value.value)) return value.value.value;
   if (value?.value.case === "image") {
     const image = value.value.value;
     if (/^[a-f0-9]{64}$/u.test(image.sha256) && ["image/jpeg", "image/png", "image/webp"].includes(image.mimeType)
@@ -23,13 +23,8 @@ export function mapPartnerAvatar(value: PartnerAvatar | undefined): PartnerAvata
   throw new Error("The Joko node returned an invalid Partner avatar.");
 }
 
-export function protoPartnerAvatar(avatar: PartnerAvatarInputView): { value: PartnerAvatarInput["value"] } {
-  return { value: typeof avatar === "string" ? { case: "presetId", value: avatar }
-    : { case: "imageBase64", value: avatar.base64 } };
-}
-
 export function partnerAvatarInput(value: PartnerAvatarDraft): value is PartnerAvatarInputView {
-  if (typeof value === "string") return /^[a-z][a-z0-9-]{0,31}$/u.test(value);
+  if (typeof value === "string") return partnerAvatarAvailable(value);
   if (!("base64" in value)) return false;
   try {
     if (!value.base64 || value.base64.length > Math.ceil(PARTNER_AVATAR_MAX_BYTES / 3) * 4) return false;

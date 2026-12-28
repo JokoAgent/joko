@@ -12,7 +12,7 @@ import { useMobilePartnerIdentity, useMobilePartnerRead } from "./use-mobile-par
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const partner: MobilePartnerDirectoryProfile = {
-  partnerId: "ada", revision: 2n, profileVersion: 3n, displayName: "Ada", description: "", avatar: "orbit",
+  partnerId: "ada", revision: 2n, profileVersion: 3n, displayName: "Ada", description: "", avatar: "mint-crane",
   identitySource: "Product work", templateId: "general", lifecycle: "active", initializationState: "ready",
   invitationStage: "ready", homeTargetId: "target", canonicalSessionId: "session", usesDirectoryDefaults: true,
   capabilities: { modelChain: [{ backendId: "backend", providerId: "provider", modelId: "model", fastMode: false }],

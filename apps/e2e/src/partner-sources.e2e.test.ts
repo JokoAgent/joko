@@ -26,7 +26,7 @@ it("opens and edits a paired Partner on its original HTTP node while keeping the
     const directory = (await manager.clients.partner.getPartnerDirectory({})).directory!;
     return (await manager.clients.partner.createPartner({ requestId, expectedDirectoryRevision: directory.revision,
       draft: create(PartnerDraftSchema, { displayName: "Shared display name", description: "Original node profile",
-        avatar: { value: { case: "presetId", value: "orbit" } }, identitySource: "Work in your original home.",
+        avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "Work in your original home.",
         templateId: "general", usesDirectoryDefaults: false, capabilities: create(PartnerCapabilitiesSchema, {
           modelChain: [create(PartnerModelRouteSchema, { backendId: "pi", providerId: REAL_PI_PROVIDER_ID,
             modelId: REAL_PI_MODEL_ID, fastMode: false })], permissionMode: PermissionMode.AUTO, planMode: false }) }) })).partner!;

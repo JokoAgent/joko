@@ -62,7 +62,7 @@ async function fixture(singleSpeaker = false) {
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
   const members = [];
   for (const displayName of ["Writer", "Reviewer"]) members.push(await partners.createPartner({ requestId: `network-plan-create-${displayName}`, expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName, avatar: "orbit", templateId: "general", identitySource: `PRIVATE_${displayName}_IDENTITY`, description: `Public ${displayName}`, usesDirectoryDefaults: false,
+    displayName, avatar: "mint-crane", templateId: "general", identitySource: `PRIVATE_${displayName}_IDENTITY`, description: `Public ${displayName}`, usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } }));
   expect(members.map(member => member.initializationState)).toEqual(["ready", "ready"]);
   const partner = (id: string) => { const p = profiles.getPartner(id); return { id, name: p.displayName, description: p.description }; };

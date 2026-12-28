@@ -1,41 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  changePortraitChoice, decodePartnerPortrait, encodePartnerPortrait, partnerAvatarAvailable, partnerAvatarPresets,
+  changePortraitChoice, decodePartnerPortrait, encodePartnerPortrait, partnerAvatarAvailable, portraitLooks, portraitQuickPicks,
   portraitChoices, portraitFields, portraitHasLenses, shufflePartnerPortrait, type PartnerPortrait, type PortraitField
 } from "./partner-portrait.js";
 import {
-  editPartnerPortrait, openPortraitEditor, portraitLooks, shufflePortraitEditor, suggestPartnerAvatar, visiblePortraitFields
+  editPartnerPortrait, openPortraitEditor, shufflePortraitEditor, suggestPartnerAvatar, visiblePortraitFields
 } from "./partner-portrait-editor.js";
 import { partnerPortraitMessages } from "./partner-portrait-messages.js";
 import { partnerPortraitSvg, portraitSwatch } from "./partner-portrait-svg.js";
 
-const base = decodePartnerPortrait("orbit")!;
-const legacy = { avatarPresets: partnerAvatarPresets };
-const available = { ...legacy, avatarPortraitVersion: 1 };
+const base = decodePartnerPortrait("mint-crane")!;
+function drawing(id: string, close: boolean): string {
+  return partnerPortraitSvg(id, close).replaceAll(id + "-" + Number(close) + "-", "");
+}
 
 function only(...free: PortraitField[]) {
   return new Set(portraitFields.filter(key => !free.includes(key)));
 }
 
-describe("Partner portrait v1", () => {
-  it("uses a stable, bounded preset ID and rejects unknown choices and unadvertised layouts", () => {
-    const id = "portrait1-0b320a1000000a300";
-    const value = { ...base, hair: "silver", left: "bow", glasses: "candy" } as const;
+describe("Partner portraits", () => {
+  it("round trips custom looks and rejects unknown or duplicate identifiers", () => {
+    const id = "portrait-1b320a1000000a300";
+    const value = { ...base, fringe: "parted", hair: "silver", left: "bow", glasses: "candy" } as const;
     expect(encodePartnerPortrait(value)).toBe(id);
     expect(decodePartnerPortrait(id)).toEqual(value);
-    expect(partnerAvatarAvailable(id, legacy)).toBe(false);
-    expect(partnerAvatarAvailable(id, { ...legacy, avatarPortraitVersion: 2 })).toBe(false);
-    expect(partnerAvatarAvailable("orbit", legacy)).toBe(true);
-    expect(partnerAvatarAvailable("orbit", { avatarPresets: [] })).toBe(false);
+    expect(partnerAvatarAvailable(id)).toBe(true);
+    expect(encodePartnerPortrait({ ...value, fringe: "swept" })).toBe("berry-pop");
+    expect(decodePartnerPortrait("portrait-0b320a1000000a300")).toBeUndefined();
     for (const bad of [id + "0", id.slice(1), id.toUpperCase(), id.slice(0, -1) + "z", "constructor", "__proto__", "<svg/>"]) {
       expect(decodePartnerPortrait(bad)).toBeUndefined();
-      expect(partnerAvatarAvailable(bad, available)).toBe(false);
+      expect(partnerAvatarAvailable(bad)).toBe(false);
     }
     for (const field of portraitFields) for (const choice of portraitChoices[field]) {
       const updated = changePortraitChoice(value, field, choice);
       const encoded = encodePartnerPortrait(updated);
       expect(encoded).toMatch(/^[a-z][a-z0-9-]{0,31}$/u);
-      expect(partnerAvatarAvailable(encoded, available)).toBe(true);
+      expect(partnerAvatarAvailable(encoded)).toBe(true);
       expect(decodePartnerPortrait(encoded)).toEqual(updated);
       for (const locale of ["en", "zh-CN"]) {
         expect(partnerPortraitMessages(locale).choice(field, choice)).not.toBe(choice);
@@ -44,34 +44,34 @@ describe("Partner portrait v1", () => {
     expect(() => changePortraitChoice(value, "eyes", "invisible")).toThrow(RangeError);
   });
 
-  it("suggests only advertised looks on older nodes and balances them after every one is in use", () => {
-    expect(suggestPartnerAvatar(legacy, ["orbit"])).toBe("spark");
-    expect(suggestPartnerAvatar({ avatarPresets: ["orbit"] }, ["orbit"])).toBe("orbit");
-    expect(suggestPartnerAvatar({ avatarPresets: [] }, [])).toBeUndefined();
-    expect(suggestPartnerAvatar({ ...legacy, avatarPortraitVersion: 2 }, [...partnerAvatarPresets, "orbit"])).toBe("spark");
+  it("uses the same names in the quick picks, gallery and saved portraits", () => {
+    expect(portraitQuickPicks.map(item => item.id)).toEqual(["mint-crane", "peach", "nightfall", "moonstone"]);
+    for (const look of portraitLooks) {
+      const { id, en, zh } = look;
+      expect(encodePartnerPortrait(decodePartnerPortrait(id)!)).toBe(id);
+      expect(partnerPortraitMessages("en").name(look)).toBe(en);
+      expect(partnerPortraitMessages("zh-CN").name(look)).toBe(zh);
+    }
   });
 
-  it("avoids a preset's editable alias and hidden edits when offering a new invitation", () => {
-    const original = decodePartnerPortrait("orbit")!;
-    expect(suggestPartnerAvatar(available, [encodePartnerPortrait(original)])).toBe("spark");
-    expect(suggestPartnerAvatar(available, [encodePartnerPortrait({ ...original, frameColor: "ink" })])).toBe("spark");
-    expect(suggestPartnerAvatar(legacy, [encodePartnerPortrait(original)])).toBe("spark");
+  it("uses every distinct gallery look before shuffling and ignores covered differences", () => {
+    expect(suggestPartnerAvatar([encodePartnerPortrait({ ...base, frameColor: "ink" })])).toBe("peach");
     const invited: string[] = [];
-    for (let i = 0; i < 32; i++) invited.push(suggestPartnerAvatar(available, invited)!);
-    expect(invited.slice(0, 4)).toEqual(partnerAvatarPresets);
+    for (let i = 0; i < 32; i++) invited.push(suggestPartnerAvatar(invited));
+    expect(invited.slice(0, portraitLooks.length)).toEqual(portraitLooks.map(item => item.id));
     expect(new Set(invited).size).toBe(invited.length);
     for (const close of [false, true]) {
-      const drawings = invited.map(id => partnerPortraitSvg(id, close).replaceAll(/portrait1-[a-z0-9]+-[01]-/g, ""));
+      const drawings = invited.map(id => drawing(id, close));
       expect(new Set(drawings).size).toBe(invited.length);
     }
   });
 
   it("offers a new owner an unused preset before custom combinations", () => {
-    expect(suggestPartnerAvatar(available, ["orbit"])).toBe("spark");
-    expect(suggestPartnerAvatar(available, partnerAvatarPresets)).toBe(portraitLooks[0]!.id);
+    expect(suggestPartnerAvatar(["mint-crane"])).toBe("peach");
+    expect(suggestPartnerAvatar(portraitQuickPicks.map(item => item.id))).toBe("skipper");
     expect(new Set(portraitLooks.map(item => item.id)).size).toBe(20);
     for (const { id } of portraitLooks) {
-      expect(partnerAvatarAvailable(id, available)).toBe(true);
+      expect(partnerAvatarAvailable(id)).toBe(true);
       const profile = partnerPortraitSvg(id);
       const close = partnerPortraitSvg(id, true);
       expect(profile).not.toEqual(close);
@@ -107,8 +107,7 @@ describe("Partner portrait v1", () => {
   });
 
   it("tints both poses independently of lens artwork and restores the tint after removing dollars", () => {
-    const art = (item: PartnerPortrait, close: boolean) => partnerPortraitSvg(encodePartnerPortrait(item), close)
-      .replace(/portrait1-[0-9a-z]+-[01]-/gu, "");
+    const art = (item: PartnerPortrait, close: boolean) => drawing(encodePartnerPortrait(item), close);
     for (const glasses of ["candy", "gold"] as const) {
       const value = { ...base, glasses };
       expect(visiblePortraitFields("face", value)).toContain("frameColor");
@@ -136,7 +135,7 @@ describe("Partner portrait v1", () => {
     let current = base;
     for (let i = 0; i < 250; i++) {
       const locked = new Set(portraitFields.filter(() => random() < .32));
-      const next = shufflePartnerPortrait(current, locked, partnerAvatarPresets, random);
+      const next = shufflePartnerPortrait(current, locked, portraitLooks.map(item => item.id), random);
       for (const key of locked) expect(next[key]).toBe(current[key]);
       expect(decodePartnerPortrait(encodePartnerPortrait(next))).toEqual(next);
       if (next.effect !== "none") expect(portraitHasLenses(next.glasses)).toBe(true);
@@ -147,7 +146,7 @@ describe("Partner portrait v1", () => {
   });
 
   it("keeps locked parts across shuffles and restores the selection and locks on undo", () => {
-    const initial = openPortraitEditor("leaf");
+    const initial = openPortraitEditor("nightfall");
     const chosen = editPartnerPortrait(initial, { type: "choose", field: "effect", choice: "love" });
     expect(decodePartnerPortrait(chosen.id)).toMatchObject({ glasses: "candy", effect: "love" });
     const locked = editPartnerPortrait(chosen, { type: "lock", field: "effect" });
@@ -155,6 +154,6 @@ describe("Partner portrait v1", () => {
     expect(decodePartnerPortrait(id)).toMatchObject({ effect: "love" });
     const next = editPartnerPortrait(locked, { type: "look", id });
     expect(editPartnerPortrait(next, { type: "undo" })).toEqual(locked);
-    expect(editPartnerPortrait(next, { type: "reset" })).toMatchObject({ id: "leaf", locked: new Set() });
+    expect(editPartnerPortrait(next, { type: "reset" })).toMatchObject({ id: "nightfall", locked: new Set() });
   });
 });

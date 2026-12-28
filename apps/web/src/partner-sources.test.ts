@@ -12,7 +12,7 @@ const second: ConnectionProfile = { id: "connection-b", deviceId: "device-b", se
 describe("independent Partner source directory", () => {
   it("excludes archived remote profiles and rejects incompatible cached archived rows while keeping active and paused display rows", () => {
     const base = profile(first);
-    const rows = partnerSourceRows({ directory: { revision: 1n, activeCount: 2, archivedCount: 1, errorCount: 0, updatedAt: 1, templates: [], avatarPresets: [] },
+    const rows = partnerSourceRows({ directory: { revision: 1n, activeCount: 2, archivedCount: 1, errorCount: 0, updatedAt: 1, templates: [] },
       partners: [base, { ...base, id: "paused", lifecycle: "paused" }, { ...base, id: "archived", lifecycle: "archived" }, { ...base, id: "deleted", lifecycle: "deleted" }] });
     expect(rows.map(row => row.id)).toEqual(["same-partner", "paused"]);
     const key = partnerSourceKey(first), cache = { version: 1, sourceKey: key, rows: rows.map(row => ({ ...row, revision: row.revision.toString() })) };
@@ -213,7 +213,7 @@ function fixture() {
     } });
   return { directory, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
 }
-function profile(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "orbit", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
+function profile(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
   activity: { partnerId: "same-partner", unreadReplyCount: 0, artifactCount: 0, activeDelegationCount: 0, readThroughCursor: 0n, readUpdatedAt: 1 } }; }
 function link(owner: ConnectionProfile): PartnerSessionView { return { partnerId: "same-partner", sessionId: "session-" + owner.serverId, role: "canonical", profileVersion: 1n, available: true, readOnly: false, archived: false, deleted: false, createdAt: 1, displayName: "Task" }; }

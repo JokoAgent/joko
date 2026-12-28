@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package joko.v1;
 
+import "joko/v1/partner.proto";
+
 enum PartnerImportSourceKind {
   PARTNER_IMPORT_SOURCE_KIND_UNSPECIFIED = 0;
   PARTNER_IMPORT_SOURCE_KIND_HERMES = 1;
@@ -53,7 +55,7 @@ message PartnerImportPreviewPage {
   string id = 1;
   PartnerImportSource source = 2;
   string name = 3;
-  optional string avatar_image_base64 = 4;
+  PartnerAvatarInput avatar = 4;
   repeated PartnerImportEntry entries = 5;
   uint32 total = 6;
   optional uint32 next_offset = 7;
@@ -63,7 +65,7 @@ message PartnerImportSelection {
   string preview_id = 1;
   string request_id = 2;
   string name = 3;
-  optional string avatar_image_base64 = 4;
+  PartnerAvatarInput avatar = 4;
   repeated string entry_ids = 5;
   repeated PartnerImportEntryRange entry_ranges = 6;
   bool takeover = 7;

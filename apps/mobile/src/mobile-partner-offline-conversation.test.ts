@@ -7,7 +7,7 @@ import type { MobileOfflineCacheSnapshot } from "./mobile-offline-cache";
 
 const profile = { profileId: "profile", origin: "https://node.test", serverId: "server", connectionId: "connection", deviceId: "phone", displayName: "Node" };
 const source = { profile, key: mobilePartnerRosterSourceKey(profile), current: false };
-const row: MobilePartnerRosterDisplay = { partnerId: "partner", displayName: "Ada", avatar: "orbit", lifecycle: "active", preview: "Saved reply",
+const row: MobilePartnerRosterDisplay = { partnerId: "partner", displayName: "Ada", avatar: "mint-crane", lifecycle: "active", preview: "Saved reply",
   updatedAt: 1234, unread: 0, conversation: { sessionId: "session", targetId: "target" } };
 const cached = (): MobileOfflineCacheSnapshot => ({ node: { serverId: "server", displayName: "Node", apiVersion: "v1", version: "1", health: 1, pairingEnabled: false },
   cachedAt: 1000, detailCachedAt: 900, owner: create(SnapshotSchema),

@@ -258,7 +258,7 @@ describe("CollaborationGoalPanel", () => {
   });
 
   it("uses the chosen Partner version and its saved model when the Lead assigns a local Worker", async () => {
-    const partner = { id: "partner-editor", displayName: "Editor", profileVersion: 4n, description: "Reviews the original changes", avatar: "orbit" };
+    const partner = { id: "partner-editor", displayName: "Editor", profileVersion: 4n, description: "Reviews the original changes", avatar: "mint-crane" };
     const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
     await render(panel(controller({ listCollaborationPartners: vi.fn(async () => [partner]), createCollaborationWorker })));
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
@@ -271,7 +271,7 @@ describe("CollaborationGoalPanel", () => {
     const descriptionId = radios[1]?.getAttribute("aria-describedby");
     expect(document.getElementById(descriptionId ?? "")?.textContent).toBe(partner.description);
     expect(document.getElementById(descriptionId ?? "")?.hidden).toBe(true);
-    expect(label("Editor").querySelector(".partner-avatar--orbit")).not.toBeNull();
+    expect(label("Editor").querySelector(".partner-avatar--mint-crane")).not.toBeNull();
     await act(async () => {
       required(label("Editor").querySelector("input")).click();
       changeValue(required(label("collaboration.workerLabel").querySelector("input")), "Reviewer");

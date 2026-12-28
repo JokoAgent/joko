@@ -190,7 +190,7 @@ async function exerciseAgentImport(backendId: "pi" | "claude-code" | "codex"): P
   const crossPreview = await (await invoke({ operation: "preview", sourceId: listed!.id }, otherSessionId)).result();
   expect(crossPreview).toMatchObject({ isError: true, output: expect.stringContaining("PREVIEW_EXPIRED") });
   const preview = await call<{ id: string; requestId: string; entries: Array<{ id: string; index: number; category: string }> }>({ operation: "preview", sourceId: listed!.id });
-  expect(JSON.stringify(preview)).not.toMatch(/PRIVATE_IDENTITY_MARKER|UNSELECTED_MEMORY_MARKER|avatarImageBase64/u);
+  expect(JSON.stringify(preview)).not.toMatch(/PRIVATE_IDENTITY_MARKER|UNSELECTED_MEMORY_MARKER|avatar|base64/iu);
   const identity = preview.entries.find(entry => entry.category === "personality")!;
   const selection = { previewId: preview.id, requestId: preview.requestId, name: "Selected local analyst",
     entryRanges: [[identity.index, identity.index]], takeover: false };

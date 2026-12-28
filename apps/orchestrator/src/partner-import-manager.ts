@@ -50,7 +50,7 @@ const PREVIEW_TTL_MS = 30 * 60_000;
 export class PartnerImportManager {
   readonly #grokExports = new GrokBotExportRegistry(() => this.#now(), PREVIEW_TTL_MS);
   readonly #sources = new Map<string, OwnedValue<ImportSource>>();
-  readonly #previews = new Map<string, OwnedValue<ImportSnapshot>>();
+  readonly #previews = new Map<string, OwnedValue<ImportSnapshot> & { readonly avatar: AgentImportPreview["avatar"] }>();
   readonly #jobs = new Map<string, { promise: Promise<AgentImportResult>; submissionHash: string; grokOwnerHash?: string }>();
   readonly #deletedPartners = new Set<string>();
   readonly #packageLanes = new Map<string, Promise<AgentImportResult>>();
@@ -60,6 +60,7 @@ export class PartnerImportManager {
     readonly storage: PartnerImportStorage;
     readonly home: string;
     readonly environment: NodeJS.ProcessEnv;
+    readonly suggestPortrait: () => string;
     readonly prepareCreation: (selection: AgentImportSelection, nativePackage?: boolean) => string;
     readonly getPartner: (partnerId: string) => PartnerProfileRecord;
     readonly nativeRuntimeReady?: (partnerId: string) => boolean;
@@ -122,10 +123,10 @@ export class PartnerImportManager {
       const requestId = existing?.result.requestId ?? randomUUID();
       const id = `package_${requestId}`; const invitationLocale = existing?.nativePackage?.locale ?? locale;
       applyNativeLocale(pkg, invitationLocale); pkg.snapshot.nativePackage!.locale = invitationLocale;
-      this.#previews.set(id, { owner: scope.ownerKey, expires: this.#now() + PREVIEW_TTL_MS, value: pkg.snapshot, bytes: 0 });
+      this.#previews.set(id, { owner: scope.ownerKey, expires: this.#now() + PREVIEW_TTL_MS, value: pkg.snapshot, avatar: pkg.entry.avatar, bytes: 0 });
       try {
         return await this.start({ previewId: id, requestId, name: pkg.snapshot.source.name,
-          avatarImageBase64: pkg.snapshot.avatarImageBase64, entryIds: pkg.snapshot.items.map(item => item.view.id), takeover: false, deferSetup: false }, scope);
+          entryIds: pkg.snapshot.items.map(item => item.view.id), takeover: false, deferSetup: false }, scope);
       } finally { this.#previews.delete(id); }
     });
     this.#packageLanes.set(identity.packageId, job);
@@ -203,20 +204,19 @@ export class PartnerImportManager {
     await reserveSnapshotItems(snapshot.items, { reserve: count => { bytes += count; if (bytes > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE"); }, reserveFile: count => { bytes += count + 256; if (bytes > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE"); } }, assertOwner);
     const retained = [...this.#previews.values()];
     if (retained.length >= 4 || retained.reduce((total, value) => total + value.bytes, bytes) > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE");
-    const id = randomUUID(); this.#previews.set(id, { owner: scope.ownerKey, expires: this.#now() + PREVIEW_TTL_MS, value: snapshot, bytes, sourceId });
-    const redact = createEnvironmentRedactor(snapshot.publicationRedactions ?? previewImportRedactions(snapshot.items));
-    return { id, source: { id: sourceId, kind: source.kind, name: redact(source.name) }, name: redact(source.name),
-      ...(snapshot.avatarImageBase64 ? { avatarImageBase64: snapshot.avatarImageBase64 } : {}),
-      entries: snapshot.items.map(item => ({ ...item.view, name: redact(item.view.name),
-        ...(item.view.description !== undefined ? { description: redact(item.view.description) } : {}) })) };
+    const avatar = snapshot.avatarImageBase64 ? { base64: snapshot.avatarImageBase64 } : this.options.suggestPortrait();
+    const id = randomUUID(); this.#previews.set(id, { owner: scope.ownerKey, expires: this.#now() + PREVIEW_TTL_MS,
+      value: snapshot, bytes, sourceId, avatar });
+    return this.readPreview(id, scope);
   }
 
   readPreview(previewId: string, scope: PartnerImportController): AgentImportPreview {
     const assertOwner = this.#controller(scope); assertOwner();
     const snapshot = this.#owned(this.#previews, previewId, scope.ownerKey);
     const redact = createEnvironmentRedactor(snapshot.publicationRedactions ?? previewImportRedactions(snapshot.items));
-    return { id: previewId, source: { id: this.#previews.get(previewId)!.sourceId!, kind: snapshot.source.kind, name: redact(snapshot.source.name) }, name: redact(snapshot.source.name),
-      ...(snapshot.avatarImageBase64 ? { avatarImageBase64: snapshot.avatarImageBase64 } : {}),
+    const { avatar, sourceId } = this.#previews.get(previewId)!;
+    return { id: previewId, avatar,
+      source: { id: sourceId!, kind: snapshot.source.kind, name: redact(snapshot.source.name) }, name: redact(snapshot.source.name),
       entries: snapshot.items.map(item => ({ ...item.view, name: redact(item.view.name), ...(item.view.description !== undefined ? { description: redact(item.view.description) } : {}) })) };
   }
 

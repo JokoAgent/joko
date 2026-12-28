@@ -30,7 +30,7 @@ const profile = (input: {
   revision: { value: 2n },
   profileVersion: 3n,
   displayName: input.name,
-  avatar: { value: { case: "presetId" as const, value: "orbit" } },
+  avatar: { value: { case: "presetId" as const, value: "mint-crane" } },
   identitySource: `${input.name} helps with product work.`,
   templateId: "general",
   lifecycle: PartnerLifecycle.ACTIVE,

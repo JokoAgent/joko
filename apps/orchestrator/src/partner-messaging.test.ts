@@ -37,7 +37,7 @@ async function fixture() {
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host, homesRoot: join(root, 'homes'),
     workspaceService: { register: async input => input, unregister: () => undefined } });
   const created = await partners.createPartner({ requestId: 'im-partner-create', expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: 'Ada', avatar: 'orbit', identitySource: 'Full personal identity for every real channel lane.', templateId: 'general', usesDirectoryDefaults: false,
+    displayName: 'Ada', avatar: 'mint-crane', identitySource: 'Full personal identity for every real channel lane.', templateId: 'general', usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: adapter.id, providerId: 'test', modelId: 'text', effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false } });
   expect(created.initializationState).toBe('ready'); expect(created.canonicalSessionId).toBeTypeOf('string');
   const partner = partners.getPartner(created.id), owner = store.createConnection({ id: 'im-ui-owner', name: 'Owner', authKeyDigest: 'im-ui-owner-auth' });

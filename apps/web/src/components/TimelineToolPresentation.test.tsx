@@ -55,7 +55,7 @@ describe("Timeline tool presentation", () => {
       target_partner_id: "partner-two",
       parent_session_id: "session-one",
       target_profile_version: "2",
-      target_partner: { id: "partner-two", display_name: "Nova", avatar: "orbit", status: "active", ready: true },
+      target_partner: { id: "partner-two", display_name: "Nova", avatar: "mint-crane", status: "active", ready: true },
       title: "Research",
       objective: "Find the durable answer",
       status: "completed",

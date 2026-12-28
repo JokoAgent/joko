@@ -1,15 +1,16 @@
+import { protoPartnerAvatar } from "./partner-avatar-input.js";
 import { create } from "@bufbuild/protobuf";
 import { describe, expect, it, vi } from "vitest";
 import { PartnerImportEditor, PartnerImportReceipts, type ImportReceiptStorage } from "./partner-import-editor.js";
 import { PartnerImportCategory, PartnerImportSourceKind, PartnerImportSourceSchema, PartnerImportStatus, PartnerImportPreviewPageSchema, PartnerImportResultSchema, RegisterGrokBotExportResponseSchema, type PartnerImportResult } from "./gen/joko/v1/partner_import_pb.js";
-import { createPartnerImportApi, grokBotExportByteLimit, type PartnerImportApi } from "./partner-import.js";
+import { createPartnerImportApi, importSelectionInput, grokBotExportByteLimit, type PartnerImportApi } from "./partner-import.js";
 
 function storage(): ImportReceiptStorage & { rows: Map<string, string> } {
   const rows = new Map<string, string>(); return { rows, getItem: async key => rows.get(key) ?? null,
     setItem: async (key, value) => { rows.set(key, value); }, removeItem: async key => { rows.delete(key); } };
 }
 function fixture() {
-  const preview = create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", total: 2,
+  const preview = create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", avatar: protoPartnerAvatar("peach"), total: 2,
     entries: [{ id: "memory", index: 0, name: "Memory", category: PartnerImportCategory.MEMORY, selected: true },
       { id: "skill", index: 1, name: "Skill", category: PartnerImportCategory.SKILLS, selected: true }] });
   let receipt: PartnerImportResult | undefined;
@@ -23,6 +24,34 @@ function fixture() {
   return { preview, api };
 }
 describe("import controller recovery", () => {
+  it.each([undefined, "original-photo"])("prefers source artwork, allows an explicit replacement, and preserves the submitted choice (%s)", async photo => {
+    const { api, preview } = fixture();
+    if (photo) preview.avatar = protoPartnerAvatar({ base64: photo });
+    const editor = new PartnerImportEditor(api, new PartnerImportReceipts(storage(), "node"));
+    await editor.load();
+    await editor.choose("source");
+    expect(editor.state.avatar).toEqual(photo ? { base64: photo } : "peach");
+    editor.edit({ avatar: { base64: "replacement" } });
+    expect(editor.state.avatar).toEqual({ base64: "replacement" });
+    editor.edit({ avatar: "mint-crane" });
+    expect(editor.state.avatar).toBe("mint-crane");
+    await editor.start();
+    expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ avatar: protoPartnerAvatar("mint-crane") }), expect.any(AbortSignal));
+    expect(editor.state.pendingId).toBe("import_request_000001");
+    await editor.refresh();
+    expect(editor.state.result?.saved).toBe(true);
+    expect(api.start).toHaveBeenCalledOnce();
+    editor.dispose();
+  });
+
+  it("uses one avatar field for the preview, a selected portrait or a replacement image", () => {
+    const { preview } = fixture();
+    const fields = { requestId: "import_request_000001", name: "Analyst", takeover: false, deferSetup: true };
+    expect(() => importSelectionInput(preview, new Set(), { ...fields, avatar: "unknown-look" })).toThrow("INVALID_SELECTION");
+    expect(importSelectionInput(preview, new Set(), fields).avatar).toEqual(preview.avatar);
+    expect(importSelectionInput(preview, new Set(), { ...fields, avatar: { base64: "photo" } }).avatar?.value)
+      .toEqual({ case: "imageBase64", value: "photo" });
+  });
   it("checks file size before reading and discards a changed file before registering it", async () => {
     const { api } = fixture();
     api.registerGrokBotExport = vi.fn();

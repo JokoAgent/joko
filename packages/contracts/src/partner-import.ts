@@ -1,3 +1,5 @@
+import { protoPartnerAvatar, type PartnerAvatarChoice } from "./partner-avatar-input.js";
+import { partnerAvatarAvailable } from "./partner-portrait.js";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import {
   PartnerImportCategory, PartnerImportCheckStatus, PartnerImportSourceKind, PartnerImportStatus,
@@ -93,10 +95,13 @@ export function createPartnerImportApi(options: { rpc: ImportRpc; ownerKey: stri
     preview: (sourceId, signal) => invoke(signal, async () => {
       const first = (await rpc.previewPartnerImport({ sourceId, controllerId }, { signal })).preview;
       if (!first || first.source?.id !== sourceId || !first.id) throw new Error("Import preview owner is invalid.");
+      const avatar = first.avatar?.value;
+      if (!avatar?.value || avatar.case === "presetId" && !partnerAvatarAvailable(avatar.value)) throw new Error("Invalid import portrait.");
       const entries: PartnerImportEntry[] = []; const ids = new Set<string>(); let page = first; let offset = 0;
       for (;;) {
         options.assertCurrent(); signal.throwIfAborted();
-        if (page.id !== first.id || page.source?.id !== sourceId || page.source.kind !== first.source.kind || page.total !== first.total || page.entries.length > 20
+        if (page.avatar?.value.case !== avatar.case || page.avatar.value.value !== avatar.value || page.name !== first.name
+          || page.id !== first.id || page.source?.id !== sourceId || page.source.kind !== first.source.kind || page.total !== first.total || page.entries.length > 20
           || page.entries.some((entry, index) => !entry.id || ids.has(entry.id) || entry.index !== offset + index || entry.category === PartnerImportCategory.UNSPECIFIED)) throw new Error("Import preview changed during reading.");
         for (const entry of page.entries) { if (ids.has(entry.id)) throw new Error("Import preview repeats an entry."); ids.add(entry.id); entries.push(entry); }
         offset += page.entries.length;
@@ -165,9 +170,12 @@ export function importSelectionRanges(entries: readonly PartnerImportEntry[], se
   const ranges: Array<{ first: number; last: number }> = [];
   for (const index of indexes) { const previous = ranges.at(-1); if (previous && previous.last + 1 === index) previous.last = index; else ranges.push({ first: index, last: index }); } return ranges;
 }
-export function importSelectionInput(preview: PartnerImportPreview, selected: ReadonlySet<string>, fields: { requestId: string; name: string; takeover: boolean; takeoverBots?: boolean; deferSetup: boolean; avatarImageBase64?: string }): Omit<PartnerImportSelection, "$typeName"> {
+export function importSelectionInput(preview: PartnerImportPreview, selected: ReadonlySet<string>, fields: { requestId: string; name: string; takeover: boolean; takeoverBots?: boolean; deferSetup: boolean; avatar?: PartnerAvatarChoice }): Omit<PartnerImportSelection, "$typeName"> {
+  if (typeof fields.avatar === "string" && !partnerAvatarAvailable(fields.avatar)) {
+    throw new Error("INVALID_SELECTION");
+  }
   if (!fields.name.trim() || fields.name.length > 200) throw new Error("IMPORT_NAME_REQUIRED");
   const grok = preview.source?.kind === PartnerImportSourceKind.GROK_BOT;
-  return { ...fields, takeover: !grok && fields.takeover, takeoverBots: !grok && fields.takeoverBots === true, previewId: preview.id, entryIds: [],
+  return { ...fields, avatar: fields.avatar === undefined ? preview.avatar : protoPartnerAvatar(fields.avatar), takeover: !grok && fields.takeover, takeoverBots: !grok && fields.takeoverBots === true, previewId: preview.id, entryIds: [],
     entryRanges: importSelectionRanges(preview.entries, selected).map(range => ({ $typeName: "joko.v1.PartnerImportEntryRange", ...range })) };
 }

@@ -38,7 +38,7 @@ it("lists paired groups without switching nodes, then opens and creates on the o
       const partner = (await manager.clients.partner.createPartner({ requestId: `${source}-member-${name}`,
         expectedDirectoryRevision: directory.revision, draft: create(PartnerDraftSchema, {
           displayName: name, description: "Original-node group member", templateId: "general",
-          avatar: { value: { case: "presetId", value: "orbit" } }, identitySource: `You are ${name}.`,
+          avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: `You are ${name}.`,
           usesDirectoryDefaults: false, capabilities: create(PartnerCapabilitiesSchema, {
             modelChain: [create(PartnerModelRouteSchema, { backendId: "pi", providerId: REAL_PI_PROVIDER_ID,
               modelId: REAL_PI_MODEL_ID, fastMode: false })], permissionMode: PermissionMode.AUTO, planMode: false

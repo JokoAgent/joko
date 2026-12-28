@@ -89,7 +89,7 @@ describe("Partner operation permission composition", () => {
       const defaults = await partners.updatePartnerDefaults({ expectedDirectoryRevision: initial.directory!.revision,
         capabilities: { modelChain, permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS, planMode: false } });
       let profile = (await partners.createPartner({ requestId: "create-permission-partner", expectedDirectoryRevision: defaults.directory!.revision,
-        draft: { displayName: "Operations partner", avatar: { value: { case: "presetId", value: "orbit" } },
+        draft: { displayName: "Operations partner", avatar: { value: { case: "presetId", value: "mint-crane" } },
           identitySource: "Help with approved work.", templateId: "general", usesDirectoryDefaults: true } })).partner!;
       partnerId = profile.partnerId; sessionId = profile.canonicalSessionId!;
       expect(profile.initializationState).toBe(contract.PartnerInitializationState.READY);

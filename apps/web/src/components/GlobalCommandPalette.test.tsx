@@ -379,7 +379,7 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
         retryManagedOrchestrator: vi.fn(async () => undefined),
         listSkills: vi.fn(async () => ({ revision: 1n, skills: [] })),
         partnerGroupApi: vi.fn(() => undefined),
-        listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
+        listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } })),
         getTaskHistoryMaintenanceSupport: vi.fn(async () => ({ supported: false })),
         setNavigationOpen: vi.fn(async () => undefined),
         setNavigationLayout: vi.fn(async () => undefined),

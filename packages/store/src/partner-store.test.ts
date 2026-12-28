@@ -344,8 +344,8 @@ describe("PartnerStore", () => {
     expect(fixture.store.directoryState().revision).toBe(1n);
     const created = fixture.store.createPartner({ ...input, avatar: { base64: "/9j/2w==" } });
     const image = created.avatar as Exclude<typeof created.avatar, string>;
-    const replacement = fixture.store.updatePartner(created.id, created.revision, { avatar: "spark" });
-    expect(replacement.avatar).toBe("spark");
+    const replacement = fixture.store.updatePartner(created.id, created.revision, { avatar: "peach" });
+    expect(replacement.avatar).toBe("peach");
     const database = new DatabaseSync(fixture.path);
     try { expect(database.prepare("SELECT sha256 FROM partner_avatar_images WHERE sha256 = ?").get(image.sha256)).toBeUndefined(); }
     finally { database.close(); }
@@ -816,7 +816,7 @@ function draft(displayName: string) {
   return {
     requestId: `creation-request-${++creationSequence}`,
     displayName,
-    avatar: "orbit",
+    avatar: "mint-crane",
     identitySource: `You are ${displayName.trim()}, a long-lived work partner.`,
     templateId: "general",
     capabilities: capabilities(),

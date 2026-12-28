@@ -21,11 +21,13 @@ export interface AgentImportEntry {
   readonly issues?: readonly string[];
 }
 
+export type ImportAvatar = string | { readonly base64: string };
+
 export interface AgentImportPreview {
   readonly id: string;
   readonly source: AgentImportSource;
   readonly name: string;
-  readonly avatarImageBase64?: string;
+  readonly avatar: ImportAvatar;
   readonly entries: readonly AgentImportEntry[];
 }
 
@@ -33,7 +35,7 @@ export interface AgentImportSelection {
   readonly previewId: string;
   readonly requestId: string;
   readonly name: string;
-  readonly avatarImageBase64?: string;
+  readonly avatar?: ImportAvatar;
   readonly entryIds: readonly string[];
   readonly entryRanges?: ReadonlyArray<readonly [number, number]>;
   readonly takeover: boolean;
@@ -212,7 +214,7 @@ export interface ImportSnapshot {
   /** Private restart masks for values already embedded in selected source content. */
   publicationRedactions?: Record<string, string>;
   grokBotReview?: GrokBotReviewDraft;
-  nativePackage?: { packageId: string; packageVersion: string; packageHash: string; description: string; avatarPreset: "orbit" | "spark" | "leaf" | "wave"; locale?: string;
+  nativePackage?: { packageId: string; packageVersion: string; packageHash: string; description: string; avatarPreset: string; locale?: string;
     opening: { welcome: string; capabilities: string[]; onboardingSkill?: string; starterOptions?: string[] } };
 }
 
@@ -226,7 +228,7 @@ export function validateNativePartnerPackage(value: unknown): asserts value is N
   if (!valid(value) || Object.keys(value).some(key => !["packageId", "packageVersion", "packageHash", "description", "opening", "locale", "avatarPreset"].includes(key))
     || !text(value.packageId, 100) || !/^[a-z0-9-]+$/.test(value.packageId) || !text(value.packageVersion, 40)
     || !text(value.packageHash, 64) || !/^[a-f0-9]{64}$/.test(value.packageHash) || !text(value.description, 12_000)
-    || !["orbit", "spark", "leaf", "wave"].includes(String(value.avatarPreset))
+    || !text(value.avatarPreset, 32) || !/^[a-z][a-z0-9-]*$/.test(value.avatarPreset)
     || value.locale !== undefined && !text(value.locale, 30) || !valid(value.opening)) throw new AgentImportError("INVALID_PACKAGE");
   const opening = value.opening;
   if (Object.keys(opening).some(key => !["welcome", "capabilities", "onboardingSkill", "starterOptions"].includes(key))

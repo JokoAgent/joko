@@ -1,3 +1,4 @@
+import { readPartnerAvatarInput, type PartnerAvatarChoice } from "./partner-avatar-input.js";
 import { PartnerImportStatus, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportSourceKind, type PartnerImportResult, type PartnerImportSource } from "./gen/joko/v1/partner_import_pb.js";
 import { defaultImportSelection, grokBotExportByteLimit, importSelectionInput, toggleImportEntries, type PartnerImportApi, type PartnerImportPreview } from "./partner-import.js";
 
@@ -38,7 +39,7 @@ export class PartnerImportReceipts {
 
 export interface PartnerImportEditorState {
   readonly sources?: readonly PartnerImportSource[]; readonly preview?: PartnerImportPreview;
-  readonly selected: ReadonlySet<string>; readonly name: string; readonly avatarImageBase64?: string;
+  readonly selected: ReadonlySet<string>; readonly name: string; readonly avatar?: PartnerAvatarChoice;
   readonly takeover: boolean; readonly takeoverBots: boolean; readonly busy: boolean; readonly hydrated: boolean; readonly pendingId?: string;
   readonly result?: PartnerImportResult; readonly absent: boolean; readonly error?: string;
   readonly category?: PartnerImportCategory; readonly query: string; readonly page: number; readonly detailPage: number;
@@ -92,7 +93,7 @@ export class PartnerImportEditor {
     if (!expected) throw new Error("PREVIEW_EXPIRED");
     const preview = await this.api.preview(sourceId, signal); this.#current(signal);
     if (preview.source?.id !== expected.id || preview.source.kind !== expected.kind) throw new Error("SOURCE_CHANGED");
-    this.#set({ preview, name: preview.name, avatarImageBase64: preview.avatarImageBase64,
+    this.#set({ preview, name: preview.name, avatar: readPartnerAvatarInput(preview.avatar),
       selected: defaultImportSelection(preview.entries), takeover: expected.kind !== PartnerImportSourceKind.GROK_BOT,
       takeoverBots: false, category: undefined, query: "", page: 0, result: undefined });
   }
@@ -126,8 +127,9 @@ export class PartnerImportEditor {
     });
     return accepted;
   }
-  edit(patch: Partial<Pick<PartnerImportEditorState, "name" | "avatarImageBase64" | "takeover" | "takeoverBots">>): void {
-    if (!this.locked) this.#set(this.state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT
+  edit(patch: Partial<Pick<PartnerImportEditorState, "name" | "avatar" | "takeover" | "takeoverBots">>): void {
+    if (this.locked) return;
+    this.#set(this.state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT
       ? { ...patch, takeover: false, takeoverBots: false } : patch);
   }
   select(ids: readonly string[], enabled: boolean): void {
@@ -145,7 +147,7 @@ export class PartnerImportEditor {
     if (botsSelected && !this.state.takeoverBots) return;
     await this.#perform(async signal => {
       this.#intent ??= importSelectionInput(this.state.preview!, this.state.selected, {
-        requestId: this.api.newRequestId(), name: this.state.name.trim(), avatarImageBase64: this.state.avatarImageBase64,
+        requestId: this.api.newRequestId(), name: this.state.name.trim(), avatar: this.state.avatar,
         takeover: this.state.takeover, takeoverBots: botsSelected, deferSetup: true });
       const requestId = this.#intent.requestId;
       this.#set({ pendingId: requestId, absent: false });

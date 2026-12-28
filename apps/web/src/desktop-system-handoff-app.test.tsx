@@ -464,7 +464,7 @@ describe("Desktop system handoff App boundary", () => {
       await act(async () => { expect(press(trigger, chord)).toBe(false); });
       expect(document.activeElement).toBe(trigger);
       await act(async () => roster.resolve({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0,
-        errorCount: 0, updatedAt: 1, templates: [], avatarPresets: [] } }));
+        errorCount: 0, updatedAt: 1, templates: [] } }));
       expect(editor.getAttribute("contenteditable")).toBe("true");
       await act(async () => {
         expect(press(terminal, chord)).toBe(false);
@@ -1597,7 +1597,7 @@ describe("Desktop system handoff App boundary", () => {
     };
     const fixture = renderApp(initial, { loadSessionTimelinePage, loadSessionTimelineAround,
       listPartners: async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0,
-        errorCount: 0, updatedAt: 1, templates: [], avatarPresets: [] } }) });
+        errorCount: 0, updatedAt: 1, templates: [] } }) });
     await fixture.render();
     const earlier = Array.from(fixture.container.querySelectorAll("button")).find((button) => button.textContent === "Load earlier activity");
     expect(earlier).toBeInstanceOf(HTMLButtonElement);

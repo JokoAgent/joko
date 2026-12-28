@@ -8,6 +8,7 @@ import {
   verifyImportedAutomation, writeImportFiles, readImportTree, createImportBudget, importedMonitorHash, importedMonitorUrl,
   type AgentImportSelection, type ImportedBotProgress, type ImportedEnvironment, type ImportedRoutineInput, type ImportItem, type ImportVerificationDeps,
 } from "@joko/agent-import";
+import { partnerAvatarAvailable, suggestPartnerAvatar } from "@joko/contracts";
 import { decodePartnerAvatar, normalizedPartnerName, type PartnerCapabilitiesRecord, type PartnerProfileRecord, type OperationalStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { MakerMemoryController } from "./maker-memory.js";
@@ -19,7 +20,12 @@ import type { PartnerImportStorage } from "./partner-import-storage.js";
 import type { PiResourceManager } from "./resource-manager.js";
 import type { PartnerMessagingRuntime } from "./partner-messaging.js";
 
-interface CreationDraft { version: 1; directoryRevision: string; capabilities: PartnerCapabilitiesRecord; }
+interface CreationDraft { version: 1; directoryRevision: string; capabilities: PartnerCapabilitiesRecord; avatarPreset?: string; }
+export function suggestImportPortrait(partners: PartnerManager): string {
+  const used = partners.listPartners().flatMap(profile =>
+    profile.lifecycle !== "deleted" && typeof profile.avatar === "string" ? [profile.avatar] : []);
+  return suggestPartnerAvatar(used);
+}
 export const importedPartnerId = (requestId: string): string => `agent_import_${fingerprint(requestId).slice(0, 32)}`;
 const creationRequestId = (requestId: string): string => `agent_import_${fingerprint(requestId).slice(0, 48)}`;
 
@@ -29,7 +35,10 @@ export function preparePartnerImportCreation(partners: PartnerManager, selection
   if (!directory.defaultCapabilities && !nativePackage) throw new AgentImportError("IMPORT_MODEL_SETTINGS_REQUIRED");
   let name: string; try { name = normalizedPartnerName(selection.name); } catch { throw new AgentImportError("INVALID_SELECTION"); }
   if (partners.listPartners().some(profile => profile.id !== importedPartnerId(selection.requestId) && normalizedPartnerName(profile.displayName) === name)) throw new AgentImportError("IMPORT_NAME_EXISTS");
-  return JSON.stringify({ version: 1, directoryRevision: directory.revision.toString(), capabilities: directory.defaultCapabilities
+  if (typeof selection.avatar === "string" && !partnerAvatarAvailable(selection.avatar)) throw new AgentImportError("INVALID_SELECTION");
+  // Non-interactive imports have no editor. Freeze the suggested portrait before retryable work.
+  const avatarPreset = !nativePackage && selection.avatar === undefined ? suggestImportPortrait(partners) : undefined;
+  return JSON.stringify({ version: 1, directoryRevision: directory.revision.toString(), avatarPreset, capabilities: directory.defaultCapabilities
     ?? { modelChain: [], permissionMode: "ask", planMode: false, inputHandoff: true } } satisfies CreationDraft);
 }
 
@@ -218,11 +227,13 @@ export async function createPartnerImportEffects(options: {
       let draft: CreationDraft;
       try { draft = JSON.parse(context.creationJson) as CreationDraft; } catch { throw new AgentImportError("IMPORT_CREATION_INVALID"); }
       if (draft.version !== 1 || !/^\d+$/.test(draft.directoryRevision) || !draft.capabilities) throw new AgentImportError("IMPORT_CREATION_INVALID");
+      const avatar = snapshot.nativePackage?.avatarPreset ?? input.avatar ?? draft.avatarPreset;
+      if (!avatar) throw new AgentImportError("IMPORT_CREATION_INVALID");
       const waitForDefault = snapshot.nativePackage !== undefined && draft.capabilities.modelChain.length === 0;
       let created = await partners.createImportedPartner({ id: partnerId, requestId: creationRequestId(input.requestId),
         ...(snapshot.nativePackage ? { allowUnconfiguredModel: true as const } : {}),
         expectedDirectoryRevision: BigInt(draft.directoryRevision), displayName: redact(input.name),
-        avatar: input.avatarImageBase64 ? { base64: input.avatarImageBase64 } : snapshot.nativePackage?.avatarPreset ?? "orbit", templateId: "general",
+        avatar, templateId: "general",
         identitySource: PARTNER_TEMPLATES[0].identitySource, description: snapshot.nativePackage?.description ?? "", capabilities: draft.capabilities,
         usesDirectoryDefaults: waitForDefault });
       assertOwner();
@@ -232,7 +243,7 @@ export async function createPartnerImportEffects(options: {
       if (!stamp && !packageStamp && (created.profileVersion !== 1 || created.displayName !== redact(input.name).trim() || created.templateId !== "general"
         || created.identitySource !== PARTNER_TEMPLATES[0].identitySource || (created.usesDirectoryDefaults && !waitForDefault)
         || (!created.usesDirectoryDefaults && fingerprint(created.capabilities) !== fingerprint(draft.capabilities)) || created.homeTargetId !== `partner:${partnerId}`
-        || fingerprint(created.avatar) !== fingerprint(input.avatarImageBase64 ? decodePartnerAvatar(input.avatarImageBase64).image : snapshot.nativePackage?.avatarPreset ?? "orbit"))) throw new AgentImportError("IMPORT_OWNER_CHANGED");
+        || fingerprint(created.avatar) !== fingerprint(typeof avatar === "string" ? avatar : decodePartnerAvatar(avatar.base64).image))) throw new AgentImportError("IMPORT_OWNER_CHANGED");
       owner = created; assertPartner(partnerId);
       if (packagePending(created)) {
         await partners.prepareImportedHome(partnerId); assertPartner(partnerId);

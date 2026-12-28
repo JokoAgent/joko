@@ -15,7 +15,7 @@ const profile = { id: "original-profile", serverId: "original-node", deviceId: "
 const session = (phase: SessionView["state"]): SessionView => ({ id: "original-session", backendId: "backend", targetId: "target", name: "Task", state: phase, generation: 2n,
   pinned: false, archived: false, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1,
   taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "none", silent: false } });
-const partner = { id: "original-partner", displayName: "Companion", avatar: "leaf", canonicalSessionId: "original-session", lifecycle: "active",
+const partner = { id: "original-partner", displayName: "Companion", avatar: "nightfall", canonicalSessionId: "original-session", lifecycle: "active",
   activity: { unreadReplyCount: 0 } } as PartnerProfileView;
 
 async function mount(enabled = true, companion = true) {

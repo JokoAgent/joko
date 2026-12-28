@@ -97,9 +97,9 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
             {grok && action(m.back, () => editor.showSources(), locked)}
             {body(m.name)}<TextInput accessibilityLabel={m.name} value={state.name} editable={!locked} maxLength={200} onChangeText={name => editor.edit({ name })}
               style={[styles.input, { borderColor: colors.border, backgroundColor: colors.surface, color: colors.ink }]} />
-            <MobilePartnerPhotoPicker key={state.preview.id} value={state.avatarImageBase64 ? { base64: state.avatarImageBase64 } : "orbit"}
-              presets={["orbit"]} disabled={locked} colors={colors} locale={locale} onPreparing={setPreparing}
-              onChange={value => editor.edit({ avatarImageBase64: typeof value === "string" ? undefined : value.base64 })} />
+            <MobilePartnerPhotoPicker key={state.preview.id} value={state.avatar!}
+              disabled={locked} colors={colors} locale={locale} onPreparing={setPreparing}
+              onChange={avatar => editor.edit({ avatar })} />
             {categories.map(category => {
               const group = entries.filter(entry => entry.category === category); if (!group.length) return null;
               const count = group.filter(entry => state.selected.has(entry.id)).length;

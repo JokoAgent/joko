@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, mkdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
-import { decodePartnerPortrait, partnerAvatarPresets, partnerPortraitSvg } from "@joko/contracts";
+import { decodePartnerPortrait, partnerPortraitSvg } from "@joko/contracts";
 import type { PromptInput, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import {
   NotFoundError,
@@ -94,10 +94,6 @@ export const PARTNER_TEMPLATES = [
   }
 ] as const satisfies readonly PartnerTemplateDefinition[];
 
-export const PARTNER_AVATAR_PRESETS = partnerAvatarPresets;
-
-export type PartnerAvatarPreset = (typeof PARTNER_AVATAR_PRESETS)[number];
-
 export type PartnerManagerErrorCode =
   | "PARTNER_TEMPLATE_INVALID"
   | "PARTNER_AVATAR_INVALID"
@@ -172,7 +168,6 @@ export interface PartnerManagerOptions {
 export interface PartnerDirectoryView {
   readonly state: PartnerDirectoryState;
   readonly templates: readonly PartnerTemplateDefinition[];
-  readonly avatarPresets: readonly PartnerAvatarPreset[];
 }
 
 export interface PartnerActivitySummary {
@@ -273,8 +268,7 @@ export class PartnerManager {
     const defaultCapabilities = state.defaultCapabilities ?? this.#followingDefaults();
     return {
       state: { ...state, ...(defaultCapabilities === undefined ? {} : { defaultCapabilities }) },
-      templates: PARTNER_TEMPLATES,
-      avatarPresets: PARTNER_AVATAR_PRESETS
+      templates: PARTNER_TEMPLATES
     };
   }
 

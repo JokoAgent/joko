@@ -76,7 +76,7 @@ export function PartnerAvatar({ preset, partner, closeUp = false, fallbackName }
   }
   const uri = typeof preset === "string" ? portrait : "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && read ? loaded.uri : undefined;
-  const token = typeof preset === "string" && /^[a-z][a-z0-9-]{0,31}$/u.test(preset) ? preset : "photo";
+  const token = typeof preset === "string" ? preset : "photo";
   return <span ref={ref} className={`partner-avatar partner-avatar--${token}`} aria-hidden="true">
     {uri && <img src={uri} alt="" data-portrait={portrait ? closeUp ? "close" : "portrait" : undefined} />}
   </span>;

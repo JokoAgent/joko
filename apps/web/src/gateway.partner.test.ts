@@ -128,7 +128,7 @@ describe("Partner gateway", () => {
       expect((await gateway.getPartnerDirectory()).defaultCapabilities?.permissionMode).toBe(ui);
       expect((await gateway.getPartner("partner-one")).capabilities.permissionMode).toBe(ui);
       await gateway.updatePartnerDefaults(4n, caps);
-      await gateway.createPartner(4n, { displayName: "Aster", avatar: "orbit", identitySource: "You are Aster.", templateId: "general", capabilities: caps, usesDirectoryDefaults: false }, `permission-request-${ui}`);
+      await gateway.createPartner(4n, { displayName: "Aster", avatar: "mint-crane", identitySource: "You are Aster.", templateId: "general", capabilities: caps, usesDirectoryDefaults: false }, `permission-request-${ui}`);
       await gateway.updatePartner("partner-one", 8n, { permissionMode: ui });
       expect(requests.filter(request => request.method === "updatePartnerDefaults").at(-1)?.input.capabilities.permissionMode).toBe(wire);
       expect(requests.filter(request => request.method === "createPartner").at(-1)?.input.draft.capabilities.permissionMode).toBe(wire);
@@ -360,7 +360,7 @@ describe("Partner gateway", () => {
     await expect(gateway.getPartner("partner-one", signal)).resolves.toMatchObject({ id: "partner-one", profileVersion: 2n });
     await gateway.createPartner(4n, {
       displayName: "Aster",
-      avatar: "orbit",
+      avatar: "mint-crane",
       identitySource: "You are Aster.",
       templateId: "general",
       usesDirectoryDefaults: true
@@ -593,7 +593,6 @@ function directory() {
     errorCount: 0,
     updatedAt: timestamp(4n),
     templates: [{ templateId: "general", displayName: "General", description: "Everyday work", identitySource: "You are a partner." }],
-    avatarPresets: ["orbit", "spark"],
     defaultCapabilities: capabilities()
   };
 }
@@ -603,7 +602,7 @@ function profile() {
     revision: revision(8n),
     profileVersion: 2n,
     displayName: "Aster",
-    avatar: { value: { case: "presetId" as const, value: "orbit" } },
+    avatar: { value: { case: "presetId" as const, value: "mint-crane" } },
     identitySource: "You are Aster.",
     templateId: "general",
     lifecycle: PartnerLifecycle.ACTIVE,

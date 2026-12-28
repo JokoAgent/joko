@@ -110,7 +110,7 @@ function tool(overrides: Readonly<Record<string, unknown>> = {}): ToolCallView {
       target_partner: {
         id: "partner-two",
         display_name: "Nova",
-        avatar: "orbit",
+        avatar: "mint-crane",
         status: "active",
         ready: true
       },

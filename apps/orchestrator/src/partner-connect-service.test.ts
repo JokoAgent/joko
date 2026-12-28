@@ -86,7 +86,7 @@ describe("PartnerService", () => {
     expect(defaults.directory?.defaultCapabilities?.permissionMode).toBe(contract.PermissionMode.BYPASS_PERMISSIONS);
     const created = await service.createPartner(create(contract.CreatePartnerRequestSchema, {
       requestId: "full-permission-create", expectedDirectoryRevision: defaults.directory!.revision,
-      draft: { displayName: "Full permission owner", avatar: { value: { case: "presetId", value: "orbit" } }, identitySource: "Owned permission profile",
+      draft: { displayName: "Full permission owner", avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "Owned permission profile",
         templateId: "general", usesDirectoryDefaults: true }
     }), context());
     let row = created.partner!;
@@ -134,7 +134,7 @@ describe("PartnerService", () => {
     const controller = new AbortController();
     const pending = service.createPartner(create(contract.CreatePartnerRequestSchema, { requestId: "retired-permission-create",
       expectedDirectoryRevision: revision(f.partnerStore.directoryState().revision), draft: {
-        displayName: "Not committed", avatar: { value: { case: "presetId", value: "orbit" } }, identitySource: "No effect", templateId: "general",
+        displayName: "Not committed", avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "No effect", templateId: "general",
         capabilities: { ...protoCapabilities(), permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS }
       } }), { ...context(), signal: controller.signal });
     if (retirement === "abort") controller.abort(); else revoked = true;
@@ -1206,9 +1206,9 @@ describe("PartnerService", () => {
       draft: { ...request.draft!, avatar: create(contract.PartnerAvatarInputSchema, { value: { case: "imageBase64", value: "/9j/2w==" } }) } }), context()))
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     const updated = await service.updatePartner(create(contract.UpdatePartnerRequestSchema, {
-      partnerId: read.partnerId, expectedRevision: read.expectedRevision, patch: { avatar: { value: { case: "presetId", value: "spark" } } }
+      partnerId: read.partnerId, expectedRevision: read.expectedRevision, patch: { avatar: { value: { case: "presetId", value: "peach" } } }
     }), context());
-    expect(updated.partner?.avatar?.value).toEqual({ case: "presetId", value: "spark" });
+    expect(updated.partner?.avatar?.value).toEqual({ case: "presetId", value: "peach" });
     expect(() => service.readPartnerAvatar(read, context())).toThrow(expect.objectContaining({ code: Code.Aborted }));
     expect(fixture.partnerStore.listPartners()).toHaveLength(1);
   });
@@ -1225,7 +1225,7 @@ describe("PartnerService", () => {
     const request = create(contract.CreatePartnerRequestSchema, {
       requestId: "creation-request-rpc",
       expectedDirectoryRevision: revision(1n),
-      draft: { displayName: "Aster", avatar: { value: { case: "presetId" as const, value: "orbit" } }, identitySource: "You help with ongoing work.", templateId: "general", capabilities: protoCapabilities() }
+      draft: { displayName: "Aster", avatar: { value: { case: "presetId" as const, value: "mint-crane" } }, identitySource: "You help with ongoing work.", templateId: "general", capabilities: protoCapabilities() }
     });
     const created = await service.createPartner(request, callContext);
     expectAuthentication("request", "after avatar validation, before create commit", "before response");
@@ -1284,8 +1284,7 @@ describe("PartnerService", () => {
       activeCount: 0,
       archivedCount: 0,
       errorCount: 0,
-      templates: expect.arrayContaining([expect.objectContaining({ templateId: "general" })]),
-      avatarPresets: ["orbit", "spark", "leaf", "wave"]
+      templates: expect.arrayContaining([expect.objectContaining({ templateId: "general" })])
     });
 
     const defaults = await service.updatePartnerDefaults(create(contract.UpdatePartnerDefaultsRequestSchema, {
@@ -1300,7 +1299,7 @@ describe("PartnerService", () => {
       expectedDirectoryRevision: defaults.directory!.revision,
       draft: create(contract.PartnerDraftSchema, {
         displayName: "Aster",
-        avatar: { value: { case: "presetId" as const, value: "orbit" } },
+        avatar: { value: { case: "presetId" as const, value: "mint-crane" } },
         identitySource: "You are Aster, a long-lived work partner.",
         templateId: "general",
         usesDirectoryDefaults: true
@@ -1568,7 +1567,7 @@ function partnerInput(store: PartnerStore, displayName: string) {
     requestId: `creation-request-${store.directoryState().revision}`,
     expectedDirectoryRevision: store.directoryState().revision,
     displayName,
-    avatar: "orbit",
+    avatar: "mint-crane",
     identitySource: `You are ${displayName}, a long-lived work partner.`,
     templateId: "general",
     capabilities: {

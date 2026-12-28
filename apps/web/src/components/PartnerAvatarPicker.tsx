@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { PARTNER_PORTRAIT_VERSION, partnerPortraitMessages } from "@joko/contracts";
+import { partnerPortraitMessages, portraitQuickPicks } from "@joko/contracts";
 import { SlidersHorizontal } from "lucide-react";
 import { PartnerPortraitDialog } from "./PartnerPortraitDialog.js";
 import { partnerAvatarInput, preparePartnerPhoto, type PartnerAvatarDraft } from "../partner-avatar.js";
@@ -8,21 +8,19 @@ import { cx } from "./ui.js";
 import type { Translator } from "./types.js";
 import type { PartnerProfileView } from "../model.js";
 
-export function AvatarPicker({ value, options, ownerKey, disabled = false, t, onChange, onPreparing, partner,
-  portraitVersion, locale = "en" }: {
-  readonly portraitVersion?: number;
+export function AvatarPicker({ value, ownerKey, disabled = false, t, onChange, onPreparing, partner,
+  locale = "en" }: {
   readonly locale?: string;
-  readonly value: PartnerAvatarDraft; readonly options: readonly string[]; readonly disabled?: boolean; readonly t: Translator;
+  readonly value: PartnerAvatarDraft; readonly disabled?: boolean; readonly t: Translator;
   readonly onChange: (value: string | { readonly base64: string }) => void; readonly onPreparing: (preparing: boolean) => void;
   readonly partner?: PartnerProfileView;
   readonly ownerKey: string;
 }): JSX.Element {
   const [busy, setBusy] = useState(false); const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(false);
-  const supported = portraitVersion === PARTNER_PORTRAIT_VERSION;
-  const custom = typeof value === "string" && !options.includes(value);
+  const custom = typeof value === "string" && !portraitQuickPicks.some(look => look.id === value);
   const m = partnerPortraitMessages(locale);
-  useEffect(() => { if (!supported || disabled) setEditing(false); }, [supported, disabled]);
+  useEffect(() => { if (disabled) setEditing(false); }, [disabled]);
   const input = useRef<HTMLInputElement>(null); const request = useRef<AbortController | undefined>(undefined);
   const disabledRef = useRef(disabled); disabledRef.current = disabled;
   const ownerRef = useRef(ownerKey); ownerRef.current = ownerKey;
@@ -34,13 +32,13 @@ export function AvatarPicker({ value, options, ownerKey, disabled = false, t, on
     return () => { retire(); window.removeEventListener("pagehide", retire); };
   }, [ownerKey]);
   return <><fieldset className="partner-avatar-picker" disabled={disabled || busy}><legend>{t("partners.avatar")}</legend><div>
-    {options.map((option) => <button type="button" key={option} className={cx(value === option && "is-selected")}
-      aria-label={t("partners.avatarOption", { name: option })} aria-pressed={value === option} onClick={() => onChange(option)}><PartnerAvatar preset={option} /></button>)}
-    {supported && <button type="button" aria-label={m.edit} title={m.edit} aria-haspopup="dialog"
+    {portraitQuickPicks.map(look => <button type="button" key={look.id} className={cx(value === look.id && "is-selected")}
+      aria-label={t("partners.avatarOption", { name: m.name(look) })} aria-pressed={value === look.id} onClick={() => onChange(look.id)}><PartnerAvatar preset={look.id} /></button>)}
+    <button type="button" aria-label={m.edit} title={m.edit} aria-haspopup="dialog"
       className={cx("partner-avatar-edit", custom && "is-selected")} onClick={() => setEditing(true)}>
       {custom ? <PartnerAvatar preset={value} /> : <SlidersHorizontal aria-hidden="true" />}
       <span>{m.edit}</span>
-    </button>}
+    </button>
     <button type="button" aria-label={t("partners.uploadAvatar")} aria-pressed={typeof value !== "string"}
       className={cx(typeof value !== "string" && "is-selected")} onClick={() => input.current?.click()}>
       {typeof value !== "string" ? <PartnerAvatar preset={value} partner={partner} /> : <span className="partner-avatar-upload">+</span>}
@@ -57,7 +55,7 @@ export function AvatarPicker({ value, options, ownerKey, disabled = false, t, on
         });
       }} />
   </div>{busy && <p role="status">{t("common.loading")}</p>}{failed && <p role="alert">{t("partners.avatarFailed")}</p>}</fieldset>
-    {editing && supported && !busy && !disabled && <PartnerPortraitDialog key={ownerKey} locale={locale}
+    {editing && !busy && !disabled && <PartnerPortraitDialog key={ownerKey} locale={locale}
       preset={typeof value === "string" ? value : undefined} onClose={() => setEditing(false)}
       onApply={id => { setEditing(false); if (ownerRef.current === ownerKey && !disabledRef.current) onChange(id); }} />}
   </>;

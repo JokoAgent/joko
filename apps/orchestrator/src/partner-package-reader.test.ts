@@ -1,3 +1,4 @@
+import { portraitLooks } from "@joko/contracts";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
@@ -6,6 +7,17 @@ import { PARTNER_PACKAGE_IDS, applyNativeLocale, canonicalPackageJson, readNativ
 import { packageFiles } from "./partner-packages/index.js";
 
 describe("bundled partner packages", () => {
+  it("uses a distinct gallery portrait for every bundled Partner and installs the displayed look", async () => {
+    const ids = new Set<string>();
+    for (const id of PARTNER_PACKAGE_IDS) {
+      const { entry, snapshot } = await readNativePartnerPackage(tmpdir(), id);
+      expect(portraitLooks.some(look => look.id === entry.avatar)).toBe(true);
+      expect(snapshot.nativePackage?.avatarPreset).toBe(entry.avatar);
+      ids.add(entry.avatar);
+    }
+    expect(ids.size).toBe(PARTNER_PACKAGE_IDS.length);
+  });
+
   it("projects optional tools and their account authorization for all ten packages and locales", async () => {
     const expected: Record<string, readonly string[]> = {
       "ad-spend-watch": ["google-sheets", "google-gmail", "outlook-mail"],

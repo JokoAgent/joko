@@ -43,7 +43,7 @@ describe("Sidebar organizer display controls", () => {
     const wrongGeneration = { ...original, id: "other-generation", name: "Other generation" };
     const pinned = { ...original, id: "pinned-task", name: "Pinned task", pinned: true };
     const partner = { id: "original-partner", revision: 3n, displayName: "Original partner", description: "",
-      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
     const observed = (sessionId: string, generation: bigint, title: string) => create(PartnerGlanceRowSchema, {
       sessionId, generation, title, targetId: original.targetId, deviceId: activeProfile.deviceId, creatorPartnerId: partner.id, online: true
     });
@@ -91,7 +91,7 @@ describe("Sidebar organizer display controls", () => {
     const now = Date.now();
     const machineControl = activeProfileMachineControl("local"), activeProfile = machineControl.activeProfile;
     const partners = ["Ada", "Lin"].map((id, index) => ({ id, revision: BigInt(index + 1), displayName: id, description: "",
-      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const));
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const));
     const taskGroups = partners.map(({ id }) => create(PartnerTaskGroupSchema, { hostServerId: "team", roomId: "room",
       joinId: "original", name: "Team room", actorId: `actor-${id}`, partnerId: id, accessRevision: 3n }));
     const sessions = partners.map(({ id }) => ({ ...session(), id: `room-${id}`, generation: 7n, name: `Task from ${id}`,
@@ -173,7 +173,7 @@ describe("Sidebar organizer display controls", () => {
     const machineControl = { ...active, profiles: [...active.profiles, peer], caches: [machineCacheFromSnapshot(peer, peerSnapshot)],
       presenceByProfile: { local: "current", peer: "online" } as const };
     const partner = { id: "same-partner", revision: 3n, displayName: "Partner", description: "",
-      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
     const row = create(PartnerGlanceRowSchema, { sessionId: peerTask.id, generation: peerTask.generation, title: peerTask.name,
       targetId: peerTask.targetId, deviceId: peer.deviceId, creatorPartnerId: partner.id, online: true });
     const readSourcePartnerTasks = vi.fn(async () => ({ snapshot: peerSnapshot, rows: [row] }));
@@ -1623,7 +1623,7 @@ describe("Sidebar organizer display controls", () => {
     const active = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
     const partner = { id: "same-partner", revision: 3n, displayName: "Ada", description: "",
-      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
     const origin = { createdByTask: true, partnerId: partner.id, groupAssistant: false, partnerRoutine: false };
     const tasks = [{ ...session(), id: "owned", listOrigin: origin }, { ...session(), id: "plain" },
       { ...session(), id: "group", listOrigin: { ...origin, partnerId: undefined, groupAssistant: true } }];

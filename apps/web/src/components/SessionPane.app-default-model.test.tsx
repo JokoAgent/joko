@@ -59,7 +59,7 @@ it("writes back the switched model to the controlled computer only after setMode
       setPlanMode: vi.fn(async () => undefined),
       refreshProviderModels: vi.fn(async () => undefined),
       getPortableReplacementCleanup: vi.fn(async () => undefined),
-      listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
+      listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } })),
       loadSessionTimelinePage: vi.fn(async () => ({ items: [] })),
       loadSessionTimelineAround: vi.fn(async () => []),
       saveDraft: vi.fn(async () => undefined),

@@ -6,7 +6,7 @@ import type { MobilePartnerCatalog, MobilePartnerDirectoryProfile, MobilePartner
 import { useMobilePartnerPeers } from "./use-mobile-partner-peers";
 
 const peer: MobilePartnerDirectoryProfile = {
-  partnerId: "bea", revision: 4n, profileVersion: 3n, displayName: "Bea", description: "", avatar: "leaf",
+  partnerId: "bea", revision: 4n, profileVersion: 3n, displayName: "Bea", description: "", avatar: "nightfall",
   identitySource: "Product work", templateId: "general", lifecycle: "active", initializationState: "ready",
   invitationStage: "ready", homeTargetId: "target", canonicalSessionId: "session", usesDirectoryDefaults: true,
   capabilities: { modelChain: [{ backendId: "backend", providerId: "provider", modelId: "model", fastMode: false }],

@@ -18,7 +18,7 @@ it("snoozes the original Partner conversation online and wakes it on the next pu
   const desktop = await system.pair("Partner desktop"), phone = await system.pair("Partner phone");
   const directory = await desktop.clients.partner.getPartnerDirectory({});
   const { partner } = await desktop.clients.partner.createPartner({ requestId: "canonical-inbox-partner", expectedDirectoryRevision: directory.directory!.revision,
-    draft: create(PartnerDraftSchema, { displayName: "Inbox reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+    draft: create(PartnerDraftSchema, { displayName: "Inbox reviewer", avatar: { value: { case: "presetId", value: "mint-crane" } },
       identitySource: "You review changes in this home.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
         permissionMode: PermissionMode.AUTO, planMode: false } }) });
@@ -66,7 +66,7 @@ it("reopens a paused Partner through authenticated HTTP, retains its files and m
   const paired = await fixture.pair("Lifecycle manager"); const clients = paired.clients;
   const directory = await clients.partner.getPartnerDirectory({});
   const partner = (await clients.partner.createPartner({ requestId: "lifecycle-product-partner", expectedDirectoryRevision: directory.directory!.revision,
-    draft: create(PartnerDraftSchema, { displayName: "Paused reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+    draft: create(PartnerDraftSchema, { displayName: "Paused reviewer", avatar: { value: { case: "presetId", value: "mint-crane" } },
       identitySource: "You review work in this home.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }], permissionMode: PermissionMode.AUTO, planMode: false } }) })).partner!;
   const home = fixture.application.store.getTarget(partner.homeTargetId).descriptor.workspaceRoot;
@@ -117,7 +117,7 @@ it("drops a deleted Partner memory from the next published Pi request and keeps 
   const { partner } = await clients.partner.createPartner({
     requestId: "memory-startup-partner", expectedDirectoryRevision: directory.directory!.revision,
     draft: create(PartnerDraftSchema, {
-      displayName: "Memory reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+      displayName: "Memory reviewer", avatar: { value: { case: "presetId", value: "mint-crane" } },
       identitySource: "You review work in this home.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
         permissionMode: PermissionMode.AUTO, planMode: false }

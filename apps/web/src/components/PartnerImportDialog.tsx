@@ -101,8 +101,9 @@ function ImportContent({ controller, ownerKey, foreground, t, onClose, onCreated
             {entry.issues.map(issue => <small key={issue}>{importReasonLabel(issue, m)}</small>)}</span>{entry.enabled === false && <span>{m.paused}</span>}</label>)}</div>{controls(state.page, filtered.length)}
       </> : <>
         {grok && <Button disabled={locked} onClick={() => editor.showSources()}>{m.back}</Button>}
-        <AvatarPicker value={state.avatarImageBase64 ? { base64: state.avatarImageBase64 } : "orbit"} options={["orbit"]} ownerKey={ownerKey} disabled={locked} t={t}
-          onPreparing={setPreparing} onChange={value => editor.edit({ avatarImageBase64: typeof value === "string" ? undefined : value.base64 })} />
+        <AvatarPicker key={state.preview.id} value={state.avatar!}
+          locale={controller.state.effectiveLocale} ownerKey={ownerKey} disabled={locked} t={t}
+          onPreparing={setPreparing} onChange={avatar => editor.edit({ avatar })} />
         <label>{m.name}<input value={state.name} maxLength={200} disabled={locked} onChange={event => editor.edit({ name: event.target.value })} /></label>
         <div className="partner-import__groups">{categories.map(category => {
           const group = entries.filter(entry => entry.category === category); if (!group.length) return null;

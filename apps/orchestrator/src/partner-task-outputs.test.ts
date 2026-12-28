@@ -118,7 +118,7 @@ function fixture() {
     title: "Outputs", objective: "Produce output", contextRefs: [], targetId: "target", directory, realDirectory: directory, useWorktree: false,
     route, routes: [route], explicitModel: false, permissionMode: "ask", planMode: false, timeoutMs: 60000, deadlineAt: now + 60000, createdAt: now, updatedAt: now,
     execution: 1, executionRunIds: [], status: "completed", control: "active", sessionId: "child" };
-  const f = { store, partner: { id: "requester", revision: 1n, profileVersion: 1, displayName: "Requester", description: "", avatar: "orbit", identitySource: "Identity",
+  const f = { store, partner: { id: "requester", revision: 1n, profileVersion: 1, displayName: "Requester", description: "", avatar: "mint-crane", identitySource: "Identity",
     templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "target", canonicalSessionId: "parent",
     capabilities: { modelChain: [route], permissionMode: "ask", planMode: false }, usesDirectoryDefaults: false, createdAt: now, updatedAt: now } as PartnerProfileRecord,
     delegations: [] as PartnerDelegationRecord[], outputs: new Map<string, WorkspaceRunOutput>(),

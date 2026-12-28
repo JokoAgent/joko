@@ -43,7 +43,7 @@ describe("canonical Partner conversation header", () => {
 
   it("opens the same profile settings from name and gear, saves authoritative identity, and preserves the conversation", async () => {
     vi.useFakeTimers();
-    const updated = partner({ displayName: "Aster updated", avatar: "spark", revision: 9n, profileVersion: 3n });
+    const updated = partner({ displayName: "Aster updated", avatar: "peach", revision: 9n, profileVersion: 3n });
     const updatePartner = vi.fn(async () => ({ partner: updated, directory: catalog().directory }));
     const view = await mount(controller({ updatePartner }));
     const message = required(view.host.querySelector<HTMLInputElement>("input[data-composer]"));
@@ -58,12 +58,12 @@ describe("canonical Partner conversation header", () => {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Aster updated");
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      required(dialog.querySelector<HTMLButtonElement>("[aria-label='partners.avatarOption:spark']")).click();
+      required(dialog.querySelector<HTMLButtonElement>("[aria-label='partners.avatarOption:Peach']")).click();
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(700); });
-    expect(updatePartner).toHaveBeenCalledExactlyOnceWith("partner-one", 8n, expect.objectContaining({ displayName: "Aster updated", avatar: "spark" }));
+    expect(updatePartner).toHaveBeenCalledExactlyOnceWith("partner-one", 8n, expect.objectContaining({ displayName: "Aster updated", avatar: "peach" }));
     expect(name.textContent).toBe("Aster updated");
-    expect(name.querySelector(".partner-avatar--spark")).not.toBeNull();
+    expect(name.querySelector(".partner-avatar--peach")).not.toBeNull();
     await act(async () => required(dialog.querySelector<HTMLButtonElement>("[aria-label='common.close']")).click());
     expect(document.querySelector("[role='dialog']")).toBeNull();
     expect(document.activeElement).toBe(name);
@@ -408,7 +408,7 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
 }
 
 function partner(overrides: Partial<PartnerProfileView> = {}): PartnerProfileView {
-  return { id: "partner-one", revision: 8n, profileVersion: 2n, displayName: "Aster", description: "", avatar: "orbit", identitySource: "You are Aster.", templateId: "general",
+  return { id: "partner-one", revision: 8n, profileVersion: 2n, displayName: "Aster", description: "", avatar: "mint-crane", identitySource: "You are Aster.", templateId: "general",
     lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-one", canonicalSessionId: "session-one",
     capabilities: { modelChain: [{ backendId: "backend-one", providerId: "provider-one", modelId: "model-one", fastMode: false }], permissionMode: "ask", planMode: false },
     usesDirectoryDefaults: true, createdAt: 1_000, updatedAt: 2_000,
@@ -417,7 +417,7 @@ function partner(overrides: Partial<PartnerProfileView> = {}): PartnerProfileVie
 
 function catalog(partners = [partner()]): PartnerListView {
   return { partners, directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2_000,
-    templates: [{ id: "general", displayName: "General", description: "General work", identitySource: "You are a partner." }], avatarPresets: ["orbit", "spark"], defaultCapabilities: partner().capabilities } };
+    templates: [{ id: "general", displayName: "General", description: "General work", identitySource: "You are a partner." }], defaultCapabilities: partner().capabilities } };
 }
 
 function link(overrides: Partial<PartnerSessionView> = {}): PartnerSessionView {

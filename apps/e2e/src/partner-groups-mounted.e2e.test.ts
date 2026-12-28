@@ -87,7 +87,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   for (const name of ["Aster", "Beryl"]) {
     const directory = await manager.clients.partner.getPartnerDirectory({});
     const created = await manager.clients.partner.createPartner({ requestId: `group-member-create-${name}`, expectedDirectoryRevision: directory.directory!.revision,
-      draft: create(wire.PartnerDraftSchema, { displayName: name, avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
+      draft: create(wire.PartnerDraftSchema, { displayName: name, avatar: { value: { case: "presetId", value: "mint-crane" } }, templateId: "general", identitySource: `You are ${name}.`, usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }], permissionMode: wire.PermissionMode.AUTO, planMode: false } }) });
     expect(created.partner?.initializationState).toBe(wire.PartnerInitializationState.READY); profiles.push(created.partner!);
   }
@@ -308,7 +308,7 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
     const { partner } = await manager.clients.partner.createPartner({
       requestId: `local-group-member-${displayName}`, expectedDirectoryRevision: directory!.revision,
       draft: create(wire.PartnerDraftSchema, {
-        displayName, avatar: { value: { case: "presetId", value: "orbit" } },
+        displayName, avatar: { value: { case: "presetId", value: "mint-crane" } },
         templateId: "general", identitySource: `You are ${displayName}.`, usesDirectoryDefaults: false,
         capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }], permissionMode: wire.PermissionMode.AUTO }
       })

@@ -102,7 +102,7 @@ describe("mounted Partner collaboration product chain", () => {
   mountedIt("applies a shuffled Partner portrait in both poses and restores the selected frame after dollar lenses", { timeout: 90_000 }, async () => {
     const node = fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR") });
     const manager = await node.pair("Portrait owner");
-    const { partnerId } = await createPartner(node, manager, "Skye", "leaf");
+    const { partnerId } = await createPartner(node, manager, "Skye", "nightfall");
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
     const errors: string[] = [];
@@ -156,7 +156,7 @@ describe("mounted Partner collaboration product chain", () => {
     expect(pair).toHaveLength(2);
     await click("Use avatar");
     const saved = await waitFor(async () => (await manager.clients.partner.listPartners({})).partners
-      .find(row => row.partnerId === partnerId)?.avatar?.value, value => value?.case === "presetId" && value.value !== "leaf", "saved portrait");
+      .find(row => row.partnerId === partnerId)?.avatar?.value, value => value?.case === "presetId" && value.value !== "nightfall", "saved portrait");
     if (saved?.case !== "presetId") throw new Error("Missing saved portrait");
     expect(decodePartnerPortrait(saved.value)).toMatchObject({ glasses: "candy", frameColor: "jade", effect: "none" });
     expect(pair.map(uri => decodeURIComponent(uri.slice(uri.indexOf(",") + 1)))).toEqual([
@@ -172,7 +172,7 @@ describe("mounted Partner collaboration product chain", () => {
   mountedIt("chooses the original companion failure on narrow production Web", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const node = fixture, manager = await node.pair("Failure inspector");
-    const partner = await createPartner(node, manager, "Nova", "orbit");
+    const partner = await createPartner(node, manager, "Nova", "mint-crane");
     const api = manager.clients.partnerNetwork;
     const room = required((await api.createPartnerNetwork({ operationId: "failure-room", name: "Failure review",
       displayName: "Owner" })).room, "the failure room");
@@ -263,7 +263,7 @@ describe("mounted Partner collaboration product chain", () => {
       fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
       const node = fixture;
       const manager = await node.pair("Routine inspector");
-      const partner = await createPartner(node, manager, "Rowan", "orbit");
+      const partner = await createPartner(node, manager, "Rowan", "mint-crane");
       const device = "Routine Web";
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
       const context = await browser.newContext({ locale: "en-US" });
@@ -765,7 +765,7 @@ describe("mounted Partner collaboration product chain", () => {
       webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true
     });
     const manager = await fixture.pair("Glance owner");
-    const partner = await createPartner(fixture, manager, "Elin", "orbit");
+    const partner = await createPartner(fixture, manager, "Elin", "mint-crane");
     const catalog = () => manager.clients.partnerRoutine.listPartnerRoutines({ partnerId: partner.partnerId });
     const device = "Glance Browser";
     const challenge = required((await fixture.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge, "the pairing challenge");
@@ -839,7 +839,7 @@ describe("mounted Partner collaboration product chain", () => {
       }
     });
     const node = fixture, manager = await node.pair("File memory inspector");
-    const partner = await createPartner(node, manager, "Harper", "orbit");
+    const partner = await createPartner(node, manager, "Harper", "mint-crane");
     const { store } = node.application;
     const sessionId = partner.canonicalSessionId, targetId = store.getSession(sessionId).descriptor.targetId;
     const home = store.getTarget(targetId).descriptor.workspaceRoot;
@@ -895,7 +895,7 @@ describe("mounted Partner collaboration product chain", () => {
       }
     });
     const manager = await fixture.pair("Receipt fixture owner");
-    const partner = await createPartner(fixture, manager, "Aster", "orbit");
+    const partner = await createPartner(fixture, manager, "Aster", "mint-crane");
     const challenge = required((await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Receipt fixture Web" })).challenge, "the pairing challenge");
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
@@ -976,7 +976,7 @@ describe("mounted Partner collaboration product chain", () => {
     } });
     const active = fixture, { store, sessionHost, partnerSessionTasks } = active.application;
     const manager = await active.pair("Topic fixture owner");
-    const partner = await createPartner(active, manager, "Aster", "orbit");
+    const partner = await createPartner(active, manager, "Aster", "mint-crane");
     const makeTopic = async (suffix: string) => {
       const seed = `TOPIC_SEED_FIXTURE_${suffix}`, sessionId = partner.canonicalSessionId;
       await sendPartnerPrompt(active, manager, sessionId, seed);
@@ -1323,8 +1323,8 @@ describe("mounted Partner collaboration product chain", () => {
     const port = Number(new URL(fixture.baseUrl).port);
     const internalPort = fixture.application.config.internalPort;
     const manager = await fixture.pair("Mounted Partner manager");
-    const first = await createPartner(fixture, manager, "Aster", "orbit");
-    const second = await createPartner(fixture, manager, "Beryl", "spark");
+    const first = await createPartner(fixture, manager, "Aster", "mint-crane");
+    const second = await createPartner(fixture, manager, "Beryl", "peach");
     targetPartnerId = second.partnerId;
 
     const challenge = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Mounted Partner Web" });

@@ -66,8 +66,8 @@ export function mobilePartnerCreationBackends(owner: Snapshot | undefined): read
 export function mobilePartnerCreationDraft(snapshot: MobilePartnerCreationSnapshot, selectedBackendId?: string): MobilePartnerCreationDraft | undefined {
   const backend = snapshot.backends.find((item) => item.backendId === selectedBackendId) ?? snapshot.backends[0];
   const template = snapshot.options.templates[0]; const model = backend?.models[0];
-  const avatar = suggestPartnerAvatar(snapshot.options, snapshot.names.flatMap(item => item.avatarPreset ? [item.avatarPreset] : []));
-  if (!backend || !template || !model || !avatar) return undefined;
+  const avatar = suggestPartnerAvatar(snapshot.names.flatMap(item => item.avatarPreset ? [item.avatarPreset] : []));
+  if (!backend || !template || !model) return undefined;
   const defaults = snapshot.options.defaultCapabilities;
   const inherited = defaults?.modelChain[0]?.backendId === backend.backendId;
   const effort = defaultMobileModelEffort(model);

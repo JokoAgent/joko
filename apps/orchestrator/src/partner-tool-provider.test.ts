@@ -172,7 +172,7 @@ function input(store: PartnerStore, displayName: string) {
     requestId: `creation-request-${store.directoryState().revision}`,
     expectedDirectoryRevision: store.directoryState().revision,
     displayName,
-    avatar: "orbit",
+    avatar: "mint-crane",
     identitySource: `You are ${displayName}, a long-lived work partner.`,
     templateId: "general",
     capabilities: capabilities(),

@@ -43,7 +43,7 @@ function fixture(empty = false) {
     continue: vi.fn(async () => undefined), stop: vi.fn(async () => undefined), markRead: vi.fn(async () => undefined),
     planAction: vi.fn(async () => undefined), planEdit: vi.fn(async () => undefined), respond: vi.fn(async () => undefined), file: vi.fn(async () => create(wire.BlobRefSchema, { blobId: "handoff-blob", fileName: "result.txt", byteSize: 10n })),
     changes: vi.fn(async function* (_after, signal) { if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })); }) };
-  const partners = group.members.map(member => ({ id: member.partnerId, displayName: member.name, avatar: "orbit", lifecycle: "active" } as PartnerProfileView));
+  const partners = group.members.map(member => ({ id: member.partnerId, displayName: member.name, avatar: "mint-crane", lifecycle: "active" } as PartnerProfileView));
   const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, snapshot: emptySnapshot(), effectiveLocale: "en", preferences: DEFAULT_UI_PREFERENCES,
     activeProfile: { id: "profile-one", serverId: "node-one", deviceId: "device-one", origin: "http://localhost:4318" }, route: { kind: "session", sessionId: "session-one" } },
     partnerGroupApi: vi.fn(() => api), listPartners: vi.fn(async () => ({ partners })), navigate: vi.fn(),
@@ -93,11 +93,11 @@ it("keeps the original member order across missing, restored and deliberately ma
   await show([]);
   expect(portraits()).toEqual(["initial", "initial"]);
   expect(host.querySelector(".partner-group-avatars")?.textContent).toBe("AA");
-  await show([{ ...f.partners[1]!, avatar: "spark" }, f.partners[0]!]);
-  expect(portraits()).toEqual(["orbit", "spark"]);
+  await show([{ ...f.partners[1]!, avatar: "peach" }, f.partners[0]!]);
+  expect(portraits()).toEqual(["mint-crane", "peach"]);
   expect(host.querySelectorAll('.partner-group-avatars img[data-portrait="close"]')).toHaveLength(2);
   await show(f.partners);
-  expect(portraits()).toEqual(["orbit", "orbit"]);
+  expect(portraits()).toEqual(["mint-crane", "mint-crane"]);
 });
 
 it("updates and resets the original group avatar from its mounted settings", async () => {

@@ -482,7 +482,7 @@ describe("PartnersPage", () => {
     expect(document.body.querySelector(".partner-memory")).toBeNull();
   });
   it("imports all paged categories from the actual directory entry and reopens the original saved task after closing an accepted request", async () => {
-    const preview = create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", total: 30,
+    const preview = create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", avatar: { value: { case: "presetId", value: "peach" } }, total: 30,
       entries: [...Array.from({ length: 25 }, (_, index) => ({ id: `memory-${index}`, index, name: `Memory ${index}`, category: PartnerImportCategory.MEMORY, selected: true })),
         { id: "identity", index: 25, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true },
         { id: "skill", index: 26, name: "Reports", category: PartnerImportCategory.SKILLS, selected: true },
@@ -495,6 +495,8 @@ describe("PartnersPage", () => {
     const view = await mount({ strict: true, partners: [], controllerOverrides: { partnerImportApi: (ownerKey: string) => ({ ...api, ownerKey }) } });
     await act(async () => { button(view.host, "Import a local agent").click(); await settle(); });
     await act(async () => { button(document.body, "Native analyst").click(); await settle(); });
+    expect(document.body.querySelector(".partner-avatar-picker .is-selected .partner-avatar--peach")).toBeTruthy();
+    await act(async () => required(document.body.querySelector(".partner-avatar--mint-crane")?.closest("button") ?? null).click());
     await act(async () => button(document.body, "Memory · 25 / 25").click());
     await act(async () => button(document.body, "Next").click()); expect(document.body.textContent).toContain("Memory 24"); expect(document.body.textContent).not.toContain("Memory 0");
     await act(async () => button(document.body, "Back").click()); await act(async () => button(document.body, "Connections · 0 / 2").click());
@@ -502,7 +504,7 @@ describe("PartnersPage", () => {
     await act(async () => account("Account A").click()); await act(async () => account("Account B").click());
     expect(account("Account A").checked).toBe(false); expect(account("Account B").checked).toBe(true);
     await act(async () => button(document.body, "Back").click()); await act(async () => { button(document.body, "Save Partner").click(); await settle(); });
-    expect(api.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: "directory_import_000001", name: "Local analyst", deferSetup: true,
+    expect(api.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: "directory_import_000001", name: "Local analyst", avatar: expect.objectContaining({ value: { case: "presetId", value: "mint-crane" } }), deferSetup: true,
       entryIds: [], entryRanges: [expect.objectContaining({ first: 0, last: 26 }), expect.objectContaining({ first: 28, last: 29 })] }), expect.any(AbortSignal));
     await act(async () => { button(document.body, "Close").click(); await settle(); }); expect(view.navigate).not.toHaveBeenCalled();
     result = create(PartnerImportResultSchema, { requestId: "directory_import_000001", partnerId: "imported", canonicalSessionId: "imported-task", status: PartnerImportStatus.COMPLETE, saved: true,
@@ -668,13 +670,13 @@ describe("PartnersPage", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
   it("offers a different invitation preset and saves a customized frame only after applying it", async () => {
-    const roster = [partner({ avatar: "orbit" })];
-    const catalog = { partners: roster, directory: { ...directory(), avatarPortraitVersion: 1 } };
+    const roster = [partner({ avatar: "mint-crane" })];
+    const catalog = { partners: roster, directory: directory() };
     const createPartner = vi.fn<NonNullable<AppController["createPartner"]>>(async () => ({ partner: partner({ id: "two" }), directory: catalog.directory }));
     await mount({ partners: roster, createPartner, controllerOverrides: { listPartners: vi.fn(async () => catalog) } });
     await act(async () => button(document.body, "partners.invite").click());
     const invite = required(document.body.querySelector<HTMLElement>("[role='dialog']"));
-    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--spark")).toBeTruthy();
+    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--peach")).toBeTruthy();
     await act(async () => button(invite, "Customize avatar").click());
     const studio = required(document.body.querySelector<HTMLElement>(".portrait-dialog"));
     await act(async () => button(studio, "Berry Pop").click());
@@ -710,8 +712,8 @@ describe("PartnersPage", () => {
 
     await act(async () => button(document.body, "partners.invite").click());
     const invite = required(document.body.querySelector<HTMLElement>("[role='dialog']"));
-    expect(invite.querySelector(".partner-avatar-edit")).toBeNull();
-    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--spark")).toBeTruthy();
+    expect(invite.querySelector(".partner-avatar-edit")).not.toBeNull();
+    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--peach")).toBeTruthy();
     const name = required(invite.querySelector<HTMLInputElement>("input[required]"));
     await act(async () => {
       setNativeValue(name, "Nova");
@@ -1298,7 +1300,6 @@ function directory(): PartnerDirectoryView {
   return {
     revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 4_000,
     templates: [{ id: "general", displayName: "General", description: "General work", identitySource: "You are a partner." }],
-    avatarPresets: ["orbit", "spark"],
     defaultCapabilities: capabilities()
   };
 }
@@ -1314,7 +1315,7 @@ function capabilities() {
 
 function partner(overrides: Partial<PartnerProfileView> = {}): PartnerProfileView {
   return {
-    id: "partner-one", revision: 8n, profileVersion: 2n, displayName: "Aster", description: "", avatar: "orbit",
+    id: "partner-one", revision: 8n, profileVersion: 2n, displayName: "Aster", description: "", avatar: "mint-crane",
     identitySource: "You are Aster.", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready",
     homeTargetId: "partner-home-one", canonicalSessionId: "session-one", capabilities: capabilities(), usesDirectoryDefaults: true,
     activity: {

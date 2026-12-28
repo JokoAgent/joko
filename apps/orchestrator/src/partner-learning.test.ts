@@ -481,7 +481,7 @@ async function fixture(input: { readonly topic?: boolean; readonly channel?: boo
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host,
     workspaceService: { register: async input => input, unregister: () => undefined }, homesRoot: join(directory, "partner-homes") });
   const partner = await partners.createPartner({ requestId: "create-learning-partner", expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: "Ada", avatar: "orbit", identitySource: "Private identity", templateId: "general", usesDirectoryDefaults: false,
+    displayName: "Ada", avatar: "mint-crane", identitySource: "Private identity", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
   let session = store.getSession(partner.canonicalSessionId!).descriptor;
   if (input.topic) {

@@ -341,7 +341,8 @@ function decoration(v: Look, close: boolean) {
 }
 
 export function partnerPortraitSvg(id: string, close = false): string {
-  const selected = decodePartnerPortrait(id) ?? decodePartnerPortrait("orbit")!;
+  const selected = decodePartnerPortrait(id);
+  if (!selected) throw new RangeError("Invalid partner portrait");
   const v = selected.head === "none" ? selected : { ...selected, bridge: "none" as const, ears: "none" as const };
   const art = hair[v.hair];
   const { back, front } = close ? closeHair(v, art) : profileHair(v, art);

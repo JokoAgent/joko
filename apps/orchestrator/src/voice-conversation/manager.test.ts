@@ -273,7 +273,7 @@ it('keeps task voice on the original paired generation and stops it when an appr
   const partners = new PartnerStore(':memory:');
   try {
     const profile = partners.createPartner({ requestId: 'selected-car-voice-partner', expectedDirectoryRevision: partners.directoryState().revision,
-      displayName: 'Ada', avatar: 'orbit', identitySource: 'You are Ada.', templateId: 'general',
+      displayName: 'Ada', avatar: 'mint-crane', identitySource: 'You are Ada.', templateId: 'general',
       usesDirectoryDefaults: false, capabilities: { modelChain: [{ ...f.reference, effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false, inputHandoff: true } });
     const bound = partners.bindCanonicalSession({ partnerId: profile.id, expectedRevision: profile.revision, expectedProfileVersion: profile.profileVersion, sessionId: f.base.sessionId });
     partners.markReady(bound.id, bound.revision);
@@ -327,7 +327,7 @@ it('carries paired mobile audio over the host WebSocket and retires the original
   const partners = new PartnerStore(':memory:');
   try {
     const profile = partners.createPartner({ requestId: 'original-voice-partner', expectedDirectoryRevision: partners.directoryState().revision,
-      displayName: 'Ada', avatar: 'orbit', identitySource: 'You are Ada.', templateId: 'general',
+      displayName: 'Ada', avatar: 'mint-crane', identitySource: 'You are Ada.', templateId: 'general',
       usesDirectoryDefaults: false, capabilities: { modelChain: [{ ...f.reference, effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false, inputHandoff: true } });
     const bound = partners.bindCanonicalSession({ partnerId: profile.id, expectedRevision: profile.revision, expectedProfileVersion: profile.profileVersion, sessionId: f.base.sessionId });
     partners.markReady(bound.id, bound.revision);

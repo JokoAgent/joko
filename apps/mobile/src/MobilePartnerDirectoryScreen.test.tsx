@@ -197,7 +197,7 @@ function profile(input: Partial<MobilePartnerDirectoryProfile> & Pick<MobilePart
     profileVersion: 3n,
     displayName,
     description: "",
-    avatar: "orbit",
+    avatar: "mint-crane",
     identitySource: `${displayName} works across product surfaces.`,
     templateId: "general",
     lifecycle: "active",
@@ -552,7 +552,7 @@ it("keeps a second node's Partner task separate from the current home list and h
 
 it("draws the correct member portraits by profile and ID, using initials for missing records", async () => {
   const f = pairedGroupsFixture(undefined, undefined, profileId => ({ ...catalog,
-    partners: profileId === "first" ? [{ ...pending, avatar: "spark" }, ada] : [{ ...ada, avatar: "leaf" }],
+    partners: profileId === "first" ? [{ ...pending, avatar: "peach" }, ada] : [{ ...ada, avatar: "nightfall" }],
   }));
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
   await act(async () => root.render(createElement(MobileHomePartners, {
@@ -564,8 +564,8 @@ it("draws the correct member portraits by profile and ID, using initials for mis
   const portraits = (source: string) => Array.from(container.querySelectorAll(
     `button[data-testid="home.partners.group.${source}.shared-group"] [data-testid^="partner.avatar."]`),
     node => node.getAttribute("data-testid"));
-  expect(portraits("first")).toEqual(["partner.avatar.orbit", "partner.avatar.spark"]);
-  expect(portraits("second")).toEqual(["partner.avatar.leaf", "partner.avatar.initial"]);
+  expect(portraits("first")).toEqual(["partner.avatar.mint-crane", "partner.avatar.peach"]);
+  expect(portraits("second")).toEqual(["partner.avatar.nightfall", "partner.avatar.initial"]);
   expect(container.querySelector('[data-testid="partner.avatar.initial"]')?.textContent).toBe("P");
 });
 
@@ -1069,7 +1069,7 @@ describe("MobilePartnerDirectoryScreen", () => {
     vi.mocked(active.openImported).mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
     const api: PartnerImportApi = { ownerKey: active.ownerKey, newRequestId: () => "mobile_directory_import_0001",
       sources: vi.fn(async () => [create(PartnerImportSourceSchema, { id: "source", name: "Native analyst" })]),
-      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", total: 4,
+      preview: vi.fn(async () => create(PartnerImportPreviewPageSchema, { id: "preview", source: { id: "source", name: "Native analyst" }, name: "Local analyst", avatar: { value: { case: "presetId", value: "peach" } }, total: 4,
         entries: [
           { id: "identity", index: 0, name: "Identity", category: PartnerImportCategory.PERSONALITY, selected: true },
           { id: "work", index: 1, name: "Work credential", category: PartnerImportCategory.CONNECTIONS, exclusiveWith: ["personal"] },
@@ -1083,6 +1083,8 @@ describe("MobilePartnerDirectoryScreen", () => {
       setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } }, "node"));
     await render(active, undefined, undefined, observation, undefined, undefined, undefined, () => editor);
     await press("Import a local agent"); await press("Native analyst");
+    expect(editor.state.avatar).toBe("peach");
+    await press("Mint Crane");
     await press("Connections");
     expect([...editor.state.selected]).toEqual(["identity", "other"]);
     expect(container.querySelector('[aria-label="Connections"]')?.getAttribute("aria-checked")).toBe("mixed");
@@ -1099,7 +1101,7 @@ describe("MobilePartnerDirectoryScreen", () => {
     await press("Connections");
     expect([...editor.state.selected]).toEqual(["identity"]);
     await press("Save Partner");
-    expect(api.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Local analyst", deferSetup: true, requestId: "mobile_directory_import_0001" }), expect.any(AbortSignal));
+    expect(api.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "Local analyst", avatar: expect.objectContaining({ value: { case: "presetId", value: "mint-crane" } }), deferSetup: true, requestId: "mobile_directory_import_0001" }), expect.any(AbortSignal));
     if (partial) {
       expect(active.openImported).not.toHaveBeenCalled();
       expect(values.size).toBe(1);

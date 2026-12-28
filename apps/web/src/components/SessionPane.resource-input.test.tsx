@@ -69,7 +69,7 @@ describe("SessionPane loaded Skill input composition", () => {
   it("sends a selected opening against the original task and completion event", async () => {
     const eventId = `import-message-${"a".repeat(64)}`;
     const partner: PartnerProfileView = { id: "partner", canonicalSessionId: "task", homeTargetId: "target", displayName: "Aster",
-      description: "", avatar: "orbit", revision: 1n, profileVersion: 1n, lifecycle: "active", initializationState: "ready",
+      description: "", avatar: "mint-crane", revision: 1n, profileVersion: 1n, lifecycle: "active", initializationState: "ready",
       invitationStage: "ready", identitySource: "Aster", templateId: "general", usesDirectoryDefaults: true,
       capabilities: { modelChain: [], permissionMode: "ask", planMode: false }, createdAt: 1, updatedAt: 1,
       activity: { partnerId: "partner", readThroughCursor: 0n, readUpdatedAt: 1, unreadReplyCount: 0, artifactCount: 0, activeDelegationCount: 0 } };
@@ -255,7 +255,7 @@ async function mount(deferCatalog = false, options: { initial?: ComposerDraft; c
     sendRichAnswer: vi.fn(async (..._args: Parameters<AppController["sendRichAnswer"]>) => true),
     getPortableReplacementCleanup: vi.fn(async () => undefined),
     listPartners: vi.fn(async () => ({ partners: options.partner === undefined ? [] : [options.partner],
-      directory: { revision: 1n, activeCount: options.partner === undefined ? 0 : 1, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
+      directory: { revision: 1n, activeCount: options.partner === undefined ? 0 : 1, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } })),
     listPartnerSessions: vi.fn(async () => options.partner === undefined ? [] : [{ partnerId: options.partner.id,
       sessionId: "task", role: "canonical" as const, available: true, deleted: false, profileVersion: options.partner.profileVersion }])
   };

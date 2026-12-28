@@ -88,8 +88,8 @@ describe("mobile Partner private HTTP product chain", () => {
     };
     fixture = await RealPiSystemFixture.start({ providerResponder: responder, enableInternalServer: true });
     const manager = await fixture.pair("Partner manager");
-    const first = await createPartner(fixture, manager, "Aster", "orbit");
-    const second = await createPartner(fixture, manager, "Beryl", "spark");
+    const first = await createPartner(fixture, manager, "Aster", "mint-crane");
+    const second = await createPartner(fixture, manager, "Beryl", "peach");
     targetPartnerId = second.partnerId;
 
     const deviceNameSource = { defaultDisplayName: "Fixture partner phone" };

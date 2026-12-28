@@ -94,7 +94,7 @@ async function fixture(options: {
     canUsePrivateMemory });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
-  const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "orbit", templateId: "general",
+  const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "mint-crane", templateId: "general",
     identitySource: "PRIVATE_OWNER_IDENTITY_DO_NOT_SHARE", description: "A public companion description.", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, effort: "medium", fastMode: false }, ...(options.extraModelChain ?? [])], permissionMode: options.permissionMode ?? "ask", planMode: false } });
   expect({ state: partner.initializationState, error: partner.initializationErrorCode }).toEqual({ state: "ready", error: undefined });

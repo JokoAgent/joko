@@ -839,7 +839,7 @@ const privateToolName = "mcp__joko_partners__send_private_message";
 const privateResult = {
   thread_id: "thread-one",
   message_id: "message-one",
-  target_partner: { id: "partner-two", display_name: "Nova", avatar: "orbit", status: "active", ready: true },
+  target_partner: { id: "partner-two", display_name: "Nova", avatar: "mint-crane", status: "active", ready: true },
   delivery_status: "delivered",
   remaining_messages: 11,
   conversation_ended: false

@@ -504,7 +504,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
       listPartners: async (_lifecycle: Parameters<AppController["listPartners"]>[0], signal?: AbortSignal): ReturnType<AppController["listPartners"]> => {
         signal?.throwIfAborted();
         return { partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0,
-          updatedAt: FIXED_NOW, templates: [], avatarPresets: [] } };
+          updatedAt: FIXED_NOW, templates: [] } };
       },
       ...mcpActions,
       ...draftActions,

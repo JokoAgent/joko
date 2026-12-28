@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { PARTNER_PORTRAIT_VERSION, partnerPortraitMessages } from "@joko/contracts";
+import { partnerPortraitMessages, portraitQuickPicks } from "@joko/contracts";
 import { MobilePartnerAvatar } from "./MobilePartnerAvatar";
 import { MobilePartnerPortraitSheet } from "./MobilePartnerPortraitSheet";
 import { pickMobilePartnerPhoto, type MobilePartnerAvatarDraft, type MobilePartnerAvatarIdentity } from "./mobile-partner-avatar";
@@ -9,18 +9,16 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobilePartnerPhotoPicker({ value, presets, partner, colors, locale, disabled, onChange, onPreparing, portraitVersion }: {
-  readonly portraitVersion?: number;
-  readonly value: MobilePartnerAvatarDraft; readonly presets: readonly string[]; readonly partner?: MobilePartnerAvatarIdentity;
+export function MobilePartnerPhotoPicker({ value, partner, colors, locale, disabled, onChange, onPreparing }: {
+  readonly value: MobilePartnerAvatarDraft; readonly partner?: MobilePartnerAvatarIdentity;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly disabled: boolean;
   readonly onChange: (avatar: string | { readonly base64: string }) => void; readonly onPreparing: (preparing: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false); const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(false);
-  const supported = portraitVersion === PARTNER_PORTRAIT_VERSION;
-  const custom = typeof value === "string" && !presets.includes(value);
+  const custom = typeof value === "string" && !portraitQuickPicks.some(look => look.id === value);
   const m = partnerPortraitMessages(locale);
-  useEffect(() => { if (!supported || disabled) setEditing(false); }, [supported, disabled]);
+  useEffect(() => { if (disabled) setEditing(false); }, [disabled]);
   const request = useRef<AbortController | undefined>(undefined);
   const latest = useRef({ disabled, onChange, onPreparing }); latest.current = { disabled, onChange, onPreparing };
   useEffect(() => () => { request.current?.abort(); latest.current.onPreparing(false); }, []);
@@ -34,17 +32,17 @@ export function MobilePartnerPhotoPicker({ value, presets, partner, colors, loca
     });
   };
   return <View style={styles.container}><View style={styles.choices}>
-    {presets.map((preset) => <Pressable key={preset} accessibilityRole="radio" accessibilityLabel={preset}
-      accessibilityState={{ checked: value === preset, disabled: disabled || busy }} disabled={disabled || busy}
-      onPress={() => onChange(preset)} style={[styles.choice, { borderColor: value === preset ? colors.accent : colors.border }]}>
-      <MobilePartnerAvatar preset={preset} colors={colors} />
+    {portraitQuickPicks.map(look => <Pressable key={look.id} accessibilityRole="radio" accessibilityLabel={m.name(look)}
+      accessibilityState={{ checked: value === look.id, disabled: disabled || busy }} disabled={disabled || busy}
+      onPress={() => onChange(look.id)} style={[styles.choice, { borderColor: value === look.id ? colors.accent : colors.border }]}>
+      <MobilePartnerAvatar preset={look.id} colors={colors} />
     </Pressable>)}
-    {supported && <Pressable accessibilityRole="button" accessibilityLabel={m.edit}
+    <Pressable accessibilityRole="button" accessibilityLabel={m.edit}
       accessibilityState={{ selected: custom, disabled: disabled || busy }} disabled={disabled || busy} onPress={() => setEditing(true)}
       style={[styles.choice, styles.edit, { borderColor: custom ? colors.accent : colors.border }]}>
       {custom && <MobilePartnerAvatar preset={value} colors={colors} />}
       <Text style={{ color: colors.ink }}>{m.edit}</Text>
-    </Pressable>}
+    </Pressable>
     <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "partnerProfile.uploadAvatar")}
       accessibilityState={{ selected: typeof value !== "string", disabled: disabled || busy }} disabled={disabled || busy}
       onPress={pick} style={[styles.choice, { borderColor: typeof value !== "string" ? colors.accent : colors.border }]}>
@@ -52,7 +50,7 @@ export function MobilePartnerPhotoPicker({ value, presets, partner, colors, loca
         : <Text style={{ fontSize: 28, color: colors.muted }}>+</Text>}
     </Pressable>
   </View>
-  {supported && editing && !disabled && !busy && <MobilePartnerPortraitSheet colors={colors} locale={locale}
+  {editing && !disabled && !busy && <MobilePartnerPortraitSheet colors={colors} locale={locale}
     preset={typeof value === "string" ? value : undefined}
     onCancel={() => setEditing(false)} onApply={id => {
       setEditing(false);

@@ -388,10 +388,7 @@ message PartnerDirectory {
   uint32 error_count = 4;
   google.protobuf.Timestamp updated_at = 5;
   repeated PartnerTemplate templates = 6;
-  repeated string avatar_presets = 7;
-  optional PartnerCapabilities default_capabilities = 8;
-  // Absent on nodes that only accept the advertised fixed presets and photos.
-  optional uint32 avatar_portrait_version = 9;
+  optional PartnerCapabilities default_capabilities = 7;
 }
 
 message PartnerDraft {

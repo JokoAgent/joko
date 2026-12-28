@@ -102,6 +102,6 @@ export function composeNativeTaskStatusProjection(input: {
 
 function nativeTaskCompanion(partner: PartnerProfileView): NonNullable<NonNullable<JokoDesktopNativeTaskStatusSnapshot["sessions"][number]["remote"]>["companion"]> {
   const preset = typeof partner.avatar === "string" ? partner.avatar : "photo";
-  return { name: partner.displayName.slice(0, 160), glyph: preset === "spark" ? "◆" : preset === "leaf" ? "❧" : preset === "wave" ? "≈" : Array.from(partner.displayName)[0] ?? "●",
-    tint: preset === "leaf" ? "#197451" : preset === "wave" ? "#2f668f" : "#ff9800" };
+  return { name: partner.displayName.slice(0, 160), glyph: preset === "peach" ? "◆" : preset === "nightfall" ? "❧" : preset === "moonstone" ? "≈" : Array.from(partner.displayName)[0] ?? "●",
+    tint: preset === "nightfall" ? "#197451" : preset === "moonstone" ? "#2f668f" : "#ff9800" };
 }

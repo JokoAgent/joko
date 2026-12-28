@@ -12,7 +12,8 @@ afterEach(() => vi.resetAllMocks());
 
 describe("Partner photo boundary", () => {
   it("projects only the current preset or bounded image descriptor, not bytes or unknown shapes", () => {
-    expect(projectMobilePartnerAvatar(create(PartnerAvatarSchema, { value: { case: "presetId", value: "orbit" } }))).toBe("orbit");
+    expect(projectMobilePartnerAvatar(create(PartnerAvatarSchema, { value: { case: "presetId", value: "mint-crane" } }))).toBe("mint-crane");
+    expect(() => projectMobilePartnerAvatar(create(PartnerAvatarSchema, { value: { case: "presetId", value: "unknown-look" } }))).toThrow();
     expect(projectMobilePartnerAvatar(create(PartnerAvatarSchema, { value: { case: "image", value: {
       sha256: "a".repeat(64), mimeType: "image/jpeg", byteLength: 42n } } }))).toEqual({ sha256: "a".repeat(64), mimeType: "image/jpeg", byteLength: 42 });
     expect(() => projectMobilePartnerAvatar(create(PartnerAvatarSchema))).toThrow();

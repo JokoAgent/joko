@@ -32,7 +32,7 @@ async function fixture(permissionMode: "ask" | "bypassPermissions" = "ask") {
   partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host, homesRoot: join(directory, "homes"),
     workspaceService: { register: async input => input, unregister: () => undefined } });
   const created = await partners.createPartner({ requestId: "autonomy-owner-create", expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: "Ada", avatar: "orbit", identitySource: "Help review the owner's work.", templateId: "general", usesDirectoryDefaults: false,
+    displayName: "Ada", avatar: "mint-crane", identitySource: "Help review the owner's work.", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: adapter.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode, planMode: false } });
   expect(created.initializationState).toBe("ready"); expect(created.canonicalSessionId).toBeTypeOf("string");
   const partner = partners.getPartner(created.id);
@@ -145,7 +145,7 @@ describe("Partner task observation", () => {
   it("reads current and archived home tasks without adopting another partner's tasks or waking a Backend", async () => {
     const f = await fixture();
     const second = await f.partners.createPartner({ requestId: "autonomy-other-partner", expectedDirectoryRevision: f.profiles.directoryState().revision,
-      displayName: "Other", avatar: "orbit", identitySource: "Review other work.", templateId: "general",
+      displayName: "Other", avatar: "mint-crane", identitySource: "Review other work.", templateId: "general",
       usesDirectoryDefaults: false, capabilities: f.partner.capabilities });
     const recent = f.task("home-task");
     const done = f.task("archived-home-task", "completed");
@@ -168,7 +168,7 @@ describe("Partner task observation", () => {
   it("keeps the original message boundary for an already admitted follow-up task", async () => {
     const f = await fixture("bypassPermissions");
     const worker = await f.partners.createPartner({ requestId: "autonomy-worker-test", expectedDirectoryRevision: f.profiles.directoryState().revision,
-      displayName: "Worker", avatar: "orbit", identitySource: "Work on assigned tasks.", templateId: "general",
+      displayName: "Worker", avatar: "mint-crane", identitySource: "Work on assigned tasks.", templateId: "general",
       usesDirectoryDefaults: false, capabilities: f.partner.capabilities });
     let failedDelegation = false;
     vi.spyOn(f.adapter, "send").mockImplementation(async (_prompt, context) => {

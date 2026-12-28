@@ -130,7 +130,7 @@ async function fixture() {
   const partners = new PartnerManager({ store: partnerStore, operationalStore: store, sessionHost: host,
     workspaceService: { register: async (input) => input, unregister: () => undefined }, homesRoot: join(directory, "partner-homes") });
   const partner = await partners.createPartner({ requestId: "creation-working", expectedDirectoryRevision: 1n,
-    displayName: "Ada", avatar: "orbit", identitySource: "Private identity", templateId: "general", usesDirectoryDefaults: false,
+    displayName: "Ada", avatar: "mint-crane", identitySource: "Private identity", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
   const session = store.getSession(partner.canonicalSessionId!).descriptor;
   store.createRun({ id: "run", sessionId: session.id, source: "user", state: "running", createdAt: 100 });

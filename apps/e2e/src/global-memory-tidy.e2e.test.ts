@@ -42,7 +42,7 @@ it("uses the original default model once for two local Homes and keeps each actu
   const partner = async (displayName: string) => {
     const directory = await clients.partner.getPartnerDirectory({});
     return (await clients.partner.createPartner({ requestId: randomUUID(), expectedDirectoryRevision: directory.directory!.revision,
-      draft: create(PartnerDraftSchema, { displayName, avatar: { value: { case: "presetId", value: "orbit" } }, identitySource: "Organize local notes.",
+      draft: create(PartnerDraftSchema, { displayName, avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "Organize local notes.",
         templateId: "general", usesDirectoryDefaults: false, capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID,
           modelId: REAL_PI_MODEL_ID }], permissionMode: PermissionMode.AUTO } }) })).partner!;
   };

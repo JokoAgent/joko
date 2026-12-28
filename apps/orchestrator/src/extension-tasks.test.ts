@@ -356,7 +356,7 @@ it("opens only an owned visible plugin task, refuses an active queue and restore
 async function imFixture() {
   const f = await fixture({ im: true }), { partners, profiles } = f.imPartners!;
   const profile = await partners.createPartner({ requestId: "create-plugin-im-partner", expectedDirectoryRevision: profiles.directoryState().revision,
-    displayName: "IM owner", avatar: "orbit", identitySource: "You are a work partner.", templateId: "general", usesDirectoryDefaults: false,
+    displayName: "IM owner", avatar: "mint-crane", identitySource: "You are a work partner.", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ ...f.route, effort: "medium" }], permissionMode: "ask", planMode: false } });
   const botId = profile.id;
   const settings = () => f.tasks.imSettings(f.extensionId)!;

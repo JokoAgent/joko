@@ -18,7 +18,7 @@ export async function provisionNativeGroupPhotos(manager: PairedClient, backendI
   const { partner, partnerGroup, partnerNetwork } = manager.clients;
   const memberIds: string[] = [];
   // Distinct, reproducible member portraits make a crossed group fallback visible.
-  for (const [displayName, preset] of [["Aster", "orbit"], ["Beryl", "spark"]] as const) {
+  for (const [displayName, preset] of [["Aster", "mint-crane"], ["Beryl", "peach"]] as const) {
     const { directory } = await partner.getPartnerDirectory({});
     const created = await partner.createPartner({ requestId: `native-photo-group-${displayName}`,
       expectedDirectoryRevision: directory?.revision, draft: {

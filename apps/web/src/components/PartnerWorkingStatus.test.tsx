@@ -32,7 +32,7 @@ describe("Partner current working display", () => {
     const app = controller({ readPartnerWorkingStatus: read });
     const view = await mount(app);
     expect(view.host.textContent).toContain("Reading files…");
-    expect(view.host.querySelector(".partner-working-status .partner-avatar--orbit")).not.toBeNull();
+    expect(view.host.querySelector(".partner-working-status .partner-avatar--mint-crane")).not.toBeNull();
     expect(read).toHaveBeenCalledExactlyOnceWith("partner", facts(), "en", expect.any(AbortSignal));
     await act(async () => { pending.resolve("Considering file structure"); await settle(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -165,7 +165,7 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
 function facts(): SessionWorkingStatus { return { sessionId: "session", targetId: "home", backendId: "backend", generation: 3n,
   runId: "run", attemptId: "attempt", phase: "reading-file" }; }
 function partner(): PartnerProfileView {
-  return { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Aster", description: "", avatar: "orbit", identitySource: "Work", templateId: "general",
+  return { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Aster", description: "", avatar: "mint-crane", identitySource: "Work", templateId: "general",
     lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home", canonicalSessionId: "session",
     capabilities: { modelChain: [{ backendId: "backend", providerId: "provider", modelId: "model", fastMode: false }], permissionMode: "ask", planMode: false },
     usesDirectoryDefaults: true, createdAt: 0, updatedAt: 0, activity: { partnerId: "partner", unreadReplyCount: 0, artifactCount: 0,

@@ -372,7 +372,7 @@ describe("application shortcut settings", () => {
       setAppShortcutOverride: setOverride,
       listPartners: vi.fn(async () => ({
         partners: [{ id: "partner-nova", displayName: "Nova", lifecycle: "active" }, { id: "partner-old", displayName: "Old", lifecycle: "archived" }],
-        directory: { revision: 1n, activeCount: 1, archivedCount: 1, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] }
+        directory: { revision: 1n, activeCount: 1, archivedCount: 1, errorCount: 0, updatedAt: 0, templates: [] }
       }))
     } as unknown as AppController;
     const container = document.body.appendChild(document.createElement("div"));

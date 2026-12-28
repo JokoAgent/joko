@@ -22,7 +22,7 @@ vi.mock("react-native", async () => {
 
 const preview = { threadId: "thread-1", targetPartnerId: "bea", targetName: "Previous name",
   preview: "Received from Ada: a body must not determine direction" };
-const peer = { partnerId: "bea", revision: 4n, displayName: "Bea", avatar: "leaf" };
+const peer = { partnerId: "bea", revision: 4n, displayName: "Bea", avatar: "nightfall" };
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd",
   accent: "#f90", negative: "#b00", brandBackground: "#ffe" };
 const onOpen = vi.fn();
@@ -42,7 +42,7 @@ describe("native Partner private source trace", () => {
   it("renders the typed direction and exact peer, and passes the original candidate to the owning open", async () => {
     await render();
     expect(container.textContent).toBe("Sent to Bea›");
-    expect(container.querySelector('[data-testid="partner.avatar.leaf"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="partner.avatar.nightfall"]')).not.toBeNull();
     await act(async () => container.querySelector("button")!.click());
     expect(onOpen).toHaveBeenCalledWith(preview);
     await render({ direction: "received", locale: "zh-TW", disabled: true });
@@ -54,6 +54,6 @@ describe("native Partner private source trace", () => {
   it("uses only the candidate label when a fresh peer belongs to another Partner", async () => {
     await render({ peer: { ...peer, partnerId: "other" } });
     expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Sent to Previous name");
-    expect(container.querySelector('[data-testid="partner.avatar.leaf"]')).toBeNull();
+    expect(container.querySelector('[data-testid="partner.avatar.nightfall"]')).toBeNull();
   });
 });

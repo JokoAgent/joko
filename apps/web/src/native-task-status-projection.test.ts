@@ -9,7 +9,7 @@ import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js
 const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "controller", origin: "https://node.example", name: "Computer" };
 function session(id = "same"): SessionView { return { id, backendId: "backend", targetId: "target", name: "Task", state: "running", pinned: false,
   archived: false, generation: 1n, fastMode: false, permissionMode: "ask", planMode: false, updatedAt: 1 }; }
-function partner(): PartnerProfileView { return { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Companion", description: "", avatar: "leaf", lifecycle: "active",
+function partner(): PartnerProfileView { return { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Companion", description: "", avatar: "nightfall", lifecycle: "active",
   initializationState: "ready", invitationStage: "ready", homeTargetId: "home", canonicalSessionId: "same", templateId: "general", identitySource: "private",
   capabilities: { modelChain: [], permissionMode: "ask", planMode: false }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
   activity: { partnerId: "partner", unreadReplyCount: 1, latestReplyPreview: "Old reply", artifactCount: 0, activeDelegationCount: 0, readThroughCursor: 0n, readUpdatedAt: 1 } }; }

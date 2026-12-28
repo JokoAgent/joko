@@ -16,7 +16,7 @@ it("runs a durable Partner timer without a UI, hides its backing automation and 
   const paired = await fixture.pair("Routine manager"); const clients = paired.clients;
   const directory = await clients.partner.getPartnerDirectory({});
   const created = await clients.partner.createPartner({ requestId: "routine-product-partner", expectedDirectoryRevision: directory.directory!.revision,
-    draft: create(PartnerDraftSchema, { displayName: "Routine reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+    draft: create(PartnerDraftSchema, { displayName: "Routine reviewer", avatar: { value: { case: "presetId", value: "mint-crane" } },
       identitySource: "You review changes in this home.", templateId: "general", usesDirectoryDefaults: false,
       capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }], permissionMode: PermissionMode.AUTO, planMode: false } }) });
   const partner = created.partner!;

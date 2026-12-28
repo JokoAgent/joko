@@ -1,5 +1,5 @@
 import { base64Decode, base64Encode } from "@bufbuild/protobuf/wire";
-import type { PartnerAvatar, PartnerAvatarInput } from "@joko/contracts";
+import { partnerAvatarAvailable, type PartnerAvatar } from "@joko/contracts";
 
 export interface MobilePartnerAvatarImage {
   readonly sha256: string;
@@ -17,7 +17,7 @@ export interface MobilePartnerAvatarTransport {
 }
 
 export function projectMobilePartnerAvatar(value: PartnerAvatar | undefined): MobilePartnerAvatarValue {
-  if (value?.value.case === "presetId" && /^[a-z][a-z0-9-]{0,31}$/u.test(value.value.value)) return value.value.value;
+  if (value?.value.case === "presetId" && partnerAvatarAvailable(value.value.value)) return value.value.value;
   if (value?.value.case === "image") {
     const image = value.value.value;
     if (/^[a-f0-9]{64}$/u.test(image.sha256) && ["image/jpeg", "image/png", "image/webp"].includes(image.mimeType)
@@ -33,11 +33,6 @@ export function mobilePartnerPhotoValid(base64: string, maxBytes = 41_250): bool
     const bytes = base64Decode(base64);
     return bytes.length > 0 && bytes.length <= maxBytes && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && base64Encode(bytes) === base64;
   } catch { return false; }
-}
-
-export function protoMobilePartnerAvatar(value: string | { readonly base64: string }): { value: PartnerAvatarInput["value"] } {
-  return { value: typeof value === "string" ? { case: "presetId", value }
-    : { case: "imageBase64", value: value.base64 } };
 }
 
 export async function pickMobilePartnerPhoto(signal: AbortSignal, target = { edge: 256, maxBytes: 41_250 }): Promise<{ readonly base64: string } | undefined> {

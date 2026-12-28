@@ -476,7 +476,7 @@ it("shows live and unread task activity independently of usage, with exact owner
         title: "Approve operation", message: "Original permission summary", fields: [], options: [], planSteps: [] }
     ], timelineBySession: new Map([[completed.id, [{ id: "final", sequence: 1n, kind: "assistant" as const, createdAt: now - 5_000, text: "Original terminal summary" }]]])
   } };
-  const partner: PartnerProfileView = { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Remote partner", description: "", avatar: "leaf",
+  const partner: PartnerProfileView = { id: "partner", revision: 1n, profileVersion: 1n, displayName: "Remote partner", description: "", avatar: "nightfall",
     lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home", canonicalSessionId: task.id, templateId: "general",
     identitySource: "private", capabilities: { modelChain: [], permissionMode: "ask", planMode: false }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: now,
     activity: { partnerId: "partner", unreadReplyCount: 1, latestReplyAt: now, latestReplyPreview: "Original partner reply", artifactCount: 0,

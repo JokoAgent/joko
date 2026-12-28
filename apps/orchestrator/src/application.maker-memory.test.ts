@@ -131,7 +131,7 @@ describe("Application ordinary native Maker Memory", () => {
     const effort = model.defaultEffort ?? model.thinkingLevels[0];
     const partner = await application.partners!.createPartner({ requestId: "independent-partner",
       expectedDirectoryRevision: application.partners!.directory().state.revision,
-      displayName: "Independent memory", avatar: "orbit", templateId: "general", identitySource: "Private partner identity.",
+      displayName: "Independent memory", avatar: "mint-crane", templateId: "general", identitySource: "Private partner identity.",
       usesDirectoryDefaults: false, capabilities: { modelChain: [{ backendId, providerId: f.providerId, modelId: f.modelId, fastMode: false,
         ...(effort === undefined ? {} : { effort }) }],
         permissionMode: "ask", planMode: false } });

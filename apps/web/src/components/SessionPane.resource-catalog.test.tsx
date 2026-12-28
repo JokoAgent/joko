@@ -299,6 +299,6 @@ function controllerFor(
   return {
     state, listSessionResources, listSessionArtifacts, listArtifactReferenceCatalog,
     getPortableReplacementCleanup: vi.fn(async () => undefined),
-    listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } }))
+    listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } }))
   } as unknown as AppController;
 }

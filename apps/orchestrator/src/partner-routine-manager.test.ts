@@ -51,7 +51,7 @@ async function fixture(streamDelayMs = 0) {
     workspaceService: { register: async input => input, unregister: () => undefined }, onRoutineLifecycle: (id, state) => routines.lifecycle(id, state) });
   const scheduler = new ScheduleCoordinator(store, host); const storage = new PartnerRoutineStore(join(root, "routines"));
   routines = new PartnerRoutineManager({ partners, store, scheduler, storage }); await routines.start(); scheduler.start();
-  const created = await partners.createPartner({ requestId: "partner-routine-owner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Reviewer", avatar: "orbit",
+  const created = await partners.createPartner({ requestId: "partner-routine-owner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Reviewer", avatar: "mint-crane",
     identitySource: "You review work in this home.", templateId: "general", usesDirectoryDefaults: false,
     capabilities: { modelChain: [{ backendId: profile.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: "ask", planMode: false } });
   cleanups.push(async () => { await routines.stop(); await scheduler.stop(); await host.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -329,7 +329,7 @@ describe("Partner routine authority and independent execution", () => {
     const f = await fixture(), t = await toolsFixture(f);
     const raw = { ...definition, triggers: [{ id: "tick", kind: "interval" as const, intervalMs: 3600000 }], enabled: false };
     const other = await f.partners.createPartner({ requestId: "routine-other-owner", expectedDirectoryRevision: f.profiles.directoryState().revision,
-      displayName: "Other", avatar: "orbit", identitySource: "Own other work.", templateId: "general", usesDirectoryDefaults: false, capabilities: f.partner.capabilities });
+      displayName: "Other", avatar: "mint-crane", identitySource: "Own other work.", templateId: "general", usesDirectoryDefaults: false, capabilities: f.partner.capabilities });
     await vi.waitFor(() => expect(f.partners.getPartner(other.id).initializationState).toBe("ready"));
     const foreign = await f.routines.save({ partnerId: other.id, partnerRevision: f.partners.getPartner(other.id).revision, requestId: "other-routine-definition", definition: raw });
     const invalid = [

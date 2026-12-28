@@ -78,7 +78,7 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       const original = (await partners.createPartner({
         requestId: "paired-worker-partner", expectedDirectoryRevision: directory.revision,
         draft: create(contract.PartnerDraftSchema, { displayName: "Amber", description, identitySource,
-          avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", usesDirectoryDefaults: false,
+          avatar: { value: { case: "presetId", value: "mint-crane" } }, templateId: "general", usesDirectoryDefaults: false,
           capabilities: { modelChain: [{ ...model, modelId: REAL_PI_MODEL_ID }], permissionMode: contract.PermissionMode.AUTO } })
       })).partner!;
       agent = await startDispatchPeer(lead, host, peer);

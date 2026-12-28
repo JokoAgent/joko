@@ -67,7 +67,7 @@ describe("Composer model authorization", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
   it("keeps canonical Partner input, draft and Stop while profile settings own runtime and workspace controls", async () => {
-    const partnerProfile: PartnerProfileView = { id: "partner", canonicalSessionId: session.id, homeTargetId: session.targetId, displayName: "Aster", description: "", avatar: "orbit",
+    const partnerProfile: PartnerProfileView = { id: "partner", canonicalSessionId: session.id, homeTargetId: session.targetId, displayName: "Aster", description: "", avatar: "mint-crane",
       revision: 1n, profileVersion: 1n, lifecycle: "active", initializationState: "ready", invitationStage: "ready", identitySource: "Aster", templateId: "general",
       capabilities: { modelChain: [{ backendId: model.backendId, providerId: model.providerId, modelId: model.modelId, fastMode: false }], permissionMode: "ask", planMode: false },
       usesDirectoryDefaults: false, createdAt: 1, updatedAt: 1, activity: { partnerId: "partner", readThroughCursor: 0n, readUpdatedAt: 0, unreadReplyCount: 0, artifactCount: 0, activeDelegationCount: 0 } };
@@ -392,7 +392,7 @@ async function mount(partnerProfile?: PartnerProfileView, readRebalance?: AppCon
     readDraftSnapshot: vi.fn(async () => ({ revision: 1, draft: { text: "Keep this draft", attachments: [], mentions: [], deliveryMode: "prompt" as const } })),
     saveDraft: vi.fn(async () => undefined), send: vi.fn(async () => undefined),
     getVoiceInputCapabilities: vi.fn(async () => ({})),
-    listPartners: vi.fn(async () => ({ partners: partnerProfile === undefined ? [] : [partnerProfile], directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [], avatarPresets: ["orbit"] } })),
+    listPartners: vi.fn(async () => ({ partners: partnerProfile === undefined ? [] : [partnerProfile], directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [] } })),
     listPartnerSessions: vi.fn(async () => [{ partnerId: "partner", sessionId: session.id, role: "canonical", available: true, deleted: false, profileVersion: 1n }])
   } as unknown as AppController;
   const host = document.body.appendChild(document.createElement("div"));

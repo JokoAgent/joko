@@ -313,7 +313,7 @@ describe("MobilePartnersScreen", () => {
       partnerId: "no-model",
       revision: 1n,
       displayName: "NoModelAda",
-      avatar: "orbit" as const,
+      avatar: "mint-crane" as const,
       lifecycle: "active" as const,
       initializationState: "error" as const,
       missingModel: true,
