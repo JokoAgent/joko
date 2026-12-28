@@ -814,17 +814,24 @@ describe("mounted Extension Library main-view bridge", () => {
       await timeline.getByText(answer, { exact: true }).waitFor();
       const display = timeline.locator("select.extension-host-display");
       await display.waitFor();
-      const selectSnippet = () => timeline.locator(".message-assistant__body").evaluate((body, text) => {
-        const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
-        const left = node.textContent!.indexOf(text);
-        const range = document.createRange();
-        range.setStart(node, left);
-        range.setEnd(node, left + text.length);
-        const selection = window.getSelection()!;
-        selection.removeAllRanges();
-        selection.addRange(range);
-        body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      }, " Pi plugin ");
+      const selectSnippet = async () => {
+        // The stream restores its scroll position and installs selection handlers
+        // after mounting. A later scroll correctly dismisses the quote toolbar.
+        const reply = timeline.locator(".timeline[data-joko-selection-quote-context] .message-assistant__body");
+        await reply.evaluate(body => body.ownerDocument.fonts.ready.then(() => undefined));
+        await reply.click({ trial: true });
+        await reply.evaluate((body, text) => {
+          const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
+          const left = node.textContent!.indexOf(text);
+          const range = document.createRange();
+          range.setStart(node, left);
+          range.setEnd(node, left + text.length);
+          const selection = window.getSelection()!;
+          selection.removeAllRanges();
+          selection.addRange(range);
+          body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        }, " Pi plugin ");
+      };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });
       await inspect.waitFor();
