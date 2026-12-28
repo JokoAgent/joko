@@ -83,6 +83,7 @@ const chinese = {
   fitWidth: "适应宽度", fit: "适应窗口", actual: "原始大小",
   automatic: "自动滚动", manual: "停止滚动", manualHint: "请手动滚动", autoFailed: "无法自动滚动，请手动滚动或检查辅助功能权限。",
   playbackFailed: "无法预览录制内容，仍可保存文件。", videoFailed: "无法录制 MP4，请检查权限或尝试 WebM。",
+  interrupted: "录制中断，请检查屏幕或音频权限后继续或完成录制。", countdown: "即将录制",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
 };
@@ -94,6 +95,7 @@ const english = {
   select: "Choose a window", closed: "The action did not complete.",
   saved: "Saved", copied: "Copied", playbackFailed: "Preview unavailable. You can still save the recording.",
   videoFailed: "Could not record MP4. Check permissions or try WebM.",
+  interrupted: "Capture interrupted. Check screen or audio access, then resume or finish.", countdown: "Starting in",
   pause: "Pause", resume: "Resume", scrolling: "Scroll within the selected area", joining: "Scroll a shorter distance to align the frames",
   recording: "Recording", recordingFailed: "The selected screen or audio could not be recorded."
 };
@@ -508,7 +510,15 @@ async function startRecording(format) {
     recording.abort.signal.throwIfAborted();
     recording.runtime = await beginRegionRecording(format, capture, {
       microphone, systemAudio, signal: recording.abort.signal, preview: recording.preview,
+      pauseLive: paused => bridge.pauseLive(paused),
+      countdown: count => { element("live-status").textContent = copy.countdown + " " + count; },
+      interrupted: () => {
+        if (recording !== activeRecording || recording.paused || recording.finishing) return;
+        if (format === "scroll") void finishRecording();
+        else void toggleRecordingPause(true);
+      },
       showControls: () => {
+        element("pause").disabled = element("finish").disabled = true;
         element("live-status").textContent = format === "scroll" ? copy.scrolling : copy.recording;
         element("pause").textContent = copy.pause;
         changeMode("live");
@@ -521,6 +531,7 @@ async function startRecording(format) {
       unmatched: () => { element("live-status").textContent = copy.joining; },
       finish: () => { setTimeout(() => { if (activeRecording === recording) void finishRecording(); }, 0); }
     });
+    element("pause").disabled = element("finish").disabled = false;
   } catch {
     await bridge.endLive(false).catch(() => undefined);
     recording.preview?.dispose();
@@ -538,6 +549,7 @@ async function finishRecording(action) {
     await bridge.endLive(false).catch(() => undefined);
     return;
   }
+  if (recording.changing) { recording.finishAfterChange = true; return; }
   recording.finishing = true;
   recording.scroll?.stop();
   recording.preview?.dispose();
@@ -637,15 +649,31 @@ element("auto-scroll").addEventListener("click", () => {
   const record = activeRecording;
   if (record?.runtime && !record.paused && !record.finishing) void record.scroll?.toggle();
 });
-element("pause").addEventListener("click", () => {
+async function toggleRecordingPause(interrupted = false) {
   const record = activeRecording;
-  if (!record?.runtime || record.finishing) return;
-  record.paused = !record.paused;
-  if (record.paused) record.scroll?.stop();
-  element("auto-scroll").disabled = record.paused;
-  record.runtime.pause(record.paused);
-  element("pause").textContent = record.paused ? copy.resume : copy.pause;
-});
+  if (!record?.runtime || record.finishing || record.changing) return;
+  record.changing = true;
+  element("pause").disabled = true;
+  const pause = interrupted || !record.paused;
+  if (pause) record.scroll?.stop();
+  try {
+    await record.runtime.pause(pause);
+    record.paused = pause;
+    if (interrupted) element("live-status").textContent = copy.interrupted;
+  } catch {
+    record.paused = true;
+    element("live-status").textContent = copy.interrupted;
+  } finally {
+    record.changing = false;
+    if (!pageHidden && record === activeRecording) {
+      element("pause").disabled = false;
+      element("auto-scroll").disabled = record.paused;
+      element("pause").textContent = record.paused ? copy.resume : copy.pause;
+      if (record.finishAfterChange) void finishRecording();
+    }
+  }
+}
+element("pause").addEventListener("click", () => { void toggleRecordingPause(); });
 for (const action of ["copy", "save"]) {
   element(`${action}-scroll`).addEventListener("click", () => {
     if (!busy && activeRecording?.preview) void finishRecording(action);

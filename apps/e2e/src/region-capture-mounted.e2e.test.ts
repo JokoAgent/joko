@@ -474,7 +474,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
         if (!preview) throw new Error("Missing validated preview");
         return action(name, preview);
       },
-      showLive: async () => {}, endLive: async (keep: boolean, bytes?: Uint8Array) => {
+      showLive: async () => {}, pauseLive: async () => {}, endLive: async (keep: boolean, bytes?: Uint8Array) => {
         preview = keep ? bytes : undefined;
         if (keep && evidence.modes.at(-1) === "scroll" && (!bytes || new DataView(bytes.buffer).getUint32(20) !== 114)) {
           throw new Error("Missing composed scrolling PNG");
@@ -567,6 +567,8 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
 
   await open();
   await page.getByRole("button", { name: "GIF", exact: true }).click();
+  await page.getByText("Starting in 3", { exact: true }).waitFor();
+  expect(await page.getByRole("button", { name: "Finish", exact: true }).isDisabled()).toBe(true);
   await page.getByText("Recording · 1s", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByRole("img", { name: "Captured animation" }).waitFor();
@@ -606,7 +608,9 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.getByRole("button", { name: "Record video", exact: true }).click();
   await page.getByText("Recording · 1s", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(async () => (await evidence()).audioStates).toEqual(["ended", "ended"]);
   await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect.poll(async () => (await evidence()).audioStates).toEqual(["ended", "ended", "live", "live"]);
   await page.getByText("Recording · 2s", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await video.waitFor({ state: "visible" });
@@ -620,7 +624,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.getByText("Saved", { exact: true }).waitFor();
   const completed = await evidence();
   expect(completed.modes).toEqual(["mp4"]);
-  expect(completed.audioStates).toEqual(["ended", "ended"]);
+  expect(completed.audioStates).toEqual(["ended", "ended", "ended", "ended"]);
   expect(completed.actions.map(row => row.action)).toEqual(["copy", "save"]);
   const mp4 = Buffer.from(completed.actions[0]!.data);
   expect(mp4.toString("ascii", 4, 8)).toBe("ftyp");

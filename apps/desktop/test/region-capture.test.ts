@@ -15,6 +15,7 @@ const capture = vi.hoisted(() => {
   const frame = { url };
   const contents = { id: 8, getURL: () => url, mainFrame: frame, send, isDestroyed: () => false, on: noop, once: noop, setWindowOpenHandler: noop };
   const focused = vi.fn(() => true);
+  const grant = vi.fn<(handler: (request: unknown, reply: (source: unknown) => void) => void) => void>();
   class Screen {
     webContents = contents;
     isDestroyed = () => false;
@@ -28,17 +29,19 @@ const capture = vi.hoisted(() => {
     setMinimumSize = noop;
     setContentProtection = noop;
     show = noop;
+    hide = noop;
+    showInactive = noop;
     minimize = noop;
     setVisibleOnAllWorkspaces = noop;
     once = noop;
     loadURL = async () => {};
     destroy = noop;
   }
-  return { send, png, focused, url, event: { sender: contents, senderFrame: frame }, electron: {
+  return { send, png, focused, grant, url, event: { sender: contents, senderFrame: frame }, electron: {
     BrowserWindow: Screen, nativeImage: { createFromBuffer: () => image }, clipboard: { writeImage: vi.fn() },
     powerMonitor: { on: noop, off: noop },
     screen: { on: noop, off: noop, getAllDisplays: () => [display], getCursorScreenPoint: noop, getDisplayNearestPoint: () => display },
-    session: { fromPartition: () => ({ on: noop, setPermissionCheckHandler: noop, setPermissionRequestHandler: noop, setDisplayMediaRequestHandler: noop }) },
+    session: { fromPartition: () => ({ on: noop, setPermissionCheckHandler: noop, setPermissionRequestHandler: noop, setDisplayMediaRequestHandler: grant }) },
     desktopCapturer: { getSources: async () => [{ display_id: "2", thumbnail: image }] }
   } };
 });
@@ -263,6 +266,31 @@ it("detaches a validated recording from the screen and only copies the frozen pr
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   await expect(call("saveRecording", "copy")).rejects.toThrow();
   await call("startLive", "mp4", false, false);
+  const display = (overrides = {}) => new Promise<unknown>(resolve => capture.grant.mock.calls.at(-1)![0]({
+    frame: capture.event.senderFrame, userGesture: true, videoRequested: true, audioRequested: false, ...overrides
+  }, resolve));
+  await expect(call("pauseLive", false)).rejects.toThrow();
+  expect(await display()).toMatchObject({ video: { display_id: "2" } });
+  await call("showLive");
+  expect(await display()).toEqual({});
+  await call("pauseLive", true);
+  expect(await display()).toEqual({});
+  capture.focused.mockReturnValueOnce(false);
+  await expect(call("pauseLive", false)).rejects.toThrow();
+  await expect(call("pauseLive", false, "another display")).rejects.toThrow();
+  await call("pauseLive", false);
+  expect(await display({ userGesture: false })).toEqual({});
+  expect(await display({ audioRequested: true })).toEqual({});
+  expect(await display({ frame: { url: capture.url } })).toEqual({});
+  expect(await display()).toMatchObject({ video: { display_id: "2" } });
+  expect(await display()).toEqual({});
+  await call("pauseLive", true);
+  await call("pauseLive", false);
+  const obsolete = display();
+  await call("pauseLive", true);
+  await call("pauseLive", false);
+  expect(await obsolete).toEqual({});
+  expect(await display()).toMatchObject({ video: { display_id: "2" } });
   await expect(call("endLive", true, capture.png)).rejects.toThrow();
   await call("endLive", false);
   await call("startLive", "gif", false, false);
@@ -331,6 +359,10 @@ it("checks the selected recording type and GIF dimensions before writing it to t
   const webm = Buffer.from("1a45dfa39f4286810142f781014282847765626d", "hex");
   expect(validRegionRecording(webm, "video", { width: 320, height: 180 })).toBe(true);
   expect(validRegionRecording(webm, "gif", { width: 320, height: 180 })).toBe(false);
+  const large = new Uint8Array(100 * 1024 * 1024 + 1);
+  large.set(webm);
+  expect(validRegionRecording(large.subarray(0, -1), "video", { width: 320, height: 180 })).toBe(true);
+  expect(validRegionRecording(large, "video", { width: 320, height: 180 })).toBe(false);
 });
 
 it("checks the PNG dimensions before decoding renderer bytes for clipboard, save or attachment", () => {

@@ -2,7 +2,7 @@ import { BrowserWindow, clipboard, desktopCapturer, dialog, nativeImage, powerMo
   type DesktopCapturerSource, type Display, type IpcMain, type IpcMainInvokeEvent, type NativeImage, type Rectangle, type Session } from "electron";
 import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
+import { REGION_RECORDING_MAX_BYTES, REGION_RECORDING_MAX_MS, isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
 import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
@@ -17,7 +17,6 @@ export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) 
 
 const MAX_IMAGE_PIXELS = 36_000_000;
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
-const MAX_RECORDING_BYTES = 36 * 1024 * 1024;
 const MAX_PINS = 32;
 const FREEZE_TIMEOUT = 5_000;
 const SELECTION_TIMEOUT = 5 * 60_000;
@@ -74,6 +73,7 @@ interface RecordingPreview {
 
 export const REGION_CAPTURE_IPC = {
   scroll: "joko:region-capture:live:scroll",
+  pauseLive: "joko:region-capture:live:pause",
   minimizeEditor: "joko:region-capture:editor:minimize",
   elements: "joko:region-capture:elements",
   color: "joko:region-capture:color", pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
@@ -96,6 +96,8 @@ interface RegionLiveCapture {
   readonly originalBounds: Rectangle;
   readonly controls?: Rectangle;
   grantAvailable: boolean;
+  paused: boolean;
+  grantGeneration: number;
   advance?: () => boolean;
   shown: boolean;
   automatic: boolean;
@@ -257,6 +259,18 @@ export class DesktopRegionCapture {
         window.showInactive();
       }
       live.shown = true;
+    });
+    ipc.handle(REGION_CAPTURE_IPC.pauseLive, (event, paused: unknown, ...extra: unknown[]) => {
+      const live = this.#requireLive(event);
+      if (extra.length || typeof paused !== "boolean" || !live.shown || live.mode === "scroll"
+        || paused === live.paused || (!paused && !live.surface.window.isFocused())) {
+        throw new Error("Recording control is unavailable.");
+      }
+      // Only a new user gesture may consume the grant. It retains the original
+      // display and audio choices, and never authorizes a different frame.
+      live.grantGeneration++;
+      live.paused = paused;
+      live.grantAvailable = !paused;
     });
     ipc.handle(REGION_CAPTURE_IPC.scroll, (event, command: unknown, ...extra: unknown[]) => {
       const live = this.#requireLive(event);
@@ -513,7 +527,13 @@ export class DesktopRegionCapture {
     surface.output = { mode, width, height };
     const advance = mode === "scroll" && controls && (panel || controls.width >= 400) && width >= 32 && height >= 32
       ? surface.snapshot?.scrollTarget?.(selection) : undefined;
-    this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls, grantAvailable: true,
+    if (mode !== "scroll") {
+      // The selection timer may already be nearly elapsed when recording starts.
+      clearTimeout(this.#deadline);
+      this.#deadline = setTimeout(() => this.retireSelection(), REGION_RECORDING_MAX_MS + SELECTION_TIMEOUT);
+    }
+    this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls,
+      grantAvailable: true, paused: false, grantGeneration: 0,
       ...(advance && { advance }), shown: false, automatic: false, lastStep: -Infinity };
     return { selection, width, height, shortcutStops: controls === undefined, ...(panel && { scrollPreview: true }), ...(advance && { autoScroll: true }) };
   }
@@ -694,7 +714,7 @@ export class DesktopRegionCapture {
     this.#options.installResources(partition);
     const claimsOwner = (contents: Electron.WebContents | null, isMainFrame: boolean, frameUrl: string | undefined): boolean => {
       const window = this.#live?.surface.window;
-      return window !== undefined && !window.isDestroyed() && contents === window.webContents && isMainFrame
+      return window !== undefined && !this.#live?.paused && !window.isDestroyed() && contents === window.webContents && isMainFrame
         && frameUrl === this.#options.entryUrl() && contents?.getURL() === frameUrl;
     };
     partition.setPermissionCheckHandler((contents, permission: string, _origin, details) => {
@@ -717,10 +737,12 @@ export class DesktopRegionCapture {
         return;
       }
       live.grantAvailable = false;
+      const generation = live.grantGeneration;
       void readSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).then(sources => {
         const source = sources.find(item => item.display_id === String(live.display.id))
           ?? (sources.length === 1 && screen.getAllDisplays().length === 1 ? sources[0] : undefined);
-        if (this.#live !== live || window.isDestroyed() || request.frame !== window.webContents.mainFrame || !source) callback({});
+        if (this.#live !== live || live.paused || live.grantGeneration !== generation || window.isDestroyed()
+          || request.frame !== window.webContents.mainFrame || request.frame?.url !== this.#options.entryUrl() || !source) callback({});
         else callback({ video: source, ...(live.systemAudio ? { audio: "loopback" as const } : {}) });
       }, () => callback({}));
     });
@@ -824,7 +846,7 @@ export function regionCaptureControlBounds(selection: Rectangle, displays: reado
 }
 
 export function validRegionRecording(bytes: Uint8Array, mode: "gif" | "video" | "mp4", size: { width: number; height: number }): boolean {
-  if (bytes.byteLength < 16 || bytes.byteLength > MAX_RECORDING_BYTES) return false;
+  if (bytes.byteLength < 16 || bytes.byteLength > REGION_RECORDING_MAX_BYTES) return false;
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (mode === "gif") {
     return ["GIF87a", "GIF89a"].includes(data.toString("ascii", 0, 6)) && data.readUInt16LE(6) === size.width

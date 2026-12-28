@@ -1,8 +1,9 @@
 import { regionScrollOffset, regionScrollExtraRows } from "./region-capture-scroll.js";
 import { finalizeRecordedWebm } from "./region-capture-webm.js";
 import { finalizeRecordedMp4 } from "./region-capture-mp4.js";
-
-const maxBytes = 36 * 1024 * 1024;
+import { RecordingInputs } from "./region-capture-inputs.js";
+import { REGION_RECORDING_MAX_BYTES as maxBytes, REGION_RECORDING_FINALIZE_RESERVE,
+  REGION_RECORDING_MAX_MS } from "@joko/contracts";
 
 export function mp4RecordingType(audio) {
   const codecs = ["avc1", "avc1.4d002a", "avc1.42E01E"];
@@ -19,7 +20,7 @@ export async function beginRegionRecording(format, grant, options) {
   source.muted = true;
   source.playsInline = true;
   let clock;
-  let audioContext;
+  const inputs = new RecordingInputs(source, options);
   let worker;
   let recorder;
   let disposed = false;
@@ -51,20 +52,10 @@ export async function beginRegionRecording(format, grant, options) {
       try { recorder?.stop(); } catch { /* The browser already retired the recorder. */ }
     }
     for (const track of tracks) track.stop();
-    source.srcObject = null;
+    inputs.close();
     worker?.terminate();
     frameRequest?.reject(new Error("Recording was cancelled."));
     finishRequest?.reject(new Error("Recording was cancelled."));
-    void audioContext?.close().catch(() => undefined);
-  };
-  const retain = (stream) => {
-    for (const track of stream.getTracks()) tracks.add(track);
-    if (disposed || options.signal.aborted) {
-      for (const track of stream.getTracks()) track.stop();
-      options.signal.throwIfAborted();
-      throw new Error("Recording was cancelled.");
-    }
-    return stream;
   };
   const fail = (error) => {
     failure = error;
@@ -73,47 +64,29 @@ export async function beginRegionRecording(format, grant, options) {
 
   options.signal.addEventListener("abort", dispose, { once: true });
   try {
-    const display = retain(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: options.systemAudio }));
-    const screen = display.getVideoTracks()[0];
-    if (!screen || options.systemAudio && !display.getAudioTracks().some(track => track.readyState === "live")) {
-      throw new Error("The selected screen or computer audio is unavailable.");
-    }
-    const microphone = options.microphone
-      ? retain(await navigator.mediaDevices.getUserMedia({ audio: true, video: false })) : undefined;
-    if (options.microphone && !microphone?.getAudioTracks().some(track => track.readyState === "live")) {
-      throw new Error("The selected microphone is unavailable.");
-    }
-    source.srcObject = display;
-    let previewDeadline;
-    try {
-      await Promise.race([source.play(), new Promise((_, reject) => {
-        previewDeadline = window.setTimeout(() => reject(new Error("The selected screen did not provide a video frame.")), 6_000);
-      })]);
-    } finally { window.clearTimeout(previewDeadline); }
+    await inputs.open();
     await options.showControls();
-    await new Promise(resolve => window.setTimeout(resolve, 180));
+    // Never encode the protected controls or count preparation against the clip.
+    if (mode !== "scroll") {
+      for (let count = 3; count > 0; count--) {
+        options.signal.throwIfAborted();
+        options.countdown(count);
+        await new Promise(resolve => window.setTimeout(resolve, 1_000));
+      }
+    } else await new Promise(resolve => window.setTimeout(resolve, 180));
     options.signal.throwIfAborted();
-    screen.addEventListener("ended", () => fail(new Error("The captured display closed.")), { once: true });
+    inputs.check();
 
     let canvasTrack;
     if (mode === "video") {
       const content = canvas.captureStream(0);
       canvasTrack = content.getVideoTracks()[0];
       tracks.add(canvasTrack);
-      const audio = [...display.getAudioTracks(), ...(microphone?.getAudioTracks() ?? [])];
-      if (audio.length === 1) content.addTrack(audio[0]);
-      if (audio.length > 1) {
-        audioContext = new AudioContext();
-        const mix = audioContext.createMediaStreamDestination();
-        for (const track of audio) audioContext.createMediaStreamSource(new MediaStream([track])).connect(mix);
-        const mixed = mix.stream.getAudioTracks()[0];
-        tracks.add(mixed);
-        content.addTrack(mixed);
-        await audioContext.resume();
-      }
-      const formats = audio.length ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+      const audio = inputs.audio;
+      if (audio) content.addTrack(audio);
+      const formats = audio ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
         : ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
-      const mimeType = mp4 ? mp4RecordingType(audio.length > 0) : formats.find(type => MediaRecorder.isTypeSupported(type));
+      const mimeType = mp4 ? mp4RecordingType(!!audio) : formats.find(type => MediaRecorder.isTypeSupported(type));
       if (!mimeType) throw new Error("The requested video format is unavailable.");
       recorder = new MediaRecorder(content, { mimeType, videoBitsPerSecond: mp4 ? 5_000_000 : 3_500_000 });
       recorder.addEventListener("dataavailable", ({ data }) => {
@@ -124,7 +97,7 @@ export async function beginRegionRecording(format, grant, options) {
         }
         chunks.push(data);
         byteCount += data.size;
-        if (byteCount > maxBytes - 3 * 1024 * 1024) options.finish();
+        if (byteCount > maxBytes - REGION_RECORDING_FINALIZE_RESERVE) options.finish();
       });
       recorder.addEventListener("error", () => fail(new Error("Video encoding failed.")));
       recorder.start(900);
@@ -159,7 +132,7 @@ export async function beginRegionRecording(format, grant, options) {
       if (disposed || paused || options.signal.aborted) return;
       const now = performance.now(), seconds = Math.floor((now - startedAt - pauseTime) / 1000);
       if (seconds !== lastStatus) { options.progress({ seconds, height: afterLastRow - firstRow }); lastStatus = seconds; }
-      if (seconds >= (mode === "gif" ? 24 : mode === "video" ? 100 : 160)) { options.finish(); return; }
+      if (now - startedAt - pauseTime >= (mode === "scroll" ? 160_000 : REGION_RECORDING_MAX_MS)) { options.finish(); return; }
       if (frameRequest !== undefined) return;
       try {
         draw();
@@ -170,7 +143,7 @@ export async function beginRegionRecording(format, grant, options) {
           const promise = new Promise((accept, fail) => { resolve = accept; reject = fail; });
           void promise.catch(() => undefined);
           frameRequest = { promise, resolve, reject };
-          const delay = lastFrameAt === undefined ? 130 : now - lastFrameAt;
+          const delay = lastFrameAt === undefined ? 100 : now - lastFrameAt;
           lastFrameAt = now;
           worker.postMessage({ type: "frame", pixels: frame.data.buffer, delay }, [frame.data.buffer]);
         } else if (previous === undefined) {
@@ -198,24 +171,40 @@ export async function beginRegionRecording(format, grant, options) {
       } catch (error) { fail(error); }
     };
     startedAt = performance.now();
-    clock = window.setInterval(tick, mode === "video" ? 66 : mode === "gif" ? 130 : 240);
+    clock = window.setInterval(tick, mode === "video" ? 33 : mode === "gif" ? 100 : 240);
     tick();
 
     return {
-      pause(value) {
+      async pause(value) {
         if (disposed || value === paused) return;
-        paused = value;
-        if (paused) {
+        if (value) {
+          paused = true;
           pausedAt = performance.now();
           if (recorder?.state === "recording") recorder.pause();
-        } else {
-          pauseTime += performance.now() - pausedAt;
-          lastFrameAt = undefined;
-          if (recorder?.state === "paused") recorder.resume();
+          if (mode !== "scroll") {
+            inputs.release();
+            await options.pauseLive(true);
+          }
+          return;
         }
+        if (mode !== "scroll") {
+          await options.pauseLive(false);
+          try {
+            await inputs.open();
+            options.signal.throwIfAborted();
+          } catch (error) {
+            await options.pauseLive(true).catch(() => undefined);
+            throw error;
+          }
+        }
+        pauseTime += performance.now() - pausedAt;
+        lastFrameAt = undefined;
+        if (recorder?.state === "paused") recorder.resume();
+        paused = false;
       },
       async finish() {
         window.clearInterval(clock);
+        inputs.release();
         try {
           if (failure) throw failure;
           if (recorder) {

@@ -1,10 +1,10 @@
+import { REGION_RECORDING_MAX_BYTES as maximumBytes, REGION_RECORDING_FINALIZE_RESERVE } from "@joko/contracts";
 import { GIFEncoder, applyPalette, quantize } from "gifenc";
 
 let encoder;
 let width;
 let height;
 let frames = 0;
-const maximumBytes = 36 * 1024 * 1024;
 
 self.onmessage = ({ data }) => {
   try {
@@ -23,7 +23,7 @@ self.onmessage = ({ data }) => {
       const colors = applyPalette(rgba, palette, "rgb444");
       encoder.writeFrame(colors, width, height, { palette, delay: Math.max(100, Math.min(500, data.delay)), repeat: 0 });
       frames++;
-      self.postMessage({ type: "frame", nearLimit: encoder.bytesView().byteLength > maximumBytes - width * height * 2 });
+      self.postMessage({ type: "frame", nearLimit: encoder.bytesView().byteLength > maximumBytes - REGION_RECORDING_FINALIZE_RESERVE });
       return;
     }
     if (data.type === "finish" && frames > 0) {

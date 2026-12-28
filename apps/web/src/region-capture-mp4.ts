@@ -1,6 +1,9 @@
+import { REGION_RECORDING_MAX_BYTES } from "@joko/contracts";
+
 /** Flatten the fragmented MP4 from Chromium's MediaRecorder into a seekable file.
  * Keep encoded samples and codec parameters intact, including a separate audio clock. */
 type Bytes = Uint8Array<ArrayBuffer>;
+
 interface Box {
   type: string;
   start: number;
@@ -68,7 +71,7 @@ function times(samples: Sample[], composition: boolean) {
 }
 
 export function finalizeRecordedMp4(bytes: Bytes): Bytes {
-  check(bytes.length > 16 && bytes.length <= 36 * 1024 * 1024);
+  check(bytes.length > 16 && bytes.length <= REGION_RECORDING_MAX_BYTES);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const read = (offset: number, wide = false) => {
     const value = wide ? Number(view.getBigUint64(offset)) : view.getUint32(offset);

@@ -28,6 +28,7 @@ if (process.isMainFrame) {
     startLive: (mode: "scroll" | "gif" | "video" | "mp4", microphone: boolean, systemAudio: boolean) =>
       ipcRenderer.invoke("joko:region-capture:live:start", mode, microphone, systemAudio),
     showLive: () => ipcRenderer.invoke("joko:region-capture:live:show"),
+    pauseLive: (paused: boolean) => ipcRenderer.invoke("joko:region-capture:live:pause", paused),
     autoScroll: (command: "start" | "stop" | "step") => ipcRenderer.invoke("joko:region-capture:live:scroll", command),
     endLive: (keepOutput: boolean, bytes?: Uint8Array) => ipcRenderer.invoke("joko:region-capture:live:end", keepOutput, bytes),
     recordingAction: (name: "copy" | "save") => ipcRenderer.invoke("joko:region-capture:recording:action", name),
