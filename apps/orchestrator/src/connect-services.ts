@@ -264,7 +264,7 @@ import {
   type ExtensionLibraryEntry,
   type ExtensionLibraryWriteResult
 } from "./extension-library-vault.js";
-import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionMainViewIcon } from "./extension-surface-manifest.js";
+import { acceptsAssistantSelection, extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionMainViewIcon } from "./extension-surface-manifest.js";
 import {
   ExtensionMainViewError,
   type ExtensionMainViewAuthority as NativeExtensionMainViewAuthority,
@@ -6289,7 +6289,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         extensionId: request.extensionId, revision: request.expectedRevision.value, sessionId: request.sessionId, generation: request.expectedSessionGeneration,
         kind: action.case === "commandId" ? "command" : "contribution", id: action.value,
         connectionId: connection.id, assertCurrent, signal: context.signal,
-        ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken } : { list: true })
+        ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken,
+          selectedText: request.selectedText } : { list: true })
       });
       assertCurrent();
       return result;
@@ -6669,7 +6670,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
         fromProtoRevision(request.expectedRevision, "open_extension_host_ui.expected_revision"), false, undefined, sessionId, placement);
       const generation = authority.hostUi?.taskGeneration;
       const expected = request.expectedSessionGeneration;
-      const needsGeneration = placement.kind === "command" && sessionId !== undefined;
+      const needsGeneration = !!authority.hostUi?.acceptsSelection || placement.kind === "command" && sessionId !== undefined;
+      if (authority.hostUi?.acceptsSelection ? !contract.isExtensionSelectedText(request.selectedText) : request.selectedText !== undefined) {
+        throw invalidArgument("The selected text does not match the plugin view.");
+      }
       if (expected === undefined ? needsGeneration : generation === undefined || BigInt(generation) !== expected) {
         throw new ConnectError("The original plugin command task changed.", Code.FailedPrecondition);
       }
@@ -6679,7 +6683,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         assertCurrentExtensionMainViewAuthority(dependencies, authority);
       };
       return extensionMainViewEffect(async () => {
-        const surface = await dependencies.extensionMainViews!.open({ authority, connectionId: connection.id, assertAuthorityCurrent: assertCurrent });
+        const surface = await dependencies.extensionMainViews!.open({ authority, connectionId: connection.id,
+          assertAuthorityCurrent: assertCurrent, selectedText: request.selectedText });
         try {
           context.signal.throwIfAborted();
           assertCurrent();
@@ -14355,6 +14360,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
   const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
   const contributions = controls ? hostUi.contributions.filter(item => (item.visible !== false || item.dynamicItems)
+    && (item.position !== "message.selection" || allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION))
     && (item.position !== "composer.completion" || allowed(contract.EXTENSION_COMPOSER_COMPLETION_PERMISSION))
     && (item.position !== "composer.attachment" || allowed(contract.EXTENSION_COMPOSER_ATTACHMENT_PERMISSION))).map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
@@ -14628,12 +14634,17 @@ function requireExtensionMainViewAuthority(
     try { return dependencies.extensionTaskPages.view(extension.id, extension.revision, hostPlacement.id); }
     catch { throw new ConnectError("The original plugin page is unavailable.", Code.PermissionDenied); }
   })() : extensionHostUiView(hostUi, hostPlacement);
+  const control = hostPlacement?.kind === "contribution" ? hostUi?.contributions.find(item => item.id === hostPlacement.id) : undefined;
   if (hostPlacement) {
     const permissionId = hostPlacement.kind === "composerPet" ? contract.EXTENSION_COMPOSER_PET_PERMISSION : contract.EXTENSION_HOST_UI_PERMISSION;
     if (!hostView || !extension.permissions.some(permission => permission.id === permissionId && permission.granted)) {
       throw new ConnectError("The plugin host placement is not authorized.", Code.PermissionDenied);
     }
-    const position = hostPlacement.kind === "contribution" ? hostUi?.contributions.find(item => item.id === hostPlacement.id)?.position : undefined;
+    const position = control?.position;
+    if (control?.position === "message.selection" && (!acceptsAssistantSelection(control)
+      || !extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION && item.granted))) {
+      throw new ConnectError("The plugin cannot read a selection here.", Code.PermissionDenied);
+    }
     const globalPlacement = hostPlacement.kind === "command" || position === "sidebar.navigation"
       || position === "sidebar.section" || position === "settings.section";
     if (hostPlacement.kind !== "page" && taskSessionId === undefined && (hostView.scope === "task" || !globalPlacement)) {
@@ -14647,6 +14658,10 @@ function requireExtensionMainViewAuthority(
     throw new ConnectError("Extension main view is not ready.", Code.FailedPrecondition);
   }
   const task = taskSessionId === undefined ? undefined : localExtensionTaskViewSession(dependencies.store, taskSessionId);
+  if (control?.position === "message.selection" && (!task || task.worktree?.checkoutPending ||
+    !dependencies.store.getTarget(task.targetId).descriptor.trusted)) {
+    throw new ConnectError("The original selection task is unavailable.", Code.PermissionDenied);
+  }
   if (taskSessionId !== undefined && (!task || !dependencies.extensionProjects?.enabledForTarget(extensionId, task.targetId))) {
     throw new ConnectError("The original task cannot host this plugin page.", Code.PermissionDenied);
   }
@@ -14716,6 +14731,7 @@ function requireExtensionMainViewAuthority(
     ...(page === undefined || task === undefined ? {} : { taskView: { html: page.html, ...(page.assetRoot === undefined ? {} : { assetRoot: page.assetRoot }), title: page.title,
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(hostView === undefined || hostPlacement === undefined ? {} : { hostUi: { placement: hostPlacement, viewId: hostView.id, scope: hostView.scope,
+      ...(control?.position === "message.selection" ? { acceptsSelection: true as const } : {}),
       ...(hostUi?.settings?.length && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_PERMISSION && item.granted)
         ? { hasSettings: true as const } : {}),
       ...(hostView.scope === "task" && hostPlacement.kind === "contribution" && hostUi?.capabilities?.includes("context")

@@ -1,5 +1,5 @@
 import { callExtensionComposer } from "./composer-extensions.js";
-import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionSelectedText, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { acceptsPluginSetting, readPluginSettingSnapshot, toPluginSetting } from "@joko/contracts";
@@ -8603,6 +8603,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
     const owner = { extensionId: input.extensionId, expectedRevision: { value: input.revision }, sessionId: input.sessionId,
       expectedSessionGeneration: input.generation };
+    if (input.selectedText !== undefined && (!isExtensionSelectedText(input.selectedText) || input.kind !== "contribution"
+      || input.list || input.selectionToken !== undefined || input.value !== undefined))
+      throw new GatewayError("The selection is unavailable for this action.");
     if (input.list) {
       const result = await client.listExtensionHostUiItems({ ...owner, contributionId: input.id }, { signal: scope.signal });
       scope.signal.throwIfAborted();
@@ -8611,17 +8614,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     const result = await client.invokeExtensionHostUi({ ...owner,
       placement: { case: input.kind === "command" ? "commandId" : "contributionId", value: input.id },
-      value: input.value, selectionToken: input.selectionToken }, { signal: scope.signal });
+      value: input.value, selectionToken: input.selectionToken, selectedText: input.selectedText }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!result.completed) throw new GatewayError("The plugin action did not complete.");
   }
 
   async openExtensionHostUi(extensionId: string, expectedRevision: bigint, placement: import("./model.js").ExtensionHostUiOpenView,
-    sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView> {
+    sessionId: string | undefined, signal: AbortSignal, generation?: bigint, selectedText?: string): Promise<ExtensionMainViewSurfaceView> {
+    if (selectedText !== undefined && (placement.kind !== "contribution" || !sessionId || generation === undefined || !isExtensionSelectedText(selectedText)))
+      throw new GatewayError("The selection is unavailable for this view.");
     const scope = this.captureActionScope(signal);
     const client = createClient(ExtensionService, scope.transport);
     const response = await client.openExtensionHostUi({
-      extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation,
+      extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation, selectedText,
       placement: placement.kind === "composerPet" ? { case: "composerPet", value: true }
         : { case: placement.kind === "command" ? "commandId" : placement.kind === "page" ? "pageId" : "contributionId", value: placement.id }
     }, { signal: scope.signal });
@@ -22529,7 +22534,8 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       || (position === "composer.completion" ? trigger !== "/" && trigger !== "@" : trigger !== undefined)
       || (position === "composer.attachment" ? !isExtensionComposerAccept(accept) : Object.keys(accept).length > 0))
       throw new GatewayError("Invalid plugin composer provider.");
-    if (item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
+    if (position === "message.selection" && (item.dynamicItems || options.length || inline || status)
+      || item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),

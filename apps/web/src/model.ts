@@ -4862,6 +4862,7 @@ export interface ExtensionHostUiActionView {
   readonly sessionId: string; readonly generation: bigint;
   readonly kind: "command" | "contribution"; readonly id: string;
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
+  readonly selectedText?: string;
 }
 
 export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
@@ -7484,7 +7485,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   callExtensionComposer?(input: ExtensionComposerRequest, signal: AbortSignal): Promise<ExtensionComposerResponse>;
   runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
-    sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView>;
+    sessionId: string | undefined, signal: AbortSignal, generation?: bigint, selectedText?: string): Promise<ExtensionMainViewSurfaceView>;
   listExtensionTaskPages?(signal: AbortSignal): Promise<readonly import("@joko/contracts").ExtensionTaskPage[]>;
   updateExtensionTaskPage?(page: import("@joko/contracts").ExtensionTaskPage, change: "markRead" | boolean, signal: AbortSignal): Promise<void>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,

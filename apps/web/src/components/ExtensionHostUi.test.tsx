@@ -5,7 +5,8 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import type { InteractionView, SessionView } from "../model.js";
-import { ExtensionComposerLayer, ExtensionControlPrompt, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionComposerLayer, ExtensionControlPrompt, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionSelectionActions } from "./ExtensionHostUi.js";
+import { readSelectionInStream, SelectionQuoteButton } from "./SelectionQuoteButton.js";
 
 const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
 const roots: Root[] = [];
@@ -127,4 +128,77 @@ it("retires a late dynamic plugin list on a same-ID generation change", async ()
   await act(async () => release());
   expect(document.body.textContent).not.toContain("One");
   expect(run.mock.calls[1]?.[0]).toMatchObject({ generation: 8n, list: true });
+});
+
+it("invokes only the latest assistant body selection and keeps task approval independent of the floating toolbar", async () => {
+  const snippet = { ...control, position: "message.selection", contributionId: "quote", title: "Use text" };
+  const plugin = { ...entry, hostUi: { contributions: [snippet,
+    { ...snippet, contributionId: "user", title: "User only", match: { roles: ["user"] } }] } };
+  const container = document.body.appendChild(document.createElement("section"));
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const reply = container.appendChild(document.createElement("article"));
+  reply.dataset.selectionQuoteMessageId = "answer";
+  reply.dataset.selectionQuoteRole = "assistant";
+  const body = reply.appendChild(document.createElement("div"));
+  body.dataset.extensionSelection = "";
+  const text = body.appendChild(document.createTextNode(" Original answer " + "x".repeat(127_982) + "🌲end"));
+  const selection = window.getSelection()!;
+  const select = (start: number, end: number) => {
+    selection.setBaseAndExtent(text, start, text, end);
+    Object.defineProperty(selection.getRangeAt(0), "getClientRects", { value: () => [new DOMRect(160, 120, 70, 16)] });
+  };
+  select(0, text.length);
+  const anchor = readSelectionInStream("task", container)!;
+  expect(anchor.pluginText).toBe(text.data.slice(0, 127_999));
+  expect(anchor.quote.text.length).toBeLessThan(128_000);
+  expect(readSelectionInStream("task", container, true)?.pluginText).toBeUndefined();
+  expect(readSelectionInStream("task", container, false, { sourcePath: "a.txt" })?.pluginText).toBeUndefined();
+  delete body.dataset.extensionSelection;
+  expect(readSelectionInStream("task", container)?.pluginText).toBeUndefined();
+  body.dataset.extensionSelection = "";
+  let finish!: () => void, fail!: () => void;
+  const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(() => new Promise((resolve, reject) => {
+    finish = () => resolve(undefined);
+    fail = () => reject(new Error("private plugin detail"));
+  }));
+  const controller = { state: { activeProfile: { id: "profile", serverId: "server" }, connectionState: "connected",
+    connectionGeneration: 1, snapshot: { extensionCatalogRevision: 3n, extensions: [plugin] } },
+    listExtensions: vi.fn(async () => ({ extensions: [plugin] })), runExtensionHostUi: run } as unknown as AppController;
+  const render = async (generation: bigint) => act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
+    session={{ id: "task", generation } as SessionView}>
+    <SelectionQuoteButton sessionId="task" label="Add" onCommit={vi.fn()} containerRef={{ current: container }}
+      renderSelectionActions={acquire => <ExtensionSelectionActions sessionId="task" acquire={acquire} />} />
+  </ExtensionHostUiScope>));
+  const open = async () => act(async () => {
+    select(0, 17);
+    document.dispatchEvent(new MouseEvent("mouseup"));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  });
+  const button = () => document.querySelector<HTMLButtonElement>("[data-plugin-selection]")!;
+  await render(7n);
+  await open();
+  expect(document.querySelectorAll("[data-plugin-selection]")).toHaveLength(1);
+  expect(run).not.toHaveBeenCalled();
+  await act(async () => { select(9, 17); document.dispatchEvent(new Event("selectionchange")); });
+  await act(async () => { button().click(); button().click(); });
+  expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0]![0]).toEqual({ sessionId: "task", generation: 7n, extensionId: "original", revision: 3n,
+    id: "quote", kind: "contribution", selectedText: " answer " });
+  await act(async () => { select(1, 9); document.dispatchEvent(new Event("selectionchange")); finish(); });
+  expect(selection.toString()).toBe("Original");
+  await act(async () => button().click());
+  await act(async () => { document.dispatchEvent(new Event("scroll")); });
+  expect(button()).toBeNull();
+  expect(run.mock.calls[1]![1].aborted).toBe(false);
+  await act(async () => fail());
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(t("extensions.hostUi.actionFailed"));
+  expect(document.body.textContent).not.toContain("private plugin detail");
+  await open();
+  await act(async () => button().click());
+  await render(8n);
+  expect(run.mock.calls[2]![1].aborted).toBe(true);
+  await act(async () => finish());
+  expect(selection.toString()).toBe(" Original answer ");
+  selection.removeAllRanges();
 });

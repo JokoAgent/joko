@@ -360,6 +360,12 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                 { id: "convert", title: "Process notes", position: "composer.attachment", accept: { extensions: [".notes"] }, tool: "host_action" },
                 { id: "directory", title: "Inspect this folder", position: "workdir.menu", view: "task-view" },
                 { id: "task-title", title: "Task controls", position: "window.titlebar", view: "task-view" },
+                { id: "selected-view", title: "Inspect selected reply", position: "message.selection", view: "task-view",
+                  match: { roles: ["assistant"] }, arguments: { filter: "snippet" } },
+                { id: "selected-tool", title: "Annotate selected reply", position: "message.selection", tool: "host_action",
+                  arguments: { scope: "quote" } },
+                { id: "selected-user", title: "User selection only", position: "message.selection", view: "options",
+                  match: { roles: ["user"] } },
                 { id: "answer", title: "Answer details", position: "message.body", view: "task-view", match: { roles: ["assistant"] } }
               ],
               commands: [
@@ -420,6 +426,7 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
     return { ok: true, result: { handled: true, text: "Note processed", files: [file] } };
   }
   const title = args.scope === "fixed" && args.value === "two" ? "Option two selected"
+    : args.scope === "quote" && args.selection === " Pi plugin " && args.value === undefined ? "Selected text received"
     : args.scope === "priority" && args.value === "high" ? "High priority"
     : args.scope === "command" && args.value === undefined ? "Task confirmed" : null;
   if (!title) return { ok: false };
@@ -440,6 +447,7 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
       writeFile(join(task, "main.js"), [
         'const output = document.querySelector("output");',
         'output.value = window.joko?.taskContext?.sessionId ?? "missing";',
+        'if (window.joko?.input) output.value += ":" + JSON.stringify(window.joko.input);',
         'window.joko?.taskContext?.presentation?.then(value => { output.value = value.message ? value.message.role + ":" + value.message.content : "directory:" + value.workingDir; });'
       ].join("\n")),
       writeFile(join(settings, "index.html"), '<output id="package-settings">Approved package settings</output>'),

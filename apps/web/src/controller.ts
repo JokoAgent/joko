@@ -6179,10 +6179,10 @@ export function useAppController(): AppController {
       if (catalogGateway() !== gateway) throw new Error("The plugin connection changed.");
       return result;
     },
-    openExtensionHostUi: async (extensionId, expectedRevision, placement, sessionId, signal, generation) => {
+    openExtensionHostUi: async (extensionId, expectedRevision, placement, sessionId, signal, generation, selectedText) => {
       const gateway = catalogGateway();
       if (!gateway.openExtensionHostUi) throw new Error("Plugin host views are unavailable.");
-      return gateway.openExtensionHostUi(extensionId, expectedRevision, placement, sessionId, signal, generation);
+      return gateway.openExtensionHostUi(extensionId, expectedRevision, placement, sessionId, signal, generation, selectedText);
     },
     listExtensionTaskPages: async signal => {
       const gateway = catalogGateway();

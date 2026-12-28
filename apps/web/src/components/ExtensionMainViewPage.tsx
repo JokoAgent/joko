@@ -51,6 +51,7 @@ export function ExtensionMainViewPage({
   taskSessionId,
   hostUi,
   hostUiSessionGeneration,
+  selectedText,
   hostPresentation,
   hostRevision,
   onDismissHostUi,
@@ -73,6 +74,7 @@ export function ExtensionMainViewPage({
   readonly taskSessionId?: string;
   readonly hostUi?: ExtensionHostUiOpenView;
   readonly hostUiSessionGeneration?: bigint;
+  readonly selectedText?: string;
   readonly hostPresentation?: import("../model.js").ExtensionHostPresentation;
   readonly hostRevision?: bigint;
   readonly onDismissHostUi?: () => void;
@@ -235,7 +237,8 @@ export function ExtensionMainViewPage({
       const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
         : placement?.kind === "page" ? taskSessionId === undefined && extension?.hostUi?.supportsTaskPages
         : placement?.kind === "command" ? extension?.hostUi?.commands?.some(item => item.commandId === hostUiId)
-          : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiId && !item.status);
+          : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiId && !item.status
+            && !item.invokesTool && (item.position === "message.selection") === (selectedText !== undefined));
       if (extension === undefined || extension.id !== extensionId || (settings
         ? !extension.installed || !extension.settings || extension.owner.kind !== "resource"
         : placement ? !extension.installed || !extension.enabled || extension.owner.kind !== "resource"
@@ -249,7 +252,8 @@ export function ExtensionMainViewPage({
       if (settings && !api) throw new Error("Plugin author settings are unavailable.");
       settingsApi.current = api;
       const surface = settings ? await api!.open(extension.id, extension.revision, abort.signal)
-        : placement ? await controller.openExtensionHostUi!(extension.id, extension.revision, placement, taskSessionId, abort.signal, hostUiSessionGeneration)
+        : placement ? await controller.openExtensionHostUi!(extension.id, extension.revision, placement, taskSessionId, abort.signal, hostUiSessionGeneration,
+          ...selectedText === undefined ? [] : [selectedText] as const)
         : taskSessionId === undefined ? await controller.openExtensionMainView(extension.id, extension.revision, abort.signal)
           : await controller.openExtensionTaskView(extension.id, extension.revision, taskSessionId, abort.signal);
       if (settings) settingsSurfaceClosers.current.set(surface, id => api!.close(id));
@@ -277,7 +281,7 @@ export function ExtensionMainViewPage({
       sourceWindow?.removeEventListener("pagehide", releaseOnPageHide);
       releaseSurface(surfaceRef.current);
     };
-  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration,
+  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration, selectedText,
     releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
 
   useEffect(() => {

@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { SelectedReply } from "./SelectionQuoteButton.js";
 import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
@@ -18,6 +20,7 @@ type Selection = {
   readonly contributionId: string;
   readonly document: Document;
   readonly presentation?: ExtensionHostPresentation;
+  readonly selectedText?: string;
 };
 const PET_PLACEMENT = { kind: "composerPet" } as const;
 
@@ -33,6 +36,8 @@ const HostUiContext = createContext<{
   readonly review?: ExtensionCatalogEntryView;
   readonly selected?: Selection;
   readonly select: (next: Selection | undefined) => void;
+  readonly runSelection: (entry: CatalogItem, control: Contribution, reply: SelectedReply) => void;
+  readonly selecting: boolean;
 } | undefined>(undefined);
 
 export function useExtensionComposerScope() {
@@ -115,17 +120,59 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
     ? entries.find(entry => entry.id === selected.extensionId && entry.revision === selected.revision) : undefined;
   const choice = selectedExtension?.hostUi.contributions.find(item => item.contributionId === selected?.contributionId);
   const selection = choice && selectedExtension ? selected : undefined;
+  // Keep the action on the task, not the transient text toolbar. Scrolling
+  // may dismiss the toolbar during a permission prompt or a slow invocation.
+  const taskAction = useRef<{ controller: AbortController; owner: string; id: string; revision: bigint } | undefined>(undefined);
+  const [selecting, setSelecting] = useState(false);
+  const [failure, setFailure] = useState<{ owner: string; document: Document }>();
+  const action = taskAction.current;
+  const authorized = !!action && action.owner === owner && entries.some(entry => entry.id === action.id && entry.revision === action.revision);
+  useEffect(() => {
+    if (action && !authorized && action === taskAction.current) {
+      action.controller.abort();
+      taskAction.current = undefined;
+      setSelecting(false);
+    }
+  }, [action, authorized]);
+  useEffect(() => () => taskAction.current?.controller.abort(), []);
+  const runSelection = async (entry: CatalogItem, control: Contribution, reply: SelectedReply) => {
+    if (!session || !controller.runExtensionHostUi || taskAction.current) return;
+    const abort = new AbortController();
+    const { id, revision } = entry;
+    taskAction.current = { controller: abort, owner, id, revision };
+    setSelecting(true);
+    setFailure(undefined);
+    try {
+      await duringTool(id, revision, () => controller.runExtensionHostUi!({
+        sessionId: session.id, generation: session.generation, extensionId: id, revision, kind: "contribution",
+        id: control.contributionId, selectedText: reply.text
+      }, abort.signal));
+      if (!abort.signal.aborted) reply.dismiss();
+    } catch {
+      if (!abort.signal.aborted) setFailure({ owner, document: reply.document });
+    } finally {
+      if (abort === taskAction.current?.controller && !abort.signal.aborted) {
+        taskAction.current = undefined;
+        setSelecting(false);
+      }
+    }
+  };
   const close = () => select(undefined);
   useEffect(() => {
     if (!active || selected && selected.owner !== owner) select(undefined);
-  }, [active, owner, selected]);
-  return <HostUiContext.Provider value={{ controller, owner, session, entries, review, selected: selection, select, pending, duringTool }}>
+    if (!active || failure && failure.owner !== owner) setFailure(undefined);
+  }, [active, owner, selected, failure]);
+  return <HostUiContext.Provider value={{ controller, owner, session, entries, review, selected: selection, select, pending, duringTool,
+    selecting, runSelection }}>
     {children}
+    {active && failure?.owner === owner && createPortal(<div role="alert" className="extension-selection-error">
+      {t("extensions.hostUi.actionFailed")} <Button tone="ghost" type="button" onClick={() => setFailure(undefined)}>{t("common.close")}</Button>
+    </div>, failure.document.body)}
     {selection && choice && selectedExtension && !opensInline(choice) && <Modal open showClose title={choice.title} onClose={close}
       ownerDocument={selection.document}
       closeLabel={t("common.close")} size="large">
       <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session} ownerDocument={selection.document}
-        presentation={selection.presentation}
+        presentation={selection.presentation} selectedText={selection.selectedText}
         placement={{ kind: "contribution", id: selection.contributionId }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
@@ -245,8 +292,31 @@ function matches(item: Contribution, target?: PlacementTarget) {
     && (!match?.plugins || !!target?.plugin && match.plugins.includes(target.plugin));
 }
 
+export function ExtensionSelectionActions({ sessionId, acquire }: {
+  readonly sessionId: string;
+  readonly acquire: () => SelectedReply | undefined;
+}) {
+  const scope = useContext(HostUiContext);
+  if (!scope?.session || scope.session.id !== sessionId) return null;
+  return <>{scope.entries.flatMap(entry => entry.hostUi.contributions.map(control => {
+    if (control.position !== "message.selection" || !matches(control, { role: "assistant" })
+      || (control.invokesTool ? !scope.controller.runExtensionHostUi : !scope.controller.openExtensionHostUi)) return null;
+    return <button key={JSON.stringify([scope.owner, entry.id, entry.revision.toString(), control.contributionId])}
+      className="selection-quote-button" data-plugin-selection="" type="button" title={entry.name}
+      disabled={scope.selecting} onMouseDown={event => event.preventDefault()} aria-haspopup={control.invokesTool ? undefined : "dialog"}
+      onClick={() => {
+        const reply = acquire();
+        if (!reply || reply.document.visibilityState === "hidden") return;
+        if (control.invokesTool) { scope.runSelection(entry, control, reply); return; }
+        scope.select({ owner: scope.owner, extensionId: entry.id, revision: entry.revision, contributionId: control.contributionId,
+          document: reply.document, selectedText: reply.text });
+        reply.dismiss();
+      }}>{control.title}</button>;
+  }))}</>;
+}
+
 export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir }: {
-  readonly position: ExtensionHostUiPosition;
+  readonly position: Exclude<ExtensionHostUiPosition, "message.selection">;
   readonly t: Translator;
   readonly onInvoke?: () => void;
   readonly target?: PlacementTarget;
@@ -399,18 +469,19 @@ export function ExtensionBodyDisplay({ children, t, presentation, disabled, plug
   </>;
 }
 
-function HostPage({ controller, extension, session, ownerDocument, placement, presentation, dismiss, t }: {
+function HostPage({ controller, extension, session, ownerDocument, placement, presentation, selectedText, dismiss, t }: {
   readonly controller: AppController;
   readonly extension: CatalogItem;
   readonly session?: SessionView;
   readonly ownerDocument: Document;
   readonly placement: ExtensionHostUiOpenView;
   readonly presentation?: ExtensionHostPresentation;
+  readonly selectedText?: string;
   readonly dismiss: () => void;
   readonly t: Translator;
 }) {
   return <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={placement}
-    hostPresentation={presentation}
+    hostPresentation={presentation} selectedText={selectedText}
     taskSessionId={session?.id} hostUiSessionGeneration={session?.generation} ownerDocument={ownerDocument}
     t={t} embedded navigationOpen onOpenNavigation={dismiss} onOpenIndependent={dismiss} onDismissHostUi={dismiss} />;
 }

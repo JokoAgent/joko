@@ -659,11 +659,11 @@ export function hostActionVisible(runtime: ExtensionRuntimeDescriptor, toolName:
   return !!link && (link.visibility === undefined || link.visibility.includes("app"));
 }
 
-function hostTool(item: Record<string, unknown>) {
-  if (typeof item.tool !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/u.test(item.tool) || item.view !== undefined)
-    throw new Error("Extension host actions require exactly one view or tool.");
-  if (item.arguments === undefined) return { tool: item.tool };
+function hostArguments(item: Record<string, unknown>) {
+  if (item.arguments === undefined) return {};
   const args = requirePlainObject(item.arguments, "Extension host action arguments");
+  if (item.position === "message.selection" && Object.hasOwn(args, "selection"))
+    throw new Error("Message selections are supplied by the host.");
   if (["dir", "save_dir", "dir_deposit", "save_deposit", "callId", "sessionId"].some(key => Object.hasOwn(args, key)))
     throw new Error("Extension host actions cannot create task or file capabilities.");
   const serialized = JSON.stringify(args, (key, value: unknown) => {
@@ -671,7 +671,18 @@ function hostTool(item: Record<string, unknown>) {
     return value;
   });
   if (Buffer.byteLength(serialized) > 16 * 1024) throw new Error("Extension host action arguments are too large.");
-  return { tool: item.tool, arguments: structuredClone(args) };
+  return { arguments: structuredClone(args) };
+}
+
+function hostTool(item: Record<string, unknown>) {
+  if (typeof item.tool !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/u.test(item.tool) || item.view !== undefined)
+    throw new Error("Extension host actions require exactly one view or tool.");
+  return { tool: item.tool, ...hostArguments(item) };
+}
+
+export function acceptsAssistantSelection(item: ExtensionHostUiContribution) {
+  return item.position === "message.selection" && item.visible !== false && !item.dynamicItems && !item.options && !item.kind
+    && (!item.match?.roles || item.match.roles.includes("assistant")) && !item.match?.plugins && !item.match?.tools;
 }
 
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
@@ -696,12 +707,12 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       throw new Error("Extension host contribution identity or position is invalid.");
     }
     const body = item.position === "message.body" || item.position === "tool.body";
-    const menu = ["message.menu", "workdir.menu", "window.titlebar", "session.menu", "sidebar.navigation"].includes(item.position);
+    const menu = ["message.menu", "message.selection", "workdir.menu", "window.titlebar", "session.menu", "sidebar.navigation"].includes(item.position);
     if (menu && item.kind !== undefined && item.kind !== "button" || body && item.tool !== undefined)
       throw new Error("Invalid menu or message display.");
     const match: { roles?: string[]; tools?: string[]; plugins?: string[] } = {};
     if (item.match !== undefined) {
-      if (!body && !["message.menu", "message.actions", "turn.footer"].includes(item.position))
+      if (!body && !["message.menu", "message.actions", "message.selection", "turn.footer"].includes(item.position))
         throw new Error("Message matching requires a message control.");
       const filters = requirePlainObject(item.match, "Message filters");
       requireExactKeys(filters, ["roles", "tools", "plugins"], [], "Message filters");
@@ -749,7 +760,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         ...(item.dynamicItems === true && { dynamicItems: true as const }), ...(options.length && { kind: "select" as const, options }),
         ...(typeof item.visible === "boolean" && { visible: item.visible }) };
     }
-    if (item.arguments !== undefined || item.visible !== undefined || item.dynamicItems !== undefined || item.options !== undefined)
+    if (item.arguments !== undefined && item.position !== "message.selection" || item.visible !== undefined || item.dynamicItems !== undefined || item.options !== undefined)
       throw new Error("This host control requires a declared tool.");
     const view = views.find(candidate => candidate.id === item.view);
     if (item.kind === "status") {
@@ -763,6 +774,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       throw new Error("Extension contribution must open a declared view. Inline views require a task composer.");
     }
     return { id: item.id, title: requireTitle(item.title), position: item.position, ...selection, ...(view === undefined ? { kind: "status" as const } : { view: view.id }),
+      ...hostArguments(item),
       ...(item.inline === true ? { inline: true as const } : {}) };
   });
   if (new Set(contributions.map(item => item.id)).size !== contributions.length) throw new Error("Extension host contribution IDs must be unique.");

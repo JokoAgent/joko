@@ -6,6 +6,13 @@
   gap: 6px;
 }
 
+.selection-quote-actions:has([data-plugin-selection]) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+
 .selection-quote-button {
   min-height: 28px;
   display: inline-flex;

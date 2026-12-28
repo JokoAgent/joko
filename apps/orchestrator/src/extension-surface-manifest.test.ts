@@ -40,6 +40,13 @@ describe("Extension surface manifest", () => {
     });
     expect(inspect({ views, commands: [command] })[0]?.hostUi?.commands).toEqual([command]);
     const body = { id: "display", title: "Display", position: "message.body", view: "review", match: { roles: ["assistant"] } };
+    const snippet = { ...body, position: "message.selection", arguments: { filter: "quote" } };
+    expect(inspect({ views, contributions: [snippet] })[0]?.hostUi?.contributions).toEqual([snippet]);
+    for (const change of [{ arguments: { selection: "forged" } }, { arguments: { sessionId: "other" } },
+      { inline: true }, { view: "missing" }, { kind: "status" }, { match: { roles: ["system"] } },
+      { kind: "select", view: undefined, tool: "open", options: [{ label: "Option", value: "one" }] }]) {
+      expect(() => inspect({ views, contributions: [{ ...snippet, ...change }] })).toThrow();
+    }
     const tool = { ...body, id: "detail", position: "tool.body", match: { tools: ["inspect"], plugins: ["sample"] } };
     const positions = ["workdir.menu", "window.titlebar", "message.actions", "message.menu", "turn.footer"]
       .map((position, index) => ({ id: "slot-" + index, position, title: "Inspect", view: "review" }));

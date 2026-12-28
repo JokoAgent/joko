@@ -3,7 +3,7 @@ import { PluginViewRetention } from "./plugin-view-retention.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { extensionSettingsSdkSource, isExtensionTaskPageId } from "@joko/contracts";
+import { extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId } from "@joko/contracts";
 
 import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionLibraryDescriptor, type ExtensionMainViewDescriptor, type ExtensionTaskViewDescriptor, type ExtensionSettingsDescriptor, type ExtensionRoutineEventsDescriptor, type ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
 import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT, HOST_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
@@ -48,6 +48,7 @@ export interface ExtensionMainViewAuthority {
     readonly viewId: string;
     readonly scope: "global" | "task";
     readonly approvalRevision: string;
+    readonly acceptsSelection?: true;
     readonly hasSettings?: true;
     readonly taskGeneration?: number;
     readonly contextEnabled?: true;
@@ -248,11 +249,16 @@ export class ExtensionMainViewManager {
 
   async open(input: {
     readonly authority: ExtensionMainViewAuthority;
+    readonly selectedText?: string;
     readonly connectionId: string;
     readonly assertAuthorityCurrent: () => void | Promise<void>;
   }): Promise<ExtensionMainViewSurface> {
     this.#assertReady();
     validateAuthority(input.authority);
+    const selectedText = input.selectedText;
+    if (input.authority.hostUi?.acceptsSelection ? !isExtensionSelectedText(selectedText) : selectedText !== undefined) {
+      throw new Error("The view does not match the message selection.");
+    }
     if (!SAFE_CONNECTION_ID.test(input.connectionId)) throw new Error("Extension main-view connection ID is invalid.");
     return this.#mutate(async () => {
       await this.#destroyExpired(this.#now());
@@ -291,6 +297,11 @@ export class ExtensionMainViewManager {
         const publisher = input.authority.routineEvents;
         const runtime = input.authority.runtime;
         const hostUi = input.authority.hostUi;
+        const placement = hostUi?.placement;
+        const contribution = placement?.kind === "contribution"
+          ? extension?.hostUi?.contributions.find(item => item.id === placement.id) : undefined;
+        if ((contribution?.position === "message.selection") !== !!hostUi?.acceptsSelection)
+          throw new Error("The original plugin selection control changed.");
         const hostView = hostUi === undefined ? undefined : hostUi.placement.kind === "page"
           ? extension?.hostUi?.views.find(view => view.id === hostUi.viewId && view.scope === "task" && extension.runtime?.tasks)
           : extensionHostUiView(extension?.hostUi, hostUi.placement);
@@ -338,7 +349,9 @@ export class ExtensionMainViewManager {
           authority: installedAuthority,
           connectionId: input.connectionId,
           ...(settingsBridgeScript === undefined ? {} : { settingsBridgeScript }),
-          ...(hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
+          ...(selectedText !== undefined ? { taskContextScript: selectionScript(selectedText, contribution?.arguments,
+            hostUi?.scope === "task" ? input.authority.taskView?.sessionId : undefined) }
+          : hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
             addEventListener("load", () => parent.postMessage({ type: "joko:composer-pet-ready", surfaceId: ${JSON.stringify(id)} }, "*"), { once: true });
           })();`, "utf8") }
           : hostUi?.placement.kind === "page" ? { taskContextScript: Buffer.from(`(() => {
@@ -776,6 +789,7 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
     || authority.mainView.title !== authority.settings.title)
     || authority.mobileSettings !== undefined && authority.settings === undefined) throw new Error("Extension settings authority is invalid.");
   if (authority.hostUi && (authority.settings || authority.runtime || authority.routineEvents || authority.library || authority.form
+    || authority.hostUi.acceptsSelection && (!authority.taskView || authority.hostUi.placement.kind !== "contribution" || authority.hostUi.contextEnabled)
     || (authority.hostUi.placement.kind === "page"
       ? !isExtensionTaskPageId(authority.hostUi.placement.id) || authority.hostUi.scope !== "task"
         || authority.taskView !== undefined || authority.hostUi.contextEnabled
@@ -784,6 +798,18 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
     || authority.hostUi.taskGeneration !== undefined && (!Number.isSafeInteger(authority.hostUi.taskGeneration) || authority.hostUi.taskGeneration < 0))) {
     throw new Error("Extension host view authority is invalid.");
   }
+}
+
+/** Only this isolated surface receives the click input. Never put selected
+ * text in the surface descriptor, asset URL, task context or package. */
+function selectionScript(selection: string, args?: Readonly<Record<string, unknown>>, sessionId?: string) {
+  const input = JSON.stringify({ ...args, selection }).replaceAll("<", "\\u003c");
+  return Buffer.from(`(() => {
+    const input = Object.freeze(JSON.parse(${JSON.stringify(input)}));
+    const api = { input };
+    ${sessionId === undefined ? "" : `api.taskContext = Object.freeze({ sessionId: ${JSON.stringify(sessionId)} });`}
+    Object.defineProperty(window, "joko", { value: Object.freeze(api), writable: false, configurable: false });
+  })();`, "utf8");
 }
 
 function copyAuthority(authority: ExtensionMainViewAuthority): ExtensionMainViewAuthority {

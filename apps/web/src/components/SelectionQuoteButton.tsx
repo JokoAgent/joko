@@ -1,5 +1,6 @@
 import { MessageSquarePlus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type JSX, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
+import { EXTENSION_SELECTED_TEXT_LIMIT, isExtensionSelectedText } from "@joko/contracts";
 import { createPortal } from "react-dom";
 import type { ComposerMessageSelectionQuoteDraft, ComposerSelectionQuoteDraft } from "../model.js";
 import {
@@ -30,9 +31,16 @@ export interface SelectionQuoteReadOptions {
 
 export interface SelectionAnchor {
   readonly quote: ComposerSelectionQuoteDraft;
+  readonly pluginText?: string;
   readonly x: number;
   readonly y: number;
   readonly placement: "above" | "below";
+}
+
+export interface SelectedReply {
+  readonly text: string;
+  readonly document: Document;
+  readonly dismiss: () => void;
 }
 
 interface RectBounds {
@@ -125,6 +133,16 @@ export function readSelectionInStream(
         ? {}
         : { sourceEventId: start.dataset.selectionQuoteSourceEventId })
     }])[0];
+    if (quote && !force && role === "assistant" && selection.rangeCount === 1 && !options.getQuoteText) {
+      const body = selectionNodeElement(range.startContainer)?.closest("[data-extension-selection]");
+      if (body && body === selectionNodeElement(range.endContainer)?.closest("[data-extension-selection]") && start.contains(body)) {
+        let left = 0, right = rawText.length;
+        while (left < right && (rawText[left] === "\n" || rawText[left] === "\r")) left++;
+        while (left < right && (rawText[right - 1] === "\n" || rawText[right - 1] === "\r")) right--;
+        const snippet = rawText.slice(left, Math.min(right, left + EXTENSION_SELECTED_TEXT_LIMIT)).replace(/[\uD800-\uDBFF]$/u, "");
+        if (isExtensionSelectedText(snippet)) return { quote, ...floatingAnchor, pluginText: snippet };
+      }
+    }
   }
   return quote === undefined ? undefined : { quote, ...floatingAnchor };
 }
@@ -138,6 +156,7 @@ export function SelectionQuoteButton({
   label,
   onCommit,
   onCommitMessageRange,
+  renderSelectionActions,
   onAskSideChat,
   sideChatLabel
 }: {
@@ -149,6 +168,7 @@ export function SelectionQuoteButton({
   readonly label: string;
   readonly onCommit: (quote: ComposerSelectionQuoteDraft) => void;
   readonly onCommitMessageRange?: (quotes: readonly ComposerSelectionQuoteDraft[]) => void;
+  readonly renderSelectionActions?: (acquire: () => SelectedReply | undefined) => ReactNode;
   readonly onAskSideChat?: (quote: ComposerSelectionQuoteDraft) => void;
   readonly sideChatLabel?: string;
 }): JSX.Element | null {
@@ -193,7 +213,11 @@ export function SelectionQuoteButton({
     const onSelectionChange = (): void => {
       if (anchorRef.current !== undefined) setAnchor(read());
     };
-    const hide = (): void => { cancelPointerSample(); if (anchorRef.current !== undefined) setAnchor(undefined); };
+    const hide = (event: Event): void => {
+      if (event.target === toolbar.current) return;
+      cancelPointerSample();
+      if (anchorRef.current !== undefined) setAnchor(undefined);
+    };
     const suppliedContextAttribute = container.hasAttribute("data-selection-quote-context");
     const suppliedJokoContextAttribute = container.hasAttribute("data-joko-selection-quote-context");
     if (!suppliedContextAttribute) container.setAttribute("data-selection-quote-context", "");
@@ -227,13 +251,44 @@ export function SelectionQuoteButton({
     };
   }, [commit, containerRef, getQuoteMetadata, getQuoteText, onCommit, onCommitMessageRange, sessionId, sourcePath]);
 
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [toolbarWidth, setToolbarWidth] = useState(0);
+  const activeSelection = visibleAnchor?.pluginText !== undefined;
+  useLayoutEffect(() => {
+    const node = toolbar.current;
+    if (!node || !activeSelection) return;
+    const measure = () => setToolbarWidth(node.getBoundingClientRect().width);
+    measure();
+    const Observer = node.ownerDocument.defaultView?.ResizeObserver;
+    if (!Observer) return;
+    const observer = new Observer(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activeSelection]);
   const ownerDocument = containerRef.current?.ownerDocument;
   const ownerWindow = ownerDocument?.defaultView;
   if (visibleAnchor === undefined || ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) return null;
+  const acquire = (): SelectedReply | undefined => {
+    const current = readSelectionInStream(sessionId, containerRef.current);
+    const selection = ownerWindow.getSelection();
+    if (!selection || !current?.pluginText || current.pluginText !== visibleAnchor.pluginText
+      || current.quote.kind !== "message" || visibleAnchor.quote.kind !== "message"
+      || visibleAnchor.quote.messageId !== current.quote.messageId) return;
+    const { anchorNode, focusNode, anchorOffset, focusOffset } = selection;
+    return { text: current.pluginText, document: ownerDocument, dismiss: () => {
+      const live = ownerWindow.getSelection();
+      if (live && anchorNode === live.anchorNode && focusNode === live.focusNode && anchorOffset === live.anchorOffset
+        && focusOffset === live.focusOffset && readSelectionInStream(sessionId, containerRef.current)?.pluginText === current.pluginText) {
+        live.removeAllRanges();
+        setAnchor(undefined);
+      }
+    } };
+  };
+  const margin = activeSelection ? Math.ceil(toolbarWidth / 2) + 8 : 0;
   return createPortal(
-    <div className="selection-quote-actions"
+    <div ref={toolbar} className="selection-quote-actions"
       style={{
-        left: `${clamp(visibleAnchor.x, BUTTON_MIN_X_PX, ownerWindow.innerWidth - BUTTON_RIGHT_MARGIN_PX)}px`,
+        left: `${clamp(visibleAnchor.x, Math.max(BUTTON_MIN_X_PX, margin), ownerWindow.innerWidth - Math.max(BUTTON_RIGHT_MARGIN_PX, margin))}px`,
         top: visibleAnchor.placement === "above"
           ? `${Math.max(visibleAnchor.y - BUTTON_GAP_PX, BUTTON_MIN_TOP_PX)}px`
           : `${Math.min(
@@ -249,6 +304,7 @@ export function SelectionQuoteButton({
       {onAskSideChat !== undefined && visibleAnchor.quote.kind !== "tool" && <button type="button" className="selection-quote-button"
         onMouseDown={(event) => event.preventDefault()} onClick={() => commit(quote => { if (quote.kind !== "tool") onAskSideChat(quote); })}>
         <MessageSquarePlus aria-hidden="true" /><span>{sideChatLabel}</span></button>}
+      {activeSelection && renderSelectionActions?.(acquire)}
     </div>,
     ownerDocument.body
   );

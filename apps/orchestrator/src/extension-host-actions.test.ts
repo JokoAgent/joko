@@ -1,4 +1,5 @@
-import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_HOST_UI_PERMISSION,
+  EXTENSION_HOST_UI_CONTEXT_PERMISSION } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
@@ -40,6 +41,19 @@ it("resolves only the inspected tool and arguments under a current approved loca
       hostUi: { extensionEntry: "main", commands: [action], contributions: [{ ...action, options: [{ value: "one", label: "One" }] },
         { ...action, id: "dynamic", dynamicItems: true }] } } as unknown as ExtensionCatalogDescriptor;
     expect(resolveHostAction({ ...request, kind: "command" }, extension, store)).toMatchObject({ tool: "approved", args: { scope: "fixed" } });
+    const selection = { ...action, id: "snippet", title: "Annotate", position: "message.selection" as const };
+    const approved: ExtensionCatalogDescriptor = { ...extension,
+      permissions: [...extension.permissions, { ...extension.permissions[0]!, id: EXTENSION_HOST_UI_CONTEXT_PERMISSION }],
+      hostUi: { ...extension.hostUi!, contributions: [...extension.hostUi!.contributions, selection,
+        { ...selection, id: "user", match: { roles: ["user"] } }, { ...selection, id: "hidden", visible: false }] } };
+    const input = { ...request, id: "snippet", selectedText: "  原文\n  🌲  " };
+    expect(resolveHostAction(input, approved, store).args).toEqual({ scope: "fixed", selection: input.selectedText });
+    expect(resolveHostAction({ ...input, selectedText: "x".repeat(128_000) }, approved, store).args.selection).toHaveLength(128_000);
+    for (const fields of [{ id: "user" }, { id: "hidden" }, { id: "choices", value: "one" }, { revision: 3n }, { generation: 3n },
+      { kind: "command" as const, id: "choices" }, { selectedText: undefined }, { selectedText: " " }, { selectedText: "\uD800" },
+      { selectedText: "x".repeat(128_001) }, { value: "one" }, { selectionToken: "another" }, { list: true as const }])
+      expect(() => resolveHostAction({ ...input, ...fields }, approved, store)).toThrow();
+    expect(() => resolveHostAction(input, { ...approved, permissions: extension.permissions }, store)).toThrow();
     expect(resolveHostAction({ ...request, value: "one" }, extension, store)).toMatchObject({ tool: "approved", args: { scope: "fixed", value: "one" } });
     for (const patch of [{ generation: 2n }, { revision: 2n }, { value: "two" }, { kind: "command" as const, value: "forged" },
       { id: "dynamic", value: "one" }, { id: "missing" }, { signal: AbortSignal.abort() }])

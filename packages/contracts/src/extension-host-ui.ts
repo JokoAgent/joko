@@ -3,6 +3,12 @@ export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_COMPOSER_COMPLETION_PERMISSION = "extension-composer-completion";
 export const EXTENSION_COMPOSER_ATTACHMENT_PERMISSION = "extension-composer-attachment";
 export const EXTENSION_COMPOSER_PET_PERMISSION = "extension-composer-pet";
+export const EXTENSION_SELECTED_TEXT_LIMIT = 128_000;
+
+export function isExtensionSelectedText(value: unknown): value is string {
+  return typeof value === "string" && value.length <= EXTENSION_SELECTED_TEXT_LIMIT && !!value.trim()
+    && !/[\uD800-\uDFFF]/u.test(value);
+}
 
 export const EXTENSION_HOST_UI_POSITIONS = [
   "composer.header",
@@ -14,6 +20,7 @@ export const EXTENSION_HOST_UI_POSITIONS = [
   "window.titlebar",
   "workdir.menu",
   "message.actions",
+  "message.selection",
   "message.menu",
   "turn.footer",
   "message.body",

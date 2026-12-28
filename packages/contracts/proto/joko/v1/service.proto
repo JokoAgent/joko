@@ -3286,6 +3286,9 @@ message OpenExtensionHostUiRequest {
     string page_id = 8;
   }
   optional uint64 expected_session_generation = 7;
+  // Only for a clicked message.selection contribution in the original task.
+  // The host supplies any fixed view arguments from the approved package.
+  optional string selected_text = 9;
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
@@ -3324,6 +3327,8 @@ message InvokeExtensionHostUiRequest {
   }
   optional string value = 7;
   optional string selection_token = 8;
+  // Exclusive of menu choices. Never supplied to a command or list request.
+  optional string selected_text = 9;
 }
 message InvokeExtensionHostUiResponse {
   bool completed = 1;

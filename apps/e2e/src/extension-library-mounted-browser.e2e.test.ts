@@ -106,6 +106,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const approved = await getExtension();
       expect(approved.setup?.attemptId).toBe(attemptId);
       expect(approved.hostUi?.contextEnabled).toBe(false);
+      expect(approved.hostUi?.contributions.some(control => control.position === "message.selection")).toBe(false);
       expect(approved.hostUi?.composerPet).toBeUndefined();
       expect(approved.hostUi?.contributions.map(control => control.contributionId)).toContain("task-inspection");
       expect(approved.hostUi?.contributions.some(control => ["suggest", "convert"].includes(control.contributionId))).toBe(false);
@@ -139,7 +140,7 @@ describe("mounted Extension Library main-view bridge", () => {
     const currentRequest = { ...request, expectedRevision: binding.revision };
     expect(binding.hostUi?.contributions.map(item => item.contributionId))
       .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority",
-        "suggest", "convert", "directory", "task-title", "answer"]);
+        "suggest", "convert", "directory", "task-title", "selected-view", "selected-tool", "selected-user", "answer"]);
     expect(binding.hostUi?.contextEnabled).toBe(true);
     expect(binding.hostUi?.hasSettings).toBe(true);
     expect(binding.hostUi?.supportsTaskPages).toBe(true);
@@ -152,6 +153,14 @@ describe("mounted Extension Library main-view bridge", () => {
     const commandRequest = { ...currentRequest, placement: { case: "commandId" as const, value: "inspect-current-task" } };
     const liveGeneration = (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
     const action = { extensionId, sessionId, expectedRevision: binding.revision, expectedSessionGeneration: liveGeneration };
+    const selection = { ...action, placement: { case: "contributionId" as const, value: "selected-view" } };
+    await expect(owner.clients.extension.openExtensionHostUi(selection)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(owner.clients.extension.openExtensionHostUi({ ...selection, expectedSessionGeneration: liveGeneration + 1n, selectedText: "test" }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, selectedText: "test" }))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(owner.clients.extension.openExtensionHostUi({ ...selection, selectedText: "test",
+      placement: { case: "contributionId", value: "selected-user" } })).rejects.toMatchObject({ code: Code.PermissionDenied });
     const dynamic = { ...action, contributionId: "options-list" };
     const list = () => owner.clients.extension.listExtensionHostUiItems(dynamic);
     await expect(fixture.anonymous.extension.listExtensionHostUiItems(dynamic)).rejects.toMatchObject({ code: Code.Unauthenticated });
@@ -768,6 +777,38 @@ describe("mounted Extension Library main-view bridge", () => {
       await timeline.getByText(answer, { exact: true }).waitFor();
       const display = timeline.locator("select.extension-host-display");
       await display.waitFor();
+      const selectSnippet = () => timeline.locator(".message-assistant__body").evaluate((body, text) => {
+        const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
+        const left = node.textContent!.indexOf(text);
+        const range = document.createRange();
+        range.setStart(node, left);
+        range.setEnd(node, left + text.length);
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      }, " Pi plugin ");
+      await selectSnippet();
+      const inspect = page.getByRole("button", { name: "Inspect selected reply" });
+      await inspect.waitFor();
+      expect(await page.getByRole("button", { name: "User selection only" }).count()).toBe(0);
+      expect(await pending(source)).toBeUndefined();
+      await inspect.click();
+      const dialog = page.getByRole("dialog", { name: "Inspect selected reply" });
+      const selectedView = dialog.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => selectedView.textContent(), text =>
+        text === source + ":" + JSON.stringify({ filter: "snippet", selection: " Pi plugin " }), "only clicked text in the original isolated view");
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await selectSnippet();
+      await page.getByRole("button", { name: "Annotate selected reply" }).click();
+      const selectionApproval = await approval(source);
+      await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click();
+      expect((await decision(selectionApproval, InteractionState.RESOLVED)).interaction?.resolution?.decision)
+        .toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
+      await waitFor(async () => (await owner.clients.extension.listExtensionHostUiItems({ extensionId, sessionId: source,
+        expectedRevision: binding.revision, expectedSessionGeneration: generation, contributionId: "options-list" })).items[0]?.title,
+      value => value === "Selected text received", "original task and exact untrimmed snippet received by the approved tool");
       expect(await display.count()).toBe(1);
       expect(await display.locator("option").nth(1).textContent()).toContain("Answer details");
       await display.selectOption({ index: 1 });
@@ -826,6 +867,9 @@ describe("mounted Extension Library main-view bridge", () => {
       await page.goto(pi.baseUrl + "/#/tasks/" + source);
       await timeline.getByText(answer, { exact: true }).waitFor();
       expect(await display.count()).toBe(0);
+      await selectSnippet();
+      await page.locator(".selection-quote-actions").waitFor();
+      expect(await page.locator("[data-plugin-selection]").count()).toBe(0);
       expect(await pending(source)).toBeUndefined();
       expect(pi.application.store.listRuns({ sessionId: source }).map(item => item.descriptor.id)).toEqual([runId]);
     } finally {

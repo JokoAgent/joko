@@ -1817,6 +1817,22 @@ test("group assistant reply sources preserve the exact reply and question IDs on
   }
 });
 
+test("selected replies are optional on host actions and views and distinct from a menu token", () => {
+  for (const schema of [contract.InvokeExtensionHostUiRequestSchema, contract.OpenExtensionHostUiRequestSchema]) {
+    assert.equal(schema.fields.find(field => field.name === "selected_text")?.number, 9);
+    const request = { sessionId: "task", extensionId: "plugin", expectedRevision: { value: 3n }, expectedSessionGeneration: 7n,
+      placement: { case: "contributionId", value: "quote" } };
+    const roundTrip = input => fromBinary(schema, toBinary(schema, create(schema, input)));
+    assert.equal(roundTrip(request).selectedText, undefined);
+    for (const selectedText of ["", "  片段\n🌲 ", "x".repeat(128000)]) {
+      const read = roundTrip({ ...request, selectedText });
+      assert.equal(read.selectedText, selectedText);
+      assert.equal(read.selectionToken, undefined);
+      assert.deepEqual(read.placement, request.placement);
+    }
+  }
+});
+
 test("plugin settings retain every explicit scalar override, including falsy values, on the wire", () => {
   const schema = contract.ExtensionHostSettingPatchSchema;
   assert.equal(schema.fields.find(field => field.name === "fields")?.number, 1);

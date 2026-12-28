@@ -67,7 +67,7 @@ import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments, visibleSe
 import { executableRecoveryActions, type RecoveryActionContext } from "./coding-ui-behavior.js";
 import { InlinePlanCard } from "./InlinePlanCard.js";
 import { GeneratedFilesCard } from "./GeneratedFilesCard.js";
-import { ExtensionBodyDisplay, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionBodyDisplay, ExtensionHostUiSlot, ExtensionSelectionActions } from "./ExtensionHostUi.js";
 import { assistantForkBlockedMessageIds, finalAssistantMessageIds, resolveMessageDeleteTarget, resolveMessageForkTarget } from "./message-actions.js";
 import { SelectionQuoteButton } from "./SelectionQuoteButton.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
@@ -1668,8 +1668,9 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
       </div>
       {messageNavRailEnabled && <MessageNavRail entries={messageNavEntries} scrollRef={scrollRef} contentRef={contentRef} bottomOffset={bottomInset} resetKey={JSON.stringify([ownerKey, viewportOwnerKey])} estimateEntryTop={estimateMessageNavEntryTop} onWheelIntent={handleTimelineWheelIntent} onCoverageChange={setMessageNavRailCoversNavigation} onJump={jumpToMessageNavEntry} t={t} />}
       {previousMessageEntry !== undefined && !messageNavRailCoversNavigation && <PrevMessageJumpChip preview={previousMessageEntry.preview} label={t("timeline.jumpPreviousQuestion", { preview: previousMessageEntry.preview })} onClick={jumpToPreviousMessage} />}
-      {onAddSelectionToComposer !== undefined && shareSelection === undefined && <SelectionQuoteButton key={sessionId} sessionId={sessionId} containerRef={scrollRef} label={t("timeline.addToChat")}
+      {onAddSelectionToComposer !== undefined && shareSelection === undefined && <SelectionQuoteButton key={JSON.stringify([ownerKey, sessionId])} sessionId={sessionId} containerRef={scrollRef} label={t("timeline.addToChat")}
         onCommit={(quote) => onAddSelectionToComposer([quote])}
+        renderSelectionActions={acquire => <ExtensionSelectionActions sessionId={sessionId} acquire={acquire} />}
         onCommitMessageRange={partnerConversation === undefined || partnerConversation.kind === "task" ? onAddSelectionToComposer : undefined}
         onAskSideChat={onAskSideChat} sideChatLabel={t("session.sideChat")} />}
       {(!following || topPinned !== undefined && topPinned === replyKey) && (
@@ -2064,7 +2065,8 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
       ? <ExtensionCard card={item.assistantPresentationCard} t={t} readOnly />
       : <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.pairedTaskMessageSource || !!item.partnerPrivateOrigin || item.streaming}
           presentation={{ message: { clientId: item.id, role: "assistant", content: displayText, isStreaming: false } }}>
-        <div className="markdown message-assistant__body" data-selection-quote-body={quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>
+        <div className="markdown message-assistant__body" data-selection-quote-body={quoteBody}
+          data-extension-selection={item.pairedTaskMessageSource || selectionActive ? undefined : quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>
         </ExtensionBodyDisplay>}
     {item.samplingInterrupted && <p className="message-assistant__sampling-interrupted muted" role="note">{t("timeline.samplingInterrupted")}</p>}
     {attachments}

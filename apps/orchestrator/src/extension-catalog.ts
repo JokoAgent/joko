@@ -1037,6 +1037,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
 function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequirement & { readonly kind: "confirmation" })[] {
   if (!hostUi) return [];
   const toolActions = hostUi.commands?.some(command => command.tool) || hostUi.contributions.some(control => control.tool);
+  const selections = hostUi.contributions.some(control => control.position === "message.selection");
   return [
     ...(hostUi.contributions.length || hostUi.commands?.length || hostUi.settings?.length || hostUi.views.some(view => view.scope === "task") ? [{
       id: EXTENSION_HOST_UI_PERMISSION, label: "Plugin controls · 插件控件",
@@ -1045,9 +1046,12 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
         : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false
     }] : []),
-    ...(hostUi.capabilities?.includes("context") ? [{
+    ...(hostUi.capabilities?.includes("context") || selections ? [{
       id: EXTENSION_HOST_UI_CONTEXT_PERMISSION, label: "Selected task content · 选中的任务内容",
-      description: "When you select a plugin display, it can read that message, tool detail or working directory. · 当你选择插件视图时，允许它读取该条消息、工具详情或工作目录。",
+      description: [
+        ...(hostUi.capabilities?.includes("context") ? ["When you select a plugin display, it can read that message, tool detail or working directory. · 当你选择插件视图时，允许它读取该条消息、工具详情或工作目录。"] : []),
+        ...(selections ? ["When you click its selection action, this plugin receives the selected reply text. · 点击插件的选区操作时，允许它读取你选中的回复文字。"] : [])
+      ].join(" "),
       kind: "confirmation" as const, required: false
     }] : []),
     ...(hostUi.contributions.some(item => item.position === "composer.completion") ? [{
