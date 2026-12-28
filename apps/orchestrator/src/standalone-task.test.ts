@@ -851,6 +851,7 @@ it("replaces only the original infrastructure attempt and counts every actual co
     expect(standaloneRetryLineage(failed, scope, 1)).toMatchObject({ retryCount: 1, replacesTrialAttemptId: source.sessionId });
   }
   for (const code of ["PI_RETRY_EXHAUSTED", "CLAUDE_CODE_MODEL_UNAVAILABLE", "CLAUDE_CODE_BILLING_UNAVAILABLE",
+    "REQUEST_BUDGET_EXCEEDED", "CODEX_MODEL_ACCESS_DENIED", "CLAUDE_CODE_MODEL_ACCESS_DENIED",
     "BACKEND_INSTANCE_UNAVAILABLE", "BACKEND_INSTANCE_STALE", "BACKEND_DISPATCH_FAILED",
     "PI_PROCESS_SPAWN_FAILED", "PI_RUNTIME_START_FAILED", "CLAUDE_CODE_STREAM_ENDED"]) {
     expect(standaloneExecutionClass("failed", code)).toBe("ERRORED_INFRA");
