@@ -34,6 +34,7 @@ import {
 } from "../model.js";
 import type { DelayedNewSessionDraft } from "../new-session-flow.js";
 import { NewSessionPage } from "./NewSessionPage.js";
+import { attachRegionCapture } from "../region-capture-composer.js";
 
 let latestEditorProps: { readonly knownWorkspacePaths?: readonly string[]; readonly document?: JSONContent; readonly editable?: boolean; readonly onDocumentChange?: (document: JSONContent, isComposing: boolean, mapRanges?: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]) => void } | undefined;
 let renderVoiceSelection = false;
@@ -401,7 +402,7 @@ describe("new-task native draft recovery", () => {
     expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe(options.draft.text);
   });
 
-  it.each(["ask", "explain", "translate", "extract"] as const)("handles screenshot %s without sending the restored new-task draft", async action => {
+  function screenshotDraft() {
     const model: ModelView = {
       backendId: "backend-1", providerId: "source-one", providerName: "Source one", modelId: "image-model", name: "Image model",
       available: true, supportsImages: true, supportsFast: false, inputModalities: ["text", "image"], outputModalities: ["text"],
@@ -415,6 +416,40 @@ describe("new-task native draft recovery", () => {
     const previous = { id: "original", kind: "image" as const, file: new File(["original"], "original.png", { type: "image/png" }) };
     const draft: NewSessionLocalDraft = { ...restoredDraft(), nativeStart: { kind: "fresh" }, providerId: model.providerId,
       modelId: model.modelId, attachments: [previous], browserComments: [browserComment("kept", 1)] };
+    return { previous, draft, snapshotValue };
+  }
+
+  it("appends the menu capture to the existing new-task draft alongside its text, images and annotations", async () => {
+    vi.useFakeTimers();
+    const start = vi.fn(async (_owner: string, _key: string) => true);
+    vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: [], regionCapture: { startForDraft: start } });
+    const { previous, draft, snapshotValue } = screenshotDraft();
+    const original = controller({ discover: async () => [], snapshotValue, draft, profile: connectionProfile("profile", "server") });
+    const api = { ...original, state: { ...original.state, connectionGeneration: 1 } };
+    const onSubmit = vi.fn(async () => {});
+    const { container } = await renderPage(api, onSubmit);
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".composer-add-menu__trigger")).click());
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent?.includes("composer.captureHere"));
+    expect(item).toBeDefined();
+    await act(async () => item!.click());
+    expect(start).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1_100));
+    expect(start).toHaveBeenCalledOnce();
+    const [owner, draftKey] = start.mock.calls[0]!;
+    const file = new File(["region"], "selection.png", { type: "image/png" });
+    await act(async () => {
+      expect(await attachRegionCapture({ doc: document, owner, draftKey, image: { id: "region", file, kind: "image" },
+        current: () => true })).toBe("inserted");
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(850));
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text: draft.text,
+      attachments: [expect.objectContaining({ file: previous.file }), expect.objectContaining({ file })],
+      browserComments: [expect.objectContaining({ id: "kept" })] }));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(["ask", "explain", "translate", "extract"] as const)("handles screenshot %s without sending the restored new-task draft", async action => {
+    const { previous, draft, snapshotValue } = screenshotDraft();
     const api = controller({ discover: async () => [], snapshotValue, draft });
     const onRegionCaptureConsumed = vi.fn(), onSubmit = vi.fn(async () => {});
     const file = new File(["image"], "region.png", { type: "image/png" });

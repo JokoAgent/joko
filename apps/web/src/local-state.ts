@@ -29,6 +29,7 @@ import {
 } from "./navigation-layout.js";
 import { persistentWebSecretEncryptionAvailable, randomUuid, sha256HexSync } from "./web-crypto.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
+import { newCaptureAddress, type CaptureDestination } from "./region-capture-composer.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
   readRendererPreferenceValues, rendererPreferenceCount, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
   type DesktopAppearanceField, type DesktopAppearanceRequest, type DesktopAppearanceValues } from "@joko/contracts";
@@ -1703,6 +1704,53 @@ export class LocalState {
   async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application",
     paired?: PairedDraftTask & { owner: string }): Promise<void> {
     await this.writeDraft(serverId, profileId, sessionId, draft, undefined, surface, paired);
+  }
+
+  /** A closed capture target can receive an image without reopening the pane
+   * or replacing an intervening write. Never create a new destination profile. */
+  async appendDetachedScreenshot(profile: ConnectionProfile, destination: CaptureDestination, image: AttachmentDraft, current: () => boolean): Promise<boolean> {
+    const { policy, address } = destination;
+    if (!current() || !policy.images || image.file.type !== "image/png" || image.kind !== "image" || !image.id
+      || policy.maximumBytes !== undefined && image.file.size > policy.maximumBytes) return false;
+    const owner = extensionSettingsProfileKey(profile);
+    const task = address.kind === "task" ? address.sessionId : undefined;
+    const key = address.kind === "task" ? sessionDraftKey(profile.serverId, profile.id, address.sessionId, "application")
+      : newSessionDraftKey([profile.serverId, profile.id, ...(address.contacts ? ["contacts"] : [])].join("\u0000"));
+    const tx = this.#database.transaction([DRAFT_STORE, PROFILE_STORE], "readwrite");
+    const store = tx.objectStore(DRAFT_STORE), done = transactionDone(tx);
+    const [existing, stored, retired, pending] = await Promise.all([
+      requestResult<unknown>(store.get(key)), requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      task ? readDraftRetirement(store, profile.serverId, profile.id, task) : undefined,
+      task ? requestResult<PendingPairedDraft | undefined>(store.get("paired-outbox:" + key)) : undefined
+    ]);
+    if (!stored || extensionSettingsProfileKey(stored) !== owner || retired || !current()) { await done; return false; }
+    const add = (value: PersistedComposerDraft | PersistedNewSessionLocalDraft) => {
+      if (!Array.isArray(value.attachments) || !Array.isArray(value.browserComments) || value.attachments.some(saved => saved.id === image.id)
+        || policy.maximumItems !== undefined && value.attachments.length + value.browserComments.length >= policy.maximumItems) return;
+      return [...value.attachments, persistAttachment(image)];
+    };
+    let paired = false;
+    if (address.kind === "task") {
+      const row = currentDraftRecord(existing);
+      const draft = row?.draft ?? persistComposerDraft({ text: "", mentions: [], attachments: [], deliveryMode: "prompt" });
+      const attachments = add(draft), revision = (row?.revision ?? 0) + 1;
+      if (!attachments || !Number.isSafeInteger(revision) || pending && (pending.owner !== owner || pending.id !== task
+        || pending.revision !== row?.revision)) { await done; return false; }
+      store.put({ revision, draft: { ...draft, attachments } }, key);
+      if (pending) { store.put({ ...pending, revision }, "paired-outbox:" + key); paired = true; }
+    } else {
+      const restored = restoreNewSessionLocalDraft(existing);
+      if (!restored || newCaptureAddress(restored).identity !== address.identity) { await done; return false; }
+      const saved = existing as PersistedNewSessionLocalDraft, attachments = add(saved);
+      if (!attachments || saved.attachments.length !== restored.attachments.length
+        || saved.pairedOutbox && saved.pairedOutbox.owner !== owner) { await done; return false; }
+      store.put({ ...saved, attachments, ...(saved.pairedOutbox && { pairedOutbox: { ...saved.pairedOutbox, token: randomUuid() } }) }, key);
+      paired = !!saved.pairedOutbox;
+    }
+    await done;
+    if (task) this.#draftProtectionChanged();
+    if (paired) this.pairedDraftChanges.dispatchEvent(new Event("pending"));
+    return true;
   }
 
   async saveDraftIfRevision(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, expectedRevision: number, surface: SessionDraftSurface = "application"): Promise<number | undefined> {

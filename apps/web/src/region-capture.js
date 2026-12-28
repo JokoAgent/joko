@@ -31,7 +31,7 @@ let canRecord = false;
 const chinese = {
   choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
-  undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到新任务", cancel: "关闭",
+  undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到草稿", cancel: "关闭",
   languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", ask: "在新任务中提问", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
   unavailable: "无法完成截图操作。", noWindows: "没有可截取的窗口。", select: "选择窗口", closed: "操作未完成。",
   scroll: "滚动截图", video: "录制视频", audio: "音频", microphone: "麦克风", systemAudio: "电脑声音",

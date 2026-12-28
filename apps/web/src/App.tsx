@@ -74,6 +74,7 @@ import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-n
 import { useViewedWorkerAttention, workerPaneOwner, type WorkerAttentionReceipts } from "./use-viewed-worker-attention.js";
 import { ordinaryViewedTask, useViewedTaskAttention } from "./use-viewed-task-attention.js";
 import type { FirstInputAcceptance, RegionCaptureTaskAttachment } from "./new-session-flow.js";
+import { attachRegionCapture, releaseCaptureTickets } from "./region-capture-composer.js";
 import {
   comboToElectronAccelerator, currentAppShortcutPlatform, effectiveAppShortcutCombos, isPartnerShortcutId,
   matchesAppShortcutEvent, partnerIdFromShortcut, type AppShortcutId, type AppShortcutOverrides
@@ -396,23 +397,56 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const connectionOwner = authenticatedConnectionKey(state);
   const regionCaptureOwner = useRef(connectionOwner);
   regionCaptureOwner.current = connectionOwner;
-  const [regionAttachment, setRegionAttachment] = useState<RegionCaptureTaskAttachment & { readonly owner: string }>();
+  const [layoutNotice, setLayoutNotice] = useState<string>();
+  const regionDestination = useRef({ controller, t });
+  regionDestination.current = { controller, t };
+  const [regionQueue, setRegionQueue] = useState<readonly (RegionCaptureTaskAttachment & { readonly owner: string })[]>([]);
+  const regionAttachment = regionQueue[0];
   useEffect(() => {
     const capture = window.jokoDesktop?.regionCapture;
-    if (!capture || auxiliaryApplicationWindow) return;
-    return capture.onAttachment(({ id, owner, name, bytes, action, language }) => {
-      if (regionCaptureOwner.current !== owner) return;
-      setRegionAttachment({ id, owner, action, language, file: new File([new Uint8Array(bytes)], name, { type: "image/png" }) });
-      const route = controller.state.route;
-      if (route.kind !== "newSession" || route.contactsDraft !== undefined) {
-        controller.navigate({ kind: "newSession" }, { isCurrent: () => regionCaptureOwner.current === owner });
-      }
+    if (!capture || !connectionOwner || auxiliaryApplicationWindow) return;
+    let epoch: object | undefined = {};
+    const retire = () => { epoch = undefined; releaseCaptureTickets(document, connectionOwner); setRegionQueue([]); };
+    const restore = () => { epoch ??= {}; };
+    window.addEventListener("pagehide", retire);
+    window.addEventListener("pageshow", restore);
+    const stop = capture.onAttachment(({ id, owner, name, bytes, action, language, draftKey }) => {
+      const receiving = epoch;
+      const current = () => receiving !== undefined && epoch === receiving && regionCaptureOwner.current === connectionOwner;
+      if (!current() || connectionOwner !== owner) return;
+      const file = new File([new Uint8Array(bytes)], name, { type: "image/png" });
+      const failed = () => { if (current()) setLayoutNotice(regionDestination.current.t("composer.captureNotAttached")); };
+      const deliver = async () => {
+        if (action === "attach") {
+          const outcome = await attachRegionCapture({ doc: document, owner, draftKey, image: { id, file, kind: "image" }, current,
+            save: (destination, image, check) => regionDestination.current.controller.appendDetachedScreenshot?.(destination, image, check)
+              ?? Promise.resolve(false) });
+          if (!current() || outcome === "inserted") return;
+          if (outcome === "stored") { setLayoutNotice(regionDestination.current.t("composer.captureStored")); return; }
+          if (outcome === "unavailable") { failed(); return; }
+        }
+        setRegionQueue(previous => [...previous, { id, owner, action, language, file }]);
+      };
+      void deliver().catch(failed);
     });
-  }, [auxiliaryApplicationWindow, controller.state.route, controller.navigate]);
+    return () => {
+      stop();
+      retire();
+      window.removeEventListener("pagehide", retire);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [connectionOwner, auxiliaryApplicationWindow]);
   useEffect(() => {
-    if (regionAttachment !== undefined && regionAttachment.owner !== connectionOwner) setRegionAttachment(undefined);
-    if (regionAttachment === undefined) return;
-    const timeout = window.setTimeout(() => setRegionAttachment(value => value === regionAttachment ? undefined : value), 30_000);
+    if (!regionAttachment || regionAttachment.owner !== connectionOwner) return;
+    const { controller: destination } = regionDestination.current;
+    const route = destination.state.route;
+    if (route.kind !== "newSession" || route.contactsDraft !== undefined) {
+      destination.navigate({ kind: "newSession" }, { isCurrent: () => regionCaptureOwner.current === connectionOwner });
+    }
+    const timeout = window.setTimeout(() => {
+      setRegionQueue(queue => queue.filter(value => value !== regionAttachment));
+      setLayoutNotice(regionDestination.current.t("composer.captureNotAttached"));
+    }, 30_000);
     return () => window.clearTimeout(timeout);
   }, [connectionOwner, regionAttachment]);
   const [renameRequest, setRenameRequest] = useState<{
@@ -438,7 +472,6 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const [desktopPageSearchOpen, setDesktopPageSearchOpen] = useState(false);
   const actionFlightRef = useRef(0);
   const taskLinkCopyRef = useRef(0);
-  const [layoutNotice, setLayoutNotice] = useState<string>();
   const offlineInbox = useOfflineTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
   const pairedInbox = usePairedTaskInbox(controller, setLayoutNotice, t("inbox.offlineRejected"));
   const inboxOwner = offlineInbox.offline ? offlineInbox.owner : connectionOwner;
@@ -3857,7 +3890,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             projectPickerRequest={projectPickerRequest}
             onProjectPickerRequestConsumed={(requestId) => setProjectPickerRequest((current) => current?.requestId === requestId ? undefined : current)}
             regionCaptureAttachment={regionAttachment !== undefined && regionAttachment.owner === connectionOwner ? regionAttachment : undefined}
-            onRegionCaptureConsumed={(id) => setRegionAttachment(value => value?.id === id ? undefined : value)}
+            onRegionCaptureConsumed={(id) => setRegionQueue(queue => queue.filter(item => item.id !== id))}
             navigationOpen={navigationOpen}
             t={t}
             onOpenNavigation={() => setWindowNavigationOpen(true)}

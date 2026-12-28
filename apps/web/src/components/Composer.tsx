@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   MessageSquarePlus,
   Paperclip,
+  ScanLine,
   Send,
   Sparkles,
   Terminal,
@@ -48,6 +49,8 @@ import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActi
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
+import { taskCaptureAddress, useRegionCaptureComposer } from "../region-capture-composer.js";
 import { ExtensionComposerPet, ExtensionHostUiSlot, useExtensionComposerScope, usePluginApprovalPending } from "./ExtensionHostUi.js";
 import { useExtensionComposer, type PluginSuggestion } from "./extension-composer.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
@@ -1468,8 +1471,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return true;
   };
 
-  const addFiles = (files: FileList | readonly File[], annotationStrokes?: AttachmentDraft["annotationStrokes"]): void => {
-    if (composerLocked) return;
+  const canEditNextDraft = submissionKind === "send" && !offline && !composerEditorLocked && hydratedSession === session.id
+    && (partnerConversation === undefined || partnerConversation.confirmed);
+  const addFiles = (files: FileList | readonly File[], annotationStrokes?: AttachmentDraft["annotationStrokes"], nextDraft = false): void => {
+    if (composerLocked && !(nextDraft && canEditNextDraft)) return;
     setAttachmentError(undefined);
     const maximumItems = attachmentPolicy.maximumItems;
     const maximumBytes = attachmentPolicy.maximumBytes;
@@ -1497,6 +1502,15 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       setAttachments((current) => [...current, ...next]);
     }
   };
+
+  const startCapture = useRegionCaptureComposer({
+    owner: session.remoteWorkspace?.kind === "ssh" || workspace?.remoteWorkspace?.kind === "ssh"
+      ? undefined : authenticatedConnectionKey(controller.state), address: taskCaptureAddress(session), root: voiceRoot,
+    policy: attachmentPolicy, disabled: readOnly || effectiveBashMode, locked: composerLocked,
+    close: () => closePalette(false), failed: () => setAttachmentError(t("composer.captureUnavailable")),
+    insert: file => { addFiles([file]); richEditorRef.current?.focus("end"); },
+    insertDuringSend: canEditNextDraft ? file => { addFiles([file], undefined, true); richEditorRef.current?.focus("end"); } : undefined
+  });
 
   const addUserFiles = (source: FileList | readonly File[]) => {
     if (composerLocked || effectiveBashMode) return;
@@ -3383,6 +3397,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
                 count={extraDirectoryIds?.length}
               >
                 {palette === "add" && <><div className="composer-add-menu__actions" role="menu">
+                  {startCapture && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => void startCapture()}>
+                    <ScanLine aria-hidden="true" /><span><strong>{t("settings.shortcuts.items.capture-region.label")}</strong><small>{t("composer.captureHere")}</small></span>
+                  </button>}
                   {(attachmentPolicy.images || attachmentPolicy.files) && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => openAttachmentPicker()}><Paperclip aria-hidden="true" /><span><strong>{t("composer.attach")}</strong><small>{t("composer.attachments")}</small></span></button>}
                   {canMention && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openInlineMentionPalette}><AtSign aria-hidden="true" /><span><strong>{t("composer.mention")}</strong><small>{t("composer.mentionCount", { count: mentionCatalogItems.filter((item) => item.disabled !== true).length })}</small></span></button>}
                   {!beforeCheckout && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openCommandMenu}><Sparkles aria-hidden="true" /><span><strong>{t("composer.commands")}</strong><small>{availableCommandItems.length}</small></span></button>}

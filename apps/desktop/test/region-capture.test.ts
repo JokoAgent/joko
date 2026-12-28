@@ -54,14 +54,23 @@ it("offers desktop capture on local X11 only and rejects Wayland, forwarded addr
 it("keeps translation in the focused capture and resolves its target from the Desktop owner at export", async () => {
   const home = await mkdtemp(join(tmpdir(), "joko-capture-"));
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const translations = new ScreenshotTranslationStore(join(home, "target.json")), deliver = vi.fn(() => true);
+  const translations = new ScreenshotTranslationStore(join(home, "target.json")), deliver = vi.fn((_owner: unknown, _file: unknown) => true);
   let owner = { owner: "node", documentOccurrence: "window" };
   const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
     dark: () => false, node: () => owner, installResources: () => {}, canStopByShortcut: () => false, translations, deliver });
   onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
   host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
   const call = async (name: keyof typeof REGION_CAPTURE_IPC, ...args: unknown[]) => handlers.get(REGION_CAPTURE_IPC[name])!(capture.event, ...args);
-  await host.begin();
+  for (const draftKey of ["", "a".repeat(257)]) expect(await host.begin({ owner: "node", draftKey })).toBe(false);
+  expect(await host.begin({ owner: "other", draftKey: "target" })).toBe(false);
+  expect(await host.begin({ owner: "node", draftKey: "target" })).toBe(true);
+  expect(await host.begin({ owner: "node", draftKey: "second" })).toBe(false);
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  expect(await host.begin({ owner: "node", draftKey: "third" })).toBe(false);
+  expect(await call("action", "attach", capture.png)).toBe(true);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(owner, expect.objectContaining({ action: "attach", draftKey: "target", language: "" }));
+  deliver.mockClear();
+  expect(await host.begin({ owner: "node", draftKey: "only-attach" })).toBe(true);
   expect(await call("read")).toMatchObject({ attachAvailable: true, translation: { preference: "ui", language: "en" } });
   await expect(call("setTranslation", "zh-TW")).rejects.toThrow();
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
@@ -75,11 +84,13 @@ it("keeps translation in the focused capture and resolves its target from the De
   expect(deliver).not.toHaveBeenCalled();
   expect(await call("action", "translate", capture.png, "pt-BR")).toBe(true);
   expect(deliver).toHaveBeenCalledWith(owner, expect.objectContaining({ action: "translate", language: "pt-BR" }));
+  expect(deliver.mock.calls[0]?.[1]).not.toHaveProperty("draftKey");
   await expect(call("setTranslation", "de")).rejects.toThrow();
-  await host.begin();
+  expect(await host.begin({ owner: "node", draftKey: "only-attach" })).toBe(true);
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   expect(await call("action", "ask", capture.png)).toBe(true);
   expect(deliver).toHaveBeenLastCalledWith(owner, expect.objectContaining({ action: "ask", language: "", bytes: new Uint8Array(capture.png) }));
+  expect(deliver.mock.calls[1]?.[1]).not.toHaveProperty("draftKey");
   await host.begin();
   expect(await call("read")).toMatchObject({ translation: { preference: "pt-BR" } });
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });

@@ -41,6 +41,7 @@ import {
   Menu,
   MessageSquarePlus,
   Paperclip,
+  ScanLine,
   Send,
   Shield,
   Sparkles,
@@ -147,6 +148,7 @@ import { ModelSourceNotice } from "./ModelSourceNotice.js";
 import { modelSourceAccess, type ModelSourceSelection } from "../model-source-access.js";
 import { PermissionSelector, permissionLabel } from "./PermissionSelector.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
+import { newCaptureAddress, useRegionCaptureComposer } from "../region-capture-composer.js";
 import { ObjectiveDialog, objectiveLimitsFromDialog, type ObjectiveDialogLimits } from "./ObjectiveDialog.js";
 import { PersonalDevelopmentSettings, rememberPersonalDevelopmentDoctor, type PersonalDevelopmentLaunch } from "./PersonalDevelopmentSettings.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
@@ -2476,6 +2478,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     images: attachmentPolicy.images,
     files: attachmentPolicy.files
   });
+  const startCapture = useRegionCaptureComposer({
+    owner: selected?.remoteWorkspace?.kind === "ssh" || workspace?.remoteWorkspace?.kind === "ssh"
+      ? undefined : authenticatedConnectionKey(controller.state), root: voiceRoot, policy: attachmentPolicy,
+    address: newCaptureAddress({ selection: selection ?? { kind: "unselected" }, providerId: modelSelection?.providerId ?? "",
+      modelId: modelSelection?.modelId ?? "", taskModelGroupId: taskModelGroupsAllowed ? taskModelGroupId : undefined,
+      contactsDialogue: contactsDialogueRef.current }),
+    disabled: externalHistorySelected, locked: !hydrated || hydratedProfileScope !== profileScope || submitting || voice.active,
+    close: () => closePalette(false), failed: () => setAttachmentError(t("composer.captureUnavailable")),
+    insert: file => { addFiles([file]); richEditorRef.current?.focus("end"); }
+  });
   const consumedRegionCapture = useRef<string | undefined>(undefined);
   const pendingCapture = useRef<{ id: string; destination: string } | undefined>(undefined);
   const captureDestination = JSON.stringify([profileScope, controller.state.connectionGeneration, selectionKey, selected?.revision.toString(),
@@ -3804,6 +3816,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   >
                     {palette === "add" && <><div className="composer-add-menu__actions" role="menu">
                       {goalCommandSupported && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openObjectiveDialog}><TargetIcon aria-hidden="true" /><span><strong>{t("objective.newAction")}</strong><small>{t("objective.dialogDescription")}</small></span></button>}
+                      {startCapture && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => void startCapture()}>
+                        <ScanLine aria-hidden="true" /><span><strong>{t("settings.shortcuts.items.capture-region.label")}</strong><small>{t("composer.captureHere")}</small></span>
+                      </button>}
                       {(attachmentPolicy.images || attachmentPolicy.files) && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => openAttachmentPicker()}><Paperclip aria-hidden="true" /><span><strong>{t("composer.attach")}</strong><small>{t("composer.attachments")}</small></span></button>}
                       {canMention && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => {
                         if (mentionPolicy.directories) {

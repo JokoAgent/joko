@@ -9533,6 +9533,14 @@ function registerIpc(): void {
     selectedRegionCaptureShortcut = accelerator;
     return configureRegionCaptureShortcut();
   });
+  ipcMain.handle("joko:region-capture:compose", async (event, occurrence: unknown, owner: unknown, draftKey: unknown) => {
+    if (!desktopRegionCapture || quitting || process.platform !== "darwin" && process.platform !== "win32"
+      || typeof owner !== "string" || !owner || typeof draftKey !== "string" || !draftKey || draftKey.length > 256) return false;
+    const documentOccurrence = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (desktopRegionCaptureOwner?.owner !== owner || desktopRegionCaptureOwner.documentOccurrence !== documentOccurrence) return false;
+    assertFocusedTrustedIpcSender(event);
+    return desktopRegionCapture.begin({ owner, draftKey });
+  });
   ipcMain.handle("joko:region-capture:start", async (event, occurrence: unknown) => {
     if (desktopRegionCapture === undefined || quitting) {
       throw new Error("Screen capture is unavailable.");

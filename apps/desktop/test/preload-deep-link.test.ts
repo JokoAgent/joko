@@ -245,12 +245,32 @@ it("relays a question as an unsent image only to its original application docume
   expect(page.listeners.has(channel)).toBe(false);
 });
 
+it("carries the original draft key through the primary document for Attach only", async () => {
+  const page = loadPreload("main-document"), listener = vi.fn();
+  const api = page.exposed["regionCapture"] as { startForDraft(owner: string, key: string): Promise<boolean>; onAttachment(fn: typeof listener): void };
+  page.invoke.mockResolvedValueOnce(true);
+  expect(await api.startForDraft("active", "target")).toBe(true);
+  expect(page.invoke).toHaveBeenCalledWith("joko:region-capture:compose", "main-document", "active", "target");
+  api.onAttachment(listener);
+  const send = page.listeners.get("joko:region-capture:attachment")!;
+  const image = { id: "capture", action: "attach", bytes: new Uint8Array(33), owner: "active", name: "shot.png", language: "", draftKey: "target" };
+  const payload = { ...image, documentOccurrence: "main-document" };
+  for (const draftKey of [null, 1, "", undefined, "a".repeat(257)]) send({}, { ...payload, draftKey });
+  for (const action of ["ask", "explain", "extract"]) send({}, { ...payload, action });
+  send({}, { ...payload, action: "translate", language: "en" });
+  send({}, { ...payload, documentOccurrence: "other" });
+  expect(listener).not.toHaveBeenCalled();
+  send({}, payload);
+  expect(listener).toHaveBeenCalledExactlyOnceWith(image);
+});
+
 it("exposes X11 capture only to the primary document with the native session capability", async () => {
   const linux = (owner: string, ...args: string[]) => loadPreload(owner, undefined, "en", "linux", undefined, undefined, undefined, null, args);
   expect(linux("primary").exposed["regionCapture"]).toBeUndefined();
   expect(linux("primary", "--joko-linux-away-guard").exposed["regionCapture"]).toBeUndefined();
   expect(linux("", "--joko-x11-region-capture").exposed["regionCapture"]).toBeUndefined();
   const attached = linux("primary", "--joko-x11-region-capture");
+  expect(attached.exposed["regionCapture"]).not.toHaveProperty("startForDraft");
   await (attached.exposed["regionCapture"] as { start(): Promise<void> }).start();
   expect(attached.invoke).toHaveBeenCalledWith("joko:region-capture:start", "primary");
 });

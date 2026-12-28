@@ -336,8 +336,14 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   await pairSettingsDesktop(main, fixture);
   await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
   const row = main.locator('[data-shortcut-id="capture-region"]');
-  const open = async () => {
-    await row.getByRole("button", { name: /^(Capture now|开始截图)$/u }).click();
+  const open = async (fromTask = false) => {
+    if (fromTask) {
+      await main.evaluate(() => {
+        const { jokoDesktop } = window as Window & { jokoDesktop?: { regionCapture?: { start(): Promise<void> } } };
+        if (!jokoDesktop?.regionCapture) throw new Error("Missing packaged X11 capture capability");
+        return jokoDesktop.regionCapture.start();
+      });
+    } else await row.getByRole("button", { name: /^(Capture now|开始截图)$/u }).click();
     const capture = await waitFor(async () => application.windows().find(page => !page.isClosed()
       && URL.canParse(page.url()) && new URL(page.url()).pathname === "/region-capture.html"),
     page => page !== undefined, "the native selection on the private X11 display", 20_000);
@@ -370,6 +376,26 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   await expect.poll(() => reopened.isClosed()).toBe(true);
   expect(await row.isVisible()).toBe(true);
   expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
+
+  const owner = await fixture.pair("Packaged screenshot observer");
+  const taskId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+    backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName: "Original screenshot task",
+    providerId: "vision", modelId: "multimodal"
+  })));
+  await main.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, taskId);
+  await main.locator(`.timeline[data-timeline-session-id="${taskId}"]`).waitFor();
+  const editor = main.locator('.session-pane .ProseMirror[contenteditable="true"]');
+  await editor.fill("Keep this text in the task");
+  const incoming = await open(true);
+  await incoming.locator("#capture-task-actions summary").click();
+  await incoming.locator("#attach").click({ noWaitAfter: true });
+  await expect.poll(() => incoming.isClosed(), { timeout: 10_000 }).toBe(true);
+  const attached = main.locator(".session-pane .attachment-chip");
+  await attached.waitFor({ timeout: 15_000 });
+  expect(await attached.textContent()).toContain(".png");
+  expect(await editor.textContent()).toBe("Keep this text in the task");
+  expect(new URL(main.url()).hash).toBe("#/tasks/" + encodeURIComponent(taskId));
+  expect(fixture.adapter().sendCalls).toHaveLength(0);
 });
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {

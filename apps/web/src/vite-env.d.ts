@@ -604,7 +604,8 @@ interface JokoDesktopApi {
   readonly regionCapture?: {
     configure(owner: string | null, accelerator: string | null): Promise<boolean>;
     start(): Promise<void>;
-    onAttachment(listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array;
+    startForDraft?(owner: string, draftKey: string): Promise<boolean>;
+    onAttachment(listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array; draftKey?: string;
       action: "attach" | "ask" | "translate" | "explain" | "extract"; language: string }) => void): () => void;
   };
   readonly awayGuard?: {

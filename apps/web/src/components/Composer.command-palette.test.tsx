@@ -5,6 +5,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import { ComposerDraftStateSchema, pairedDraftBytes, PairedComposerDraftSchema, PersonalDevelopmentDoctorRunSchema, PersonalDevelopmentStateSchema } from "@joko/contracts";
 import { sha256HexSync } from "../web-crypto.js";
+import { attachRegionCapture } from "../region-capture-composer.js";
 import { act, createRef, forwardRef, useImperativeHandle, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -169,6 +170,61 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it.each([["win32", false], ["darwin", false], ["linux", false], ["win32", true]] as const)(
+  "starts the screenshot from its image-capable task menu on %s and keeps it unsent with pending send %s", async (platform, sending) => {
+  vi.useFakeTimers();
+  const start = vi.fn(async (_owner: string, _key: string) => true);
+  vi.stubGlobal("jokoDesktop", { platform, capabilities: [], regionCapture: { startForDraft: start } });
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL() { return "blob:region"; }
+    static override revokeObjectURL() {}
+  });
+  const view = await mount(draft("edited text"));
+  const action = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.includes("composer.captureHere"));
+  await act(async () => view.add().click());
+  expect(action()).toBeUndefined();
+  await act(async () => view.add().click());
+  const model: ModelView = { ...personalDevelopmentModel, supportsImages: true, inputModalities: ["text", "image"] };
+  const backend = { ...view.backend, capabilities: new Map([...view.backend.capabilities,
+    ["input.image", { name: "input.image", supported: true, options: [], maximumItems: 5 }] as const]) };
+  await view.render({ ...baseSession, model }, view.api, backend);
+  await act(async () => view.add().click());
+  if (platform === "linux") { expect(action()).toBeUndefined(); return; }
+  expect(action()).toBeDefined();
+  await act(async () => action()!.click());
+  expect(start).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(1_100));
+  expect(start).toHaveBeenCalledOnce();
+  const [owner, draftKey] = start.mock.calls[0]!;
+  const file = new File(["captured"], "selection.png", { type: "image/png" });
+  if (sending) {
+    let finish!: () => void;
+    vi.mocked(view.api.send).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await act(async () => view.send().click());
+    expect(view.api.send).toHaveBeenCalledExactlyOnceWith(baseSession.id, expect.objectContaining({ text: "edited text", attachments: [] }),
+      { expectedGeneration: baseSession.generation });
+    const incoming = attachRegionCapture({ doc: document, owner, draftKey, image: { id: "region", file, kind: "image" }, current: () => true });
+    await act(async () => vi.advanceTimersByTimeAsync(29_800));
+    expect(document.querySelector(".attachment-chip")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    expect(await incoming).toBe("inserted");
+    expect(document.querySelector(".attachment-chip")?.textContent).toContain(file.name);
+    await act(async () => finish());
+    await settleActions(view.actions);
+    await act(async () => vi.advanceTimersByTimeAsync(850));
+    expect(view.api.send).toHaveBeenCalledOnce();
+    expect(view.drafts.get(baseSession.id)).toMatchObject({ text: "", attachments: [{ file, kind: "image" }] });
+    return;
+  }
+  await act(async () => {
+    expect(await attachRegionCapture({ doc: document, owner, draftKey, image: { id: "region", file, kind: "image" },
+      current: () => true })).toBe("inserted");
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(850));
+  expect(view.drafts.get(baseSession.id)).toMatchObject({ text: "edited text", attachments: [{ file, kind: "image" }] });
+  expect(view.api.send).not.toHaveBeenCalled();
 });
 
 it("acknowledges the edited draft after an existing task resumes in the same connection", async () => {

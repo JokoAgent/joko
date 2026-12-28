@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { taskCaptureAddress } from "./region-capture-composer.js";
 import { equals, toBinary } from "@bufbuild/protobuf";
 import { cachedInboxForProfile, type RemoteInboxChoice } from "./task-inbox-sources.js";
 import { webEntrySupported } from './desktop-linkspan-binding.js';
@@ -500,6 +501,7 @@ export interface AppController extends OperationApi {
   dismissExtensionNotification(eventId: string): void;
   readDraft(sessionId: string): Promise<ComposerDraft | undefined>;
   saveDraft(sessionId: string, draft: ComposerDraft, paired?: PairedDraftTask): Promise<void>;
+  readonly appendDetachedScreenshot?: import("./region-capture-composer.js").SaveDetachedCapture;
   readDraftSnapshot(sessionId: string): Promise<import("./local-state.js").ComposerDraftSnapshot>;
   saveDraftIfRevision(sessionId: string, draft: ComposerDraft, expectedRevision: number): Promise<number | undefined>;
   readPendingMessageFork(sessionId: string, eventId: string): Promise<PendingMessageFork | undefined>;
@@ -4629,6 +4631,24 @@ export function useAppController(): AppController {
       })();
     return {
       queuedTaskCreations,
+      appendDetachedScreenshot: !draftStore || !profile || state.sessionAccess || state.taskSource?.kind === "joined" ? undefined
+        : (async (destination, image, current) => {
+          const { address } = destination, owner = extensionSettingsProfileKey(profile);
+          const valid = () => {
+            if (!current() || !activeProfileRef.current || extensionSettingsProfileKey(activeProfileRef.current) !== owner) return false;
+            if (address.kind === "new") return true;
+            const session = snapshotRef.current.sessions.find(item => item.id === address.sessionId);
+            return !!session && !session.archived && taskCaptureAddress(session).identity === address.identity;
+          };
+          if (!valid()) return false;
+          if (address.kind === "task") return withDraftSurface(address.sessionId, async surface =>
+            surface === "application" && draftStore.appendDetachedScreenshot(profile, destination, image, valid), "current-task");
+          let saved = false;
+          await enqueue(address.contacts ? scope() + "\u0000contacts" : scope(), async () => {
+            saved = await draftStore.appendDetachedScreenshot(profile, destination, image, valid);
+          });
+          return saved;
+        }) satisfies import("./region-capture-composer.js").SaveDetachedCapture,
       taskTeams: profile && draftStore && !state.sessionAccess && state.taskSource?.kind !== "joined"
         ? draftStore.taskTeams(profile) : undefined,
       readNewSessionDraft: async (): Promise<NewSessionLocalDraft | undefined> => {
@@ -4682,7 +4702,7 @@ export function useAppController(): AppController {
         }
       }
     };
-  }, [draftStore, newTaskDraftScope, composerDraftScope, state.activeProfile, state.sessionAccess, state.taskSource?.kind]);
+  }, [draftStore, newTaskDraftScope, composerDraftScope, state.activeProfile, state.sessionAccess, state.taskSource?.kind, withDraftSurface]);
   const openNewComposerDraft = useCallback<NonNullable<AppController["openNewComposerDraft"]>>(async signal => {
     const profile = state.activeProfile, active = activeProfileRef.current, route = routeRef.current;
     const query = new URLSearchParams(window.location.search);

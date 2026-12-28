@@ -86,7 +86,7 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   expect(mosaic.pixels.slice(3)).toEqual(original.pixels.slice(3));
   await page.getByRole("button", { name: "Blur", exact: true }).click();
   await drag(0.55, 0.86);
-  const blurred = await exportPng("Attach to new task", 3);
+  const blurred = await exportPng("Attach to draft", 3);
   expect(blurred.action).toBe("attach");
   expect(blurred.pixels.slice(0, 3)).toEqual(mosaic.pixels.slice(0, 3));
   expect(blurred.pixels.slice(3)).not.toEqual(original.pixels.slice(3));
@@ -211,7 +211,7 @@ mounted("renders and encodes a scrolling region, a looping GIF, and a WebM from 
   await page.evaluate(() => Reflect.get(window, "regionTest").draw(24));
   await page.getByText("Scroll within the selected area · 114 px").waitFor();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
-  await page.getByRole("button", { name: "Attach to new task", exact: true }).click();
+  await page.getByRole("button", { name: "Attach to draft", exact: true }).click();
   await expect.poll(async () => (await evidence()).actions.at(-1)?.action).toBe("attach");
   expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);
 

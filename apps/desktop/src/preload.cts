@@ -480,15 +480,23 @@ const desktopApi = Object.freeze({
     configure: (owner: string | null, accelerator: string | null): Promise<boolean> =>
       ipcRenderer.invoke("joko:region-capture:configure", mainDocumentOccurrence, owner, accelerator).then(parseDesktopBoolean),
     start: (): Promise<void> => ipcRenderer.invoke("joko:region-capture:start", mainDocumentOccurrence).then(() => undefined),
-    onAttachment: (listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array;
+    ...(process.platform === "win32" || process.platform === "darwin" ? {
+      startForDraft: (owner: string, draftKey: string): Promise<boolean> =>
+        ipcRenderer.invoke("joko:region-capture:compose", mainDocumentOccurrence, owner, draftKey).then(parseDesktopBoolean)
+    } : {}),
+    onAttachment: (listener: (attachment: { id: string; owner: string; name: string; bytes: Uint8Array; draftKey?: string;
       action: "attach" | "ask" | "translate" | "explain" | "extract"; language: string }) => void): (() => void) => {
       const receive = (_event: unknown, value: unknown): void => {
-        if (!exactRecord(value, ["documentOccurrence", "owner", "id", "name", "bytes", "action", "language"]) || value["documentOccurrence"] !== mainDocumentOccurrence
+        const keys = ["documentOccurrence", "owner", "id", "name", "bytes", "action", "language"];
+        if (value && typeof value === "object" && Object.hasOwn(value, "draftKey")) keys.push("draftKey");
+        if (!exactRecord(value, keys) || value["documentOccurrence"] !== mainDocumentOccurrence
+          || Object.hasOwn(value, "draftKey") && (value["action"] !== "attach" || typeof value["draftKey"] !== "string" || !value["draftKey"] || value["draftKey"].length > 256)
           || typeof value["owner"] !== "string" || typeof value["id"] !== "string" || typeof value["name"] !== "string"
           || (value["action"] !== "attach" && value["action"] !== "ask" && value["action"] !== "translate" && value["action"] !== "explain" && value["action"] !== "extract")
           || typeof value["language"] !== "string" || (value["action"] === "translate" ? !/^(?:[a-z]{2}|zh-(?:CN|TW)|pt-(?:PT|BR))$/u.test(value["language"]) : value["language"] !== "")
           || !(value["bytes"] instanceof Uint8Array) || value["bytes"].byteLength < 33 || value["bytes"].byteLength > 24 * 1024 * 1024) return;
-        listener({ id: value["id"], owner: value["owner"], name: value["name"], bytes: value["bytes"], action: value["action"], language: value["language"] });
+        listener({ id: value["id"], owner: value["owner"], name: value["name"], bytes: value["bytes"], action: value["action"], language: value["language"],
+          ...(typeof value["draftKey"] === "string" && { draftKey: value["draftKey"] }) });
       };
       ipcRenderer.on("joko:region-capture:attachment", receive);
       return () => { ipcRenderer.removeListener("joko:region-capture:attachment", receive); };

@@ -35,7 +35,7 @@ interface CaptureOptions {
   readonly node: () => RegionCaptureNode | undefined;
   readonly installResources: (partition: Session) => void;
   readonly canStopByShortcut: () => boolean;
-  readonly deliver: (owner: RegionCaptureNode, file: { id: string; bytes: Uint8Array; name: string; action: CaptureTaskAction; language: string }) => boolean;
+  readonly deliver: (owner: RegionCaptureNode, file: { id: string; draftKey?: string; bytes: Uint8Array; name: string; action: CaptureTaskAction; language: string }) => boolean;
 }
 
 interface CaptureImage {
@@ -100,6 +100,7 @@ export class DesktopRegionCapture {
   readonly #surfaces = new Map<number, CaptureSurface>();
   #partition: Session | undefined;
   #node: RegionCaptureNode | undefined;
+  #draftKey: string | undefined;
   #selected: CaptureSurface | undefined;
   #windowChoices = new Map<string, DesktopCapturerSource>();
   #starting = false;
@@ -206,26 +207,31 @@ export class DesktopRegionCapture {
     screen.on("display-metrics-changed", this.#displayChanged);
   }
 
-  async begin(): Promise<void> {
-    if (this.#disposed || this.#starting) return;
+  async begin(draft?: { readonly owner: string; readonly draftKey: string }): Promise<boolean> {
+    if (this.#disposed || this.#starting) return false;
+    const node = this.#options.node();
+    if (draft && (draft.owner !== node?.owner || !draft.draftKey || draft.draftKey.length > 256
+      || [...this.#surfaces.values()].some(surface => surface.mode === "screen" && !surface.window.isDestroyed()))) return false;
     const live = this.#live;
     if (live !== undefined && !live.surface.window.isDestroyed()) {
       live.surface.window.webContents.send(REGION_CAPTURE_IPC.stopLive);
-      return;
+      return false;
     }
     if (this.#selected !== undefined && !this.#selected.window.isDestroyed()) {
       this.#selected.window.focus();
-      return;
+      return false;
     }
     this.retireSelection();
     const generation = this.#generation;
     this.#starting = true;
-    this.#node = this.#options.node();
+    this.#node = node;
+    this.#draftKey = draft?.draftKey;
     try {
       const displays = screen.getAllDisplays();
       if (!displays.length) throw new Error("Screen capture is unavailable.");
       const capture = await readSources({ types: ["screen"], thumbnailSize: thumbnailSize(displays) });
-      if (generation !== this.#generation || this.#disposed) return;
+      if (generation !== this.#generation || this.#disposed) return false;
+      if (draft && !this.#ownedNode()) { this.retireSelection(); return false; }
       const matched = displays.flatMap(display => {
         const source = capture.find(item => item.display_id === String(display.id))
           ?? (capture.length === 1 && displays.length === 1 ? capture[0] : undefined);
@@ -235,8 +241,9 @@ export class DesktopRegionCapture {
       const first = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
       for (const { display, image } of matched) this.#open("screen", image, display.bounds, display, display.id === first);
       this.#deadline = setTimeout(() => this.retireSelection(), SELECTION_TIMEOUT);
+      return true;
     } catch {
-      if (generation !== this.#generation || this.#disposed) return;
+      if (generation !== this.#generation || this.#disposed) return false;
       this.retireSelection();
       const language = this.#options.locale();
       const denied = process.platform === "darwin" && ["denied", "restricted"].includes(systemPreferences.getMediaAccessStatus("screen"));
@@ -244,6 +251,7 @@ export class DesktopRegionCapture {
         type: "info", message: language === "zh-CN" ? "无法截取屏幕" : "Screen capture unavailable",
         detail: denied ? language === "zh-CN" ? "请在系统设置中允许 Joko 录制屏幕，然后重试。" : "Allow Joko to record your screen in System Settings, then retry." : undefined
       });
+      return false;
     } finally {
       this.#starting = false;
     }
@@ -254,6 +262,7 @@ export class DesktopRegionCapture {
     if (this.#deadline) clearTimeout(this.#deadline);
     this.#deadline = undefined;
     this.#node = undefined;
+    this.#draftKey = undefined;
     this.#selected = undefined;
     this.#live = undefined;
     this.#windowChoices.clear();
@@ -393,7 +402,7 @@ export class DesktopRegionCapture {
         }
         const owner = this.#ownedNode();
         if (owner === undefined || !this.#options.deliver(owner, { id: randomUUID(), bytes: image.png, name, action,
-          language: target })) return false;
+          ...(action === "attach" && this.#draftKey ? { draftKey: this.#draftKey } : {}), language: target })) return false;
       } else if (action === "pin") {
         if ([...this.#surfaces.values()].filter(item => item.mode === "pin").length >= MAX_PINS) return false;
         const display = surface.display ?? screen.getPrimaryDisplay();
