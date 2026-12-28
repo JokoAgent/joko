@@ -37,7 +37,7 @@ export interface PendingOperation {
     | "queue-interaction-lock" | "queue-reorder" | "queue-resume" | "queue-retry" | "interaction-resolve" | "interaction-dismiss"
     | "session-model" | "session-permission" | "session-plan" | "session-compact" | "session-branch" | "session-stop"
     | "session-shell" | "session-reset" | "session-review" | "session-clone" | "session-fork" | "session-side-chat" | "session-rewind" | "workspace-rewind"
-    | "task-tag" | "memory-settings" | "project-profile"
+    | "task-tag" | "memory-settings" | "project-profile" | "project-creation"
     | "objective-set" | "objective-pause" | "objective-resume" | "objective-clear"
     | "collaboration-enable" | "collaboration-create" | "collaboration-release" | "collaboration-archive" | "collaboration-end" | "collaboration-paired"
     | "schedule-run" | "schedule-enable" | "schedule-run-restart" | "schedule-run-read"
@@ -761,7 +761,7 @@ function isPending(value: unknown): value is PendingOperation {
     || !["native-attach", "create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "mark-unread", "inbox-complete", "inbox-reopen", "message-delete",
       "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
-      "task-tag", "memory-settings", "project-profile", "objective-set", "objective-pause", "objective-resume", "objective-clear",
+      "task-tag", "memory-settings", "project-profile", "project-creation", "objective-set", "objective-pause", "objective-resume", "objective-clear",
       "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired",
       "session-branch", "session-shell", "session-reset", "session-review", "session-clone", "session-fork", "session-side-chat", "session-rewind", "workspace-rewind", "schedule-run", "schedule-enable",
       "schedule-run-restart", "schedule-run-read", "schedule-runs-read", "schedule-all-read",
@@ -804,6 +804,8 @@ function isPending(value: unknown): value is PendingOperation {
   const extensionPackage = record.kind === "extension-package-adopt" || record.kind === "extension-package-remove";
   if (extensionPackage ? !validReceiptIdentity(record.extensionResourceId) : record.extensionResourceId !== undefined) return false;
   if (record.kind === "logout" && typeof record.targetConnectionId !== "string") return false;
+  if (record.kind === "project-creation" && (!validReceiptIdentity(record.operationId) || !validReceiptIdentity(record.connectionId)
+    || Object.keys(record).some(key => !["operationId", "connectionId", "kind", "state"].includes(key)))) return false;
   if (record.kind === "project-profile" ? !validReceiptIdentity(record.targetId) || !validReceiptIdentity(record.operationId)
     || !validReceiptIdentity(record.connectionId) || typeof record.projectRevision !== "string"
     || !/^[1-9][0-9]{0,19}$/u.test(record.projectRevision) || BigInt(record.projectRevision) > 18_446_744_073_709_551_615n

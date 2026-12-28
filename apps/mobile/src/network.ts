@@ -1,5 +1,6 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
+import { createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
 import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
@@ -611,6 +612,7 @@ export interface MobileNetwork {
   cancelVoiceInput(credential: PairedCredential, voiceInputId: string, signal?: AbortSignal): Promise<MobileVoiceSession>;
   getVoiceInputSession(credential: PairedCredential, voiceInputId: string, signal?: AbortSignal): Promise<MobileVoiceSession>;
   prepareTarget(credential: PairedCredential, target: Target, signal?: AbortSignal): Promise<void>;
+  projectCreation?(credential: PairedCredential, lifetime: AbortSignal): ProjectCreationClient;
   projectArtwork?(credential: PairedCredential, targetId: string, revision: bigint, online: boolean, signal: AbortSignal): Promise<ProjectArtworkPreview>;
   projectDirectoryReview?(credential: PairedCredential, targetId: string, revision: bigint, signal: AbortSignal): Promise<MobileProjectReview>;
   listProjectDirectories?(credential: PairedCredential, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
@@ -3794,6 +3796,9 @@ export const mobileNetwork: MobileNetwork = {
   },
   streamTaskActivity(credential, viewedSessionIds, signal, protection) {
     return streamTaskActivity(credentialTransport(credential), viewedSessionIds, signal, protection);
+  },
+  projectCreation(credential, lifetime) {
+    return createProjectCreationClient(credentialTransport(credential), credential.connectionId, lifetime);
   },
   async projectArtwork(credential, targetId, revision, online, signal) {
     const request = { targetId, expectedRevision: { value: revision }, includePublicSources: online };

@@ -5,6 +5,15 @@ import {
   type Operation, type ProjectArtworkPreview, type Snapshot, type Target, type WorkspaceDescriptor
 } from "@joko/contracts";
 import type { PendingOperation } from "./connection-storage";
+import type { ProjectCreationClient, ProjectCreationReceipt } from "@joko/connection-transport";
+
+export interface MobileProjectCreationApi extends Pick<ProjectCreationClient, "review" | "list" | "cancel" | "dismiss" | "read"> {
+  readonly ownerKey: string;
+  readonly pendingIds: readonly string[];
+  readonly browse?: MobileProjectApi["browse"];
+  submit(draft: Parameters<ProjectCreationClient["submit"]>[1], review: Parameters<ProjectCreationClient["submit"]>[2],
+    signal: AbortSignal): Promise<{ operationId: string; receipt: ProjectCreationReceipt }>;
+}
 
 export interface MobileProjectDirectory {
   readonly serverPath: string;

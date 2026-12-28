@@ -5816,6 +5816,77 @@ describe("mobile Partner private authority", () => {
         serverPathDisplay: "/project", displayName: "Project", trusted: true })] });
   }
 
+  async function creationFixture() {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: projectProfileOwner() }));
+    const { ProjectCreationDraftSchema, GetProjectCreationReviewResponseSchema, ExtraDirectoryAccess } = await import("@joko/contracts");
+    const draft = create(ProjectCreationDraftSchema, { backendId: "backend", displayName: "Sample", parentPath: "/projects",
+      repositoryUrl: "https://example.org/org/source.git", shallow: true, projectIcon: "text:S",
+      directories: [{ serverPath: "/read", access: ExtraDirectoryAccess.READ_ONLY }] });
+    const review = create(GetProjectCreationReviewResponseSchema, { displayName: "Sample", serverPath: "/projects/Sample",
+      projectsRoot: "/projects", requestedPath: "/projects/Sample", reviewKey: "sha256:" + "1".repeat(64), repositoryUrl: draft.repositoryUrl });
+    const remote = { connectionId: credential.connectionId, review: vi.fn(async () => review), submit: vi.fn(),
+      read: vi.fn(), list: vi.fn(), cancel: vi.fn(), dismiss: vi.fn() };
+    network.projectCreation = vi.fn(() => remote);
+    const app = client(network, saved.storage);
+    await app.start();
+    const api = app.projectCreationApi()!, signal = new AbortController().signal;
+    return { app, saved, network, draft, review, remote, api, signal };
+  }
+
+  it("reconciles mobile project creation by original operation after a lost reply and never replays its private draft", async () => {
+    const { app, saved, network, draft, review, remote, api, signal } = await creationFixture();
+    await expect(api.review(draft, signal)).resolves.toEqual(review);
+    await expect(api.submit(draft, { ...review, serverPath: "/projects/Changed" }, signal)).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
+    vi.mocked(network.submit).mockRejectedValueOnce(new ConnectError("no response", Code.Unavailable));
+    const { operationId, receipt } = await api.submit(draft, review, signal);
+    expect(receipt.state).toBe("uncertain");
+    expect(saved.pending()).toEqual([{ connectionId: credential.connectionId, operationId, state: "unknown", kind: "project-creation" }]);
+    const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+    expect(mutation.payload).toMatchObject({ case: "createReviewedProject", value: { draft, reviewKey: review.reviewKey,
+      confirmRepository: true, confirmDirectories: true } });
+    expect(app.projectCreationApi()?.pendingIds).toEqual([operationId]);
+    const pending = create(OperationSchema, { connectionId: credential.connectionId, operationId, state: OperationState.RUNNING,
+      mutation: { payload: { case: "createReviewedProject", value: {} } } });
+    const done = create(OperationSchema, { ...pending, state: OperationState.SUCCEEDED, result: create(OperationResultSchema, {
+      payload: { case: "target", value: create(TargetSchema, { targetId: "target", backendId: "backend", workspaceId: "workspace",
+        version: { revision: { value: 1n } }, state: TargetState.ACTIVE, location: { kind: { case: "serviceNode", value: {} } } }) } }) });
+    vi.mocked(network.getOperation).mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(create(OperationSchema, { ...done, connectionId: "another" }))
+      .mockResolvedValueOnce(create(OperationSchema, { ...done, result: create(OperationResultSchema) })).mockResolvedValueOnce(pending).mockResolvedValueOnce(done);
+    await expect(api.read(operationId, signal)).resolves.toEqual({ state: "uncertain" });
+    await expect(api.read(operationId, signal)).rejects.toThrow();
+    await app.reconcile();
+    expect(saved.pending()).toHaveLength(1);
+    await expect(api.read(operationId, signal)).resolves.toEqual({ state: "pending" });
+    await expect(api.read(operationId, signal)).resolves.toEqual({ state: "created", targetId: "target" });
+    expect(saved.pending()).toEqual([]);
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(remote.submit).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
+  it("retires an unclaimed mobile project creation rejection and fences a late import list and cancel on background", async () => {
+    const { app, saved, network, draft, review, remote, api, signal } = await creationFixture();
+    vi.mocked(network.submit).mockRejectedValueOnce(new ConnectError("changed", Code.FailedPrecondition));
+    vi.mocked(network.getOperation).mockResolvedValueOnce(undefined);
+    await expect(api.submit(draft, review, signal)).resolves.toMatchObject({ receipt: { state: "failed", code: "REVIEW_REQUIRED" } });
+    expect(saved.pending()).toEqual([]);
+    const waiting = Promise.withResolvers<never[]>();
+    remote.list.mockReturnValueOnce(waiting.promise);
+    const list = api.list(signal);
+    app.setForeground(false);
+    waiting.resolve([]);
+    await expect(list).rejects.toThrow();
+    await expect(api.cancel("import", signal)).rejects.toThrow();
+    await expect(api.submit(draft, review, signal)).rejects.toThrow();
+    expect(app.projectCreationApi()).toBeUndefined();
+    expect(remote.cancel).not.toHaveBeenCalled();
+    expect(network.submit).toHaveBeenCalledOnce();
+    app.dispose();
+  });
+
   it("saves the original mobile project in one reviewed operation with the directory order and isolates stale reads", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential);
     let owner = projectProfileOwner();

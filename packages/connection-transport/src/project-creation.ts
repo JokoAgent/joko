@@ -93,7 +93,16 @@ function checkedJob(job: ProjectImportJob | undefined, expected?: string) {
   return job;
 }
 
-function receipt(connectionId: string, id: string, operation?: Operation): ProjectCreationReceipt {
+export function reviewedProjectMutation(original: ProjectCreationDraft, review: GetProjectCreationReviewResponse) {
+  const draft = clone(ProjectCreationDraftSchema, original);
+  checkDraft(draft);
+  checkReview(draft, review);
+  return create(OperationMutationSchema, { payload: { case: "createReviewedProject", value: {
+    draft, reviewKey: review.reviewKey, confirmRepository: !!draft.repositoryUrl, confirmDirectories: !!draft.directories.length
+  } } });
+}
+
+export function projectCreationReceipt(connectionId: string, id: string, operation?: Operation): ProjectCreationReceipt {
   if (!operation || operation.operationId !== id || operation.connectionId !== connectionId
     || operation.mutation?.payload.case !== "createReviewedProject") throw invalid();
   switch (operation.state) {
@@ -127,7 +136,7 @@ export function createProjectCreationClient(transport: Transport, connectionId: 
     try {
       const response = await operations.getOperation({ operationId }, scope);
       scope.signal.throwIfAborted();
-      return receipt(connectionId, operationId, response.operation);
+      return projectCreationReceipt(connectionId, operationId, response.operation);
     } catch (error) {
       scope.signal.throwIfAborted();
       if (ConnectError.from(error).code === Code.NotFound) return { state: "uncertain" };
@@ -145,17 +154,12 @@ export function createProjectCreationClient(transport: Transport, connectionId: 
       return review;
     },
     async submit(operationId, original, review, signal) {
-      const draft = clone(ProjectCreationDraftSchema, original);
-      checkDraft(draft);
-      checkReview(draft, review);
+      const mutation = reviewedProjectMutation(original, review);
       const scope = options(signal);
-      const mutation = create(OperationMutationSchema, { payload: { case: "createReviewedProject", value: {
-        draft, reviewKey: review.reviewKey, confirmRepository: !!draft.repositoryUrl, confirmDirectories: !!draft.directories.length
-      } } });
       try {
         const response = await operations.submitOperation({ operationId, connectionId, mutation }, scope);
         scope.signal.throwIfAborted();
-        return receipt(connectionId, operationId, response.operation);
+        return projectCreationReceipt(connectionId, operationId, response.operation);
       } catch (error) {
         scope.signal.throwIfAborted();
         const code = ConnectError.from(error).code;
