@@ -285,6 +285,18 @@ jobs:
       - name: Build shared Mobile and native E2E inputs
         run: pnpm --filter @joko/e2e... --filter @joko/remote-desktop-sync --if-present build
 
+      - name: Prepare the sandboxed browser for the paired computer's screen plugin
+        timeout-minutes: 8
+        run: |
+          pnpm --filter @joko/e2e exec playwright-core install --with-deps chromium
+          node scripts/ci/prepare-browser.mjs --extension-runtime
+
+      - name: Verify the installed plugin and the original Pi task before starting the AVD
+        timeout-minutes: 4
+        run: |
+          node scripts/ci/configure-linux-browser-sandbox.mjs
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t "starts the installed phone screen"
+
       - name: Build a real APK with an ephemeral CI test signer
         id: native-artifact
         timeout-minutes: 30

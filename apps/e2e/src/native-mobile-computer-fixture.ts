@@ -178,6 +178,11 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Expected one original redacted journal.");
         return digest;
       },
+      async verifyInitialScreen() {
+        if (!screen || store.listRuns({ sessionId: task }).length !== 1) throw new Error("Missing the approved screen on the seeded task.");
+        await screen("released");
+        if (rows().length !== 1 || store.listRuns({ sessionId: task }).length !== 1) throw new Error("Opening the screen dispatched a model turn.");
+      },
       async verifyScreen(expected: "occupied" | "released") {
         const current = phone();
         if (expected === "occupied") screenConnection = current.id;

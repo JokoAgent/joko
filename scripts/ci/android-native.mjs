@@ -182,8 +182,8 @@ function test() {
   run(adb, ["-s", serial, "shell", "settings", "put", "global", "private_dns_mode", "off"], adbTimeout);
   const directory = dirname(apk);
   const report = join(directory, "android-native-gui-result.json");
-  const browser = capture("which", ["google-chrome"]);
-  if (!isAbsolute(browser)) throw new Error("Missing Chrome for the installed screen plugin.");
+  const browser = process.env.JOKO_BROWSER_EXECUTABLE;
+  if (!browser || !isAbsolute(browser)) throw new Error("Missing the approved sandboxed browser for the installed screen plugin.");
   const environment = { ...process.env, JOKO_ANDROID_TEST_SERIAL: serial, JOKO_ANDROID_ADB: adb, JOKO_BROWSER_EXECUTABLE: browser };
   let passed = false;
   try {

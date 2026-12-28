@@ -72,14 +72,17 @@ async function main() {
     if (chrome !== undefined) await access(chrome, constants.X_OK);
     selected = await selectBrowser(chrome !== undefined && chrome !== installed ? [installed, chrome] : [installed]);
   }
-  const web = await realpath(join(root, "apps/web/dist"));
-  await access(join(web, "index.html"));
   const logs = join(process.env.RUNNER_TEMP, "joko-ci-logs");
   await mkdir(logs, { recursive: true });
   await writeFile(join(logs, "browser-capabilities.json"), JSON.stringify(selected, null, 2) + "\n");
   await appendFile(process.env.GITHUB_OUTPUT, `executable=${selected.executable}\n`);
+  await appendFile(process.env.GITHUB_ENV, `JOKO_BROWSER_EXECUTABLE=${selected.executable}\n`);
+  console.log(JSON.stringify(selected));
+  if (process.argv.includes("--extension-runtime")) return;
+  const web = await realpath(join(root, "apps/web/dist"));
+  await access(join(web, "index.html"));
   await appendFile(process.env.GITHUB_ENV, [
-    `JOKO_BROWSER_EXECUTABLE=${selected.executable}`, `JOKO_MOUNTED_WEB_DIR=${web}`,
+    `JOKO_MOUNTED_WEB_DIR=${web}`,
     `JOKO_GROUP_EVIDENCE_DIR=${join(process.env.RUNNER_TEMP, "joko-web-evidence/groups")}`,
     `JOKO_QUESTION_EVIDENCE_DIR=${join(process.env.RUNNER_TEMP, "joko-web-evidence/questions")}`,
     `JOKO_DOCUMENT_MOUNTED_CAPTURE_DIR=${join(process.env.RUNNER_TEMP, "joko-web-evidence/documents")}`, ""
@@ -93,7 +96,6 @@ async function main() {
       ""
     ].join("\n"));
   }
-  console.log(JSON.stringify(selected));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

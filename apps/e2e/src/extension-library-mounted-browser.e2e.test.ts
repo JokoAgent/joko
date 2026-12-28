@@ -26,11 +26,13 @@ import {
 import { closeCompactNavigationDrawer, reconnectSavedMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
 
 const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !== undefined
   && nonBlankEnvironment("JOKO_MOUNTED_WEB_DIR") !== undefined;
 const mountedIt = MOUNTED_CHAIN_ENABLED ? it : it.skip;
+const screenIt = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") ? it : it.skip;
 
 describe("mounted Extension Library main-view bridge", () => {
   let fixture: ExtensionLibrarySystemFixture | undefined;
@@ -393,6 +395,12 @@ describe("mounted Extension Library main-view bridge", () => {
         .resolves.toMatchObject({ surface: { surfaceId, endpoint: surface.endpoint }, windowHidden: false });
     } finally { await api.closeExtensionMainView({ surfaceId }); }
   }, 60_000);
+
+  screenIt("starts the installed phone screen on a real Pi task and reopens it after the first turn", async () => {
+    const computer = await provisionMobileComputer("android");
+    try { await computer.verifyInitialScreen(); }
+    finally { await computer.close(); }
+  }, 120_000);
 
   mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({
