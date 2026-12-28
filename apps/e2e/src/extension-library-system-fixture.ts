@@ -461,7 +461,7 @@ joko.tools.register("run_plugin_tasks", async ({ callId, invocationId, sessionId
   let step = "capabilities";
   try {
     const cap = await joko.tasks.capabilities({ callId });
-    if (!cap.invocationContext || !cap.autoTitle || !cap.runProgress || !cap.followUps || cap.messageAttachments.contextMaxCount !== 10)
+    if (!cap.invocationContext || !cap.autoTitle || !cap.runProgress || !cap.followUps || !cap.messageRelay || cap.messageAttachments.contextMaxCount !== 10)
       throw new Error("Missing capabilities");
     let foreign;
     try { await joko.tasks.get({ callId, taskId: sessionId }); } catch (error) { foreign = error.code; }
@@ -471,6 +471,7 @@ joko.tools.register("run_plugin_tasks", async ({ callId, invocationId, sessionId
     step = "send";
     const input = { callId, invocationId, taskId: task.taskId, requestKey: "review", expectedRevision: task.revision,
       text: "Review SDK evidence", context: "Original SDK task context", followUps: true,
+      relay: { platform: "SDK board", chatType: "group", chatName: "Review room", sender: { id: "board-42", name: "Reader", isOwner: false } },
       attachments: [{ name: "user.txt", base64: btoa("SDK primary file") }],
       contextAttachments: [{ name: "context.txt", base64: btoa("SDK reference file") }] };
     const sent = await joko.tasks.send(input);

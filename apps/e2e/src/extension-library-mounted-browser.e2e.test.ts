@@ -781,7 +781,9 @@ describe("mounted Extension Library main-view bridge", () => {
       const error = providerInputs.find(value => value.includes("SDK_FAILURE_"));
       if (error) throw new Error(error.slice(error.indexOf("SDK_FAILURE_"), error.indexOf("SDK_FAILURE_") + 145));
       expect(providerInputs.some(value => value.includes("SDK_RECEIPT_OK"))).toBe(true);
-      expect(providerInputs.some(value => value.includes("Review SDK evidence") && value.includes("Original SDK task context"))).toBe(true);
+      expect(providerInputs.some(value => value.includes("Review SDK evidence") && value.includes("Original SDK task context")
+        && value.includes("SDK board") && value.includes("Review room") && value.includes("board-42")
+        && value.includes("The sender is not the local user."))).toBe(true);
       expect(managed()).toHaveLength(1);
       const task = managed()[0]!.descriptor;
       expect(task).toMatchObject({ backendId: "pi", ...route, permissionMode: "ask" });

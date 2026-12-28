@@ -92,7 +92,7 @@ export class CollaborationGoalManagerError extends Error {
 export interface CollaborationGoalManagerOptions {
   readonly partners?: CollaborationPartners;
   readonly assertWorkerAdmission?: (leadSessionId: string) => void;
-  readonly pluginFollowUps?: () => Pick<ExtensionTasks, "noteWorkerFollowUp" | "admitWorkerFollowUp">;
+  readonly pluginFollowUps?: () => Pick<ExtensionTasks, "noteWorkerFollowUp" | "workerFollowUp" | "admitWorkerFollowUp">;
   readonly store: OperationalStore;
   readonly sessionHost: Pick<
     SessionHost,
@@ -1463,10 +1463,12 @@ export class CollaborationGoalManager {
       throw new StoreError("The collaboration worker Session generation changed before reporting.");
     }
     const goal = this.#activeWorkerLead(worker, input.callerWorkerSessionId);
+    const followUp = input.sourceDispatchId
+      ? this.#pluginFollowUps?.().workerFollowUp(input.sourceDispatchId, goal.leadSessionId, worker.id) : undefined;
     const execution = this.#sessionHost.enqueueServiceInput({
       operationId: input.operationId,
       sessionId: goal.leadSessionId,
-      prompt: servicePrompt(`[From ${worker.label}]\n${input.message}`),
+      prompt: servicePrompt(`[From ${worker.label}]\n${followUp?.note ?? ""}${input.message}`),
       source: "system",
       originSessionId: worker.sessionId,
       collaborationReportOrigin: { goalId: goal.id, workerId: worker.id, leadSessionId: goal.leadSessionId,
@@ -1489,7 +1491,7 @@ export class CollaborationGoalManager {
           }
         }
         store.recordWorkerReportDispatch(receipt.queueItemId, input.sourceDispatchId ?? null);
-        if (input.sourceDispatchId) this.#pluginFollowUps?.().admitWorkerFollowUp(store, input.sourceDispatchId, receipt);
+        if (input.sourceDispatchId) this.#pluginFollowUps?.().admitWorkerFollowUp(store, input.sourceDispatchId, receipt, worker.id, followUp?.runId);
       }
     });
     return execution.value;

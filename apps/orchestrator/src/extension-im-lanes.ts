@@ -45,7 +45,7 @@ interface Binding {
 }
 export interface ExtensionImAdmission extends Reference {
   readonly sessionId: string; readonly bindingId: string; readonly generation: string; readonly revision: number;
-  readonly isOwnerLane: boolean; readonly target: Lane["target"];
+  readonly isOwnerLane: boolean; readonly target: Lane["target"]; readonly chatType: Lane["chatType"];
 }
 interface Channel {
   readonly generation: string; readonly routeKey: string; readonly targetId: string;
@@ -154,12 +154,13 @@ export class ExtensionImLanes {
     if (!lane || taskId !== undefined && taskId !== lane.sessionId) return denied("That task is outside the original plugin IM lane.");
     this.#task(binding, lane);
     return { ...parsed.data, sessionId: lane.sessionId, bindingId: binding.id, generation: binding.generation,
-      revision: lane.revision, target: lane.target, isOwnerLane: lane.isOwnerLane };
+      revision: lane.revision, target: lane.target, chatType: lane.chatType, isOwnerLane: lane.isOwnerLane };
   }
   task(owner: ExtensionTaskOwner, admission: ExtensionImAdmission, taskId: string, dispatch = false): StoredSession {
     const binding = this.#binding(owner, admission.botId), lane = binding.lanes.find(item => item.routeKey === admission.routeKey);
     if (!lane || binding.id !== admission.bindingId || binding.generation !== admission.generation || lane.sessionId !== admission.sessionId
       || lane.sessionId !== taskId || lane.target !== admission.target || lane.isOwnerLane !== admission.isOwnerLane
+      || admission.chatType !== undefined && lane.chatType !== admission.chatType
       || dispatch && (this.restarting(taskId) || lane.revision !== admission.revision)) return stale();
     return this.#task(binding, lane);
   }
