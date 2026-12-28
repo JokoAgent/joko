@@ -11,15 +11,12 @@ import {
 } from '@joko/contracts';
 import type { ExtensionCardService, ExtensionCardPush, ExtensionCardRow } from './service.js';
 import {
-  cloneMailDraftRecords,
   isValidMailDraftRecordKey,
   MAIL_RECORDS_HARD_MAX_BYTES,
   MAIL_RECORDS_SOFT_MAX_BYTES,
   MAIL_RECORDS_SOFT_MAX_ENTRIES,
-  parseLegacyMailDraftRecord,
   parseMailDraftRecord,
   serializeMailDraftRecordDocument,
-  type LegacyMailKvStore,
   type MailDraftRecord,
   type MailDraftRecordDocument,
   type MailDraftRecordStore,
@@ -63,7 +60,6 @@ export class MailCardService {
   // Publication is ordered; autosaves update one call, subsequent reads create a
   // new view. Reuse card persistence, ownership and transport, no parallel DB.
   private pending: Promise<unknown> = Promise.resolve();
-  private recordsPending: Promise<unknown> = Promise.resolve();
   constructor(private readonly deps: {
     cards: ExtensionCardService;
     read(callId: string): Promise<ExtensionCardRow | null>;
@@ -71,7 +67,6 @@ export class MailCardService {
     persist(row: ExtensionCardRow): Promise<void>;
     broadcast(payload: ExtensionCardPush): void;
     records: MailDraftRecordStore;
-    legacyKv: LegacyMailKvStore;
     recordLimits?: Partial<MailRecordPruneLimits>;
     log?: { warn(message: string, meta?: Record<string, unknown>): void };
   }) {}
@@ -81,17 +76,7 @@ export class MailCardService {
     this.pending = task;
     return task;
   }
-  handleRecords(
-    sender: string,
-    payload: unknown,
-    current: () => boolean,
-  ): Promise<{ ok: boolean; records?: Record<string, MailDraftRecord> }> {
-    const task = this.recordsPending.catch(() => {}).then(() => this.runRecords(sender, payload, current));
-    this.recordsPending = task;
-    return task;
-  }
-  /** Recovery reads the existing host-owned row, under the same call/owner scope
-   * as updates. No mailbox bodies are copied into the plugin's small routing KV. */
+  /** Read the original card under the same call and owner as an update. */
   async restore(sender: string, authorityKey: string, payload: unknown, current: () => boolean): Promise<{ ok: boolean; draft?: MailCardData }> {
     const reject = (reason: string, meta?: Record<string, unknown>) => {
       this.deps.log?.warn(`mail-draft-read rejected: ${reason}`, { sender, ...meta });
@@ -188,28 +173,11 @@ export class MailCardService {
       hardMaxBytes: this.deps.recordLimits?.hardMaxBytes ?? MAIL_RECORDS_HARD_MAX_BYTES,
     };
   }
-  private tryCleanLegacyKv(sender: string): boolean {
-    try {
-      const latestKv = this.deps.legacyKv.readStrict(sender);
-      if (!Object.hasOwn(latestKv, 'mailDraftCards')) return true;
-      const nextKv: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(latestKv)) {
-        if (key !== 'mailDraftCards') nextKv[key] = value;
-      }
-      this.deps.legacyKv.write(sender, nextKv);
-      return true;
-    } catch {
-      this.deps.log?.warn('mail-draft-records legacy-kv-cleanup failed', { sender });
-      return false;
-    }
-  }
-  private async pruneRecords(
-    sender: string,
+  private pruneRecords(
     doc: MailDraftRecordDocument,
     protectedKey: string | undefined,
     limits: MailRecordPruneLimits,
-    current: () => boolean,
-  ): Promise<void> {
+  ): void {
     const records = doc.records;
     const keys = Object.keys(records);
     let count = keys.length;
@@ -230,28 +198,12 @@ export class MailCardService {
     settled.sort((older, newer) => (older.ts - newer.ts) || (older.id < newer.id ? -1 : older.id > newer.id ? 1 : 0));
 
     for (const item of settled) {
-      if (fits() || !current()) return;
-      const rec = records[item.id];
-      if (!rec) continue;
-      if (rec.state === 'sent' && rec.continuePending === undefined) {
-        let card: ExtensionCardRow | null;
-        try {
-          card = await this.deps.read(rec.callId);
-        } catch {
-          continue;
-        }
-        if (!current()) return;
-        const mail = card && card.extensionId === sender ? readMailCard(card.html) : null;
-        if (mail && !mail.supersededBy && mail.state === 'sent' && mail.continueLabel) {
-          rec.continuePending = true;
-          continue;
-        }
-      }
+      if (fits()) return;
       delete records[item.id];
       count -= 1;
     }
   }
-  private async runRecords(
+  async handleRecords(
     sender: string,
     payload: unknown,
     current: () => boolean,
@@ -301,86 +253,10 @@ export class MailCardService {
       return reject('store-read-failed');
     }
 
-    let migratedFromKv = doc?.migratedFromKv === true;
-    let legacyKvCleaned = doc?.legacyKvCleaned === true;
-    const records: Record<string, MailDraftRecord> = doc ? cloneMailDraftRecords(doc.records) : {};
-
-    if (!migratedFromKv) {
-      let legacyKvData: Record<string, unknown> | null = null;
-      let legacyKvCorrupt = false;
-      try {
-        legacyKvData = this.deps.legacyKv.readStrict(sender);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-          legacyKvData = {};
-        } else if (error instanceof SyntaxError) {
-          legacyKvCorrupt = true;
-          this.deps.log?.warn('mail-draft-records legacy-kv-corrupt', { sender });
-        } else {
-          return reject('legacy-kv-read-failed');
-        }
-      }
-      const hasLegacyKey = !legacyKvCorrupt && legacyKvData !== null && Object.hasOwn(legacyKvData, 'mailDraftCards');
-      if (hasLegacyKey) {
-        const rawLegacy = legacyKvData!.mailDraftCards;
-        if (rawLegacy && typeof rawLegacy === 'object' && !Array.isArray(rawLegacy)) {
-          let skipped = 0;
-          for (const [key, value] of Object.entries(rawLegacy as Record<string, unknown>)) {
-            if (!isValidMailDraftRecordKey(key) || Object.hasOwn(records, key)) continue;
-            const parsed = parseLegacyMailDraftRecord(value);
-            if (parsed) records[key] = parsed;
-            else skipped += 1;
-          }
-          if (skipped > 0) {
-            this.deps.log?.warn('mail-draft-records legacy-entries-skipped', { sender, skipped });
-          }
-        }
-        migratedFromKv = true;
-        legacyKvCleaned = false;
-        const limits = this.recordLimits();
-        const migratedDoc: MailDraftRecordDocument = {
-          version: 1,
-          migratedFromKv: true,
-          legacyKvCleaned: false,
-          records,
-        };
-        try {
-          serializeMailDraftRecordDocument(migratedDoc, limits.hardMaxBytes);
-        } catch {
-          return reject('store-too-large', { count: Object.keys(records).length });
-        }
-        if (!current()) return reject('stale-owner');
-        try {
-          this.deps.records.write(sender, migratedDoc);
-        } catch {
-          return reject('migration-write-failed');
-        }
-        if (!current()) return reject('stale-owner');
-        legacyKvCleaned = this.tryCleanLegacyKv(sender);
-        if (legacyKvCleaned && current()) {
-          try {
-            this.deps.records.write(sender, {
-              version: 1,
-              migratedFromKv: true,
-              legacyKvCleaned: true,
-              records,
-            });
-          } catch {
-            this.deps.log?.warn('mail-draft-records cleanup-flag-write-failed', { sender });
-          }
-        }
-      } else {
-        migratedFromKv = true;
-        legacyKvCleaned = true;
-      }
-    } else if (!legacyKvCleaned && p.op === 'mutate') {
-      if (!current()) return reject('stale-owner');
-      legacyKvCleaned = this.tryCleanLegacyKv(sender);
-    }
-
+    const records = doc?.records ?? {};
     if (p.op === 'read') {
       if (!current()) return reject('stale-owner');
-      return { ok: true, records: cloneMailDraftRecords(records) };
+      return { ok: true, records };
     }
 
     for (const id of removeKeys) {
@@ -404,19 +280,8 @@ export class MailCardService {
     }
 
     const limits = this.recordLimits();
-    const nextDoc: MailDraftRecordDocument = {
-      version: 1,
-      migratedFromKv: true,
-      legacyKvCleaned,
-      records,
-    };
-    if (Object.keys(records).length > limits.softMaxEntries ||
-        Buffer.byteLength(JSON.stringify(nextDoc), 'utf8') > limits.softMaxBytes) {
-      await this.pending.catch(() => {});
-      if (!current()) return reject('stale-owner');
-      await this.pruneRecords(sender, nextDoc, protectedKey, limits, current);
-      if (!current()) return reject('stale-owner');
-    }
+    const nextDoc: MailDraftRecordDocument = { version: 1, records };
+    this.pruneRecords(nextDoc, protectedKey, limits);
 
     try {
       serializeMailDraftRecordDocument(nextDoc, limits.hardMaxBytes);

@@ -9,7 +9,6 @@ import type { ExtensionRuntimeDescriptor } from "../extension-surface-manifest.j
 import { ExtensionCardService, type ExtensionCardScope, type ExtensionCardRow, type ExtensionCardPush } from "./service.js";
 import { MailCardService } from "./mail-cards.js";
 import {
-  createOperationalLegacyMailKvAdapter,
   createOperationalMailDraftRecordStore,
   type MailRecordPruneLimits,
 } from "./mail-record-store.js";
@@ -89,7 +88,6 @@ export class ExtensionCardsManager {
         vault: options.vault,
         ...(options.mailRecordLimits?.hardMaxBytes !== undefined ? { hardMaxBytes: options.mailRecordLimits.hardMaxBytes } : {}),
       }),
-      legacyKv: createOperationalLegacyMailKvAdapter({ store: options.store, vault: options.vault, redact: options.redact }),
       ...(options.mailRecordLimits ? { recordLimits: options.mailRecordLimits } : {}),
       broadcast: card => {
         this.#remember(card);

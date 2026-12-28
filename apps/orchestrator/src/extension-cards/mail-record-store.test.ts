@@ -76,15 +76,7 @@ async function fixture(mailRecordLimits?: Partial<MailRecordPruneLimits>) {
   };
   const manager = makeManager();
   const recordStore = createOperationalMailDraftRecordStore({ store, vault });
-  const seedLegacyKv = (data: Record<string, unknown>) => {
-    store.setSetting("service", "extension-runtime-kv", extensionId, vault.seal(JSON.stringify({ version: 1, data }), extensionId));
-  };
-  const readLegacyKv = (): Record<string, unknown> => {
-    const sealed = store.findSetting<EncryptedCredential>("service", "extension-runtime-kv", extensionId)?.value;
-    if (!sealed) return {};
-    return (JSON.parse(vault.open(sealed, extensionId)) as { data: Record<string, unknown> }).data;
-  };
-  return { root, store, vault, extensionId, source: () => source!, setSource: (next?: ExtensionCardAuthority) => { source = next; }, manager, makeManager, recordStore, seedLegacyKv, readLegacyKv };
+  return { root, store, vault, extensionId, source: () => source!, setSource: (next?: ExtensionCardAuthority) => { source = next; }, manager, makeManager, recordStore };
 }
 
 function mailDraft(key: string, overrides: Partial<MailCardData> = {}): MailCardData {
@@ -155,61 +147,70 @@ function instantiateMailRuntime(options: {
   return { compose: sdk.register(options.adapter) };
 }
 
-it("migrates legacy /kv mailDraftCards losslessly to encrypted host storage and preserves plugin settings", async () => {
+it("keeps mail routing exclusively in the encrypted host store without accessing plugin data", async () => {
   const f = await fixture();
-  const activeKey = makeUuid(1);
-  const pendingKey = makeUuid(2);
-  const settledKey = makeUuid(3);
-  f.seedLegacyKv({
-    folder: "inbox",
-    mailDraftCards: {
-      [activeKey]: { account: "account-one", draftId: "draft-active", callId: "extension-card:active", state: "draft", fingerprint: "fp-1" },
-      [pendingKey]: { account: "account-one", draftId: "draft-pending", callId: "extension-card:pending", state: "pending", fingerprint: "fp-2" },
-      [settledKey]: { account: "account-one", draftId: "draft-settled", callId: "extension-card:settled", state: "sent", settledAt: 12345, receipt: { id: "msg-1" } },
-      corruptEntry: { account: "account-one" },
-    },
-  });
+  const draft = { account: "account-one", draftId: "draft-active", callId: "extension-card:active", state: "draft", fingerprint: "fp-1" };
+  const pluginData = { folder: "inbox", mailDraftCards: { injected: draft } };
+  const sealed = f.vault.seal(JSON.stringify({ version: 1, data: pluginData }), f.extensionId);
+  f.store.setSetting("service", "extension-runtime-kv", f.extensionId, sealed);
+  const lookups = vi.spyOn(f.store, "findSetting");
+  const mail = f.manager.mail;
+  expect(await mail.handleRecords(f.extensionId, { op: "read" }, () => true)).toEqual({ ok: true, records: {} });
+  expect(f.recordStore.readStrict(f.extensionId)).toBeNull();
 
-  const read = await f.manager.mail.handleRecords(f.extensionId, { op: "read" }, () => true);
-  expect(read.ok).toBe(true);
-  expect(read.records).toEqual({
-    [activeKey]: { account: "account-one", draftId: "draft-active", callId: "extension-card:active", state: "draft", fingerprint: "fp-1" },
-    [pendingKey]: { account: "account-one", draftId: "draft-pending", callId: "extension-card:pending", state: "pending", fingerprint: "fp-2" },
-    [settledKey]: { account: "account-one", draftId: "draft-settled", callId: "extension-card:settled", state: "sent", updatedAt: 12345, receipt: { id: "msg-1" } },
-  });
+  const records = {
+    editing: draft,
+    pending: { ...draft, draftId: "draft-pending", state: "pending" },
+    sent: { ...draft, draftId: "draft-settled", state: "sent", updatedAt: 12345, continuePending: false, receipt: { id: "msg-1" } },
+  };
+  expect(await mail.handleRecords(f.extensionId, { op: "mutate", upsert: records }, () => true)).toEqual({ ok: true });
+  const reopened = f.makeManager().mail;
+  expect(await reopened.handleRecords(f.extensionId, { op: "read" }, () => true)).toEqual({ ok: true, records });
+  expect(await reopened.handleRecords("other-extension", { op: "read" }, () => true)).toEqual({ ok: true, records: {} });
+  expect(lookups).not.toHaveBeenCalledWith("service", "extension-runtime-kv", f.extensionId);
+  expect(f.store.findSetting("service", "extension-runtime-kv", f.extensionId)?.value).toEqual(sealed);
+  const stored = f.store.findSetting<EncryptedCredential>("service", MAIL_RECORDS_SETTING_OWNER, f.extensionId)!.value;
+  expect(JSON.stringify(stored)).not.toContain("draft-active");
+  expect(JSON.parse(f.vault.open(stored, f.extensionId))).toEqual({ version: 1, records });
+});
 
-  // Legacy /kv has mailDraftCards removed while keeping plugin settings intact.
-  expect(f.readLegacyKv()).toEqual({ folder: "inbox" });
+it("requires a continuation decision for sent mail before accepting the mutation", async () => {
+  const f = await fixture();
+  const sent = { account: "account-one", draftId: "sent", callId: "extension-card:sent", state: "sent", receipt: { id: "msg" } };
+  expect(await f.manager.mail.handleRecords(f.extensionId, { op: "mutate", upsert: { sent } }, () => true)).toEqual({ ok: false });
+  expect(f.recordStore.readStrict(f.extensionId)).toBeNull();
+});
 
-  // Dedicated host store is encrypted at rest and records migration completion.
-  const rawSetting = f.store.findSetting<EncryptedCredential>("service", MAIL_RECORDS_SETTING_OWNER, f.extensionId);
-  expect(rawSetting).toBeDefined();
-  expect(JSON.stringify(rawSetting?.value)).not.toContain("draft-active");
-  expect(f.recordStore.readStrict(f.extensionId)).toMatchObject({
-    version: 1,
-    migratedFromKv: true,
-    legacyKvCleaned: true,
-  });
+it("prunes by UTF-8 bytes and rejects an oversized draft without losing the previous records", async () => {
+  const f = await fixture({ softMaxEntries: 10, softMaxBytes: 380, hardMaxBytes: 640 });
+  const mutate = (upsert: Record<string, MailDraftRecord>) =>
+    f.manager.mail.handleRecords(f.extensionId, { op: "mutate", upsert }, () => true);
+  const active = { account: "one", draftId: "active", callId: "extension-card:1", state: "draft", fingerprint: "收".repeat(72) } as const;
+  const done = { account: "one", draftId: "done", callId: "extension-card:2", state: "deleted", updatedAt: 1 } as const;
+  expect(await mutate({ active, done })).toEqual({ ok: true });
+  expect(f.recordStore.readStrict(f.extensionId)?.records).toEqual({ active });
+  expect(await mutate({ active: { ...active, fingerprint: "收".repeat(200) } })).toEqual({ ok: false });
+  expect(f.recordStore.readStrict(f.extensionId)?.records).toEqual({ active });
 });
 
 it("protects >40 active drafts, pending writes, and continuePending sent cards while pruning oldest settled records", async () => {
   const f = await fixture({ softMaxEntries: 60, softMaxBytes: 512 * 1024, hardMaxBytes: 4 * 1024 * 1024 });
 
-  // Publish a legacy sent card with continueLabel (no continuePending flag on record yet).
-  const legacyContinueCallId = f.manager.registerCall(f.extensionId, f.source().key, "task", "tool-legacy");
-  const legacyContinueKey = makeUuid(900);
+  // Publish a sent card awaiting a user continuation.
+  const waitingContinueCallId = f.manager.registerCall(f.extensionId, f.source().key, "task", "tool-waiting");
+  const waitingContinueKey = makeUuid(900);
   expect(
     await f.manager.mail.handle(
       f.extensionId,
       f.source().key,
       {
-        callId: legacyContinueCallId,
-        draft: mailDraft(legacyContinueKey, { state: "sent", status: "Continue failed", continueLabel: "Continue" }),
+        callId: waitingContinueCallId,
+        draft: mailDraft(waitingContinueKey, { state: "sent", status: "Continue failed", continueLabel: "Continue" }),
       },
       () => true,
     ),
   ).toEqual({ ok: true });
-  await f.manager.finalizeCall(legacyContinueCallId);
+  await f.manager.finalizeCall(waitingContinueCallId);
 
   // Publish a completed sent card without continueLabel (eligible for pruning).
   const completedSentCallId = f.manager.registerCall(f.extensionId, f.source().key, "task", "tool-done");
@@ -227,7 +228,7 @@ it("protects >40 active drafts, pending writes, and continuePending sent cards w
   ).toEqual({ ok: true });
   await f.manager.finalizeCall(completedSentCallId);
 
-  // Seed 45 active drafts + 2 pending writes + 1 explicit continuePending sent + 1 legacy continueLabel sent + 20 settled records.
+  // Seed 45 active drafts + 2 pending writes + 1 explicit continuePending sent + 1 waiting sent + 20 settled records.
   const batchUpsert = async (entries: Record<string, MailDraftRecord>, protectedKey?: string) => {
     const res = await f.manager.mail.handleRecords(
       f.extensionId,
@@ -251,8 +252,8 @@ it("protects >40 active drafts, pending writes, and continuePending sent cards w
     [pendingKey1]: { account: "account-one", draftId: "pending-1", callId: "extension-card:p1", state: "pending", updatedAt: 1 },
     [pendingKey2]: { account: "account-one", draftId: "pending-2", callId: "extension-card:p2", state: "pending", updatedAt: 2 },
     [explicitContinueKey]: { account: "account-one", draftId: "sent-continue", callId: "extension-card:sc", state: "sent", continuePending: true, receipt: { id: "r-sc" }, updatedAt: 3 },
-    [legacyContinueKey]: { account: "account-one", draftId: `draft-${legacyContinueKey}`, callId: legacyContinueCallId, state: "sent", receipt: { id: "r-legacy" }, updatedAt: 4 },
-    [completedSentKey]: { account: "account-one", draftId: `draft-${completedSentKey}`, callId: completedSentCallId, state: "sent", receipt: { id: "r-done" }, updatedAt: 5 },
+    [waitingContinueKey]: { account: "account-one", draftId: `draft-${waitingContinueKey}`, callId: waitingContinueCallId, state: "sent", continuePending: true, receipt: { id: "r-waiting" }, updatedAt: 4 },
+    [completedSentKey]: { account: "account-one", draftId: `draft-${completedSentKey}`, callId: completedSentCallId, state: "sent", continuePending: false, receipt: { id: "r-done" }, updatedAt: 5 },
   };
   for (let i = 10; i < 30; i++) {
     const key = makeUuid(1000 + i);
@@ -271,14 +272,14 @@ it("protects >40 active drafts, pending writes, and continuePending sent cards w
   expect(after.ok).toBe(true);
   const records = after.records!;
 
-  // All 45 active drafts, both pending writes, explicit continuePending, and legacy continueLabel sent card survive.
+  // All 45 active drafts, both pending writes, explicit continuePending, and waiting sent card survive.
   for (let i = 1; i <= 45; i++) {
     expect(records[makeUuid(i)]).toBeDefined();
   }
   expect(records[pendingKey1]?.state).toBe("pending");
   expect(records[pendingKey2]?.state).toBe("pending");
   expect(records[explicitContinueKey]?.continuePending).toBe(true);
-  expect(records[legacyContinueKey]?.continuePending).toBe(true);
+  expect(records[waitingContinueKey]?.continuePending).toBe(true);
 
   // Oldest completed settled records were pruned to satisfy the 60-entry soft cap, while newest settled survived.
   expect(Object.keys(records).length).toBeLessThanOrEqual(60);
@@ -298,7 +299,7 @@ it("enforces protected removals, terminal immutability, stale owner rejection, a
         op: "mutate",
         upsert: {
           [pendingKey]: { account: "account-one", draftId: "d1", callId: "extension-card:1", state: "pending" },
-          [sentKey]: { account: "account-one", draftId: "d2", callId: "extension-card:2", state: "sent", receipt: { id: "r1" } },
+          [sentKey]: { account: "account-one", draftId: "d2", callId: "extension-card:2", state: "sent", continuePending: false, receipt: { id: "r1" } },
         },
       },
       () => true,

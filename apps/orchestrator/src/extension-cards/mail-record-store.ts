@@ -1,14 +1,12 @@
 import { Buffer } from "node:buffer";
 import type { OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "../credential-vault.js";
-import { parseExtensionRoutingData } from "../extension-settings.js";
 
 export const MAIL_RECORDS_SOFT_MAX_ENTRIES = 500;
 export const MAIL_RECORDS_SOFT_MAX_BYTES = 512 * 1024;
 export const MAIL_RECORDS_HARD_MAX_BYTES = 4 * 1024 * 1024;
 
 export const MAIL_RECORDS_SETTING_OWNER = "extension-mail-records";
-const LEGACY_KV_SETTING_OWNER = "extension-runtime-kv";
 
 const MAX_KEY_LENGTH = 64;
 const MAX_ID_LENGTH = 2048;
@@ -35,8 +33,6 @@ export interface MailDraftRecord {
 
 export interface MailDraftRecordDocument {
   version: 1;
-  migratedFromKv: boolean;
-  legacyKvCleaned: boolean;
   records: Record<string, MailDraftRecord>;
 }
 
@@ -50,11 +46,6 @@ export interface MailDraftRecordStore {
   readStrict(extensionId: string): MailDraftRecordDocument | null;
   write(extensionId: string, doc: MailDraftRecordDocument): void;
   remove(extensionId: string): void;
-}
-
-export interface LegacyMailKvStore {
-  readStrict(extensionId: string): Record<string, unknown>;
-  write(extensionId: string, data: Record<string, unknown>): void;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -147,7 +138,7 @@ export function parseMailDraftRecord(value: unknown): MailDraftRecord | null {
     if (!parsed.ok || !isPlainObject(parsed.value)) return null;
     record.receipt = parsed.value;
   }
-  if (value.continuePending !== undefined) {
+  if (state === "sent") {
     if (typeof value.continuePending !== "boolean") return null;
     record.continuePending = value.continuePending;
   }
@@ -156,25 +147,6 @@ export function parseMailDraftRecord(value: unknown): MailDraftRecord | null {
     record.updatedAt = value.updatedAt;
   }
   return record;
-}
-
-/** Lossless legacy migration: promote legacy Joko `settledAt` timestamps to `updatedAt` when absent. */
-export function parseLegacyMailDraftRecord(value: unknown): MailDraftRecord | null {
-  if (!isPlainObject(value)) return null;
-  if (value.updatedAt === undefined && typeof value.settledAt === "number" && Number.isFinite(value.settledAt) && value.settledAt >= 0) {
-    return parseMailDraftRecord({ ...value, updatedAt: value.settledAt });
-  }
-  return parseMailDraftRecord(value);
-}
-
-export function cloneMailDraftRecords(records: Record<string, MailDraftRecord>): Record<string, MailDraftRecord> {
-  const out: Record<string, MailDraftRecord> = {};
-  for (const [key, value] of Object.entries(records)) {
-    if (!isValidMailDraftRecordKey(key)) continue;
-    const parsed = parseMailDraftRecord(value);
-    if (parsed) out[key] = parsed;
-  }
-  return out;
 }
 
 export function serializeMailDraftRecordDocument(doc: MailDraftRecordDocument, hardMaxBytes: number): string {
@@ -187,9 +159,6 @@ export function serializeMailDraftRecordDocument(doc: MailDraftRecordDocument, h
 
 export function parseMailDraftRecordDocument(raw: unknown): MailDraftRecordDocument {
   if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.records)) {
-    throw new Error("INVALID_MAIL_RECORDS_DOCUMENT");
-  }
-  if (typeof raw.migratedFromKv !== "boolean" || typeof raw.legacyKvCleaned !== "boolean") {
     throw new Error("INVALID_MAIL_RECORDS_DOCUMENT");
   }
   const records: Record<string, MailDraftRecord> = {};
@@ -205,8 +174,6 @@ export function parseMailDraftRecordDocument(raw: unknown): MailDraftRecordDocum
   }
   return {
     version: 1,
-    migratedFromKv: raw.migratedFromKv,
-    legacyKvCleaned: raw.legacyKvCleaned,
     records,
   };
 }
@@ -235,37 +202,6 @@ export function createOperationalMailDraftRecordStore(options: {
 
     remove(extensionId) {
       options.store.deleteSetting("service", MAIL_RECORDS_SETTING_OWNER, extensionId);
-    },
-  };
-}
-
-/** Strict adapter over legacy extension `/kv` storage for one-time migration and cleanup. */
-export function createOperationalLegacyMailKvAdapter(options: {
-  readonly store: OperationalStore;
-  readonly vault: CredentialVault;
-  readonly redact: (text: string) => string;
-}): LegacyMailKvStore {
-  return {
-    readStrict(extensionId) {
-      const sealed = options.store.findSetting<EncryptedCredential>("service", LEGACY_KV_SETTING_OWNER, extensionId)?.value;
-      if (!sealed) return {};
-      const opened = options.vault.open(sealed, extensionId);
-      const parsed: unknown = JSON.parse(opened);
-      if (!isPlainObject(parsed) || parsed.version !== 1 || !isPlainObject(parsed.data)) {
-        throw new SyntaxError("INVALID_LEGACY_KV");
-      }
-      return parsed.data;
-    },
-
-    write(extensionId, data) {
-      const raw = JSON.stringify(data);
-      const validated = parseExtensionRoutingData(raw, texts => texts.some(text => options.redact(text) !== text));
-      options.store.setSetting(
-        "service",
-        LEGACY_KV_SETTING_OWNER,
-        extensionId,
-        options.vault.seal(JSON.stringify({ version: 1, data: validated }), extensionId),
-      );
     },
   };
 }

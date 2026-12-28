@@ -9,7 +9,7 @@ import { CredentialVault } from "../credential-vault.js";
 import { ExtensionCardsManager, type ExtensionCardAuthority } from "./manager.js";
 import { MailCardService } from "./mail-cards.js";
 import { MAIL_COMPOSE_RUNTIME_SOURCE } from "./mail-runtime-source.js";
-import { createOperationalLegacyMailKvAdapter, createOperationalMailDraftRecordStore } from "./mail-record-store.js";
+import { createOperationalMailDraftRecordStore } from "./mail-record-store.js";
 import { ExtensionCardService, type ExtensionCardRow } from "./service.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -599,7 +599,6 @@ it("only scans and supersedes older session cards on new card creation, not on r
     persist: persistSpy,
     broadcast: () => {},
     records: createOperationalMailDraftRecordStore({ store: f.store, vault: f.vault }),
-    legacyKv: createOperationalLegacyMailKvAdapter({ store: f.store, vault: f.vault, redact: text => text }),
   });
 
   const scope = {
