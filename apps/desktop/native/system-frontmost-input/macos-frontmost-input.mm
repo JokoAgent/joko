@@ -85,8 +85,8 @@ bool ElementFrame(AXUIElementRef element, CGRect* frame) {
   AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size);
   const ScopedCF<CFTypeRef> ownSize(size);
   return position && size && CFGetTypeID(position) == AXValueGetTypeID() && CFGetTypeID(size) == AXValueGetTypeID() &&
-      AXValueGetValue((AXValueRef)position, kAXValueCGPointType, &frame->origin) &&
-      AXValueGetValue((AXValueRef)size, kAXValueCGSizeType, &frame->size) &&
+      AXValueGetValue((AXValueRef)position, static_cast<AXValueType>(kAXValueCGPointType), &frame->origin) &&
+      AXValueGetValue((AXValueRef)size, static_cast<AXValueType>(kAXValueCGSizeType), &frame->size) &&
       frame->size.width >= 3 && frame->size.height >= 3;
 }
 
