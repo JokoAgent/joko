@@ -13,7 +13,7 @@ import { observePrivateThreadHeaders } from "./partner-private-thread.test-suppo
 import { setPendingPartnerReplyQuote } from '../partner-reply-quote.js';
 import { ListPartnerHomeTargetsResponseSchema, InspectPartnerHomeTargetResponseSchema, MovePartnerHomeResponseSchema,
   GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, GetPartnerGlanceResponseSchema, PartnerTaskOutputSchema,
-  PartnerTaskOutputReadiness, SnapshotSchema, ToolCallState, type PartnerAutonomyApi,
+  PartnerTaskOutputReadiness, PartnerTaskOutputSourceKind, SnapshotSchema, ToolCallState, type PartnerAutonomyApi,
   type PartnerHomeApi, type PartnerMemoryApi, type PartnerConnectionsApi, type ConnectionsDetail, type PartnerLearningFeedbackView } from "@joko/contracts";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -63,9 +63,11 @@ describe("mounted Partner conversation", () => {
     const host = document.body.appendChild(document.createElement("div")), root = createRoot(host); roots.push(root);
     const session: SessionView = { id: "session", targetId: "home", backendId: "backend", name: "Task", state: "idle", generation: 1n,
       pinned: false, archived: false, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1 };
-    const file = "reports/result.md";
+    const file = "reports/result.pdf";
     const rows = [create(PartnerTaskOutputSchema, { sourceId: "output", sessionId: "source-task", execution: 1n,
-      runIds: ["accepted-run"], sourceRevision: { value: 2n }, readiness: PartnerTaskOutputReadiness.READY, files: [{ path: file }] })];
+      sourceKind: PartnerTaskOutputSourceKind.SESSION_TASK, sessionGeneration: 3n, completedAt: { seconds: 123n },
+      runIds: ["accepted-run"], sourceRevision: { value: 2n }, readiness: PartnerTaskOutputReadiness.READY,
+      files: [{ path: "reports/result.md" }, { path: file }] })];
     const outputs = vi.fn<PartnerAutonomyApi["outputs"]>().mockResolvedValue(rows);
     const home = controller().partnerHomeApi("home"), navigate = vi.fn();
     const app = controller({ navigate, partnerHomeApi: ownerKey => ({ ...home, ownerKey }),
@@ -81,7 +83,8 @@ describe("mounted Partner conversation", () => {
     await act(async () => { glance.open = true; glance.dispatchEvent(new Event("toggle")); });
     const verified = deferred<typeof rows>();
     outputs.mockImplementationOnce(() => verified.promise);
-    await act(async () => [...glance.querySelectorAll("button")].find(button => button.textContent?.includes("result.md"))!.click());
+    expect(glance.textContent).not.toContain("result.md");
+    await act(async () => [...glance.querySelectorAll("button")].find(button => button.textContent?.includes("result.pdf"))!.click());
     expect(outputs).toHaveBeenCalledTimes(2);
     const signal = outputs.mock.calls[1]![1];
     await render(reconnected ? 2 : 1);
