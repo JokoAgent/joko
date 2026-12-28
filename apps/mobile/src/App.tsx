@@ -464,11 +464,14 @@ import {
   mobileIncomingSharePartnerDestinations,
   mobileIncomingShareTaskDestinations
 } from "./mobile-incoming-share-destinations";
-import { MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill, wallpaperSurfaces, type MobileWallpaperSurfaces } from "./mobile-wallpaper";
+import { lazyWallpaperFiles, MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill, wallpaperSurfaces, type MobileWallpaperSurfaces } from "./mobile-wallpaper";
 import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
-const mobileWallpaper = new MobileWallpaperStore(mobilePlainStorage, supportsAppWallpaper(Platform.OS));
+// Include the file module in the native Metro bundle. Evaluate it lazily when
+// restoring a saved file or opening Photos, without another download on return.
+const mobileWallpaper = new MobileWallpaperStore(mobilePlainStorage, supportsAppWallpaper(Platform.OS),
+  lazyWallpaperFiles(async () => require("./mobile-wallpaper-files") as typeof import("./mobile-wallpaper-files")));
 
 const client = new MobileClient(
   mobileNetwork,

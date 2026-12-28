@@ -685,6 +685,34 @@ describe("MobileSettingsScreen", () => {
     expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
   });
 
+  it("keeps a bundled wallpaper file module lazy on entry and reuses it across canceled picks and import", async () => {
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const files = {
+      cleanUnusedCustomWallpapers: vi.fn(async () => {}),
+      prepareCustomWallpaper: vi.fn(async () => ({ id: "local", video: null, width: 120, height: 240,
+        imageUri: "file:///poster.jpg", videoUri: null })),
+      discardCustomWallpaper: vi.fn(async () => {}), restoreCustomWallpaper: vi.fn(async () => null)
+    };
+    const bundled = vi.fn(() => files);
+    const wallpaper = new MobileWallpaperStore(storage, true, lazyWallpaperFiles(async () => bundled()));
+    const asset = { uri: "file:///picker/chosen.jpg", type: "image", width: 120, height: 240 };
+    native.pickWallpaper.mockReset().mockResolvedValueOnce({ canceled: true, assets: null })
+      .mockResolvedValueOnce({ canceled: false, assets: [asset] });
+    const { container } = mount({ wallpaper });
+    await act(async () => {});
+    expect(bundled).not.toHaveBeenCalled();
+    const pick = () => act(async () => { button(container, "Choose photo or video").click(); });
+    await pick();
+    expect(native.pickWallpaper).toHaveBeenCalledBefore(bundled);
+    expect(files.cleanUnusedCustomWallpapers).not.toHaveBeenCalled();
+    expect(files.prepareCustomWallpaper).not.toHaveBeenCalled();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await pick();
+    expect(bundled).toHaveBeenCalledOnce();
+    expect(files.prepareCustomWallpaper).toHaveBeenCalledExactlyOnceWith(asset);
+    expect(storage.setItem).toHaveBeenCalledOnce();
+    expect(button(container, "Remove").disabled).toBe(false);
+  });
   it("warms only the wallpaper picker in foreground settings and joins the same load on tap", async () => {
     const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
     const loadFiles = vi.fn(async () => { throw new Error("No file reads during cancellation"); });
