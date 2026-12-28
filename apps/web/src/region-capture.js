@@ -1,3 +1,4 @@
+import { createRegionFrame } from "./region-capture-frame.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
 import { beginRegionRecording } from "./region-capture-live.js";
@@ -19,7 +20,9 @@ let start;
 let current;
 let heldPointer;
 let busy = false;
-let tool = "pen";
+let tool;
+let frozen = false;
+let scrollingResult = false;
 const marks = [];
 const redoMarks = [];
 let liveMark;
@@ -30,6 +33,31 @@ let playbackUrl;
 let pageHidden = false;
 let canRecord = false;
 let lastRegion, noticeTimer;
+const stage = element("stage");
+const region = createRegionFrame({
+  view, stage, canvas, controls, bridge,
+  active: () => mode === "edit" && canRecord && !busy,
+  movable: () => !tool,
+  drawing: () => heldPointer !== undefined,
+  onCrop: async (image, remap) => {
+    await showImage(image);
+    for (const mark of [...marks, ...redoMarks]) mark.points = mark.points.map(remap);
+    sampler.clear();
+    paint();
+  },
+  onClear: image => {
+    picture = image;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canRecord = false;
+    selectTool(undefined);
+    marks.length = redoMarks.length = 0;
+    updateAnnotationActions();
+    notice("");
+    changeMode("screen");
+  },
+  fail: () => notice(copy.unavailable)
+});
 const sampler = createPixelSampler({ bridge, canvas, image: () => picture, mode: () => mode,
   canCopy: () => !busy && !pageHidden && typeof bridge?.copyColor === "function" && (mode === "screen" || mode === "edit" && canRecord),
   notify: ok => {
@@ -39,7 +67,7 @@ const sampler = createPixelSampler({ bridge, canvas, image: () => picture, mode:
 });
 
 const chinese = {
-  lastRegion: "上次选区 (R)", choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
+  reselect: "重新选区", lastRegion: "上次选区 (R)", choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
   undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到草稿", cancel: "关闭",
   languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", ask: "在新任务中提问", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
@@ -221,6 +249,8 @@ function changeMode(next) {
   element("controls").hidden = mode === "pin";
   element("select-actions").hidden = mode !== "screen";
   element("edit-actions").hidden = mode !== "edit";
+  element("reselect").hidden = !frozen || scrollingResult || !bridge.clear;
+  region.show(mode === "edit" && canRecord);
   element("live-actions").hidden = mode !== "live";
   element("recording-actions").hidden = mode !== "recording";
   canvas.hidden = mode === "recording";
@@ -228,14 +258,15 @@ function changeMode(next) {
   paint();
 }
 
-async function choose(load, region = false) {
+async function choose(load, bounds) {
   if (busy || mode !== "screen") return;
   busy = true;
   notice("");
   try {
     const image = await load();
     await showImage(image);
-    canRecord = region;
+    region.set(bounds);
+    canRecord = !!bounds;
     changeMode("edit");
     element("copy").focus();
   } catch {
@@ -245,7 +276,7 @@ async function choose(load, region = false) {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  if (mode === "pin" || busy || heldPointer !== undefined || event.button !== 0 || picture === undefined) return;
+  if (mode === "pin" || mode === "edit" && !tool || region.adjusting || busy || heldPointer !== undefined || event.button !== 0 || picture === undefined) return;
   if (mode === "edit" && marks.length >= 100) return;
   if (mode === "edit" && tool === "text" && !annotationText.value.trim()) { annotationText.focus(); return; }
   heldPointer = event.pointerId;
@@ -284,7 +315,7 @@ canvas.addEventListener("pointerup", (event) => {
   const bounds = rectangle(start, position(event));
   start = current = undefined;
   if ((bounds.right - bounds.left) * canvas.clientWidth >= 3 && (bounds.bottom - bounds.top) * canvas.clientHeight >= 3) {
-    void choose(() => bridge.select(bounds), true);
+    void choose(() => bridge.select(bounds), bounds);
   } else paint();
 });
 canvas.addEventListener("lostpointercapture", () => {
@@ -293,9 +324,26 @@ canvas.addEventListener("lostpointercapture", () => {
 });
 
 element("last-region").addEventListener("click", () => {
-  if (lastRegion) void choose(() => bridge.select(lastRegion), true);
+  if (lastRegion) void choose(() => bridge.select(lastRegion), lastRegion);
 });
-element("full").addEventListener("click", () => choose(() => bridge.select({ left: 0, top: 0, right: 1, bottom: 1 }), true));
+element("full").addEventListener("click", () => {
+  const full = { left: 0, top: 0, right: 1, bottom: 1 };
+  void choose(() => bridge.select(full), full);
+});
+element("reselect").addEventListener("click", () => { if (!busy && !scrollingResult) void region.clear(); });
+stage.addEventListener("contextmenu", event => {
+  event.preventDefault();
+  if (busy || heldPointer !== undefined || region.adjusting || mode === "pin") return;
+  if (element("capture-task-actions").open) element("capture-task-actions").open = false;
+  else if (mode === "edit" && frozen && !scrollingResult) void region.clear();
+  else if (mode === "screen" || mode === "edit") void bridge.cancel().catch(() => undefined);
+});
+stage.addEventListener("dblclick", event => {
+  if (mode !== "edit" || tool || region.adjusting) return;
+  const target = canvas.getBoundingClientRect();
+  if (event.clientX >= target.left && event.clientX <= target.right
+    && event.clientY >= target.top && event.clientY <= target.bottom) element("copy").click();
+});
 element("windows").addEventListener("click", async () => {
   if (busy) return;
   busy = true;
@@ -312,13 +360,17 @@ element("windows").addEventListener("click", async () => {
 element("window-choices").addEventListener("change", (event) => {
   if (event.target.value) void choose(() => bridge.selectWindow(event.target.value));
 });
-for (const marker of annotationTools) {
-  element(marker).addEventListener("click", () => {
-    tool = marker;
-    for (const id of annotationTools) element(id).setAttribute("aria-pressed", String(id === marker));
-    element("annotation-text-field").hidden = marker !== "text";
-    if (marker === "text") annotationText.focus();
-  });
+const toolKeys = { r: "outline", e: "ellipse", l: "line", a: "arrow", p: "pen", m: "highlight", t: "text", x: "mosaic", b: "blur", n: "step" };
+function selectTool(marker) {
+  tool = marker;
+  for (const id of annotationTools) element(id).setAttribute("aria-pressed", String(id === tool));
+  element("annotation-text-field").hidden = tool !== "text";
+  if (tool === "text") annotationText.focus();
+  canvas.style.cursor = tool ? "crosshair" : "";
+}
+for (const [key, marker] of Object.entries(toolKeys)) {
+  element(marker).setAttribute("aria-keyshortcuts", key.toUpperCase());
+  element(marker).addEventListener("click", () => selectTool(tool === marker ? undefined : marker));
 }
 element("undo").addEventListener("click", () => moveMark(marks, redoMarks));
 element("redo").addEventListener("click", () => moveMark(redoMarks, marks));
@@ -327,7 +379,8 @@ toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
 const handleEditorKey = (event) => {
   if (event.key === "Escape") { event.preventDefault(); void bridge.cancel().catch(() => undefined); }
-  if (event.altKey || event.isComposing || event.target?.matches?.("input, textarea, select")) return;
+  if (event.isComposing || event.target?.matches?.("input, textarea, select")) return;
+  if (region.nudge(event) || region.adjusting || event.altKey) return;
   const key = event.key.toLowerCase();
   const mod = event.metaKey || event.ctrlKey;
   if (!mod && key === "c" && (mode === "screen" || mode === "edit")) {
@@ -345,7 +398,13 @@ const handleEditorKey = (event) => {
     if (!event.repeat) element(key === "s" ? "save" : key === "t" ? "pin" : "copy").click();
     return;
   }
-  if (!mod) return;
+  if (!mod) {
+    if (!busy && heldPointer === undefined && !event.repeat && Object.hasOwn(toolKeys, key)) {
+      event.preventDefault();
+      element(toolKeys[key]).click();
+    }
+    return;
+  }
   if (key === "z" || key === "y") {
     event.preventDefault();
     if (key === "y" || event.shiftKey) moveMark(redoMarks, marks);
@@ -387,7 +446,7 @@ languagePicker.addEventListener("change", async () => {
 
 for (const action of ["copy", "save", "pin", "attach", "ask", "translate", "explain", "extract"]) {
   element(action).addEventListener("click", async () => {
-    if (busy || mode !== "edit" || heldPointer !== undefined) return;
+    if (busy || mode !== "edit" || region.adjusting || heldPointer !== undefined) return;
     busy = true;
     notice("");
     try {
@@ -401,7 +460,7 @@ for (const action of ["copy", "save", "pin", "attach", "ask", "translate", "expl
 }
 
 async function startRecording(format) {
-  if (busy || mode !== "edit" || !canRecord) return;
+  if (busy || mode !== "edit" || !canRecord || region.adjusting) return;
   busy = true;
   notice("");
   const recording = { format, abort: new AbortController(), runtime: undefined, paused: false, finishing: false };
@@ -457,6 +516,7 @@ async function finishRecording() {
       await bridge.endLive(true);
       if (pageHidden) return;
       canRecord = false;
+      scrollingResult = true;
       changeMode("edit");
       element("copy").focus();
     } else {
@@ -511,6 +571,7 @@ window.addEventListener("pagehide", () => {
   clearShortcut?.();
   clearTranslation?.();
   clearPin?.();
+  region.dispose();
   clearTimeout(noticeTimer);
   sampler.clear();
   toolbarObserver.disconnect();
@@ -540,6 +601,7 @@ try {
   showTranslation(initial.translation);
   if (!translation && initial.attachAvailable) notice(copy.languageUnavailable);
   await showImage(initial);
+  if (initial.mode === "screen") { region.freeze(picture); frozen = true; }
   changeMode(initial.mode);
   if (initial.mode === "pin") clearPin = mountCapturePin(bridge, initial, canvas, notice);
 } catch {

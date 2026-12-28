@@ -158,6 +158,7 @@ mounted("samples original pixels on a scaled display, reuses the saved selection
         lastRegion: { top: 0.25, left: 0.25, right: 0.75, bottom: 0.75 } }),
       onShortcutStop: () => () => {},
       copyColor: async (...args: unknown[]) => { results.push(args); },
+      clear: async () => { results.push("clear"); return true; },
       select: async (area: { left: number; top: number; right: number; bottom: number }) => {
         results.push(area);
         const part = document.createElement("canvas");
@@ -194,6 +195,36 @@ mounted("samples original pixels on a scaled display, reuses the saved selection
   await page.mouse.up();
   await page.keyboard.press("c");
   expect((await calls()).at(-1)).toEqual([400, 300, "hex"]);
+  const size = page.locator("#region-size");
+  const ready = async () => {
+    await page.locator('#view[data-region]:not([data-adjusting])').waitFor();
+    return page.locator("#capture").evaluate((image: HTMLCanvasElement) => [image.width, image.height]);
+  };
+  await page.keyboard.press("Alt+ArrowRight");
+  await expect.poll(ready).toEqual([801, 600]);
+  expect(await size.textContent()).toBe("801 × 600");
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect.poll(async () => { await ready(); return (await calls()).at(-1); })
+    .toMatchObject({ top: 280 / 1200, bottom: 880 / 1200, left: 0.25, right: 1201 / 1600 });
+  await page.keyboard.press("r");
+  expect(await page.getByRole("button", { name: "Rectangle", exact: true }).getAttribute("aria-pressed")).toBe("false");
+  await page.mouse.move(380, 250);
+  await page.mouse.down();
+  await page.mouse.move(415, 262, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => { await ready(); return (await calls()).at(-1); })
+    .toMatchObject({ top: 304 / 1200, bottom: 904 / 1200, left: 470 / 1600, right: 1271 / 1600 });
+  await page.mouse.move(235, 152);
+  await page.mouse.down();
+  await page.mouse.move(255, 170, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(ready).toEqual([761, 564]);
+  await page.mouse.click(375, 260, { button: "right" });
+  await page.locator("#last-region").waitFor();
+  expect((await calls()).at(-1)).toBe("clear");
+  await page.keyboard.press("Space");
+  await expect.poll(ready).toEqual([1600, 1200]);
+  expect(await page.locator("#undo").isDisabled()).toBe(true);
 });
 
 mounted("keeps pinned capture gestures and shortcuts separate from the selection controls", { timeout: 75_000 }, async () => {

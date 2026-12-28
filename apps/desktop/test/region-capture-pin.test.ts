@@ -33,6 +33,7 @@ const native = await vi.hoisted(async () => {
     getBounds() { return this.bounds; }
     setBounds(bounds: Electron.Rectangle) { this.bounds = bounds; }
     setPosition = vi.fn();
+    hide = vi.fn();
     show = vi.fn();
     showInactive = vi.fn();
     isDestroyed() { return this.dead; }
@@ -71,6 +72,7 @@ beforeEach(async () => {
 afterEach(async () => {
   host.dispose();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -200,6 +202,31 @@ it("copies only an in-frame native pixel and remembers only the most recent expo
   native.power.emit("lock-screen");
   await host.begin();
   expect(await call(native.windows.at(-1)!, "read")).toMatchObject({ lastRegion: undefined });
+});
+
+it("restores every frozen display on reselect and invalidates the previously selected bytes", async () => {
+  vi.spyOn(native.api.screen, "getAllDisplays").mockReturnValue([native.display, {
+    ...native.display, id: 3, bounds: { ...native.display.bounds, x: 0 }
+  }]);
+  vi.spyOn(native.api.desktopCapturer, "getSources").mockResolvedValue([{ display_id: "2", thumbnail: native.image },
+    { display_id: "3", thumbnail: native.image }]);
+  await host.begin();
+  const first = native.windows.at(-2)!, second = native.windows.at(-1)!;
+  const region = { top: 0.1, left: 0.25, right: 0.75, bottom: 0.9 };
+  expect(await call(first, "clear")).toBe(false);
+  await call(first, "select", region);
+  expect(second.hide).toHaveBeenCalledOnce();
+  expect(second.dead).toBe(false);
+  await expect(call(second, "select", region)).rejects.toThrow();
+  expect(await call(first, "clear")).toBe(true);
+  await expect(call(first, "action", "copy", native.png)).rejects.toThrow();
+  expect(second.showInactive).toHaveBeenCalledTimes(2);
+  await call(second, "select", region);
+  expect(first.hide).toHaveBeenCalledOnce();
+  await call(second, "action", "copy", native.png);
+  await host.begin();
+  expect(await call(native.windows.at(-2)!, "read")).toMatchObject({ lastRegion: undefined });
+  expect(await call(native.windows.at(-1)!, "read")).toMatchObject({ lastRegion: region });
 });
 
 it("retires the oldest of 32 pins and leaves the active selection open when closing all pins", async () => {

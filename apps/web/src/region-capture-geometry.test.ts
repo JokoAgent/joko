@@ -1,0 +1,44 @@
+import { expect, it } from "vitest";
+import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, remapRegionPoint, type RegionHandle } from "./region-capture-geometry.js";
+
+const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
+const selection = { left: 200, top: 100, right: 520, bottom: 320 };
+
+it("round-trips the native pixel grid without drifting on fractional and mixed-density displays", () => {
+  for (const width of [1792, 1920, 2560, 3232, 5095, 7680]) {
+    const source = { width, height: 1091 };
+    for (let x = 0; x < width; x += 17) {
+      const area = { left: x, right: x + 1, top: 229, bottom: 230 };
+      expect(pixelRegion(normalizedRegion(area, source), source)).toEqual(area);
+    }
+  }
+  expect(pixelRegion({ left: 0.25, top: 0.5, right: 0.75, bottom: 1 }, display))
+    .toEqual({ left: 1273, top: 1435, right: 3822, bottom: 2871 });
+});
+
+it.each([
+  ["nw", 200, 100], ["n", 351, 98], ["ne", 525, 104], ["e", 516, 221],
+  ["se", 519, 320], ["s", 281, 322], ["sw", 197, 315], ["w", 206, 221]
+] as const)("moves only the chosen edges for %s", (handle, x, y) => {
+  expect(regionHit(selection, { x, y })).toBe(handle);
+  const next = adjustRegion(selection, handle as RegionHandle, 24, 29, display);
+  expect(next).toEqual({ left: handle.includes("w") ? 224 : 200, top: handle.includes("n") ? 129 : 100,
+    right: handle.includes("e") ? 544 : 520, bottom: handle.includes("s") ? 349 : 320 });
+});
+
+it("moves within one screen, keeps a nonempty crop and preserves original mark positions after resizing", () => {
+  expect(regionHit(selection, { x: 199, y: 62 })).toBeUndefined();
+  expect(regionHit(selection, { x: 315, y: 170 })).toBe("move");
+  expect(adjustRegion(selection, "move", -5000, 5000, display)).toEqual({ left: 0, right: 320, top: 2651, bottom: 2871 });
+  expect(adjustRegion(selection, "nw", 1000, 1000, display)).toMatchObject({ left: 519, top: 319 });
+  const shifted = adjustRegion(selection, "nw", 80, 110, display);
+  expect(remapRegionPoint({ x: 0.25, y: 0.5 }, selection, shifted)).toEqual({ x: 0, y: 0 });
+  expect(remapRegionPoint({ x: 0, y: 0 }, selection, shifted)).toEqual({ x: -1 / 3, y: -1 });
+});
+
+it("nudges one native pixel or ten display units and resizes only the trailing edge with Alt", () => {
+  expect(nudgeRegion(selection, "ArrowUp", false, false, display, viewport)).toEqual({ ...selection, top: 99, bottom: 319 });
+  expect(nudgeRegion(selection, "ArrowDown", true, false, display, viewport)).toEqual({ ...selection, bottom: 321 });
+  expect(nudgeRegion(selection, "ArrowLeft", false, true, display, viewport)).toEqual({ ...selection, left: 180, right: 500 });
+  expect(nudgeRegion(selection, "ArrowRight", true, true, display, viewport)).toEqual({ ...selection, right: 540 });
+});

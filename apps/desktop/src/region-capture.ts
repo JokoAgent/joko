@@ -59,7 +59,7 @@ interface CaptureSurface {
 export const REGION_CAPTURE_IPC = {
   color: "joko:region-capture:color", pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
   setTranslation: "joko:region-capture:translation:set", translationChanged: "joko:region-capture:translation:changed",
-  read: "joko:region-capture:read", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
+  read: "joko:region-capture:read", clear: "joko:region-capture:clear", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
   selectWindow: "joko:region-capture:select-window", action: "joko:region-capture:action", cancel: "joko:region-capture:cancel",
   startLive: "joko:region-capture:live:start", showLive: "joko:region-capture:live:show", endLive: "joko:region-capture:live:end",
   saveRecording: "joko:region-capture:recording:action", stopLive: "joko:region-capture:live:stop"
@@ -85,8 +85,11 @@ export function regionCaptureCrop(value: unknown, image: { width: number; height
     || ![rect.left, rect.top, rect.right, rect.bottom].every(coordinate => Number.isFinite(coordinate) && coordinate >= 0 && coordinate <= 1)
     || rect.left >= rect.right || rect.top >= rect.bottom
     || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) || image.width <= 0 || image.height <= 0) return undefined;
-  const x = Math.floor(rect.left * image.width), y = Math.floor(rect.top * image.height);
-  const width = Math.ceil(rect.right * image.width) - x, height = Math.ceil(rect.bottom * image.height) - y;
+  // A coordinate from an exact pixel nudge may round just below its
+  // integer edge when the normalized fraction crosses the IPC boundary.
+  const edge = (value: number) => Math.abs(value - Math.round(value)) < 1e-8 ? Math.round(value) : value;
+  const x = Math.floor(edge(rect.left * image.width)), y = Math.floor(edge(rect.top * image.height));
+  const width = Math.ceil(edge(rect.right * image.width)) - x, height = Math.ceil(edge(rect.bottom * image.height)) - y;
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
@@ -188,6 +191,15 @@ export class DesktopRegionCapture {
       const result = this.#select(surface, surface.image.crop(crop));
       surface.selection = rectangle as UnitRect;
       return result;
+    });
+    ipc.handle(REGION_CAPTURE_IPC.clear, event => {
+      const surface = this.#requireScreen(event);
+      if (this.#selected !== surface || this.#live || surface.output || this.#actionPending) return false;
+      this.#selected = undefined;
+      surface.selected = undefined;
+      surface.selection = undefined;
+      for (const other of this.#surfaces.values()) if (other !== surface && other.mode === "screen") other.window.showInactive();
+      return true;
     });
     ipc.handle(REGION_CAPTURE_IPC.listWindows, event => this.#listWindows(this.#requireScreen(event)));
     ipc.handle(REGION_CAPTURE_IPC.selectWindow, (event, choice: unknown) => {
@@ -378,10 +390,7 @@ export class DesktopRegionCapture {
     surface.selected = image;
     surface.selection = undefined;
     this.#selected = surface;
-    for (const [id, sibling] of this.#surfaces) if (sibling.mode === "screen" && sibling !== surface) {
-      this.#surfaces.delete(id);
-      sibling.window.destroy();
-    }
+    for (const sibling of this.#surfaces.values()) if (sibling.mode === "screen" && sibling !== surface) sibling.window.hide();
     this.#windowChoices.clear();
     return payload;
   }
@@ -581,7 +590,11 @@ export class DesktopRegionCapture {
       removed?.pin?.dispose();
       if (removed?.mode === "screen") this.retireSelection();
     });
-    window.once("ready-to-show", () => { if (!window.isDestroyed()) focus ? window.show() : window.showInactive(); });
+    window.once("ready-to-show", () => {
+      if (window.isDestroyed() || mode === "screen" && this.#selected && this.#selected !== surface) return;
+      if (focus) window.show();
+      else window.showInactive();
+    });
     void window.loadURL(url).catch(() => { if (!window.isDestroyed()) window.destroy(); });
   }
 }

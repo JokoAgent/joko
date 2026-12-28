@@ -123,6 +123,10 @@ it("maps an exact dragged region using the captured display pixels and rejects o
     .toEqual({ x: 1273, y: 1435, width: 2549, height: 1436 });
   expect(regionCaptureCrop({ left: 0, top: 0, right: 1, bottom: 1 }, { width: 1920, height: 1080 }))
     .toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
+  for (let x = 0; x < image.width; x += 7) {
+    expect(regionCaptureCrop({ left: x / image.width, top: 0, right: (x + 1) / image.width, bottom: 1 }, image))
+      .toEqual({ x, y: 0, width: 1, height: image.height });
+  }
   expect(regionCaptureCrop({ left: -.01, top: 0, right: 1, bottom: 1 }, image)).toBeUndefined();
   expect(regionCaptureCrop({ left: .5, top: 0, right: .5, bottom: 1 }, image)).toBeUndefined();
   expect(regionCaptureCrop({ left: 0, top: 0, right: 1, bottom: 1, display: 5 }, image)).toBeUndefined();
