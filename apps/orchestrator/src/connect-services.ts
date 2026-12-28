@@ -21901,8 +21901,14 @@ async function dispatchMutation(
           }
           const owner = captureConnectionRevocation(dependencies.connections, connection);
           try {
-            await host.selectTaskModelGroup({ sessionId: value.sessionId, expectedGeneration, sessionGeneration: value.taskModelGroupSessionGeneration,
-              selection: value.taskModelGroup, assertOwner: () => dependencies.connections.fence(connection), signal: owner.signal });
+            if (value.workerTarget) {
+              await host.selectWorkerTaskModelGroup({ sessionId: value.sessionId, workerId: value.workerTarget.workerId, expectedGeneration,
+                groupId: value.taskModelGroup.groupId, expectedGroupRevision: value.taskModelGroup.expectedRevision,
+                assertAuthority, signal: owner.signal });
+            } else {
+              await host.selectTaskModelGroup({ sessionId: value.sessionId, expectedGeneration, sessionGeneration: value.taskModelGroupSessionGeneration,
+                selection: value.taskModelGroup, assertOwner: assertAuthority, signal: owner.signal });
+            }
           } finally { owner.dispose(); }
           return;
         }

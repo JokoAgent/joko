@@ -496,6 +496,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/collaboration-store.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'binds a Worker model group|binds the selected Worker route|rejects unavailable Worker groups'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/collaboration-connect-service.test.ts src/set-worker-runtime.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts|initializes Worker drafts from Orchestrator|starts a Worker in ask mode|retries the selected computer and project'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkerDispatchFooter.test.tsx

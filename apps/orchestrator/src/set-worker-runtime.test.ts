@@ -201,16 +201,10 @@ async function createFixture() {
     };
   });
 
-  const getSessionRuntimeControl = vi.fn(() => ({
-    generation: runtimeGeneration,
-    effective: {
-      backendId: "pi",
-      providerId: "anthropic",
-      modelId: "claude-sonnet-4-6",
-      effort: "low",
-      fastMode: false
-    }
-  }));
+  const getSessionRuntimeControl = vi.fn((sessionId: string) => {
+    const { backendId, providerId, modelId, effort, fastMode } = store.getSession(sessionId).descriptor;
+    return { generation: runtimeGeneration, effective: { backendId, providerId, modelId, effort, fastMode } };
+  });
 
   const createServiceSession = vi.fn(async (input: {
     readonly targetId: string;
@@ -323,6 +317,15 @@ it("revalidates the original team and Worker under the runtime lock without fenc
       workerId: worker.id, expectedWorkerRevision: { value: worker.revision }, expectedSessionGeneration: BigInt(worker.sessionGeneration!) }
   });
   const target = change.workerTarget!;
+  const group = create(SetSessionRuntimeMutationSchema, {
+    sessionId: change.sessionId, expectedRuntimeGeneration: 4n, workerTarget: target,
+    taskModelGroup: { groupId: "work", expectedRevision: 7n }, taskModelGroupSessionGeneration: target.expectedSessionGeneration
+  });
+  expect(() => assertWorkerRuntimeTarget(f.store, group)).not.toThrow();
+  for (const patch of [{ taskModelGroupSessionGeneration: target.expectedSessionGeneration + 1n },
+    { backendId: "pi" }, { modelId: "text" }, { fastMode: false }, { taskModelGroup: { ...group.taskModelGroup!, hasImages: true } }]) {
+    expect(() => assertWorkerRuntimeTarget(f.store, { ...group, ...patch })).toThrow(/original team/);
+  }
   expect(() => assertWorkerRuntimeTarget(f.store, change)).not.toThrow();
   for (const patch of [{ leadSessionId: worker.sessionId! }, { workerId: "another" },
     { expectedGoalRevision: { ...target.expectedGoalRevision!, value: goal.revision + 1n } },
@@ -335,6 +338,7 @@ it("revalidates the original team and Worker under the runtime lock without fenc
     version: 1, extensionId: "ext.demo", resourceId: "res-1", installation: "inst-1",
     operationId: "op-ext-1", fingerprint: "fp-1", sessionId: goal.leadSessionId
   });
+  expect(() => assertWorkerRuntimeTarget(f.store, group)).toThrow(/approved Backend/);
   expect(() => assertWorkerRuntimeTarget(f.store, { ...change, backendId: "codex" })).toThrow(/approved Backend/);
   f.store.updateCollaborationWorkerAssignment({ workerId: worker.id, callerLeadSessionId: goal.leadSessionId,
     expectedRevision: worker.revision, assignment: "Recheck the edited task" });

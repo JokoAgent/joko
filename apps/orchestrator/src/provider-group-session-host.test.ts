@@ -516,6 +516,45 @@ it("binds the selected Worker route before its first assignment through RPC and 
   } finally { await manager.close(); }
 });
 
+it("binds a Worker model group at its exact revision, rotates once and releases it on a direct selection", async () => {
+  const f = await fixture(true);
+  const lead = f.store.getSession((await f.create("runtime-group-lead")).value.sessionId).descriptor;
+  const { config, image, preview } = taskModelGroup(f, contract.TaskModelGroupStrategy.ROUND_ROBIN);
+  const manager = new CollaborationGoalManager({ store: f.store, sessionHost: f.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+  try {
+    await manager.initialize();
+    const { goal } = manager.createGoal({ operationId: "runtime-group-goal", leadSessionId: lead.id,
+      expectedSessionGeneration: lead.binding.generation, title: "Runtime", objective: "Check selection." });
+    const { worker } = await manager.createWorker({ operationId: "runtime-group-worker", goalId: goal.id, callerLeadSessionId: lead.id,
+      expectedGoalRevision: goal.revision, label: "Reviewer", role: "review", assignment: "",
+      route: { targetId: "target", permissionMode: "ask", planMode: false, fastMode: false, providerId: "test", modelId: "text" } });
+    const sessionId = worker.sessionId!, read = () => manager.projectWorker(f.store.getCollaborationWorker(worker.id));
+    const pick = (expectedGroupRevision: bigint) => f.host.selectWorkerTaskModelGroup({
+      sessionId, workerId: worker.id, groupId: "work", expectedGroupRevision,
+      expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation
+    });
+    await expect(pick(config.revision + 1n)).rejects.toThrow(/changed/);
+    expect(f.groups.taskModels.binding(sessionId)).toBeUndefined();
+    await pick(config.revision);
+    expect(read()).toMatchObject({ taskModelGroupId: "work", backendId: f.first.id, modelId: "text", effort: "off" });
+    expect((await preview()).selected?.source).toEqual(image);
+    const select = (patch: { modelGroup?: string; modelId?: string; providerId?: string; backendId?: string }) =>
+      manager.setWorkerRuntime({ goalId: goal.id, callerLeadSessionId: lead.id, workerRef: worker.id, patch });
+    await select({ modelGroup: "work" });
+    expect(read()).toMatchObject({ taskModelGroupId: "work", backendId: f.second.id, modelId: image.modelId, effort: "high" });
+    const sent = vi.spyOn(f.second, "send");
+    const { dispatch } = await manager.sendMessage({ operationId: "runtime-selected-input", goalId: goal.id, workerId: worker.id,
+      callerLeadSessionId: lead.id, expectedSessionGeneration: read().sessionGeneration!, message: "Verify selected group" });
+    await until(() => f.store.getRun(f.store.getQueueItem(dispatch.queueItemId!).runId).descriptor.state === "completed");
+    expect(sent).toHaveBeenCalledOnce();
+    expect(sent.mock.calls[0]![0].text).toContain("Verify selected group");
+    expect(read()).toMatchObject({ taskModelGroupId: "work", backendId: f.second.id, modelId: image.modelId, effort: "high" });
+    await select({ backendId: f.second.id, providerId: image.providerId, modelId: image.modelId });
+    expect(f.groups.taskModels.binding(sessionId)).toBeUndefined();
+    expect(read().taskModelGroupId).toBeUndefined();
+  } finally { await manager.close(); }
+});
+
 it("rejects unavailable Worker groups and rolls back a selection withdrawn during native creation", async () => {
   const f = await fixture(true);
   const leadId = (await f.create("worker-route-fence-lead")).value.sessionId;

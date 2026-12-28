@@ -32,7 +32,12 @@ export function assertWorkerRuntimeTarget(store: OperationalStore, change: SetSe
   if (!target) return;
   if (!target.goalId || !target.leadSessionId || !target.workerId || !change.sessionId
     || !target.expectedGoalRevision?.value || !target.expectedWorkerRevision?.value || !target.expectedSessionGeneration
-    || change.taskModelGroup || change.taskModelGroupSwitch || change.taskModelGroupSessionGeneration !== 0n) {
+    || change.taskModelGroupSwitch || (change.taskModelGroup
+      ? !change.taskModelGroup.groupId.trim() || change.taskModelGroup.hasImages
+        || change.taskModelGroupSessionGeneration !== target.expectedSessionGeneration
+        || change.backendId !== undefined || change.providerId !== undefined || change.modelId !== undefined
+        || change.effort !== undefined || change.fastMode !== undefined || change.ultrafastMode !== undefined
+      : change.taskModelGroupSessionGeneration !== 0n)) {
     throw new ConnectError("An explicit Worker runtime change requires the original team and task.", Code.InvalidArgument);
   }
   const session = currentWorkerRuntimeSession(store, {
@@ -43,7 +48,8 @@ export function assertWorkerRuntimeTarget(store: OperationalStore, change: SetSe
   if (!session) {
     throw new ConnectError("The Worker or its team changed. Refresh the team before editing.", Code.FailedPrecondition);
   }
-  if (change.backendId !== undefined && change.backendId !== session.backendId && isExtensionTaskControlled(store, target.leadSessionId)) {
-    throw new ConnectError("A plugin team Worker cannot change its approved Backend.", Code.PermissionDenied);
+  if ((change.taskModelGroup || change.backendId !== undefined && change.backendId !== session.backendId)
+    && isExtensionTaskControlled(store, target.leadSessionId)) {
+    throw new ConnectError("A plugin team Worker cannot change its approved Backend or model group.", Code.PermissionDenied);
   }
 }

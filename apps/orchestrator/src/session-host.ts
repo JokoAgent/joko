@@ -3455,6 +3455,7 @@ export class SessionHost {
   async setSessionRuntimeControl(input: {
     readonly sessionId: string;
     readonly workerId?: string;
+    readonly bindWorkerGroup?: () => void;
     readonly expectedGeneration: number;
     readonly patch: SessionRuntimePatch;
     readonly source?: SessionRuntimeMutationSource;
@@ -3499,6 +3500,8 @@ export class SessionHost {
         throw new SessionRuntimeControlError("CONFLICT", "The pending Worker selection requires its original team.");
       }
       const routeExplicit = input.patch.providerId !== undefined || input.patch.modelId !== undefined;
+      const onStaged = input.workerId && routeExplicit
+        ? input.bindWorkerGroup ?? (() => clearTaskModelGroupBinding(this.#store, input.sessionId)) : undefined;
       if (snapshot.effective === undefined && (typeof input.patch.providerId !== "string" || input.patch.modelId === undefined
         || input.patch.backendId !== undefined && input.patch.backendId !== stored.descriptor.backendId || handoff !== undefined)) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Select a model and Provider on this task's Backend first.");
@@ -3510,7 +3513,7 @@ export class SessionHost {
       if (handoff?.windowSwitch && sameBackend
         && (input.patch.providerId === undefined || input.patch.providerId === handoff.profile.providerId)
         && (input.patch.modelId === undefined || input.patch.modelId === handoff.profile.modelId)) {
-        return this.#stageSessionRuntimeHandoff({ ...input, worker, patch: { ...handoff.profile, ...input.patch }, fresh: true,
+        return this.#stageSessionRuntimeHandoff({ ...input, worker, onStaged, patch: { ...handoff.profile, ...input.patch }, fresh: true,
           windowSwitch: handoff.windowSwitch }, stored, snapshot);
       }
       const replacing = handoff?.phase === "pending" && (input.patch.backendId === stored.descriptor.backendId
@@ -3518,19 +3521,21 @@ export class SessionHost {
       // A rejected replacement cannot discard the accepted route. A new
       // handoff replaces the old intent atomically in stage().
       if (replacing) handoff = undefined;
-      const retireReplaced = () => {
-        if (!replacing) return;
-        this.#store.transaction(() => {
+      const commitSelection = () => {
+        if (replacing || onStaged) this.#store.transaction(() => {
+          onStaged?.();
+          if (!replacing) return;
           this.#runtimeHandoffs.cancel(input.sessionId, snapshot.generation + 1);
           this.#pairedWorkerRuntimeHandoffs?.cancel(input.sessionId, snapshot.generation, input.ownerOperationId);
         });
+        if (!replacing) return;
         this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
         this.#sessionRuntimeControl.cancelPending(input.sessionId);
       };
       if (input.patch.backendId !== undefined && (input.patch.backendId !== stored.descriptor.backendId || handoff !== undefined)
         || handoff !== undefined) {
         input.assertAuthority?.();
-        return this.#stageSessionRuntimeHandoff({ ...input, worker, nativeProvider: handoff?.nativeProvider
+        return this.#stageSessionRuntimeHandoff({ ...input, worker, onStaged, nativeProvider: handoff?.nativeProvider
           && (input.patch.backendId === undefined || input.patch.backendId === stored.descriptor.backendId) }, stored, snapshot);
       }
       const current = !replacing && routeExplicit && input.patch.backendId !== stored.descriptor.backendId
@@ -3575,7 +3580,7 @@ export class SessionHost {
         if (snapshot.effective === undefined) {
           throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The native Provider cannot change without a current task model.");
         }
-        return this.#stageSessionRuntimeHandoff({ ...input, worker, patch: profile, nativeProvider: true }, stored, snapshot);
+        return this.#stageSessionRuntimeHandoff({ ...input, worker, onStaged, patch: profile, nativeProvider: true }, stored, snapshot);
       }
       const pendingProfile = !replacing && !routeExplicit && snapshot.pending !== undefined
         ? applySessionRuntimeAxisPatch(
@@ -3610,7 +3615,7 @@ export class SessionHost {
       };
       assertCurrent();
       if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
-        retireReplaced();
+        commitSelection();
         if (routeExplicit) {
           this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, assertSharedRoute, routeActor, worker);
         } else {
@@ -3647,10 +3652,10 @@ export class SessionHost {
         assertCurrent();
         if (targetWindow !== undefined) {
           if (assertSharedRoute) throw new AuthorizationError("Only the task owner can rebuild context for a smaller model window.");
-          return this.#stageSessionRuntimeHandoff({ ...input, worker, patch: profile, fresh: true,
+          return this.#stageSessionRuntimeHandoff({ ...input, worker, onStaged, patch: profile, fresh: true,
             windowSwitch: { targetWindow, scope: "runtime" } }, this.#store.getSession(input.sessionId), snapshot);
         }
-        retireReplaced();
+        commitSelection();
         if (routeExplicit) {
           this.#sessionRuntimeControl.acceptApplied(input.sessionId, source, profile, snapshot.effective);
         } else {
@@ -3890,6 +3895,7 @@ export class SessionHost {
     readonly workerId: string;
     readonly sessionId: string;
     readonly groupId: string;
+    readonly expectedGroupRevision?: bigint;
     readonly expectedGeneration: number;
     readonly effort?: string;
     readonly fastMode?: boolean | "ultrafast";
@@ -3899,7 +3905,12 @@ export class SessionHost {
     this.#assertOpen();
     const models = this.#providerGroups?.taskModels;
     if (!models) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Task model groups are unavailable on this node.");
+    input.assertAuthority?.();
+    this.#store.captureRuntimeWorkerBinding(input.sessionId, input.workerId);
     const selection = models.savedSelection(input.groupId);
+    if (input.expectedGroupRevision !== undefined && selection?.expectedRevision !== input.expectedGroupRevision) {
+      throw new SessionRuntimeControlError("CONFLICT", "The selected Worker model group changed. Reopen the model picker.");
+    }
     if (!selection) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", `Task model group "${input.groupId}" is unavailable.`);
     const stored = this.#store.getSession(input.sessionId);
     const target = this.#store.getTarget(stored.descriptor.targetId).descriptor;
@@ -3917,25 +3928,22 @@ export class SessionHost {
     }
     input.assertAuthority?.();
     choice.assertCurrent();
-    const result = await this.setSessionRuntimeControl({
+    const effort = input.effort ?? choice.profile.effort;
+    return this.setSessionRuntimeControl({
       sessionId: input.sessionId, workerId: input.workerId,
+      bindWorkerGroup: () => { choice.bind(input.sessionId); models.commitBoundRotation(input.sessionId); },
       expectedGeneration: input.expectedGeneration,
       patch: {
         backendId: choice.profile.backendId,
         providerId: choice.profile.providerId,
         modelId: choice.profile.modelId,
-        ...(input.effort === undefined ? {} : { effort: input.effort }),
-        ...(input.fastMode === undefined ? {} : { fastMode: input.fastMode })
+        ...(effort === undefined ? {} : { effort }),
+        fastMode: input.fastMode ?? choice.profile.fastMode
       },
       source: "agent", routeActor: "model-group",
-      assertAuthority: () => { input.assertAuthority?.(); choice.assertCurrent(); },
+      assertAuthority: () => { input.assertAuthority?.(); signal.throwIfAborted(); choice.assertCurrent(); },
       allowNativeProviderHandoff: true
     });
-    this.#store.transaction(() => {
-      choice.bind(input.sessionId, true);
-      models.commitBoundRotation(input.sessionId);
-    });
-    return result;
   }
 
   async selectTaskModelGroup(input: {

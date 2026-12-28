@@ -2397,19 +2397,22 @@ export class CollaborationGoalManager {
 
   projectWorker(worker: CollaborationWorkerRecord): CollaborationWorkerProjection {
     const session = worker.sessionId ? this.#store.findSession(worker.sessionId)?.descriptor : undefined;
-    const taskModelGroupId = session && boundTaskModelGroupId(this.#store, session.id, session);
+    const control = session && !session.archived && !session.deletedAt && !worker.runtimeReleased
+      ? this.#sessionHost.getSessionRuntimeControl?.(session.id) : undefined;
+    const selection = control?.pending?.profile ?? control?.effective ?? session;
+    const taskModelGroupId = session && boundTaskModelGroupId(this.#store, session.id, selection);
     const partner = assignedPartner(this.#store, worker.id);
     const { providerId: _oldProvider, modelId: _oldModel, effort: _oldEffort, ...workerBase } = worker;
-    const projected: CollaborationWorkerProjection = session === undefined
+    const projected: CollaborationWorkerProjection = !session || !selection
       ? { ...worker, ...(partner && { partner }), ...(taskModelGroupId && { taskModelGroupId }) }
       : {
           ...workerBase,
-          backendId: session.backendId,
+          backendId: selection.backendId,
           targetId: session.targetId,
-          ...(session.providerId === undefined ? (worker.providerId === undefined ? {} : { providerId: worker.providerId }) : { providerId: session.providerId }),
-          ...(session.modelId === undefined ? (worker.modelId === undefined ? {} : { modelId: worker.modelId }) : { modelId: session.modelId }),
-          ...(session.effort === undefined ? {} : { effort: session.effort }),
-          fastMode: session.fastMode,
+          ...(selection.providerId !== undefined && { providerId: selection.providerId }),
+          ...(selection.modelId !== undefined && { modelId: selection.modelId }),
+          ...(selection.effort !== undefined && { effort: selection.effort }),
+          fastMode: selection.fastMode,
           ...(partner && { partner }),
           ...(taskModelGroupId && { taskModelGroupId })
         };
