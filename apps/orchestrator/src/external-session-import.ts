@@ -1408,7 +1408,7 @@ export function createExternalSessionImportService(
       const deviceId = authenticate(context);
       try {
         const job = await dependencies.manager.start(request.keys, {
-          request: request.requestId === undefined ? undefined : { id: request.requestId, deviceId },
+          request: { id: request.requestId, deviceId },
           signal: context.signal, assertCurrent: () => {
             if (authenticate(context) !== deviceId) throw new ConnectError("The requesting device changed.", Code.PermissionDenied);
           }
@@ -1466,16 +1466,15 @@ export function createExternalSessionImportService(
       if (!requestId) throw new ConnectError("request_id is required.", Code.InvalidArgument);
       const initial = dependencies.manager.getJob(requestId);
       if (!initial) throw new ConnectError("Import job not found.", Code.NotFound);
-      const queue: ImportJobView[] = [];
+      // Each frame is a complete snapshot. A paused reader only needs the latest one.
+      let pending: ImportJobView | undefined;
       let wake: (() => void) | undefined;
       const notify = () => { const resolve = wake; wake = undefined; resolve?.(); };
       const unsubscribe = dependencies.manager.subscribeJob(requestId, (next) => {
-        queue.push(next);
+        pending = next;
         notify();
       });
-      const unsubscribeRevoked = typeof dependencies.connections.onDeviceRevoked === "function"
-        ? dependencies.connections.onDeviceRevoked(deviceId, notify)
-        : () => {};
+      const unsubscribeRevoked = dependencies.connections.onDeviceRevoked(deviceId, notify);
       const onAbort = () => notify();
       context.signal.addEventListener("abort", onAbort, { once: true });
       shutdownSignal?.addEventListener("abort", onAbort, { once: true });
@@ -1483,17 +1482,16 @@ export function createExternalSessionImportService(
         yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(initial) });
         if (initial.status !== "running") return;
         while (!context.signal.aborted && !shutdownSignal?.aborted) {
-          if (queue.length === 0) {
+          // A revocation notification may arrive while yield has suspended this generator.
+          authenticate(context);
+          if (!pending) {
             await new Promise<void>((resolve) => { wake = resolve; });
-            if (context.signal.aborted || shutdownSignal?.aborted) break;
+            continue;
           }
-          if (!queue.length) authenticate(context);
-          while (queue.length > 0) {
-            authenticate(context);
-            const next = queue.shift()!;
-            yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(next) });
-            if (next.status !== "running") return;
-          }
+          const next = pending;
+          pending = undefined;
+          yield create(WatchExternalSessionImportResponseSchema, { job: toProtoJob(next) });
+          if (next.status !== "running") return;
         }
       } finally {
         unsubscribe();

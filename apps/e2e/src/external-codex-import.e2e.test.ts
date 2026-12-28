@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -57,7 +58,7 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
     const key = `codex:${source.id}`;
     const scan = await imports.scanExternalSessions({ source: "codex", force: true });
     expect(scan.candidates).toMatchObject([{ key, sourceSessionId: source.id, missingDir: false }]);
-    const { job: startJob } = await imports.startExternalSessionImport({ keys: [key] });
+    const { job: startJob } = await imports.startExternalSessionImport({ requestId: randomUUID(), keys: [key] });
     const requestId = startJob!.requestId;
     const { job } = await waitFor(() => imports.getExternalSessionImportJob({ requestId }), reply => reply.job?.status === "done",
       "the imported Codex history receipt", 35_000);

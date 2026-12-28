@@ -31,20 +31,24 @@ it("ignores another batch and recovers a lost stop from the exact terminal recei
   } finally { scope.abort(); }
 });
 
-it.each(["original", "same keys", "different keys", "revoked", "conflict", "legacy"] as const)(
+it.each(["original", "same keys", "different keys", "revoked", "conflict", "direct", "foreign", "reordered"] as const)(
   "binds an import to its direct or recovered start receipt (%s)", async scenario => {
     const started = vi.fn(), queried = vi.fn();
     const scope = new AbortController();
     const transport = createRouterTransport(router => router.service(ExternalSessionImportService, {
       startExternalSessionImport(request) {
         started(request.requestId, request.keys);
-        if (scenario === "legacy") return { job: { requestId: "host-assigned", status: "running" } };
+        if (["direct", "foreign", "reordered"].includes(scenario)) return { job: {
+          requestId: scenario === "foreign" ? "another-batch" : requestId, status: "running",
+          items: (scenario === "reordered" ? [...keys].reverse() : keys).map(key => ({ key }))
+        } };
         if (scenario === "conflict") throw new ConnectError("Conflict", Code.AlreadyExists);
         throw new ConnectError("Lost start response", Code.Unavailable);
       },
       getExternalSessionImportJob(request) {
         queried(request.requestId);
         if (scenario === "revoked") scope.abort();
+        if (scenario === "reordered" || scenario === "foreign") return {};
         return { job: { requestId: scenario === "same keys" ? "older-job" : requestId, status: "done",
           items: (scenario === "different keys" ? [...keys].reverse() : keys).map(key => ({ key })) } };
       }
@@ -52,10 +56,25 @@ it.each(["original", "same keys", "different keys", "revoked", "conflict", "lega
     const client = createExternalSessionImportClient(transport, scope.signal, () => requestId);
     const reply = client.start(keys);
     if (scenario === "original") await expect(reply).resolves.toMatchObject({ requestId, status: "done" });
-    else if (scenario === "legacy") await expect(reply).resolves.toMatchObject({ requestId: "host-assigned" });
+    else if (scenario === "direct") await expect(reply).resolves.toMatchObject({ requestId, status: "running" });
+    else if (scenario === "foreign" || scenario === "reordered") await expect(reply).rejects.toMatchObject({ code: Code.DataLoss });
     else if (scenario === "revoked") await expect(reply).rejects.toMatchObject({ name: "AbortError" });
     else await expect(reply).rejects.toMatchObject({ code: scenario === "conflict" ? Code.AlreadyExists : Code.Unavailable });
     expect(started).toHaveBeenCalledExactlyOnceWith(requestId, keys);
-    if (scenario === "conflict" || scenario === "legacy") expect(queried).not.toHaveBeenCalled();
+    if (scenario === "conflict" || scenario === "direct") expect(queried).not.toHaveBeenCalled();
     else expect(queried).toHaveBeenCalledExactlyOnceWith(requestId);
   });
+
+it.each(["get", "cancel", "watch", "relocate"] as const)("rejects an unrelated %s receipt", async action => {
+  const unrelated = { job: { requestId: "unrelated", status: "done" } };
+  const transport = createRouterTransport(router => router.service(ExternalSessionImportService, {
+    getExternalSessionImportJob: () => unrelated,
+    cancelExternalSessionImport: () => ({ cancelled: true, ...unrelated }),
+    async *watchExternalSessionImport() { yield unrelated; },
+    relocateExternalImportedSession: () => ({ sessionId: "other", targetId: "project", workingDir: "/new" })
+  }));
+  const client = createExternalSessionImportClient(transport);
+  const reply = action === "get" ? client.getJob(requestId) : action === "cancel" ? client.cancel(requestId)
+    : action === "watch" ? client.watch(requestId)[Symbol.asyncIterator]().next() : client.relocate("mine", "/new");
+  await expect(reply).rejects.toMatchObject({ code: Code.DataLoss });
+});

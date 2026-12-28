@@ -87,8 +87,8 @@ message ExternalSessionImportJob {
 message StartExternalSessionImportRequest {
   repeated string keys = 1;
   // A paired editor can query this exact batch after losing the start reply.
-  // Omitted by legacy clients, in which case the host assigns the ID.
-  optional string request_id = 2;
+  // The caller supplies one UUID v4 for these ordered, distinct source keys.
+  string request_id = 2;
 }
 
 message StartExternalSessionImportResponse {

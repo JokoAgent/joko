@@ -114,6 +114,13 @@ export function createExternalSessionImportClient(
   const combine = (signal?: AbortSignal) =>
     scopeSignal && signal ? AbortSignal.any([scopeSignal, signal]) : (signal ?? scopeSignal);
 
+  const verifyJob = (job: ExternalSessionImportJob | undefined, requestId: string | undefined) => {
+    if (job && (!job.requestId || (requestId !== undefined && job.requestId !== requestId))) {
+      throw new ConnectError("The import receipt belongs to a different batch.", Code.DataLoss);
+    }
+    return job;
+  };
+
   return {
     async scan(request = {}, signal) {
       const combined = combine(signal);
@@ -131,14 +138,16 @@ export function createExternalSessionImportClient(
     async start(keys, signal) {
       const combined = combine(signal);
       combined?.throwIfAborted();
-      const selected = [...new Set(keys)];
+      const selected = [...new Set(keys.map(key => key.trim()))];
       const requestId = await newRequestId();
       combined?.throwIfAborted();
+      const matches = (job: ExternalSessionImportJob | undefined): job is ExternalSessionImportJob =>
+        job?.requestId === requestId && job.items.length === selected.length
+          && job.items.every((item, index) => item.key === selected[index]);
       try {
         const response = await client.startExternalSessionImport({ keys: selected, requestId }, { signal: combined });
         combined?.throwIfAborted();
-        if (!response.job) throw new Error("The import service did not return a job receipt.");
-        // Older hosts assign their own ID. Only a direct response can establish that binding.
+        if (!matches(response.job)) throw new ConnectError("The batch receipt does not match the selected histories.", Code.DataLoss);
         return response.job;
       } catch (error) {
         combined?.throwIfAborted();
@@ -147,8 +156,7 @@ export function createExternalSessionImportClient(
         const result = await client.getExternalSessionImportJob({ requestId }, { signal: combined }).catch(() => undefined);
         combined?.throwIfAborted();
         const original = result?.job;
-        if (!original || original.requestId !== requestId || original.items.length !== selected.length
-          || original.items.some((item, index) => item.key !== selected[index])) throw error;
+        if (!matches(original)) throw error;
         return original;
       }
     },
@@ -160,13 +168,14 @@ export function createExternalSessionImportClient(
         { signal: combined }
       );
       combined?.throwIfAborted();
-      return response.job;
+      return verifyJob(response.job, requestId);
     },
     async cancel(requestId, signal) {
       const combined = combine(signal);
       combined?.throwIfAborted();
       const response = await client.cancelExternalSessionImport({ requestId }, { signal: combined });
       combined?.throwIfAborted();
+      verifyJob(response.job, requestId);
       return {
         cancelled: response.cancelled,
         ...(response.job ? { job: response.job } : {})
@@ -177,6 +186,9 @@ export function createExternalSessionImportClient(
       combined?.throwIfAborted();
       const response = await client.relocateExternalImportedSession({ sessionId, workingDir }, { signal: combined });
       combined?.throwIfAborted();
+      if (response.sessionId !== sessionId || !response.targetId || !response.workingDir) {
+        throw new ConnectError("The folder update did not identify the original imported task.", Code.DataLoss);
+      }
       return {
         sessionId: response.sessionId,
         targetId: response.targetId,
@@ -188,7 +200,8 @@ export function createExternalSessionImportClient(
       combined?.throwIfAborted();
       for await (const update of client.watchExternalSessionImport({ requestId }, { signal: combined })) {
         combined?.throwIfAborted();
-        if (update.job) yield update.job;
+        const job = verifyJob(update.job, requestId);
+        if (job) yield job;
       }
     }
   };

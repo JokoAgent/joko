@@ -1252,7 +1252,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     const keys = matrix.map(example => `pi:${example.id}`);
     const scan = await clients.externalSessionImport.scanExternalSessions({ source: "pi", includeHidden: true, force: true });
     expect(scan.candidates.map(item => item.key).sort()).toEqual([...keys].sort());
-    const started = (await clients.externalSessionImport.startExternalSessionImport({ keys })).job!;
+    const started = (await clients.externalSessionImport.startExternalSessionImport({ requestId: randomUUID(), keys })).job!;
     const { job } = await waitForRealSystem(() => clients.externalSessionImport.getExternalSessionImportJob({ requestId: started.requestId }),
       result => result.job?.status === "done", "the original external import batch", 25_000);
     const store = fixture.application.store;

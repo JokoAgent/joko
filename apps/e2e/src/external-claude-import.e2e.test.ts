@@ -60,7 +60,7 @@ it("cold-resumes an ordinary external history import on the bundled Claude SDK",
     const key = `claude:${source.id}`;
     const scan = await imports.scanExternalSessions({ source: "claude", force: true });
     expect(scan.candidates).toMatchObject([{ key, sourceSessionId: source.id, missingDir: false }]);
-    const { job: startJob } = await imports.startExternalSessionImport({ keys: [key] });
+    const { job: startJob } = await imports.startExternalSessionImport({ requestId: randomUUID(), keys: [key] });
     const requestId = startJob!.requestId;
     const { job } = await waitFor(() => imports.getExternalSessionImportJob({ requestId }), reply => reply.job?.status === "done",
       "the imported Claude history receipt", 35_000);

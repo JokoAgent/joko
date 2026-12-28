@@ -3,10 +3,10 @@ import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, symlink
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { fromBinary, toBinary } from "@bufbuild/protobuf";
-import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { Code, createClient, createContextValues, createHandlerContext, createRouterTransport } from "@connectrpc/connect";
 import { defaultClassifyEnv, type NormalizedMessage, type SourceAdapter } from "@joko/agent-import";
-import { EventSchema, ExternalSessionImportService } from "@joko/contracts";
+import { EventSchema, ExternalSessionImportService, WatchExternalSessionImportRequestSchema } from "@joko/contracts";
 import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -168,6 +168,32 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("does not lose an editor revocation while the import stream is parked on its first frame", async () => {
+    const root = await makeTempDir(), requestId = randomUUID();
+    const store = new OperationalStore(":memory:");
+    const connections = new ConnectionManager(store);
+    const device = { kind: "web" as const, defaultName: "Web" };
+    const challenge = connections.issuePairing("web", device);
+    const owner = connections.completePairing({ challengeId: challenge.id, code: challenge.code, device, connectionName: "web" });
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root, destinations: destinationServices(root) });
+    store.setSetting("service", "external-session-import-jobs", requestId, { keys: ["claude:cl-1"],
+      view: { requestId, status: "running", startedAt: Date.now(), finishedAt: null, items: [] } });
+    const shutdown = new AbortController();
+    const service = createExternalSessionImportService({ manager, connections, store }, shutdown.signal);
+    const context = createHandlerContext({ service: ExternalSessionImportService, method: ExternalSessionImportService.method.watchExternalSessionImport,
+      protocolName: "connect", requestMethod: "POST", url: "http://localhost", contextValues: createContextValues() });
+    context.requestHeader.set("authorization", "Bearer " + owner.authKey);
+    const stream = service.watchExternalSessionImport(create(WatchExternalSessionImportRequestSchema, { requestId }), context)[Symbol.asyncIterator]();
+    try {
+      expect((await stream.next()).value).toMatchObject({ job: { requestId, status: "running" } });
+      connections.revokeDevice(owner.connection.deviceId);
+      const next = stream.next();
+      await Promise.resolve();
+      shutdown.abort();
+      await expect(next).rejects.toMatchObject({ code: Code.Unauthenticated });
+    } finally { shutdown.abort(); await stream.return?.(); manager.close(); store.close(); }
+  });
+
   it("binds a supplied batch ID to the original editor and keys across discovery, restart and revocation", async () => {
     const root = await makeTempDir(), database = join(root, "store.db");
     let store = new OperationalStore(database);
@@ -200,7 +226,9 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       await expect(client.startExternalSessionImport({ requestId, keys: ["claude:other"] }, other.auth))
         .rejects.toMatchObject({ code: Code.Aborted });
       await expect(client.startExternalSessionImport({ keys: request.keys }, first.auth))
-        .rejects.toMatchObject({ code: Code.Aborted });
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(client.startExternalSessionImport({ requestId: randomUUID(), keys: request.keys }, first.auth))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
       release();
       expect((await admission).job?.requestId).toBe(requestId);
       const completed = await manager.waitForJob(requestId);
@@ -577,7 +605,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
         router.service(ExternalSessionImportService, createExternalSessionImportService({ manager, connections, store }))));
       const request = phase === "scan" ? client.scanExternalSessions({ force: true }, auth)
-        : client.startExternalSessionImport({ keys: ["claude:cl-1"] }, auth);
+        : client.startExternalSessionImport({ requestId: randomUUID(), keys: ["claude:cl-1"] }, auth);
       await expect(request).rejects.toMatchObject({ code: Code.Unauthenticated });
       expect(discovered).toBe(true);
       expect(manager.getJob(null)).toBeNull();
@@ -760,7 +788,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const scan = await client.scanExternalSessions({ force: true }, auth);
       const key = "cursor:cur-missing";
       expect(scan.candidates.find(row => row.key === key)).toMatchObject({ missingDir: false, directoryUnconfirmed: true });
-      const { job } = await client.startExternalSessionImport({ keys: [key] }, auth);
+      const { job } = await client.startExternalSessionImport({ requestId: randomUUID(), keys: [key] }, auth);
       const item = (await manager.waitForJob(job!.requestId))!.items[0]!;
       expect(item).toMatchObject({ status: "action", mode: "handoff", issue: "directory-unconfirmed", messagesWritten: 4 });
       const sessionId = item.sessionId!;
@@ -819,7 +847,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       expect(scan.candidates.find(c => c.key === "cursor:cur-missing")?.missingDir).toBe(true);
       expect(scan.hiddenCounts?.internal).toBe(1);
 
-      const started = await client.startExternalSessionImport({ keys: ["claude:cl-1", "cursor:cur-missing", "cursor:cur-empty"] }, auth);
+      const started = await client.startExternalSessionImport({ requestId: randomUUID(), keys: ["claude:cl-1", "cursor:cur-missing", "cursor:cur-empty"] }, auth);
       expect(started.job?.requestId).toBeTruthy();
 
       const finalJob = await manager.waitForJob(started.job!.requestId);
