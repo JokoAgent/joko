@@ -112,7 +112,7 @@ import type { ClaudeFreshContextBindingLookup, ClaudeFreshContextIdentity, Claud
 import { prepareClaudePrompt, type ClaudeInputResolvers, type PreparedClaudePrompt } from "./prompt-input.js";
 import { claudeNativeDispatchFingerprint } from "./native-dispatch-fingerprint.js";
 import { portableClaudeTranscript, readClaudePortableTranscript, repairClaudeStoredTranscript, stageClaudePortableTranscript } from "./portable-transcript.js";
-import { extractClaudeMessageErrorText } from "./projection.js";
+import { extractClaudeMessageErrorText, isClaudeModelDenial } from "./projection.js";
 import {
   loadedClaudeTextResources,
   snapshotClaudeTextResources,
@@ -4859,7 +4859,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
             : undefined
         });
       }
-      if (!runtime.nativeTaskProjectionEnabled) return;
+      if (!runtime.nativeTaskProjectionEnabled || (type === "assistant" && typeof envelope["error"] === "string")) return;
       const emissions = type === "assistant"
         ? runtime.nativeTasks.observeChildAssistant(envelope)
         : type === "user"
@@ -5159,7 +5159,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       turn.assistantErrorText = extractClaudeMessageErrorText(envelope["message"]);
       // SDK API failures can be represented as assistant prose. Keep their
       // diagnostics private until the final Result confirms or supersedes them.
-      if (turn.parentRefusal || isProviderRefusalError(turn.assistantErrorText)) return;
+      return;
     }
     const nativeMessageId = stringValue(nativeMessage?.["id"]);
     const reportedModel = stringValue(nativeMessage?.["model"]);
@@ -5416,7 +5416,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const nativeOutput = stringValue(envelope["result"])?.trim();
     const failedResult = envelope["is_error"] === true || envelope["subtype"] !== "success";
     const provisionalRefusal = turn.assistantError !== undefined && isProviderRefusalError(turn.assistantErrorText);
-    const recovered = provisionalRefusal && !failedResult && !!nativeOutput && !isProviderRefusalError(nativeOutput);
+    const recovered = !failedResult && !!nativeOutput
+      && (provisionalRefusal || isClaudeModelDenial(turn.assistantErrorText))
+      && !isProviderRefusalError(nativeOutput) && !isClaudeModelDenial(nativeOutput);
     const refusal = parentAgentId == null && parentToolUseId == null
       && (turn.parentRefusal || isProviderRefusalStop(envelope["stop_reason"])
         || (provisionalRefusal && !recovered)
@@ -6488,6 +6490,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       if (type === "assistant") {
         child.nativeUsage.observeAssistant(envelope);
+        const childError = stringValue(envelope["error"]);
+        if (childError !== undefined) {
+          assistantError = childError;
+          assistantErrorText = extractClaudeMessageErrorText(envelope["message"]);
+          continue;
+        }
         const forwarded = managedChildFrame(child, envelope);
         const projected = this.#projection.assistant(forwarded);
         for (const block of projected.blocks) {
@@ -6495,11 +6503,6 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           projectedCharacters += block.text.length;
           if (projectedCharacters > MAX_TURN_PROJECTED_CHARACTERS) throw nativeEventLimit();
           text.push(block.text);
-        }
-        const childError = stringValue(envelope["error"]);
-        if (childError !== undefined) {
-          assistantError = childError;
-          assistantErrorText = extractClaudeMessageErrorText(envelope["message"]) ?? assistantErrorText;
         }
         await this.#publishNativeTaskEmissions(runtime, runtime.nativeTasks.observeChildAssistant(forwarded));
         continue;

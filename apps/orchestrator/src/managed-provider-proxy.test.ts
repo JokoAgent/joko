@@ -1690,15 +1690,16 @@ describe("Managed Provider native proxy", () => {
           }
           f.reject(403, JSON.stringify({ error: { code: "model_not_found", message: "private" } }));
           expect(await (await request()).json()).toMatchObject({ error: { type: "api_error" } });
-          for (const status of [400, 403, 429]) {
-            f.reject(status, JSON.stringify({ error: { type: "invalid_request_error",
-              message: "Access to Anthropic models is not allowed for this account. private" } }));
-            const rejection = await request();
-            expect(rejection.status).toBe(status);
-            const body = await rejection.json();
-            expect(body).toMatchObject({ error: status === 429 ? { type: "api_error" } : { code: "user_model_access_denied" } });
-            expect(JSON.stringify(body)).not.toContain("private");
-          }
+        }
+        for (const status of [400, 403, 429]) {
+          f.reject(status, JSON.stringify({ error: { type: "invalid_request_error",
+            message: "Access to Anthropic models is not allowed for this account. private" } }));
+          const rejection = await request();
+          expect(rejection.status).toBe(status);
+          const body = await rejection.json();
+          expect(body).toMatchObject({ error: status === 429 ? { type: "api_error" }
+            : claude ? { type: "user_model_access_denied" } : { code: "user_model_access_denied" } });
+          expect(JSON.stringify(body)).not.toContain("private");
         }
       } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }

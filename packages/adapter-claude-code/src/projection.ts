@@ -3,6 +3,8 @@ import {
   redactSecrets,
   catalogModelReferencePricing,
   claudeDefaultWorkingContext,
+  isProviderModelAccessDenied,
+  isProviderRefusalError,
   type MessageBlock,
   type ProviderModel,
   type PublicError,
@@ -475,6 +477,15 @@ const CLAUDE_CONTEXT_OVERFLOW_RE =
 
 const CLAUDE_API_ERROR_400_RE = /^\s*API Error:\s*400(?=$|[\s:{])/u;
 
+export function isClaudeModelDenial(text: string | undefined, apiStatus?: unknown): boolean {
+  if (!text) return false;
+  const diagnostic = text.slice(0, MAX_ERROR_CLASSIFY_CHARS);
+  const parsed = /\b(?:API Error:|HTTP(?: status)?[:=]?|status(?:_code)?["']?\s*[:=])\s*["']?(\d{3})\b/iu.exec(diagnostic)?.[1];
+  const status = apiStatus ?? (parsed === undefined ? undefined : Number(parsed));
+  if (status !== undefined && status !== 400 && status !== 403) return false;
+  return !isProviderRefusalError(diagnostic) && isProviderModelAccessDenied(status, diagnostic);
+}
+
 export function extractClaudeMessageErrorText(nativeMessage: unknown): string | undefined {
   const message = record(nativeMessage);
   const content = message?.["content"];
@@ -541,6 +552,11 @@ function classifyFailure(
     return publicFailure("CLAUDE_CODE_CONTEXT_LIMIT", "The request exceeded the model context limit.", false, "Reduce the input or start a fresh native session.");
   }
   const genericCategory = assistantError === undefined || assistantError === "unknown" || assistantError === "api_error";
+  if ((genericCategory || category === "invalid_request" || category === "authentication_failed")
+    && errorTexts.some(text => isClaudeModelDenial(text, apiErrorStatus))) {
+    return publicFailure("CLAUDE_CODE_MODEL_ACCESS_DENIED", "This connection cannot access the selected model.", false,
+      "Choose an available model and retry the original input.");
+  }
   if (category === "invalid_request" || (apiErrorStatus === 400 && genericCategory) || (genericCategory && errorTexts.some((text) => CLAUDE_API_ERROR_400_RE.test(text)))) {
     return publicFailure("INVALID_REQUEST", "The model service rejected the request as invalid.", false, "Correct the request before retrying.");
   }

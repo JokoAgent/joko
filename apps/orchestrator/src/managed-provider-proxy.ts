@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { MAX_NATIVE_PROMPT_AUDIO_BYTES } from "@joko/core";
+import { isProviderModelAccessDenied, isProviderRefusalError, MAX_NATIVE_PROMPT_AUDIO_BYTES } from "@joko/core";
 import { codexModelRejection } from "@joko/adapter-codex";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
 import { codexModelEfforts } from "./codex-model-effort.js";
@@ -1387,6 +1387,11 @@ async function writeUpstreamFailure(
           break;
         }
         if (upstreamStatus === 429) billing = isKeyBillingLimit(root);
+        if (anthropic && (upstreamStatus === 400 || upstreamStatus === 403)
+          && !isProviderRefusalError(root) && isProviderModelAccessDenied(upstreamStatus, text)) {
+          error = { type: "user_model_access_denied", message: "This connection cannot access the selected model." };
+          break;
+        }
         const modelFailure = !anthropic && codexModelRejection(upstreamStatus, text);
         if (modelFailure) {
           error = { type: "invalid_request_error", code: modelFailure, message: modelFailure === "user_model_access_denied"

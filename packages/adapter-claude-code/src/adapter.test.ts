@@ -2092,6 +2092,33 @@ describe("ClaudeCodeAdapter", () => {
     }
   });
 
+  test("classifies the final Claude reply without exposing a delegated model denial to the parent", async () => {
+    const managed = managedProviderFixture();
+    const runtime = new FakeSdkRuntime({ initialFrameOverrides: { model: "configured-model", effort: "low" } });
+    const adapter = adapterFor(runtime, { managedProviders: managed.port });
+    try {
+      const modelSelection = { providerId: "configured-provider", modelId: "configured-model" };
+      const binding = await adapter.createSession(createInput({ ...modelSelection, effort: "low" }), contextFor().context);
+      const active = contextFor(binding, { operationId: "denied-child" });
+      await adapter.send(textPrompt("delegate"), { ...active.context, modelSelection });
+      const parent = runtime.queries[0]!;
+      const delegated = parent.params.options.managedAgentTool!({
+        description: "Check model access", prompt: "Read this file.", model: "second-model"
+      }, { toolUseId: "child-denial", signal: new AbortController().signal });
+      await vi.waitFor(() => expect(runtime.queries).toHaveLength(2));
+      const child = runtime.queries[1]!, id = child.params.options.sessionId!;
+      const diagnostic = "API Error: 403 User not allowed to access model private-model";
+      child.push({ ...assistantMessage(id, randomUUID(), [{ type: "text", text: diagnostic }]), error: "authentication_failed" });
+      child.push({ ...resultMessage(id, { result: diagnostic, totalCostUsd: 0 }), is_error: true });
+      await expect(delegated).resolves.toMatchObject({ isError: true, text: expect.stringContaining("cannot access") });
+      parent.push(resultMessage(binding.nativeSessionId!, { result: "Parent completed.", totalCostUsd: 0 }));
+      await eventually(() => active.events.some(event => event.type === "done"));
+      expect(active.events.at(-1)).toEqual({ type: "done", outcome: "completed" });
+      expect(JSON.stringify(active.events)).not.toContain("private-model");
+      expect(managed.subtaskActivations[0]!.release).toHaveBeenCalledOnce();
+    } finally { await adapter.dispose(); }
+  });
+
   test("rejects a managed child Result that retains unowned queued input", async () => {
     const managed = managedProviderFixture();
     const runtime = new FakeSdkRuntime({ initialFrameOverrides: { model: "configured-model", effort: "low" } });
@@ -5015,6 +5042,29 @@ describe("ClaudeCodeAdapter", () => {
         expect(runtime.queries).toHaveLength(1);
       } finally { await adapter.dispose(); }
     });
+
+  test.each(["denied", "recovered", "ordinary"] as const)("classifies the final Claude reply after a model denial (%s)", async mode => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const turn = contextFor(binding, { operationId: "model-denial" });
+      await adapter.send(textPrompt("Continue."), turn.context);
+      const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+      const diagnostic = 'API Error: 403 {"error":{"type":"user_model_access_denied","message":"private-model"}}';
+      if (mode !== "ordinary") {
+        query.push({ ...assistantMessage(id, randomUUID(), [{ type: "text", text: diagnostic }]), error: "authentication_failed" });
+      }
+      const result = mode === "recovered" ? "Completed." : diagnostic;
+      query.push({ ...resultMessage(id, { result, totalCostUsd: 0 }), is_error: mode === "denied" });
+      await eventually(() => turn.events.some(event => event.type === "done"));
+      expect(turn.events.at(-1)).toEqual({ type: "done", outcome: mode === "denied" ? "failed" : "completed" });
+      expect(turn.events.filter(event => event.type === "error")).toEqual(mode === "denied" ? [
+        expect.objectContaining({ terminal: true, error: expect.objectContaining({ code: "CLAUDE_CODE_MODEL_ACCESS_DENIED", retryable: false }) })
+      ] : []);
+      if (mode !== "ordinary") expect(JSON.stringify(turn.events)).not.toContain("private-model");
+      if (mode !== "denied") expect(turn.events).toContainEqual(expect.objectContaining({ type: "message_complete", blocks: [{ kind: "text", text: result }] }));
+    } finally { await adapter.dispose(); }
+  });
 
   test.each(["filter", "error result", "assistant error", "recovered", "system", "foreign", "ordinary"] as const)(
     "classifies the final Claude reply from parent provider diagnostics (%s)", async mode => {

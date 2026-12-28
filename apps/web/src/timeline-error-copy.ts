@@ -254,6 +254,7 @@ const PUBLISHED_ERROR_CODES = {
   ],
   model: [
     "CLAUDE_CODE_MODEL_UNAVAILABLE",
+    "CLAUDE_CODE_MODEL_ACCESS_DENIED",
     "CODEX_EFFORT_SWITCH_FAILED",
     "CODEX_EFFORT_UNAVAILABLE",
     "CODEX_FAST_MODE_UNAVAILABLE",
@@ -470,7 +471,7 @@ const KIND_BY_CODE = new Map<string, Exclude<TimelineErrorKind, "unknown">>(
 );
 
 export function timelineErrorCopy(code: string): TimelineErrorCopy {
-  if (code === "CODEX_MODEL_ACCESS_DENIED") return {
+  if (code === "CODEX_MODEL_ACCESS_DENIED" || code === "CLAUDE_CODE_MODEL_ACCESS_DENIED") return {
     ...COPY_BY_KIND.model,
     messageKey: "timeline.errorModelDenied",
     messageFallback: "This connection cannot access the selected model."

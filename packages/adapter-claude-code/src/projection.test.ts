@@ -1,6 +1,27 @@
 import { expect, it } from "vitest";
 import { SafeProjection } from "./projection.js";
 
+it("keeps the original Claude model denial distinct from credential, rate and parameter errors", () => {
+  const projection = new SafeProjection([]);
+  const denied = "Access to Anthropic models is not allowed for this account.";
+  for (const [status, category, detail, code] of [
+    [400, "invalid_request", denied, "CLAUDE_CODE_MODEL_ACCESS_DENIED"],
+    [403, "authentication_failed", "User not allowed to access model private", "CLAUDE_CODE_MODEL_ACCESS_DENIED"],
+    [undefined, "api_error", 'API Error: 403 {"error":{"code":"user_model_access_denied"}}', "CLAUDE_CODE_MODEL_ACCESS_DENIED"],
+    [undefined, "authentication_failed", 'API Error: 400 {"error":{"message":"' + denied + '"}}', "CLAUDE_CODE_MODEL_ACCESS_DENIED"],
+    [400, "invalid_request", "max_tokens is too large", "INVALID_REQUEST"],
+    [401, "authentication_failed", "API Error: 403 " + denied, "CLAUDE_CODE_AUTHENTICATION_FAILED"],
+    [403, "authentication_failed", "Invalid API key", "CLAUDE_CODE_AUTHENTICATION_FAILED"],
+    [429, "rate_limit", denied, "CLAUDE_CODE_PROVIDER_UNAVAILABLE"],
+    [undefined, "unknown", "API Error: 429 " + denied, "CLAUDE_CODE_EXECUTION_FAILED"]
+  ] as const) {
+    const outcome = projection.result({ subtype: "error_during_execution", is_error: true, api_error_status: status },
+      undefined, category, detail);
+    expect(outcome.error?.code).toBe(code);
+    expect(JSON.stringify(outcome)).not.toContain("private");
+  }
+});
+
 it("preserves an SDK invalid request as a deterministic failure for route selection", () => {
   const projection = new SafeProjection([]);
   for (const [result, assistantError] of [

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { decideProviderGroupFailure } from "./provider-group-failure-policy.js";
 
-it.each(["CODEX_MODEL_ACCESS_DENIED", "CODEX_MODEL_UNAVAILABLE"])("does not cool the entire account for %s", code => {
+it.each(["CODEX_MODEL_ACCESS_DENIED", "CODEX_MODEL_UNAVAILABLE", "CLAUDE_CODE_MODEL_ACCESS_DENIED"])("does not cool the entire account for %s", code => {
   expect(decideProviderGroupFailure({ code }, "run")).toMatchObject({ action: "switch", cause: "unavailable", cool: false });
   expect(decideProviderGroupFailure({ code, stateMayHaveChanged: true }, "start")).toEqual({ action: "stay", why: "unknown-effect" });
 });
