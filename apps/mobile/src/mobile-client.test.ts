@@ -17953,18 +17953,22 @@ describe("native message forks", () => {
     expect(recovered.state.error).toBeUndefined();
   });
 
-  it("settles a legacy fork whose source is no longer readable and reports the missing draft", async () => {
+  it("keeps a confirmed branch and reports lost operation input without copying a different live message", async () => {
     const f = fixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
-    await saved.storage.savePending([{ operationId: "legacy-fork", connectionId: credential.connectionId, state: "unknown",
-      sessionId: "session", kind: "session-fork", eventId: "fork-complete" }]);
-    f.state.events = [];
-    vi.mocked(f.network.readAround).mockRejectedValue(new ConnectError("Event fork-complete was not found", Code.NotFound));
-    vi.mocked(f.network.getOperation).mockResolvedValue(f.operation("legacy-fork"));
+    const operationId = "fork-input-lost";
+    vi.mocked(f.network.submit).mockRejectedValueOnce(new Error("Lost response"));
+    const first = client(f.network, saved.storage, undefined, undefined, () => operationId, undefined, drafts);
+    await first.start();
+    await expect(first.forkTaskMessage(first.taskMessageForkControls("fork-complete")!.authorityKey, "fork-complete", "Branch"))
+      .resolves.toEqual({ kind: "unknown" });
+    first.dispose();
+    await drafts.composer.clearOperationInput({ profileId: credential.profileId, sessionId: "session" }, operationId);
+    vi.mocked(f.network.getOperation).mockResolvedValue(f.operation(operationId));
     const app = client(f.network, saved.storage, undefined, undefined, () => "should-not-dispatch", undefined, drafts);
     await app.start();
     expect(saved.pending()).toEqual([]);
-    expect(f.network.readAround).toHaveBeenCalledWith(credential, "session", "fork-complete", expect.any(AbortSignal));
-    expect(f.network.submit).not.toHaveBeenCalled();
+    expect(f.network.readAround).not.toHaveBeenCalled();
+    expect(f.network.submit).toHaveBeenCalledOnce();
     expect(app.state.owner?.sessions.map(session => session.sessionId)).toContain("forked-task");
     expect(app.state.error).toMatch(/created.*draft could not be restored/u);
     await expect(drafts.composer.readDurable({ profileId: credential.profileId, sessionId: "forked-task" })).resolves.toBeNull();

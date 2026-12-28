@@ -853,11 +853,9 @@ function isPending(value: unknown): value is PendingOperation {
         || selected.effortId !== undefined && !validReceiptIdentity(selected.effortId)
         || typeof selected.fastMode !== "boolean" && selected.fastMode !== "ultrafast" || record.nativeEntryId !== undefined) return false;
     }
-    const hasRetainedSource = [record.sourceMessageId, record.nativeEntryId, history, record.backendId, record.targetId, record.sourceGeneration]
-      .some(value => value !== undefined);
-    if (hasRetainedSource && (!validReceiptIdentity(record.sessionId, 1_024) || !validReceiptIdentity(record.sourceMessageId, 1_024)
+    if (!validReceiptIdentity(record.sessionId, 1_024) || !validReceiptIdentity(record.sourceMessageId, 1_024)
       || (history === undefined && !validReceiptIdentity(record.nativeEntryId, 1_024)) || !validReceiptIdentity(record.backendId)
-      || !validReceiptIdentity(record.targetId) || record.sourceGeneration === undefined)) return false;
+      || !validReceiptIdentity(record.targetId) || record.sourceGeneration === undefined) return false;
   } else if (record.sourceMessageId !== undefined || record.nativeEntryId !== undefined || record.historyForkTarget !== undefined) return false;
   if (record.kind === "session-side-chat" && (!validReceiptIdentity(record.backendId) || !validReceiptIdentity(record.targetId)
     || record.sourceGeneration === undefined || record.taskJoinId !== undefined)) return false;

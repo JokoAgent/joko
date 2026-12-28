@@ -17693,29 +17693,14 @@ export class MobileClient {
     const session = owner?.sessions.find(candidate => candidate.sessionId === pending.sessionId);
     const mutation = operation.mutation?.payload;
     if (!owner || !session || mutation?.case !== "forkSession" || !mutation.value.sourceMessageId || !pending.eventId
-      || pending.sourceGeneration !== undefined && (session.backendId !== pending.backendId || session.targetId !== pending.targetId)) {
+      || session.backendId !== pending.backendId || session.targetId !== pending.targetId) {
       throw new Error("The original fork task identity could not be confirmed.");
     }
     const message = { eventId: pending.eventId, messageId: mutation.value.sourceMessageId };
     const child = this.#derivedTaskResult(operation, session, SessionDerivationKind.FORK, message, pending.historyForkTarget);
-    let draft: MobileComposerDraft | undefined;
-    if (pending.sourceGeneration !== undefined) {
-      draft = await this.composerDrafts?.readOperationInput({ profileId: credential.profileId, sessionId: session.sessionId },
-        pending.operationId).catch(() => null) ?? undefined;
-      if (!draft) return { child, draftRestored: false };
-    } else {
-      // Older receipts did not retain the canonical input. A retired row can
-      // no longer supply it, even though the original child is confirmed.
-      const around = await this.network.readAround(credential, session.sessionId, message.eventId, this.#abort?.signal).catch(error => {
-        if (error instanceof ConnectError && error.code === Code.NotFound) return [];
-        throw error;
-      });
-      const source = resolveMobileMessageForkSource(around, session.sessionId, message.eventId, owner.generation, false);
-      if (source?.messageId !== message.messageId || source.nativeEntryId !== mutation.value.nativeEntryId) {
-        return { child, draftRestored: false };
-      }
-      draft = source.draft;
-    }
+    const draft = await this.composerDrafts?.readOperationInput({ profileId: credential.profileId, sessionId: session.sessionId },
+      pending.operationId).catch(() => null);
+    if (!draft) return { child, draftRestored: false };
     return { child, draftRestored: current() && await this.#restoreForkDraft(draft, credential.profileId, child.sessionId, current) };
   }
 
@@ -21859,7 +21844,7 @@ export class MobileClient {
         || history.model?.model?.providerId !== selected.providerId || history.model.model.modelId !== selected.modelId
         || history.model.effortId !== (selected.effortId ?? "") || decodeModelSpeed(history.model) !== selected.fastMode
         : history !== undefined || !source.nativeEntryId) return false;
-      return pending.sourceGeneration === undefined || source.sourceMessageId === pending.sourceMessageId
+      return source.sourceMessageId === pending.sourceMessageId
         && (selected !== undefined || source.nativeEntryId === pending.nativeEntryId) && mutation.preconditions.some(condition =>
           condition.entity?.kind === EntityKind.SESSION && condition.entity.id === pending.sessionId
           && condition.expectedGeneration.toString() === pending.sourceGeneration);
