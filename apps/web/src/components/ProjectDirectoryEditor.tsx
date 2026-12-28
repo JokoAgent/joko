@@ -33,6 +33,10 @@ export function useProjectDirectoryEditor({ target, controller, t, owner, cycle,
     const reader = new AbortController();
     void api.current.getProjectDirectoryReview(target.id, target.revision, reader.signal).then(review => {
       if (reader.signal.aborted) return;
+      const location = target.remoteWorkspace;
+      if (location ? location.kind !== "ssh" || !api.current.listReviewedSshProjectDirectories || !review.ssh
+        || location.hostId !== review.ssh.hostId || location.hostTargetId !== review.ssh.hostTargetId
+        || location.workspaceRoot !== review.ssh.workspaceRoot : !!review.ssh) throw new Error("The project location changed.");
       const rows = review.directories.map(item => create(ProjectDirectorySpecSchema, item));
       setSelection({ key, review, originals: new Set(rows), rows, approved: false });
     }).catch(() => { if (!reader.signal.aborted) setFailed(key); });
@@ -62,8 +66,9 @@ export function useProjectDirectoryEditor({ target, controller, t, owner, cycle,
   }
   const invalid = dirty && !directoryChange;
   const fields = <>
+    {review.ssh && <p className="settings-form__wide"><bdi dir="ltr">SSH · {review.ssh.hostId} · {review.ssh.workspaceRoot}</bdi></p>}
     <ProjectDirectoryFields directories={rows} modes={review.canAdd ? [Access.READ_WRITE] : []} originals={originals}
-      disabled={disabled} browse={browse} localPicker={localPicker} t={t} onChange={next => change({ rows: next, approved: false })} />
+      disabled={disabled} browse={browse} localPicker={localPicker} ssh={!!review.ssh} t={t} onChange={next => change({ rows: next, approved: false })} />
     {removed.length > 0 && <div className="settings-form__wide project-creation__directories">
       <strong>{t("projectCreation.removed")}</strong>
       {removed.map(item => <div key={item.serverPath} className="project-creation__directory">
@@ -80,5 +85,5 @@ export function useProjectDirectoryEditor({ target, controller, t, owner, cycle,
       <span>{dirty ? rows.length ? t("projectCreation.replace") : t("projectCreation.clearAll")
         : t("projectCreation.retryRefresh")}</span></label>}
   </>;
-  return { fields, valid: !dirty || !!directoryChange && approved, directoryChange: approved ? directoryChange : undefined };
+  return { fields, review, valid: !dirty || !!directoryChange && approved, directoryChange: approved ? directoryChange : undefined };
 }

@@ -257,12 +257,14 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
         {target.remoteWorkspace?.kind === "ssh" && <p className="muted">{t("resource.sourceRemoteProject")}{awaitingApproval > 0 ? ` · ${t("projects.resourcesAwaitingApproval", { count: awaitingApproval })}` : ""}</p>}
         {workspace !== undefined && <section className="project-card__trust"><div><Shield aria-hidden="true" /><span><strong>{workspace.trusted ? t("projects.trusted") : t("projects.untrusted")}</strong><small>{t("projects.trustBody")}</small></span></div><div className="project-card__trust-actions">{workspace.trusted && resourceDiscoverySupported && <Button onClick={() => runAction(`project-resource-scan:${target.id}`, () => controller.discoverProjectResources(target.id))}><ScanSearch aria-hidden="true" />{t("projects.discoverResources")}{resourceCount > 0 ? ` · ${resourceCount}` : ""}</Button>}<Button tone={workspace.trusted ? "ghost" : "primary"} onClick={() => setTrustWorkspace(workspace)}>{workspace.trusted ? t("projects.revokeTrust") : t("projects.reviewTrust")}</Button></div></section>}
         {workspace !== undefined && <section className="project-card__directories">
-          <header><h3>{t("projects.extraDirectories")}</h3>{directoryAccess.length > 0 &&
+          <header><h3>{t("projects.extraDirectories")}</h3>{target.remoteWorkspace
+            ? target.projectDirectoryReviewAvailable && <Button tone="ghost" onClick={() => openEditor(target)}>{t("projects.edit")}</Button>
+            : directoryAccess.length > 0 &&
             <Button tone="ghost" onClick={() => setExtraWorkspace(workspace)}><Plus aria-hidden="true" />{t("common.add")}</Button>}</header>
           {directories.length === 0 ? <p className="muted">{t("projects.noExtraDirectories")}</p> : directories.map((directory) => <div key={directory.id}>
             <span><strong>{directory.serverPath}</strong><small>{directory.access === "readWrite" ? t("projects.readWrite") : t("projects.readOnly")} · {
               directoryAccess.includes(directory.access) ? (directory.trusted ? t("projects.trusted") : t("projects.untrusted")) : t("projects.directoryAccessUnavailable")}</small></span>
-            <IconButton label={`${t("common.remove")} ${directory.serverPath}`} onClick={() => setRemoveExtra(directory)}><Trash2 aria-hidden="true" /></IconButton>
+            {!target.remoteWorkspace && <IconButton label={`${t("common.remove")} ${directory.serverPath}`} onClick={() => setRemoveExtra(directory)}><Trash2 aria-hidden="true" /></IconButton>}
           </div>)}
         </section>}
         <footer><Button onClick={() => runAction(`project-pin:${target.id}`, () => controller.updateTarget(target.id, { pinned: !target.pinned }, target.revision))}><Pin aria-hidden="true" />{target.pinned ? t("projects.unpin") : t("projects.pin")}</Button><Button onClick={() => openEditor(target)}><Pencil aria-hidden="true" />{t("common.edit")}</Button>

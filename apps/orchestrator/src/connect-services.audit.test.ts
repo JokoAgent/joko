@@ -28,6 +28,9 @@ import { CredentialVault } from "./credential-vault.js";
 import { ExtensionCatalogManager } from "./extension-catalog.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
 import { SessionHost } from "./session-host.js";
+import type { RemoteExecutionRouter, RemoteFileAuthority } from "./remote-execution-router.js";
+import { RemoteWorkspaceService } from "./remote-workspace-service.js";
+import { SshProjectDirectories } from "./ssh-project-directories.js";
 import { nativeStateObservation, SESSION_NATIVE_STATE_OBSERVATION_SETTING_KEY } from "./native-state-observation.js";
 import { toProtoEventCursor, toProtoTarget, toProtoTimestamp } from "./proto-mapper.js";
 import { SESSION_RUNTIME_STATE_SETTING_KEY } from "./session-runtime-state.js";
@@ -4204,6 +4207,82 @@ describe("Connect security and protocol audit", () => {
       expect(origin.requests).toHaveLength(1);
     } finally { await origin.close(); await fixture.close(); }
   }, 25_000);
+
+  it("browses and replaces only the reviewed project directories on the original SSH Host and connection", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "joko-ssh-grants-")));
+    const store = new OperationalStore(":memory:");
+    const targetId = "ssh-project", hostTargetId = "source", hostId = "builder";
+    let revision = 3n;
+    const binding = { kind: "ssh", hostTargetId, hostId, workspaceRoot: "/project" } as const;
+    const list = vi.fn(async (_path: string) => [{ name: "docs", kind: "directory" }, { name: "shortcut", kind: "symbolic_link" },
+      { name: "file", kind: "file" }]);
+    const realpath = vi.fn(async (path: string) => path === "." ? "/home" : path === "/home/shortcut" ? "/elsewhere" : path);
+    const files = vi.fn(async () => ({ files: { list, realpath, stat: async () => ({ kind: "directory" }) },
+      assertCurrent: vi.fn() } as unknown as RemoteFileAuthority));
+    const execution = { files } as unknown as RemoteExecutionRouter;
+    const sshProjectDirectories = new SshProjectDirectories(store, { get: () => ({ ownerId: "owner", targetId: hostTargetId,
+      id: hostId, hostname: "build", user: "person", port: 22, source: "manual", authenticationMode: "system_agent",
+      autoConnect: false, autoConnectRevision: 1n, trust: { algorithm: "test", fingerprint: "key", pinnedAt: 1 },
+      status: { state: "ready", changedAt: 2 }, createdAt: 1, updatedAt: 2, revision }) }, execution);
+    const workspaces = new WorkspaceService({ remoteDelegate: new RemoteWorkspaceService(execution) });
+    const artifacts = new ArtifactStore({ rootDirectory: root, repository: new OperationalArtifactRepository(store), ingestRoots: [] });
+    const host = new SessionHost(store, artifacts, [], { sshProjectDirectories });
+    const connections = new ConnectionManager(store);
+    const auth = { headers: { authorization: "Bearer ssh-project-test" } }, other = { headers: { authorization: "Bearer other-owner" } };
+    const owner = store.createConnection({ id: "phone", name: "Phone", authKeyDigest: digestAuthKey("ssh-project-test") });
+    store.createConnection({ id: "desktop", name: "Desktop", authKeyDigest: digestAuthKey("other-owner") });
+    const application = { ...stubApplication({ store, workspaces, config: { publicOrigin: "https://orchestrator.example.test",
+      dataDirectory: root } }), connections, sessionHost: host };
+    const transport = createRouterTransport(router => registerConnectServices(router, application));
+    const operations = createClient(contract.OperationService, transport), targets = createClient(contract.TargetService, transport);
+    try {
+      store.upsertBackend({
+        id: "pi", adapterKind: "pi", instanceGeneration: 0, displayName: "Pi",
+        version: "test", health: "healthy", installationState: "installed", authenticationState: "authenticated",
+        capabilities: new Map([["workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }]]),
+        models: [], tools: [], diagnostics: []
+      });
+      const source = store.upsertTarget({ id: hostTargetId, backendId: "pi", displayName: "Source",
+        workspaceRoot: root, managed: false, trusted: true }, {});
+      store.upsertTarget({ ...source.descriptor, id: targetId, displayName: "SSH", remoteWorkspace: binding }, {});
+      const review = () => targets.getProjectDirectoryReview({ targetId, expectedRevision: { value: store.getTarget(targetId).revision } }, auth);
+      const first = await review();
+      expect(first).toMatchObject({ canAdd: true, sshLocation: { hostId, hostTargetId, workspaceRootDisplay: "/project" } });
+      const request = { targetId, expectedRevision: first.targetRevision, reviewKey: first.reviewKey, path: "" };
+      await expect(targets.listReviewedSshProjectDirectories(request, other)).rejects.toMatchObject({ code: Code.Aborted });
+      await expect(targets.listReviewedSshProjectDirectories({ ...request, path: "C:\\work" }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(files).not.toHaveBeenCalled();
+      const response = await targets.listReviewedSshProjectDirectories(request, auth);
+      expect(response).toMatchObject({ path: "/home", parentPath: "/", sshReviewKey: first.reviewKey, truncated: true,
+        directories: [{ name: "docs", path: "/home/docs" }] });
+      expect(files).toHaveBeenCalledWith(binding, expect.any(AbortSignal));
+      expect(JSON.stringify(response)).not.toContain("shortcut");
+      list.mockImplementationOnce(async () => { revision++; return []; });
+      await expect(targets.listReviewedSshProjectDirectories(request, auth)).rejects.toMatchObject({ code: Code.Aborted });
+      const submit = (operationId: string, reviewKey: string) => operations.submitOperation({ operationId, connectionId: owner.id,
+        mutation: create(contract.OperationMutationSchema, {
+          preconditions: [{ entity: { kind: contract.EntityKind.TARGET, id: targetId }, expectedRevision: first.targetRevision }],
+          payload: { case: "updateTarget", value: { targetId, displayName: "Approved", projectDirectories: {
+            reviewKey, directories: [{ serverPath: "/home/docs", access: contract.ExtraDirectoryAccess.READ_WRITE }] } } }
+        }) }, auth);
+      await expect(submit("ssh-stale", first.reviewKey)).rejects.toMatchObject({ code: Code.Aborted });
+      expect(store.getTarget(targetId).descriptor.displayName).toBe("SSH");
+      const next = await review();
+      const saved = await submit("ssh-save", next.reviewKey);
+      expect(saved.operation).toMatchObject({ state: contract.OperationState.SUCCEEDED, result: { payload: { case: "target",
+        value: { projectDirectoryReviewAvailable: false, sshProjectDirectoryReviewAvailable: true } } } });
+      const probes = realpath.mock.calls.length;
+      expect((await submit("ssh-save", next.reviewKey)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(realpath).toHaveBeenCalledTimes(probes);
+      expect((await review()).directories).toMatchObject([{ serverPath: "/home/docs", access: contract.ExtraDirectoryAccess.READ_WRITE }]);
+      expect(host.extraDirectories.listForTarget(targetId)).toEqual([]);
+      expect(host.extraDirectories.resolveSelection(targetId, undefined)).toMatchObject([{ path: "/home/docs" }]);
+      expect(workspaces.listRegistrations()).toMatchObject([{ root: "/project", displayName: "Approved", remote: { binding } }]);
+      await expect(targets.listReviewedSshProjectDirectories({ ...request, reviewKey: next.reviewKey }, auth)).rejects.toMatchObject({ code: Code.Aborted });
+    } finally {
+      await host.dispose(); await workspaces.close(); store.close(); rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("replaces only the reviewed project directories with the profile and retries only a failed runtime refresh", async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "joko-directory-review-")));

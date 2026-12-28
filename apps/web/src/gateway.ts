@@ -113,7 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
-import { readProjectDirectoryReview, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
+import { readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -1207,9 +1207,9 @@ export interface PiReleaseApi {
 }
 
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-  "getProjectDirectoryReview" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
+  "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectDirectoryReview" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+    "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
   piReleaseApi?(): PiReleaseApi;
   rendererSettingsClient?(): Client<typeof RendererSettingsService> | undefined;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
@@ -3896,7 +3896,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope(signal);
     const listing = await createClient(TargetService, scope.transport).listProjectDirectories({ path }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    if (listing.path === "" || listing.parentPath === "" || listing.directories.length > 200
+    if (listing.sshReviewKey !== undefined || listing.path === "" || listing.parentPath === "" || listing.directories.length > 200
       || listing.directories.some((entry) => entry.name === "" || entry.path === "")) {
       throw new GatewayError("Orchestrator returned an invalid project directory listing.");
     }
@@ -4023,6 +4023,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const review = readProjectDirectoryReview(targetId, revision, reply);
     this.#projectDirectoryReviews.set(review, { transport: scope.transport, signal: this.#abort!.signal, targetId, revision });
     return review;
+  }
+
+  async listReviewedSshProjectDirectories(review: ProjectDirectoryReview, path: string, signal: AbortSignal): Promise<ProjectDirectoryListingView> {
+    const owner = this.#projectDirectoryReviews.get(review);
+    if (!owner || owner.signal.aborted || this.#taskSharing || owner.transport !== this.requireTransport() || !review.ssh || !review.canAdd) {
+      throw new GatewayError("Review this SSH project's directories on the current connection.");
+    }
+    const scope = this.captureActionScope(AbortSignal.any([signal, owner.signal]));
+    const reply = await createClient(TargetService, scope.transport).listReviewedSshProjectDirectories({
+      targetId: owner.targetId, expectedRevision: { value: owner.revision }, reviewKey: review.reviewKey, path
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return readReviewedSshDirectoryPage(review, reply);
   }
 
   async getProjectArtwork(targetId: string, revision: bigint, online: boolean, signal: AbortSignal) {
@@ -4763,7 +4776,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       archived: protoTarget.state === 2,
       projectArchivePreservesFiles: protoTarget.projectArchivePreservesFiles,
       ...(protoTarget.projectArtworkAvailable && { projectArtworkAvailable: true }),
-      ...(protoTarget.projectDirectoryReviewAvailable && { projectDirectoryReviewAvailable: true }),
+      ...((remoteWorkspace ? remoteWorkspace.kind === "ssh" && protoTarget.sshProjectDirectoryReviewAvailable
+        : protoTarget.projectDirectoryReviewAvailable) && { projectDirectoryReviewAvailable: true }),
       ...(protoTarget.projectIcon && { projectIcon: protoTarget.projectIcon }),
       ...(protoTarget.projectNotificationsMuted !== undefined && { projectNotificationsMuted: protoTarget.projectNotificationsMuted }),
       ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
@@ -16010,7 +16024,8 @@ function mapTargetView(target: Snapshot["targets"][number], workspaces: readonly
     projectArchivePreservesFiles: target.projectArchivePreservesFiles,
     ...(target.projectIcon && { projectIcon: target.projectIcon }),
     ...(target.projectArtworkAvailable && { projectArtworkAvailable: true }),
-    ...(target.projectDirectoryReviewAvailable && { projectDirectoryReviewAvailable: true }),
+    ...((remoteWorkspace ? remoteWorkspace.kind === "ssh" && target.sshProjectDirectoryReviewAvailable
+      : target.projectDirectoryReviewAvailable) && { projectDirectoryReviewAvailable: true }),
     ...(target.projectNotificationsMuted !== undefined && { projectNotificationsMuted: target.projectNotificationsMuted }),
     ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
     ...(target.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: target.sshWorktreeDerivationAllowed }),

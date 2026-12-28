@@ -50,7 +50,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
   const choose = useRef<((path: string) => void) | undefined>(undefined);
   const currentRef = useRef({ open, controller });
   currentRef.current = { open, controller };
-  const pickerOwner = localProjectPickerOwner(controller);
+  const pickerOwner = target?.remoteWorkspace ? undefined : localProjectPickerOwner(controller);
   const browserOwner = projectBrowserOwner(controller);
   const artwork = projectArtworkSource(controller);
   useEffect(() => {
@@ -77,7 +77,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
     browserGenerationRef.current += 1;
     browserAbortRef.current?.abort();
     setBrowser(undefined);
-  }, [open, target?.id, initialDirectory, browserOwner]);
+  }, [open, target?.id, target?.revision, initialDirectory, browserOwner, directoryCycle]);
   useEffect(() => {
     if (controller.state.connectionState === "connected") return;
     browserGenerationRef.current += 1;
@@ -111,7 +111,12 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
         && ownerDocument.defaultView !== null && !ownerDocument.defaultView.closed
         && projectBrowserOwner(current.controller) === owner;
     };
-    void controller.listProjectDirectories(path, abort.signal).then((listing) => {
+    const list = async () => {
+      if (!target?.remoteWorkspace) return controller.listProjectDirectories(path, abort.signal);
+      if (!directories.review?.ssh || !controller.listReviewedSshProjectDirectories) throw new Error(t("projectCreation.directoryUnavailable"));
+      return controller.listReviewedSshProjectDirectories(directories.review, path, abort.signal);
+    };
+    void list().then((listing) => {
       if (ownsResult()) setBrowser({ owner, requestedPath: path, status: "ready", listing });
     }).catch((cause: unknown) => {
       if (ownsResult()) setBrowser({ owner, requestedPath: path, status: "error",
@@ -152,6 +157,8 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
     else browseServicePath(path.trim());
   };
   const editing = target !== undefined;
+  const ssh = target?.remoteWorkspace?.kind === "ssh";
+  const homeLabel = t(ssh ? "projectCreation.sshHome" : "projects.browseServiceHome");
   const visibleBrowser = browser?.owner === browserOwner ? browser : undefined;
   const disconnected = controller.state.connectionState !== "connected";
   const directories = useProjectDirectoryEditor({ target: open ? target : undefined, owner: browserOwner, browse, t, controller,
@@ -164,8 +171,10 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
     onClose={saving ? () => undefined : () => { closeBrowser(); onClose(); }}>
     <div ref={formRef}>
       {visibleBrowser !== undefined && <div className="project-editor__browser">
-        <p>{t("projects.browseServiceBody")}</p>
-        <div className="project-editor__browser-location"><strong>{visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("projects.browseServiceHome")}</strong></div>
+        <p>{target?.remoteWorkspace?.kind === "ssh"
+          ? <>{t("projectCreation.browseSsh")} · <bdi dir="ltr">{target.remoteWorkspace.hostId}</bdi></>
+          : t("projects.browseServiceBody")}</p>
+        <div className="project-editor__browser-location"><strong>{visibleBrowser.listing?.path || visibleBrowser.requestedPath || homeLabel}</strong></div>
         {disconnected ? <p role="alert">{t("projects.browseServiceDisconnected")}</p>
           : visibleBrowser.status === "loading" ? <p role="status">{t("common.loading")}</p>
           : visibleBrowser.status === "error" ? <p role="alert">{visibleBrowser.error}</p>
@@ -174,11 +183,11 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
             <ul className="project-editor__browser-list">{visibleBrowser.listing?.directories.map((entry) => <li key={entry.path}>
               <button type="button" onClick={() => browseServicePath(entry.path)}>{entry.name}</button>
             </li>)}</ul>
-            {visibleBrowser.listing?.truncated && <p role="status">{t("projects.browseServiceTruncated")}</p>}
+            {visibleBrowser.listing?.truncated && <p role="status">{t(ssh ? "projectCreation.sshTruncated" : "projects.browseServiceTruncated")}</p>}
           </>}
         <div className="modal__actions">
           <Button onClick={closeBrowser}>{t("common.cancel")}</Button>
-          <Button disabled={disconnected || visibleBrowser.status === "loading"} onClick={() => browseServicePath("")}>{t("projects.browseServiceHome")}</Button>
+          <Button disabled={disconnected || visibleBrowser.status === "loading"} onClick={() => browseServicePath("")}>{homeLabel}</Button>
           {visibleBrowser.listing !== undefined && <Button disabled={disconnected || visibleBrowser.status === "loading" || visibleBrowser.listing.parentPath === visibleBrowser.listing.path}
             onClick={() => browseServicePath(visibleBrowser.listing!.parentPath)}>{t("projects.browseServiceParent")}</Button>}
           {visibleBrowser.status === "error" && <Button disabled={disconnected} onClick={() => browseServicePath(visibleBrowser.requestedPath)}>{t("common.retry")}</Button>}

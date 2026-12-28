@@ -2,7 +2,8 @@ import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, obser
   createTaskShortcutAccess, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
-import { editableProject, matchesProjectReceipt, mobileProjectMutation, type MobileProjectApi, type MobileProjectCreationApi } from "./mobile-projects";
+import { editableProject, matchesProjectReceipt, mobileProjectMutation, projectDirectoryLocation, requireProjectDirectoryLocation,
+  type MobileProjectApi, type MobileProjectCreationApi, type MobileProjectReview } from "./mobile-projects";
 import { projectCreationReceipt, reviewedProjectMutation, type ProjectCreationClient, type ProjectCreationReceipt } from "@joko/connection-transport";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
@@ -2908,17 +2909,26 @@ export class MobileClient {
       return result;
     };
     const pending = () => this.#state.pending.some(item => item.kind === "project-profile" && item.targetId === targetId);
+    const location = projectDirectoryLocation(target);
     return {
       ownerKey, target, workspace, pending: pending(),
       ...(workspace.trusted && target.projectArtworkAvailable && this.network.projectArtwork && {
         artwork: (online: boolean, signal: AbortSignal) =>
           read(signal, request => this.network.projectArtwork!(credential, targetId, revision, online, request))
       }),
-      ...(target.projectDirectoryReviewAvailable && this.network.projectDirectoryReview && {
-        review: (signal: AbortSignal) => read(signal, request => this.network.projectDirectoryReview!(credential, targetId, revision, request)),
-        ...(workspace.trusted && this.network.listProjectDirectories && {
-          browse: (path: string, signal: AbortSignal) =>
-            read(signal, request => this.network.listProjectDirectories!(credential, path, request))
+      ...(location && this.network.projectDirectoryReview && {
+        review: (signal: AbortSignal) => read(signal, async request =>
+          requireProjectDirectoryLocation(target, await this.network.projectDirectoryReview!(credential, targetId, revision, request))),
+        ...(workspace.trusted && (location.case === "sshHost" ? this.network.listReviewedSshProjectDirectories : this.network.listProjectDirectories) && {
+          browse: (path: string, signal: AbortSignal, review?: MobileProjectReview) => read(signal, request => {
+            if (location.case === "sshHost") {
+              if (!review?.canAdd) throw new Error("Review the SSH project.");
+              return this.network.listReviewedSshProjectDirectories!(credential, targetId, revision,
+                requireProjectDirectoryLocation(target, review), path, request);
+            }
+            if (review?.ssh) throw new Error("The project location changed.");
+            return this.network.listProjectDirectories!(credential, path, request);
+          })
         })
       }),
       save: async (patch, signal) => {

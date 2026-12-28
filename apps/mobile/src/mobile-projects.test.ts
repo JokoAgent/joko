@@ -10,7 +10,8 @@ const readOnly = ExtraDirectoryAccess.READ_ONLY, writable = ExtraDirectoryAccess
 const reviewKey = "sha256:" + "d".repeat(64);
 const original = { serverPath: "D:\\Library", access: readOnly } as const;
 const target = create(TargetSchema, { targetId: "work", state: TargetState.ACTIVE, workspaceId: "fs", displayName: "Project",
-  version: { revision: { value: 9n } }, projectNotificationsMuted: false, projectDirectoryReviewAvailable: true });
+  version: { revision: { value: 9n } }, projectNotificationsMuted: false, projectDirectoryReviewAvailable: true,
+  location: { kind: { case: "serviceNode", value: {} } } });
 
 describe("mobile project review", () => {
   it("only exposes one active project with a matching workspace and current feature support", () => {

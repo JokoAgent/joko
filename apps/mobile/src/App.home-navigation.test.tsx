@@ -697,18 +697,27 @@ it("resumes a mobile project import from Home, blocks retry while Git exit is un
   expect(submit).not.toHaveBeenCalled();
 });
 
-async function renderProjectSettings(empty = false) {
+async function renderProjectSettings(empty = false, remote = false) {
   const target = create(TargetSchema, { targetId: "project", backendId: "backend", workspaceId: "work", state: TargetState.ACTIVE,
     displayName: "Project", projectNotificationsMuted: false, projectDirectoryReviewAvailable: true, projectArtworkAvailable: true,
+    location: { kind: { case: "serviceNode", value: {} } },
     version: { revision: { value: 31n } } });
   const workspace = create(WorkspaceDescriptorSchema, { targetId: target.targetId, workspaceId: "work", displayName: "Project",
     kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/original", trusted: true });
+  const ssh = { hostId: "builder", hostTargetId: "origin", workspaceRoot: "/remote" };
+  if (remote) {
+    target.projectDirectoryReviewAvailable = false;
+    target.sshProjectDirectoryReviewAvailable = true;
+    target.location = create(TargetSchema, { location: { kind: { case: "sshHost", value: {
+      hostId: ssh.hostId, hostTargetId: ssh.hostTargetId, workspaceRootDisplay: ssh.workspaceRoot } } } }).location!;
+    workspace.location = target.location;
+  }
   const owner = create(SnapshotSchema, { ...state.owner!, targets: [target], workspaces: [workspace],
     sessions: empty ? [] : state.owner!.sessions.filter(session => session.projectId === target.targetId) });
   const save = vi.fn<MobileProjectApi["save"]>().mockResolvedValue("saved");
   const artwork = vi.fn<NonNullable<MobileProjectApi["artwork"]>>().mockImplementation(async online => online
     ? { kind: "github", candidate: true, image: "data:image/png;base64,AAAA", source: "https://github.com/joko" } : { kind: "none" });
-  const prior = { reviewKey: "sha256:" + "f".repeat(64), canAdd: true, runtimeRefreshPending: false,
+  const prior = { reviewKey: "sha256:" + "f".repeat(64), canAdd: true, runtimeRefreshPending: false, ...(remote && { ssh }),
     directories: [{ serverPath: "/archive", access: ExtraDirectoryAccess.READ_ONLY }] } as const;
   const api: MobileProjectApi = { ownerKey: "connection-one", target, workspace, pending: false, save, artwork,
     review: async () => prior,
@@ -721,6 +730,22 @@ async function renderProjectSettings(empty = false) {
   await press("Project settings for Project");
   return { save, artwork, prior, api };
 }
+
+it("keeps the SSH Host and its path visible while choosing and confirming mobile project directories", async () => {
+  const { save, prior } = await renderProjectSettings(false, true);
+  expect(host.textContent).toContain("SSH · builder · /remote");
+  expect(host.textContent).not.toContain("/original");
+  await press("Add directory");
+  expect(host.textContent).toContain("SSH · builder");
+  await press("work");
+  await press("Choose this directory");
+  await press("Review changes");
+  expect(host.textContent).toContain("SSH · builder · /remote");
+  expect(host.textContent).toContain("/host/work · Read and write");
+  await press("Confirm and save");
+  expect(save.mock.calls[0]![0]).toEqual({ directoryChange: { review: prior, next: [...prior.directories,
+    { serverPath: "/host/work", access: ExtraDirectoryAccess.READ_WRITE }] } });
+});
 
 it("edits the original mobile project in Home, reviewing read-only and new directory access with the icon and mute change", async () => {
   const { save, prior } = await renderProjectSettings();

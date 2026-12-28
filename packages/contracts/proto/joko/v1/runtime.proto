@@ -221,6 +221,8 @@ message Target {
   optional bool project_artwork_available = 16;
   // Only service-local ordinary projects expose atomic directory replacement.
   optional bool project_directory_review_available = 17;
+  // Separate from the service-node flag so older pickers never browse local paths for an SSH project.
+  optional bool ssh_project_directory_review_available = 18;
 }
 
 enum SessionState {

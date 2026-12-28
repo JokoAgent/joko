@@ -32,7 +32,7 @@ export interface MobileProjectApi {
   readonly pending: boolean;
   readonly artwork?: (online: boolean, signal: AbortSignal) => Promise<ProjectArtworkPreview>;
   readonly review?: (signal: AbortSignal) => Promise<MobileProjectReview>;
-  readonly browse?: (path: string, signal: AbortSignal) => Promise<ListProjectDirectoriesResponse>;
+  readonly browse?: (path: string, signal: AbortSignal, review?: MobileProjectReview) => Promise<ListProjectDirectoriesResponse>;
   save(patch: MobileProjectPatch, signal: AbortSignal): Promise<"saved" | "pending" | "refresh" | "changed">;
 }
 
@@ -50,7 +50,7 @@ export function editableProject(owner: Snapshot | undefined, targetId: string) {
 
 export function readMobileDirectoryPage(listing: ListProjectDirectoriesResponse): ListProjectDirectoriesResponse {
   const { path, parentPath } = listing;
-  if (listing.$unknown?.length || !validProjectPath(path) || !validProjectPath(parentPath) || listing.directories.length > 200) {
+  if (listing.sshReviewKey !== undefined || listing.$unknown?.length || !validProjectPath(path) || !validProjectPath(parentPath) || listing.directories.length > 200) {
     throw new Error("Invalid project directory page.");
   }
   const separator = path.startsWith("/") ? "/" : "\\";
@@ -58,6 +58,22 @@ export function readMobileDirectoryPage(listing: ListProjectDirectoriesResponse)
   const valid = listing.directories.filter(row => !row.$unknown?.length && row.name && !row.name.includes(separator)
     && row.path === prefix + row.name && validProjectPath(row.path));
   return { ...listing, directories: valid, truncated: listing.truncated || valid.length !== listing.directories.length };
+}
+
+export function projectDirectoryLocation(target: Target) {
+  const location = target.location?.kind;
+  if (location?.case === "serviceNode" && target.projectDirectoryReviewAvailable && !target.sshProjectDirectoryReviewAvailable) return location;
+  if (location?.case === "sshHost" && target.sshProjectDirectoryReviewAvailable && !target.projectDirectoryReviewAvailable) return location;
+  return undefined;
+}
+
+export function requireProjectDirectoryLocation(target: Target, review: MobileProjectReview) {
+  const location = projectDirectoryLocation(target);
+  if (!location || (location.case === "sshHost" ? !review.ssh || location.value.hostId !== review.ssh.hostId
+    || location.value.hostTargetId !== review.ssh.hostTargetId || location.value.workspaceRootDisplay !== review.ssh.workspaceRoot : !!review.ssh)) {
+    throw new Error("The project location changed.");
+  }
+  return review;
 }
 
 export function mobileProjectMutation(target: Target, patch: MobileProjectPatch) {
@@ -73,7 +89,7 @@ export function mobileProjectMutation(target: Target, patch: MobileProjectPatch)
   let projectDirectories;
   if (directoryChange) {
     const { review, next } = directoryChange;
-    if (!target.projectDirectoryReviewAvailable) throw new Error("Invalid directory selection.");
+    requireProjectDirectoryLocation(target, review);
     projectDirectories = reviewedProjectDirectories(review, next);
   }
   return create(OperationMutationSchema, {

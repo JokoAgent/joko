@@ -144,6 +144,7 @@ service TargetService {
   rpc GetTarget(GetTargetRequest) returns (GetTargetResponse);
   rpc GetProjectArtwork(GetProjectArtworkRequest) returns (GetProjectArtworkResponse);
   rpc GetProjectDirectoryReview(GetProjectDirectoryReviewRequest) returns (GetProjectDirectoryReviewResponse);
+  rpc ListReviewedSshProjectDirectories(ListReviewedSshProjectDirectoriesRequest) returns (ListProjectDirectoriesResponse);
   rpc GetProjectCreationReview(GetProjectCreationReviewRequest) returns (GetProjectCreationReviewResponse);
   rpc ListProjectImports(ListProjectImportsRequest) returns (ListProjectImportsResponse);
   rpc CancelProjectImport(CancelProjectImportRequest) returns (CancelProjectImportResponse);
@@ -1372,6 +1373,8 @@ message ListProjectDirectoriesResponse {
   string parent_path = 2;
   repeated ProjectDirectoryEntry directories = 3;
   bool truncated = 4;
+  // Present only when the original SSH project and review still own this listing.
+  optional string ssh_review_key = 5;
 }
 
 message ListSessionsRequest {
@@ -4559,4 +4562,13 @@ message GetProjectDirectoryReviewResponse {
   repeated ProjectDirectorySpec directories = 4;
   bool can_add = 5;
   bool runtime_refresh_pending = 6;
+  SshHostWorkspaceLocation ssh_location = 7;
+}
+
+message ListReviewedSshProjectDirectoriesRequest {
+  string target_id = 1;
+  Revision expected_revision = 2;
+  string review_key = 3;
+  // Empty selects the SSH account's home. Otherwise a canonical POSIX path.
+  string path = 4;
 }

@@ -658,6 +658,7 @@ export function toProtoTarget(record: StoredTarget): ProtoTarget {
     projectNotificationsMuted: booleanField(metadata, "projectNotificationsMuted") ?? false,
     projectArtworkAvailable: record.descriptor.trusted && visibleProject(record, true, true),
     projectDirectoryReviewAvailable: visibleProject(record, true),
+    ...(target.remoteWorkspace?.kind === "ssh" && visibleProject(record, true, true) && { sshProjectDirectoryReviewAvailable: true }),
     createdAt: toProtoTimestamp(record.createdAt),
     lastActivityAt: toProtoTimestamp(record.updatedAt),
     version: toProtoEntityVersion(record.revision, 0, record.updatedAt),

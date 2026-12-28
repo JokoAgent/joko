@@ -4,7 +4,8 @@ import { ExtraDirectoryAccess, type ListProjectDirectoriesResponse } from "@joko
 import { ProjectButton, projectText, profileStyles as s, type ProjectControls } from "./MobileProjectControls";
 import { projectPathKey, type MobileProjectApi, type MobileProjectDirectory, type MobileProjectReview } from "./mobile-projects";
 
-export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, onChoose, onClose }: ProjectControls & {
+export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, onChoose, onClose, hostId }: ProjectControls & {
+  readonly hostId?: string | undefined;
   readonly browse: NonNullable<MobileProjectApi["browse"]>;
   readonly blocked: readonly string[];
   readonly onChoose: (path: string) => void;
@@ -28,9 +29,9 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
   useEffect(() => { void show(""); return () => controller.current?.abort(); }, []);
   const duplicate = page && blocked.some(value => projectPathKey(value) === projectPathKey(page.path));
   return <View style={s.section}>
-    <Text style={[s.heading, ink]}>{t("On the paired computer", "已配对电脑上的目录")}</Text>
+    <Text style={[s.heading, ink]}>{hostId ? "SSH · " + hostId : t("On the paired computer", "已配对电脑上的目录")}</Text>
     <TextInput value={path} editable={!busy} maxLength={4096} autoCorrect={false} autoCapitalize="none"
-      accessibilityLabel={t("Computer path", "电脑路径")} onChangeText={value => { setPath(value); setError(false); }}
+      accessibilityLabel={hostId ? t("SSH path", "SSH 路径") : t("Computer path", "电脑路径")} onChangeText={value => { setPath(value); setError(false); }}
       onSubmitEditing={() => void show(path.trim())} style={[s.field, ink, { borderColor: colors.border }]} />
     <View style={s.row}>
       <ProjectButton colors={colors} label={t("Cancel", "取消")} onPress={onClose} />

@@ -607,7 +607,7 @@ import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
 import { ProjectImports } from "./project-imports.js";
-import { prepareReviewedDirectories, projectDirectoryReview, projectDirectoryRefresh, refreshReviewedDirectories } from "./project-directory-review.js";
+import { listReviewedSshDirectories, prepareReviewedDirectories, projectDirectoryReview, projectDirectoryRefresh, refreshReviewedDirectories } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
@@ -3353,6 +3353,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       });
       return { targetId: request.targetId, targetRevision: toProtoRevision(target.revision), members };
     },
+    listReviewedSshProjectDirectories: (request, context) =>
+      listReviewedSshDirectories(dependencies, authenticate(context), request, context.signal),
     listProjectDirectories: async (request, context) => {
       const connection = authenticate(context);
       const listing = await listProjectDirectories(request.path, context.signal);

@@ -7250,6 +7250,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   archiveTarget(targetId: string, archived: boolean): Promise<TargetView | undefined>;
   getProjectArtwork?(targetId: string, revision: bigint, online: boolean, signal: AbortSignal): Promise<import("@joko/contracts").ProjectArtworkPreview>;
   getProjectDirectoryReview?(targetId: string, revision: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").ProjectDirectoryReview>;
+  listReviewedSshProjectDirectories?(review: import("@joko/connection-transport").ProjectDirectoryReview, path: string,
+    signal: AbortSignal): Promise<ProjectDirectoryListingView>;
   getProjectArchivePreview?(targetId: string, signal?: AbortSignal): Promise<import("@joko/contracts").GetProjectArchivePreviewResponse>;
   archiveProjectKeepingFiles?(targetId: string, preview: import("@joko/contracts").GetProjectArchivePreviewResponse): Promise<void>;
   deleteTarget(targetId: string, deleteManagedWorkspace: boolean): Promise<void>;

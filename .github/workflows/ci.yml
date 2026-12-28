@@ -1254,7 +1254,7 @@ jobs:
           sudo /usr/sbin/sshd -f "$root/sshd_config"
           test -s "$JOKO_MOUNTED_WEB_DIR/index.html"
           test -x "$JOKO_BROWSER_EXECUTABLE"
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-file-tree-mounted-browser.e2e.test.ts -t 'browses and edits SVGs through the owned OpenSSH workspace' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/openssh-workspace-files.log"
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-file-tree-mounted-browser.e2e.test.ts -t 'browses and edits SVGs through the owned OpenSSH workspace|reviews and retires Pi project grants through the owned OpenSSH workspace' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/openssh-workspace-files.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-html-source.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/openssh-html-source.log"
       - name: Check the published Pi launcher, paired Skills, live command evidence, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

@@ -5811,7 +5811,7 @@ describe("mobile Partner private authority", () => {
     const original = runtimeControlProjection();
     return create(SnapshotSchema, { ...original, targets: [create(TargetSchema, { targetId: "target", backendId: "backend", workspaceId: "workspace",
       displayName: "Project", state: TargetState.ACTIVE, projectNotificationsMuted: false, projectArtworkAvailable: true,
-      projectDirectoryReviewAvailable: true, version: { revision: { value: revision } } })],
+      location: { kind: { case: "serviceNode", value: {} } }, projectDirectoryReviewAvailable: true, version: { revision: { value: revision } } })],
       workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "workspace", targetId: "target", kind: WorkspaceKind.USER_PROJECT,
         serverPathDisplay: "/project", displayName: "Project", trusted: true })] });
   }
@@ -5884,6 +5884,42 @@ describe("mobile Partner private authority", () => {
     expect(app.projectCreationApi()).toBeUndefined();
     expect(remote.cancel).not.toHaveBeenCalled();
     expect(network.submit).toHaveBeenCalledOnce();
+    app.dispose();
+  });
+
+  it("keeps the mobile project SSH picker off the service account and blocks a substituted Host or project root", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const owner = projectProfileOwner();
+    const { ListProjectDirectoriesResponseSchema, WorkspaceLocationSchema } = await import("@joko/contracts");
+    const ssh = { hostTargetId: "source", hostId: "host", workspaceRoot: "/project" };
+    const location = create(WorkspaceLocationSchema, { kind: { case: "sshHost", value: { hostId: ssh.hostId,
+      hostTargetId: ssh.hostTargetId, workspaceRootDisplay: ssh.workspaceRoot } } });
+    Object.assign(owner.targets[0]!, { location, projectDirectoryReviewAvailable: false, sshProjectDirectoryReviewAvailable: true });
+    owner.workspaces[0]!.location = location;
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    const review = { reviewKey: "sha256:" + "a".repeat(64), ssh, directories: [], canAdd: true, runtimeRefreshPending: false };
+    const reviewed = vi.fn(async () => review);
+    network.projectDirectoryReview = reviewed;
+    network.listProjectDirectories = vi.fn();
+    network.listReviewedSshProjectDirectories = vi.fn(async () =>
+      create(ListProjectDirectoriesResponseSchema, { path: "/srv", parentPath: "/", sshReviewKey: review.reviewKey }));
+    const app = client(network, saved.storage);
+    await app.start();
+    const api = app.projectApi("target")!, signal = new AbortController().signal;
+    const approved = await api.review!(signal);
+    await expect(api.browse!("", signal)).rejects.toThrow("Review the SSH project");
+    await expect(api.browse!("/srv", signal, approved)).resolves.toMatchObject({ path: "/srv" });
+    expect(network.listReviewedSshProjectDirectories).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: credential.connectionId }),
+      "target", 3n, review, "/srv", expect.any(AbortSignal));
+    for (const change of [{ hostId: "other" }, { hostTargetId: "different" }, { workspaceRoot: "/outside" }]) {
+      const stale = { ...review, ssh: { ...ssh, ...change } };
+      reviewed.mockResolvedValueOnce(stale);
+      await expect(api.review!(signal)).rejects.toThrow("location changed");
+      await expect(api.browse!("", signal, stale)).rejects.toThrow("location changed");
+      await expect(api.save({ directoryChange: { review: stale, next: [] } }, signal)).rejects.toThrow("location changed");
+    }
+    expect(network.listReviewedSshProjectDirectories).toHaveBeenCalledOnce();
+    expect(network.listProjectDirectories).not.toHaveBeenCalled();
     app.dispose();
   });
 

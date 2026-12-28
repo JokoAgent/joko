@@ -5954,6 +5954,7 @@ export function useAppController(): AppController {
     archiveTarget: (targetId, archived) => gateway().archiveTarget(targetId, archived),
     getProjectArtwork: (targetId, revision, online, signal) => gateway().getProjectArtwork(targetId, revision, online, signal),
     getProjectDirectoryReview: (targetId, revision, signal) => gateway().getProjectDirectoryReview(targetId, revision, signal),
+    listReviewedSshProjectDirectories: (review, path, signal) => gateway().listReviewedSshProjectDirectories(review, path, signal),
     getProjectArchivePreview: (targetId, signal) => gateway().getProjectArchivePreview(targetId, signal),
     archiveProjectKeepingFiles: (targetId, preview) => gateway().archiveProjectKeepingFiles(targetId, preview),
     deleteTarget: (targetId, deleteManagedWorkspace) => gateway().deleteTarget(targetId, deleteManagedWorkspace),

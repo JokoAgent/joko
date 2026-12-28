@@ -4,7 +4,7 @@ import {
   CapabilitySupport,
   DeviceSshService,
   ProjectArtworkKind, GetProjectArtworkResponseSchema,
-  ExtraDirectoryAccess as Access, GetProjectDirectoryReviewResponseSchema,
+  ExtraDirectoryAccess as Access, GetProjectDirectoryReviewResponseSchema, ListProjectDirectoriesResponseSchema,
   BeginCredentialUploadResponseSchema,
   CreateRemoteHostResponseSchema,
   EntityKind,
@@ -41,6 +41,42 @@ import type { AppSnapshot } from "./model.js";
 
 describe("Remote Host gateway", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("lists SSH project folders only with the original review and rejects stale or local replies", async () => {
+    const reviewKey = "sha256:" + "a".repeat(64);
+    const location = { hostId: "builder", hostTargetId: "source", workspaceRootDisplay: "/project" };
+    const reply = create(ListProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/", sshReviewKey: reviewKey,
+      directories: [{ name: "docs", path: "/opt/docs" }] });
+    const list = vi.fn((request: unknown) => {
+      expect(request).toMatchObject({ targetId: "remote", expectedRevision: { value: 7n }, reviewKey, path: "/opt" });
+      return reply;
+    });
+    const transport = remoteTransport((method, request) => {
+      if (method === "getProjectDirectoryReview") return create(GetProjectDirectoryReviewResponseSchema,
+        { targetId: "remote", targetRevision: { value: 7n }, reviewKey, canAdd: true, sshLocation: location });
+      if (method === "listReviewedSshProjectDirectories") return list(request);
+      throw new Error(method);
+    });
+    const paired = createOrchestratorGateway(
+      { id: "paired", deviceId: "controller", name: "Desktop", origin: "http://127.0.0.1:4318", serverId: "paired-server" },
+      "test-pairing", {}, () => transport
+    );
+    const signal = new AbortController().signal;
+    await paired.connect();
+    const review = await paired.getProjectDirectoryReview("remote", 7n, signal);
+    const browse = () => paired.listReviewedSshProjectDirectories(review, "/opt", signal);
+    await expect(paired.listReviewedSshProjectDirectories({ ...review }, "/opt", signal)).rejects.toThrow("current connection");
+    await expect(browse()).resolves.toMatchObject({ directories: [{ path: "/opt/docs" }] });
+    list.mockReturnValueOnce(create(ListProjectDirectoriesResponseSchema, { path: "/opt", parentPath: "/" }));
+    await expect(browse()).rejects.toThrow("listing changed");
+    list.mockReturnValueOnce({ ...reply, sshReviewKey: "foreign" });
+    await expect(browse()).rejects.toThrow("listing changed");
+    list.mockReturnValueOnce({ ...reply, parentPath: "/other" });
+    await expect(browse()).rejects.toThrow("listing changed");
+    await paired.disconnect();
+    await expect(browse()).rejects.toThrow();
+    expect(list).toHaveBeenCalledTimes(4);
+  });
 
   it("binds a reviewed directory replacement to the original connection, target, revision and terminal receipt", async () => {
     let revision = 6n;

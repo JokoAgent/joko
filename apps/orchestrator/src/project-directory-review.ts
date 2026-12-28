@@ -63,7 +63,36 @@ export function projectDirectoryReview(deps: Dependencies, connection: Connectio
     serverPath: record.path,
     access: record.access === "read_only" ? ExtraDirectoryAccess.READ_ONLY : ExtraDirectoryAccess.READ_WRITE
   }));
-  return { reviewKey, canAdd, directories, runtimeRefreshPending };
+  const binding = target.descriptor.remoteWorkspace;
+  return { reviewKey, canAdd, directories, runtimeRefreshPending, ...(binding?.kind === "ssh" && {
+    sshLocation: { hostTargetId: binding.hostTargetId, hostId: binding.hostId, workspaceRootDisplay: binding.workspaceRoot }
+  }) };
+}
+
+export async function listReviewedSshDirectories(deps: Dependencies, connection: ConnectionRecord,
+  request: import("@joko/contracts").ListReviewedSshProjectDirectoriesRequest, signal: AbortSignal) {
+  const ssh = deps.sessionHost.extraDirectories.ssh;
+  const target = deps.store.findTarget(request.targetId);
+  const binding = target?.descriptor.remoteWorkspace;
+  if (!ssh || !target || binding?.kind !== "ssh" || request.$unknown?.length || !request.reviewKey
+    || !request.expectedRevision || request.expectedRevision.$unknown?.length) throw changed();
+  const check = () => {
+    signal.throwIfAborted();
+    deps.connections.fence(connection);
+    const current = deps.store.findTarget(request.targetId);
+    if (!current || current.revision !== request.expectedRevision?.value) throw changed();
+    const review = projectDirectoryReview(deps, connection, current);
+    if (!review.canAdd || review.reviewKey !== request.reviewKey) throw changed();
+  };
+  check();
+  const safe = (path: string) => path === "/" || canonicalSshDirectory(path, text => deps.credentials?.redactText(text) ?? text);
+  if (request.path && !safe(request.path)) throw invalid();
+  const listing = await ssh.browse(binding, request.path, signal, check);
+  check();
+  if (!safe(listing.path) || !safe(listing.parentPath)) throw invalid();
+  const directories = listing.directories.filter(row => safe(row.path)
+    && row.path === (listing.path === "/" ? "/" : listing.path + "/") + row.name);
+  return { ...listing, directories, truncated: listing.truncated || directories.length < listing.directories.length, sshReviewKey: request.reviewKey };
 }
 
 export async function prepareReviewedDirectories(deps: Dependencies, connection: ConnectionRecord, target: StoredTarget,

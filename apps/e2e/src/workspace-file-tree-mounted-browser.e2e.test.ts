@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
@@ -14,7 +14,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -239,6 +239,94 @@ const sshFixturePort = Number(process.env.JOKO_E2E_SSH_PORT);
 const mountedSshIt = browserPath && webDirectory && sshFixtureDirectory !== undefined ? it : it.skip;
 
 mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, () => verifyWorkspaceSvg());
+
+mountedSshIt("reviews and retires Pi project grants through the owned OpenSSH workspace", { timeout: 120_000 }, async () => {
+  if (!sshFixtureDirectory || !isAbsolute(sshFixtureDirectory) || !Number.isInteger(sshFixturePort) || sshFixturePort < 1024
+    || sshFixturePort > 65535) throw new Error("Missing the isolated SSH project fixture.");
+  const root = await realpath(sshFixtureDirectory);
+  const parent = join(root, "reviewed"), docs = join(parent, "Project notes"), original = join(parent, "original");
+  await mkdir(docs, { recursive: true });
+  const workspacePath = join(root, "workspace");
+  const publicKey = (await readFile(join(root, "host.pub"), "utf8")).split(" ")[1];
+  if (!publicKey) throw new Error("Missing the OpenSSH server public key.");
+  const fixture = await RealPiSystemFixture.start({ webDirectory, workspaceTrusted: true });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("SSH project owner");
+    const { remoteHosts, credentials, store, sessionHost } = fixture.application;
+    if (!remoteHosts || !credentials) throw new Error("Missing the SSH Host and credential stores.");
+    const upload = { kind: "ssh_private_key" as const, connectionId: manager.connectionId };
+    const { credentialUploadTicketId } = credentials.createUploadTicket(upload);
+    credentials.upload(credentialUploadTicketId, await readFile(join(root, "client"), "utf8"), manager.connectionId);
+    const key = await credentials.commitUpload({ ...upload, credentialUploadTicketId, displayName: "OpenSSH project fixture" });
+    const hostTargetId = "workspace-real-pi";
+    const host = remoteHosts.create({ targetId: hostTargetId, id: "openssh-project", hostname: "127.0.0.1",
+      port: sshFixturePort, user: userInfo().username, source: "manual", credentialReferenceId: key.credentialReferenceId });
+    const connected = await remoteHosts.connect(hostTargetId, host.id, host.revision);
+    expect(connected).toMatchObject({ ok: true, host: { trust: { algorithm: "ssh-ed25519",
+      fingerprint: sshHostKeyFingerprint(Buffer.from(publicKey, "base64")) } } });
+    const createRemote = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.TARGET, id: hostTargetId },
+        expectedRevision: { value: store.getTarget(hostTargetId).revision } }],
+      payload: { case: "createRemoteTarget", value: { backendId: "pi", displayName: "SSH grants", hostTargetId, hostId: host.id,
+        expectedHostRevision: { value: connected.host.revision }, workspacePath, requireCanonicalWorkspacePath: true } }
+    }));
+    expect(createRemote.state, createRemote.error?.message).toBe(OperationState.SUCCEEDED);
+    if (createRemote.result?.payload.case !== "target") throw new Error("SSH project registration was not confirmed.");
+    const { targetId, workspaceId, projectDirectoryReviewAvailable, sshProjectDirectoryReviewAvailable } = createRemote.result.payload.value;
+    expect(projectDirectoryReviewAvailable).toBe(false);
+    expect(sshProjectDirectoryReviewAvailable).toBe(true);
+    const trust = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } }
+    }));
+    expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    const paths: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith("/ListProjectDirectories") || path.endsWith("/ListReviewedSshProjectDirectories")) paths.push(path.split("/").at(-1)!);
+    });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "SSH project browser");
+    await page.goto(new URL("/#/projects", fixture.baseUrl).href);
+    const card = page.locator(".project-card").filter({ has: page.getByRole("heading", { name: "SSH grants", exact: true }) });
+    const edit = card.getByRole("button", { name: "Edit", exact: true });
+    const modal = page.getByRole("dialog"), button = (name: string) => modal.getByRole("button", { name, exact: true });
+    await edit.click();
+    await button("Add extra directory").click();
+    await modal.getByLabel("SSH path 1").fill(parent);
+    await button("Browse SSH host").click();
+    await button("Project notes").click();
+    await modal.locator(".project-editor__browser-location").getByText(docs, { exact: true }).waitFor();
+    await button("Use this folder").click();
+    expect(paths).toEqual(["ListReviewedSshProjectDirectories", "ListReviewedSshProjectDirectories"]);
+    expect(await button("Save").isDisabled()).toBe(true);
+    const grants = sessionHost.extraDirectories;
+    expect(grants.resolveSelection(targetId, undefined)).toEqual([]);
+    await modal.getByRole("checkbox", { name: "Save this directory order and the listed access levels." }).click();
+    await button("Save").click();
+    await modal.waitFor({ state: "hidden" });
+    const approved = grants.resolveSelection(targetId, undefined);
+    expect(approved).toMatchObject([{ path: docs, access: "read_write" }]);
+    expect(grants.listForTarget(targetId)).toEqual([]);
+    const verify = () => grants.validateSsh(store.getTarget(targetId).descriptor, approved, AbortSignal.timeout(10_000));
+    await verify();
+    await rename(docs, original);
+    await symlink(original, docs, "dir");
+    await expect(verify()).rejects.toThrow();
+    await edit.click();
+    await button("Remove").click();
+    await modal.getByRole("checkbox", { name: "Remove access to all additional project directories." }).click();
+    await button("Save").click();
+    await modal.waitFor({ state: "hidden" });
+    expect(grants.resolveSelection(targetId, undefined)).toEqual([]);
+    expect(() => grants.assertCurrent(targetId, approved)).toThrow();
+    expect(await realpath(docs)).toBe(original);
+  } finally { await browser?.close(); await fixture.close(); }
+});
 
 mountedSshIt("browses and edits SVGs through the owned OpenSSH workspace", { timeout: 90_000 }, async () => {
   if (!sshFixtureDirectory || !isAbsolute(sshFixtureDirectory) || !Number.isInteger(sshFixturePort) || sshFixturePort < 1024 || sshFixturePort > 65535) {

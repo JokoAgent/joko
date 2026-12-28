@@ -325,6 +325,32 @@ it("drops a stale automatic image, and never starts passive reads for manually c
 const projectReview: ProjectDirectoryReview = { reviewKey: "sha256:" + "f".repeat(64), canAdd: true, runtimeRefreshPending: false,
   directories: [{ serverPath: "/archive", access: Access.READ_ONLY }, { serverPath: "/work", access: Access.READ_WRITE }] };
 
+it("keeps the SSH project editor on the selected Host and requires review of the chosen remote path", async () => {
+  const ssh = { hostTargetId: "source", hostId: "builder", workspaceRoot: "/project" };
+  const review = { ...projectReview, ssh, directories: [] };
+  const local = vi.fn(), update = vi.fn(async () => undefined);
+  const list = vi.fn<NonNullable<AppController["listReviewedSshProjectDirectories"]>>(async (_review, path) => path === ""
+    ? { path: "/home", parentPath: "/", directories: [{ name: "docs", path: "/home/docs" }], truncated: false }
+    : { path, parentPath: "/home", directories: [], truncated: false });
+  const view = await mountProjectEditor(update, { projectDirectoryReviewAvailable: true, remoteWorkspace: { kind: "ssh", ...ssh } },
+    undefined, async () => review, { listProjectDirectories: local, listReviewedSshProjectDirectories: list });
+  await view.edit("Together");
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  expect(dialog.textContent).toContain("SSH · builder · /project");
+  await act(async () => button(dialog, "Add extra directory").click());
+  await act(async () => button(dialog, "Browse SSH host").click());
+  expect(list).toHaveBeenCalledExactlyOnceWith(review, "", expect.any(AbortSignal));
+  await act(async () => button(dialog, "docs").click());
+  expect(list).toHaveBeenLastCalledWith(review, "/home/docs", expect.any(AbortSignal));
+  await act(async () => button(dialog, "Use this folder").click());
+  expect(local).not.toHaveBeenCalled();
+  expect(button(dialog, "Save").disabled).toBe(true);
+  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>('[role=checkbox]')].at(-1)!.click());
+  await view.save();
+  expect(update).toHaveBeenCalledExactlyOnceWith("project", { name: "Together", directoryChange: {
+    review, next: [{ serverPath: "/home/docs", access: Access.READ_WRITE }] } }, 1n, expect.any(Function));
+});
+
 it("saves ordered project grants, profile and mute in one reviewed operation and reports a pending runtime refresh", async () => {
   const load = vi.fn(async () => projectReview);
   const update = vi.fn<AppController["updateTarget"]>(async (_id, _patch, _revision, report) => report?.(true));
@@ -406,8 +432,9 @@ it("discards a late directory review on cancel, keeps profile-only edits availab
 });
 
 async function mountProjectEditor(updateTarget: AppController["updateTarget"],
-  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted" | "projectArtworkAvailable" | "projectDirectoryReviewAvailable"> = {},
-  getProjectArtwork?: AppController["getProjectArtwork"], getProjectDirectoryReview?: AppController["getProjectDirectoryReview"]) {
+  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted" | "projectArtworkAvailable" | "projectDirectoryReviewAvailable" | "remoteWorkspace"> = {},
+  getProjectArtwork?: AppController["getProjectArtwork"], getProjectDirectoryReview?: AppController["getProjectDirectoryReview"],
+  picker?: Pick<AppController, "listProjectDirectories" | "listReviewedSshProjectDirectories">) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -417,7 +444,7 @@ async function mountProjectEditor(updateTarget: AppController["updateTarget"],
   let snapshot = { ...emptySnapshot(), targets: [target] };
   const refresh = vi.fn(async () => undefined);
   const controller = { state: { connectionState: "connected", activeProfile: { id: "profile", serverId: "node" },
-    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh, getProjectArtwork, getProjectDirectoryReview } as unknown as AppController;
+    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh, getProjectArtwork, getProjectDirectoryReview, ...picker } as unknown as AppController;
   const render = () => act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
     t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }}
     onOpenNavigation={() => undefined} prepareSessionRemoval={async () => undefined} />));

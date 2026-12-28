@@ -129,7 +129,8 @@ function ProjectForm({ api, colors, locale, onClose, onRefresh, reset }: Setting
     void Clipboard.setStringAsync(path).then(ok => { if (!signal?.aborted) setCopy(ok ? "done" : "failed"); },
       () => { if (!signal?.aborted) setCopy("failed"); });
   };
-  const directory = api?.workspace.serverPathDisplay ?? "";
+  const ssh = api?.target.location?.kind.case === "sshHost" ? api.target.location.kind.value : undefined;
+  const directory = ssh?.workspaceRootDisplay ?? api?.workspace.serverPathDisplay ?? "";
   const warning = pending ? t("Waiting for the original save receipt. Check its status before editing again.", "正在等待原保存回执，请先核对状态。")
     : outcome === "refresh" ? t("Saved. The running task still needs to refresh its directory access.", "项目已保存，运行中的任务仍需刷新目录权限。")
     : stale ? t("This project changed. Reload before saving.", "项目已变更，请重新载入后再保存。")
@@ -158,13 +159,15 @@ function ProjectForm({ api, colors, locale, onClose, onRefresh, reset }: Setting
           </> : phase === "icon" ? <MobileProjectIconEditor colors={colors} locale={locale} api={disabled ? undefined : api}
             value={icon} local={local} name={name} onChange={setIcon} onClose={close} />
           : phase === "directory" ? api?.browse && !disabled && <MobileProjectDirectoryPicker key={api.ownerKey}
-            colors={colors} locale={locale} browse={api.browse} blocked={[directory, ...rows.map(row => row.serverPath)]}
+            colors={colors} locale={locale} browse={(path, signal) => api.browse!(path, signal, review)}
+            hostId={ssh?.hostId} blocked={[directory, ...rows.map(row => row.serverPath)]}
             onChoose={path => {
               const previous = review?.directories.find(row => projectPathKey(row.serverPath) === projectPathKey(path));
               setRows([...rows, previous ?? { serverPath: path, access: ExtraDirectoryAccess.READ_WRITE }]); close();
             }} onClose={close} />
           : phase === "confirm" ? <>
             <Text style={[s.heading, ink]}>{t("Review directory access", "确认目录授权")}</Text>
+            {ssh && <Text style={muted}>SSH · {ssh.hostId} · {directory}</Text>}
             <Text style={ink}>{t("These will be the additional directories for ", "以下将是项目的全部附加目录 · ")}{name.trim()}</Text>
             {!rows.length && <Text style={{ color: colors.negative }}>{t("Remove all additional directories", "移除全部附加目录")}</Text>}
             {rows.map(row => <Text key={row.serverPath} selectable style={ink}>{row.serverPath} · {row.access === ExtraDirectoryAccess.READ_ONLY
@@ -183,7 +186,7 @@ function ProjectForm({ api, colors, locale, onClose, onRefresh, reset }: Setting
               autoCorrect={false} style={[s.field, ink, { borderColor: colors.border }]} />
             {!valid && <Text style={{ color: colors.negative }}>{t("Enter a name of up to 80 characters.", "请输入不超过 80 个字符的名称。")}</Text>}
             {!!directory && <View style={s.row}>
-              <Text selectable style={[s.detail, s.fill, muted]}>{directory}</Text>
+              <Text selectable style={[s.detail, s.fill, muted]}>{ssh && "SSH · " + ssh.hostId + " · "}{directory}</Text>
               <ProjectButton colors={colors} label={t("Copy path", "复制路径")} disabled={disabled} onPress={() => copyPath(directory)} />
             </View>}
             {copy && <Text accessibilityLiveRegion="polite" style={muted}>{copy === "done" ? t("Path copied", "路径已复制") : t("Could not copy path", "无法复制路径")}</Text>}

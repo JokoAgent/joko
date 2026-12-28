@@ -14,7 +14,7 @@ import { Button, CheckboxControl, SelectControl } from "./ui.js";
 import type { Translator } from "./types.js";
 
 export type BrowseProjectFolder = (path: string, onPick: (path: string) => void) => void;
-export function ProjectDirectoryFields({ directories, modes, disabled, browse, onChange, t, localPicker = false, originals }: {
+export function ProjectDirectoryFields({ directories, modes, disabled, browse, onChange, t, localPicker = false, originals, ssh }: {
   directories: readonly ProjectDirectorySpec[];
   modes: readonly Access[];
   disabled: boolean;
@@ -23,6 +23,7 @@ export function ProjectDirectoryFields({ directories, modes, disabled, browse, o
   t: Translator;
   localPicker?: boolean;
   originals?: ReadonlySet<ProjectDirectorySpec>;
+  ssh?: boolean;
 }) {
   const change = (index: number, patch: Partial<ProjectDirectorySpec>) => {
     onChange(directories.map((item, i) => index === i ? { ...item, ...patch } : item));
@@ -40,10 +41,10 @@ export function ProjectDirectoryFields({ directories, modes, disabled, browse, o
       return <div key={index} className="project-creation__directory">
         <div className="project-editor__path">
           {locked ? <bdi dir="ltr">{serverPath}</bdi> : <>
-            <input aria-label={t("projects.serverPath") + " " + (index + 1)} value={serverPath} disabled={disabled}
+            <input aria-label={t(ssh ? "projectCreation.sshPath" : "projects.serverPath") + " " + (index + 1)} value={serverPath} disabled={disabled}
               maxLength={4096} onChange={event => change(index, { serverPath: event.target.value })} />
             <Button disabled={disabled} onClick={() => browse(serverPath, next => change(index, { serverPath: next }))}>
-              {t(localPicker ? "projects.browseLocal" : "projects.browseService")}</Button></>}
+              {t(ssh ? "projectCreation.browseSsh" : localPicker ? "projects.browseLocal" : "projects.browseService")}</Button></>}
         </div>
         <div className="project-creation__tools">
           {modes.length <= 1 || originals ? <span>{t(access === Access.READ_ONLY ? "projects.readOnly" : "projects.readWrite")}</span>

@@ -6,6 +6,7 @@ import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@jo
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { readProjectArtwork, type ProjectArtworkPreview, type ListProjectDirectoriesResponse } from "@joko/contracts";
 import { readMobileDirectoryPage, readMobileProjectReview, type MobileProjectReview } from "./mobile-projects";
+import { readReviewedSshDirectoryPage } from "@joko/connection-transport";
 import { encodeModelSpeed, MobilePartnerVoiceService, type CarPlayTask, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi, readHistoryForkSource, type HistoryForkLocation } from "@joko/connection-transport";
 import { streamLiveEvents, streamTaskActivity, taskArchivePort, type ArchiveProtection, type TaskArchivePort } from "@joko/connection-transport";
@@ -616,6 +617,8 @@ export interface MobileNetwork {
   projectArtwork?(credential: PairedCredential, targetId: string, revision: bigint, online: boolean, signal: AbortSignal): Promise<ProjectArtworkPreview>;
   projectDirectoryReview?(credential: PairedCredential, targetId: string, revision: bigint, signal: AbortSignal): Promise<MobileProjectReview>;
   listProjectDirectories?(credential: PairedCredential, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
+  listReviewedSshProjectDirectories?(credential: PairedCredential, targetId: string, revision: bigint,
+    review: MobileProjectReview, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
   submit(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   cancelSessionCreation?(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   waitOperation(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation>;
@@ -3816,6 +3819,13 @@ export const mobileNetwork: MobileNetwork = {
     const result = await createClient(TargetService, credentialTransport(credential)).listProjectDirectories({ path }, options(signal));
     signal.throwIfAborted();
     return readMobileDirectoryPage(result);
+  },
+  async listReviewedSshProjectDirectories(credential, targetId, revision, review, path, signal) {
+    const result = await createClient(TargetService, credentialTransport(credential)).listReviewedSshProjectDirectories({
+      targetId, expectedRevision: { value: revision }, reviewKey: review.reviewKey, path
+    }, options(signal));
+    signal.throwIfAborted();
+    return readReviewedSshDirectoryPage(review, result);
   },
   async prepareTarget(credential, target, signal) {
     const revision = target.version?.revision;
