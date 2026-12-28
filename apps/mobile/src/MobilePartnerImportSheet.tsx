@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, PartnerImportSourceKind, areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel, importSourceLabel,
+import { PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel, importSourceLabel,
   type PartnerImportEditor, type PartnerImportResult } from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { MobilePartnerPhotoPicker } from "./MobilePartnerPhotoPicker";
@@ -33,7 +33,7 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
   };
   useEffect(() => { if (!visible && Platform.OS !== "ios") dismiss(); }, [visible]);
   const result = state.result; const saved = new Set(result?.savedEntryIds); const entries = state.preview?.entries ?? [];
-  const grok = state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT;
+  const grok = editor.grokSelection;
   const botsSelected = entries.some(entry => entry.category === PartnerImportCategory.BOTS && state.selected.has(entry.id));
   const incomplete = state.preview ? [...state.selected].some(id => !saved.has(id)) : result?.checks.some(check => check.status === PartnerImportCheckStatus.NEEDS_ATTENTION && !saved.has(check.entryId) && check.entryId !== "import");
   const opened = useRef<string | undefined>(undefined);
@@ -112,7 +112,8 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
             {botsSelected && <View style={styles.row}><View style={styles.grow}>{body(m.takeoverBots)}</View>
               <Switch accessibilityLabel={m.takeoverBots} value={state.takeoverBots} disabled={locked}
                 onValueChange={takeoverBots => editor.edit({ takeoverBots })} /></View>}
-            {grok ? entries.some(entry => entry.category === PartnerImportCategory.AUTOMATIONS) && body(m.grokPaused) : body(m.deferred)}
+            {grok?.review && body(m.grokReview)}
+            {grok ? grok.paused && body(m.grokPaused) : body(m.deferred)}
             {action(m.submit, () => void editor.start(), locked || !state.name.trim() || botsSelected && !state.takeoverBots)}
           </>}
         </ScrollView>

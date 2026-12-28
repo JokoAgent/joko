@@ -51,6 +51,15 @@ export class PartnerImportEditor {
   #intent?: ReturnType<typeof importSelectionInput>;
   constructor(readonly api: PartnerImportApi, private readonly receipts: PartnerImportReceipts, private readonly exportLocale?: string) {}
   get state(): PartnerImportEditorState { return this.#state; }
+  get grokSelection() {
+    const { preview, selected } = this.state;
+    if (preview?.source?.kind !== PartnerImportSourceKind.GROK_BOT) return undefined;
+    return {
+      review: preview.entries.some(entry => !selected.has(entry.id)
+        && (entry.category === PartnerImportCategory.MEMORY || entry.category === PartnerImportCategory.AUTOMATIONS)),
+      paused: preview.entries.some(entry => selected.has(entry.id) && entry.category === PartnerImportCategory.AUTOMATIONS),
+    };
+  }
   get active(): boolean { return !this.#disposed; }
   get locked(): boolean { return this.#disposed || this.state.busy || !!this.state.pendingId || !this.state.hydrated; }
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };

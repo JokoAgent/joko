@@ -3866,7 +3866,7 @@ export async function createOrchestratorApplication(
     nativeRuntimeReady: id => { const profile = partners.getPartner(id); return profile.lifecycle === "active" && profile.initializationState === "ready" && !!profile.canonicalSessionId; },
     adoptSettings: (id, assertOwner) => adoptPartnerImportSettings(partners, store, partnerImportStorage, id, assertOwner),
     runPass: (id, action) => partners.runImportManagement(id, action),
-    assertServiceOwner: assertImportService, effects: context => createPartnerImportEffects({ partners, routines: partnerRoutines!,
+    assertServiceOwner: assertImportService, effects: context => createPartnerImportEffects({ partners, host: sessionHost, routines: partnerRoutines!,
       storage: partnerImportStorage, store, memory: makerMemory, resources: piResources, artifacts,
       partnerMessaging: partnerMessaging!, verification: partnerImportRuntime.verification, ...agentImportSources }, context),
     onSaved: async (result, nativePackage) => {

@@ -93,18 +93,26 @@ describe("import controller recovery", () => {
     const grok = create(PartnerImportSourceSchema, { id: "export", name: "Scout", kind: PartnerImportSourceKind.GROK_BOT });
     api.sources = vi.fn(async () => [native]);
     api.registerGrokBotExport = vi.fn(async () => [grok]);
-    api.preview = vi.fn(async id => ({ ...preview, source: id === grok.id ? grok : native }));
+    api.preview = vi.fn(async id => id === grok.id ? { ...preview, source: grok, entries: [preview.entries[0]!,
+      { ...preview.entries[1]!, category: PartnerImportCategory.AUTOMATIONS, id: "routine", selected: false }] }
+      : { ...preview, source: native });
     const driver = storage();
     const editor = new PartnerImportEditor(api, new PartnerImportReceipts(driver, "node"));
     await editor.load();
     expect(await editor.registerGrokBot("完整导出")).toBe(true);
     expect(api.registerGrokBotExport).toHaveBeenCalledWith(new TextEncoder().encode("完整导出"), false, expect.any(AbortSignal));
     expect(editor.state.preview?.source).toEqual(grok);
+    expect(editor.grokSelection).toEqual({ review: true, paused: false });
+    editor.select(["routine"], true);
+    expect(editor.grokSelection).toEqual({ review: false, paused: true });
+    editor.select(["memory"], false);
+    expect(editor.grokSelection).toEqual({ review: true, paused: true });
     expect(driver.rows.size).toBe(0);
     editor.edit({ takeover: true, takeoverBots: true });
     expect(editor.state).toMatchObject({ takeover: false, takeoverBots: false });
     editor.showSources();
     await editor.choose(native.id);
+    expect(editor.grokSelection).toBeUndefined();
     expect(editor.state.takeover).toBe(true);
     editor.showSources();
     vi.mocked(api.preview).mockResolvedValueOnce({ ...preview, source: { ...grok, kind: PartnerImportSourceKind.OPENCLAW } });

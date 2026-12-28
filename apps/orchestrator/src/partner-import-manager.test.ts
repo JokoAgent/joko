@@ -11,7 +11,7 @@ import { createPartnerImportApi, protoPartnerAvatar, PartnerImportService, Partn
   PartnerImportStatus, PartnerImportSourceKind, GROK_BOT_EXPORT_CHUNK_BYTES, grokBotExportByteLimit, StartPartnerImportRequestSchema, GetPartnerImportStatusRequestSchema,
   DeletePartnerMemoryRequestSchema, DeletePartnerSkillRequestSchema, UpdatePartnerMemoryRequestSchema, UpdatePartnerSkillRequestSchema,
   PermissionRisk, PolicyEffect, PolicySettingsSchema, PolicySubjectKind } from "@joko/contracts";
-import { readImportTree, createImportBudget, prepareImportedAutomation } from "@joko/agent-import";
+import { GROK_REVIEW_FILENAME, readImportTree, createImportBudget, prepareImportedAutomation } from "@joko/agent-import";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -81,7 +81,7 @@ async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolea
     runPass: (id, action) => partners.runImportManagement(id, options.observeImport ? observedImportEffect("pass", action, options.observeImport) : action), effects: context => {
       options.observeImport?.("effects-start");
       const runtime = options.probePlan === undefined ? undefined : makeRuntime(importStorage);
-      const pendingEffects = createPartnerImportEffects({ partners, routines, storage: importStorage, store, memory, resources, artifacts,
+      const pendingEffects = createPartnerImportEffects({ partners, host, routines, storage: importStorage, store, memory, resources, artifacts,
       verification: runtime?.verification ?? { readEnvironment: (id, owner) => importStorage.environment.read(id, owner), canonicalSessionId: async id => partners.getPartner(id).canonicalSessionId!,
         plan: async () => undefined, authorize: async () => { throw new Error("No external probe is authorized by this fixture"); }, verifyDelivery: async () => { throw new Error("No channel is authorized by this fixture"); } }, home: root, environment: {} }, context);
       if (options.pauseSource) return pendingEffects.then(effects => ({ ...effects, pauseSource: options.pauseSource! }));
@@ -187,6 +187,18 @@ describe("native import service and owning effects", () => {
     const environment = await f.storage.environment.read(result.partnerId, () => {});
     expect(Object.values(environment!.automations)).toMatchObject([{ kind: "grok-bot", original: {}, handover: "ready" }]);
     expect(Object.values(environment!.documents)).not.toContain("Unselected memory");
+    const partner = f.partners.getPartner(result.partnerId);
+    const home = f.store.getTarget(partner.homeTargetId).descriptor.workspaceRoot;
+    const review = join(home, GROK_REVIEW_FILENAME);
+    const markdown = await readFile(review, "utf8");
+    expect(markdown).toContain("Unselected memory");
+    expect(markdown).not.toContain("Weekly report");
+    expect(f.memory.list(partner.homeTargetId).some(item => item.body.includes("Unselected memory"))).toBe(false);
+    const messages = () => f.store.listEvents({ sessionId: partner.canonicalSessionId! })
+      .filter(event => event.payload.type === "message_complete" && JSON.stringify(event.payload).includes(GROK_REVIEW_FILENAME));
+    expect(messages()).toHaveLength(1);
+    expect(JSON.stringify(messages()[0]!.payload)).not.toContain("Unselected memory");
+    await writeFile(review, "Reviewed by the owner.");
     const reopened = await f.reopenImports();
     f.authenticate("device-b");
     await expect(reopened.api.status(selection.requestId, signal)).rejects.toThrow("IMPORT_RECEIPT_MISSING");
@@ -195,8 +207,44 @@ describe("native import service and owning effects", () => {
     f.authenticate("device-a");
     expect(await reopened.api.status(selection.requestId, signal)).toMatchObject({ requestId: selection.requestId, partnerId: result.partnerId });
     expect(await reopened.api.start(selection, signal)).toMatchObject({ canonicalSessionId: result.canonicalSessionId });
+    await reopened.manager.recover();
+    expect(messages()).toHaveLength(1);
+    expect(await readFile(review, "utf8")).toBe("Reviewed by the owner.");
     expect(f.profiles.listPartners()).toHaveLength(1);
   }, 60_000);
+
+  it.each([false, true])("resumes Grok review publication without replacing a changed file (edited %s)", async edited => {
+    const f = await fixture();
+    const signal = new AbortController().signal;
+    const bytes = Buffer.from(JSON.stringify({ name: "Local guide", instructions: "Review records.", memories: ["A pending fact"] }));
+    const [source] = await f.api.registerGrokBotExport!(bytes, false, signal);
+    const preview = await f.api.preview(source!.id, signal);
+    const identity = preview.entries.find(entry => entry.category === PartnerImportCategory.PERSONALITY)!;
+    const requestId = "grok_review_receipt_0001";
+    const append = f.host.appendImportMessage.bind(f.host);
+    vi.spyOn(f.host, "appendImportMessage").mockImplementationOnce((...args) => {
+      if (!edited) append(...args);
+      throw new Error("Interrupted after file publication.");
+    });
+    await f.api.start({ previewId: preview.id, requestId, name: source!.name, entryIds: [identity.id], takeover: false, deferSetup: true }, signal);
+    const interrupted = await f.imports.waitForRequest(requestId);
+    expect(interrupted.status).toBe("needs-attention");
+    expect(f.storage.readReceipt(requestId)?.checkpointCleared).toBe(false);
+    const partner = f.partners.getPartner(interrupted.partnerId);
+    const file = join(f.store.getTarget(partner.homeTargetId).descriptor.workspaceRoot, GROK_REVIEW_FILENAME);
+    const original = await readFile(file, "utf8");
+    expect(original).toContain("A pending fact");
+    if (edited) await writeFile(file, "My changes");
+    const reopened = await f.reopenImports();
+    await reopened.api.retry(requestId, false, signal);
+    const settled = await reopened.manager.waitForRequest(requestId);
+    expect(settled.status).toBe(edited ? "needs-attention" : "complete");
+    if (edited) expect(settled.checks).toContainEqual(expect.objectContaining({ message: "IMPORT_REVIEW_CONFLICT" }));
+    expect(await readFile(file, "utf8")).toBe(edited ? "My changes" : original);
+    expect(reopened.storage.readReceipt(requestId)?.checkpointCleared).toBe(!edited);
+    expect(f.store.listEvents({ sessionId: partner.canonicalSessionId! }).filter(event =>
+      event.payload.type === "message_complete" && JSON.stringify(event.payload).includes(GROK_REVIEW_FILENAME))).toHaveLength(edited ? 0 : 1);
+  }, 20_000);
 
   it("checks byte limits, chunk identity and controller ownership before exposing a file selection", async () => {
     const f = await fixture();

@@ -3,7 +3,9 @@ import { PartnerImportCategory, PartnerImportCheckStatus, PartnerImportSourceKin
 const en = {
   grokImport: "Import a Grok Bot export", grokPrompt: "Export prompt to copy into Grok Bot", grokFile: "Choose an export file",
   grokPaste: "Paste the export reply", grokRead: "Read pasted export",
-  grokPaused: "Imported routines start paused in Joko. Review the original schedules before enabling them here.",
+  grokReview: "Unchecked memories and routines go into a review file in this partner’s workspace. You can decide what to keep after import.",
+  grokPaused: "Selected routines start paused in Joko. Turn off the originals in Grok Bot before enabling them here.",
+  grokConflict: "A different review file already exists in this partner’s workspace. Rename it before retrying.",
   grokInvalid: "Choose a Grok Bot export file or paste the complete export reply.",
   grokSecrets: "The export contains credentials. Remove them and export again.",
   title: "Import a local agent", empty: "No supported local agents were found on this node.", name: "Partner name", back: "Back", close: "Close",
@@ -23,7 +25,9 @@ const en = {
 const zh: typeof en = {
   grokImport: "导入 Grok Bot 导出内容", grokPrompt: "复制到 Grok Bot 的导出提示词", grokFile: "选择导出文件",
   grokPaste: "粘贴导出回复", grokRead: "读取粘贴内容",
-  grokPaused: "导入的日程在 Joko 中默认暂停。启用前请先核对 Grok Bot 中的原日程。",
+  grokReview: "未勾选的记忆和日程会存入伙伴工作区的核对文件，导入后可和伙伴一起决定保留哪些内容。",
+  grokPaused: "选中的日程导入后默认暂停。启用前请先在 Grok Bot 中关闭原日程。",
+  grokConflict: "伙伴工作区中已有内容不同的核对文件，请先将它重命名再重试。",
   grokInvalid: "请选择 Grok Bot 导出文件，或粘贴完整的导出回复。", grokSecrets: "导出内容含有凭据，请移除后重新导出。",
   title: "导入本机 Agent", empty: "当前节点没有找到支持的本机 Agent。", name: "Partner 名称", back: "返回", close: "关闭",
   selectAll: "全选", search: "搜索项目", previous: "上一页", next: "下一页", submit: "保存 Partner", retry: "重试未完成项目",
@@ -58,6 +62,7 @@ export function importCheckLabel(status: PartnerImportCheckStatus, m: typeof en)
     [PartnerImportCheckStatus.PAUSED]: m.paused, [PartnerImportCheckStatus.NEEDS_ATTENTION]: m.attention } as Record<number, string>)[status] ?? m.attention;
 }
 export function importReasonLabel(reason: string | undefined, m: typeof en): string {
+  if (reason === "IMPORT_REVIEW_CONFLICT") return m.grokConflict;
   if (reason === "SOURCE_EXPORT_INVALID") return m.grokInvalid;
   if (reason === "SOURCE_EXPORT_CONTAINS_SECRETS") return m.grokSecrets;
   if (reason === "IMPORT_SETUP_DEFERRED") return m.setup;

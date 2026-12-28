@@ -22,7 +22,7 @@ function harness() {
     createPartner: vi.fn(async () => { expect(saved?.checkpointSaved).toBe(true); effects.push("partner"); }),
     validateItems: () => {}, saveCheckpoint: vi.fn(async () => { expect(saved).toBeDefined(); effects.push("checkpoint"); }),
     importItem: vi.fn(async (_partnerId, item) => { effects.push(`copy:${item.view.id}`); }), saveEnvironment: vi.fn(async () => { effects.push("environment"); }),
-    createConversation: async () => "canonical", createRoutine: vi.fn(async () => { effects.push("routine"); return "routine_1"; }),
+    publishGrokReview: vi.fn(async () => {}), createConversation: async () => "canonical", createRoutine: vi.fn(async () => { effects.push("routine"); return "routine_1"; }),
     verifyAutomation: vi.fn(async () => { effects.push("verify"); return { verified: true }; }),
     pauseSource: vi.fn(async () => { expect(saved?.routines.routine?.phase).toBe("pausing-source"); effects.push("pause-source"); }),
     resumeSource: vi.fn(async () => { effects.push("resume-source"); }), enableRoutine: vi.fn(async () => { expect(saved?.routines.routine?.phase).toBe("source-paused"); effects.push("enable"); }),

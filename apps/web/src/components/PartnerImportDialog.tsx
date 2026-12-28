@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { PartnerImportEditor, PartnerImportReceipts, PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, PartnerImportSourceKind, importSourceLabel,
+import { PartnerImportEditor, PartnerImportReceipts, PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, importSourceLabel,
   areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel, type PartnerImportResult } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { Translator } from "./types.js";
@@ -34,7 +34,7 @@ function ImportContent({ controller, ownerKey, foreground, t, onClose, onCreated
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot); const [preparing, setPreparing] = useState(false);
   const [paste, setPaste] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
-  const grok = state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT;
+  const grok = editor.grokSelection;
   useEffect(() => { if (foreground) void editor.load(); else editor.suspend(); return () => editor.suspend(); }, [editor, foreground]);
   const opened = useRef<string | undefined>(undefined);
   const result = state.result; const saved = new Set(result?.savedEntryIds);
@@ -116,7 +116,8 @@ function ImportContent({ controller, ownerKey, foreground, t, onClose, onCreated
           <input type="checkbox" checked={state.takeover} disabled={locked} onChange={event => editor.edit({ takeover: event.target.checked })} />{m.takeover}</label>}
         {botsSelected && <label><input type="checkbox" checked={state.takeoverBots} disabled={locked}
           onChange={event => editor.edit({ takeoverBots: event.target.checked })} />{m.takeoverBots}</label>}
-        {grok ? entries.some(entry => entry.category === PartnerImportCategory.AUTOMATIONS) && <p>{m.grokPaused}</p> : <p>{m.deferred}</p>}
+        {grok?.review && <p>{m.grokReview}</p>}
+        {grok ? grok.paused && <p>{m.grokPaused}</p> : <p>{m.deferred}</p>}
         <Button tone="primary" disabled={locked || !state.name.trim() || botsSelected && !state.takeoverBots}
           onClick={() => void editor.start()}>{m.submit}</Button>
       </>}

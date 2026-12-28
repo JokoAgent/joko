@@ -43,6 +43,7 @@ export interface TransferDeps {
   saveEnvironment(partnerId: string, items: ImportItem[]): Promise<void>;
   saveCheckpoint(partnerId: string, items: ImportItem[]): Promise<void>;
   createConversation(partnerId: string): Promise<string | undefined>;
+  publishGrokReview(result: AgentImportResult, items: ImportItem[]): Promise<void>;
   createRoutine(partnerId: string, input: ImportedRoutineInput, creationId: string, item: ImportItem): Promise<string>;
   /** Success requires actual read evidence from the target environment, not just presence of keys. */
   verifyAutomation(partnerId: string, item: ImportItem): Promise<{ verified: boolean; reason?: string }>;
@@ -400,6 +401,10 @@ export async function transferPartnerImport(snapshot: ImportSnapshot, selection:
   receipt.result.saved = true;
   receipt.result.status = Object.values(receipt.routines).some(item => item.phase === 'pausing-source' || item.phase === 'source-paused') ? 'running'
     : receipt.result.checks.some(check => check.status === 'needs-attention') ? 'needs-attention' : 'complete';
+  if (snapshot.source.kind === 'grok-bot' && receipt.result.status === 'complete') {
+    await deps.publishGrokReview(receipt.result, items);
+    deps.assertOwner();
+  }
   await save();
   return receipt.result;
 }

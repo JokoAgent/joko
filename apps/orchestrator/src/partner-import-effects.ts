@@ -6,10 +6,13 @@ import {
   fingerprint, importDelivery, memoryFileContent, object, projectImportedSkill, resolveImportReferences, takeOverImportedBot,
   retainedImportRedactions, selectedImportEnvironment, sniffImportedMediaMime, validateImportSelection, readOpenClawCronDatabase,
   verifyImportedAutomation, writeImportFiles, readImportTree, createImportBudget, importedMonitorHash, importedMonitorUrl,
-  type AgentImportSelection, type ImportedBotProgress, type ImportedEnvironment, type ImportedRoutineInput, type ImportItem, type ImportVerificationDeps,
+  GROK_REVIEW_FILENAME, buildGrokBotPostImportReviewPrompt, renderGrokBotReviewMarkdown,
+  type AgentImportResult, type AgentImportSelection, type ImportedBotProgress, type ImportedEnvironment, type ImportedRoutineInput, type ImportItem, type ImportVerificationDeps,
 } from "@joko/agent-import";
 import { partnerAvatarAvailable, suggestPartnerAvatar } from "@joko/contracts";
 import { decodePartnerAvatar, normalizedPartnerName, type PartnerCapabilitiesRecord, type PartnerProfileRecord, type OperationalStore } from "@joko/store";
+import { persistedLocale } from "./service-locale.js";
+import type { SessionHost } from "./session-host.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 import { PARTNER_TEMPLATES, type PartnerManager } from "./partner-manager.js";
@@ -61,6 +64,7 @@ export async function adoptPartnerImportSettings(partners: PartnerManager, store
 export async function createPartnerImportEffects(options: {
   partners: PartnerManager; routines: PartnerRoutineManager; storage: PartnerImportStorage; store: OperationalStore;
   memory: MakerMemoryController; resources: PiResourceManager; artifacts: ArtifactStore;
+  host: Pick<SessionHost, "appendImportMessage">;
   partnerMessaging?: Pick<PartnerMessagingRuntime, "importedBotTarget">;
   verification: ImportVerificationDeps; home: string; environment: NodeJS.ProcessEnv;
 }, context: PartnerImportEffectContext) {
@@ -359,6 +363,26 @@ export async function createPartnerImportEffects(options: {
       await applyProfile(partnerId, items);
     },
     async createConversation(partnerId: string) { return assertPartner(partnerId).canonicalSessionId; },
+    async publishGrokReview(result: AgentImportResult, items: ImportItem[]) {
+      const current = () => { assertPartner(result.partnerId); };
+      const partner = assertPartner(result.partnerId);
+      if (!result.canonicalSessionId || result.canonicalSessionId !== partner.canonicalSessionId || !snapshot.grokBotReview) {
+        throw new AgentImportError("IMPORT_OWNER_CHANGED");
+      }
+      const saved = new Set(result.savedEntryIds);
+      const count = (category: ImportItem["view"]["category"]) => items.filter(item => item.view.category === category && saved.has(item.view.id)).length;
+      const review = renderGrokBotReviewMarkdown(snapshot.grokBotReview, saved, {
+        personality: count("personality"), skills: count("skills"), memories: count("memory"), automations: count("automations"),
+      });
+      const locale = persistedLocale(store);
+      if (review) {
+        const home = store.getTarget(partner.homeTargetId).descriptor.workspaceRoot;
+        await publishReviewFile(home, redact(review.markdown), current);
+      }
+      const message = review ? buildGrokBotPostImportReviewPrompt(review, { locale })
+        : locale === "zh-CN" ? "已从 Grok Bot 导入所选内容。" : "Imported the selected content from Grok Bot.";
+      options.host.appendImportMessage(result.canonicalSessionId, `import-saved-${result.requestId}`, message, current);
+    },
     async createRoutine(partnerId: string, input: ImportedRoutineInput, creationId: string, item: ImportItem) {
       const partner = assertPartner(partnerId); if (!item.automation) throw new AgentImportError("SOURCE_AUTOMATION_INVALID");
       const routineId = routines.creationId(partnerId, creationId);
@@ -472,6 +496,27 @@ function firstImportedProfileUpdateReady(
     && route !== undefined && session.backendId === route.backendId && session.providerId === route.providerId
     && session.modelId === route.modelId && session.effort === route.effort && session.fastMode === route.fastMode
     && session.permissionMode === profile.capabilities.permissionMode && session.planMode === profile.capabilities.planMode;
+}
+
+async function publishReviewFile(home: string, markdown: string, assertOwner: () => void): Promise<void> {
+  const root = await prepareImportOwnedRoot(home, [], assertOwner);
+  const target = path.join(root, GROK_REVIEW_FILENAME);
+  const temporary = path.join(root, `.${GROK_REVIEW_FILENAME}.${randomUUID()}.tmp`);
+  const bytes = Buffer.from(markdown);
+  await fs.writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
+  try {
+    assertOwner();
+    try { await fs.link(temporary, target); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // A retry can reuse its own publication, never replace an owner's file.
+      const existing = await fs.lstat(target);
+      if (!existing.isFile() || existing.size !== bytes.length || !(await fs.readFile(target)).equals(bytes)) {
+        throw new AgentImportError("IMPORT_REVIEW_CONFLICT");
+      }
+    }
+  } finally { await fs.unlink(temporary); }
+  assertOwner();
 }
 
 async function prepareImportSkillRoot(workspaceRoot: string, assertOwner: () => void): Promise<string> {
