@@ -8,7 +8,7 @@ function pending() {
   return { promise, finish };
 }
 function fixture() {
-  let scope: MobileTaskHomeNavigationScope | undefined = { sourceKey: "node-a/profile/connection/device/origin", sessionId: "a", runtimeKey: "backend/target/1" };
+  let scope: MobileTaskHomeNavigationScope | undefined = { sourceKey: "node-a/profile/connection/device/origin", sessionId: "a", taskKey: "backend/target", runtimeGeneration: 1n, localBack: true };
   const prepare = vi.fn(async (_current: () => boolean) => {});
   const execute = vi.fn(async (_intent: MobileHomeNavigationIntent, _current: () => boolean) => {});
   const close = vi.fn(); const failed = vi.fn();
@@ -53,6 +53,20 @@ describe("captured task Home navigation", () => {
     expect(f.execute).toHaveBeenCalledOnce();
   });
 
+  it.each(["home", "new-task", "queue", "joined", "other task"] as const)(
+    "revalidates the captured task on a native refresh while preparing %s", async kind => {
+      const f = fixture(), flush = pending();
+      f.prepare.mockImplementationOnce(async () => { await flush.promise; });
+      const before = { ...f.read()!, localBack: kind !== "joined" };
+      f.change(before);
+      f.navigator.request({ kind: kind === "new-task" ? "new-task" : "home" }, false);
+      f.change({ ...before, runtimeGeneration: 2n, ...(kind === "queue" && { localBack: false }),
+        ...(kind === "other task" && { taskKey: "other" }) });
+      flush.finish(); await settle();
+      expect(f.execute).toHaveBeenCalledTimes(kind === "home" ? 1 : 0);
+      expect(f.navigator.busy).toBe(false);
+    });
+
   it("retires a late flush on background even when the original scope returns and releases a vanished modal lock", async () => {
     const f = fixture(), flush = pending(), original = f.read();
     f.prepare.mockImplementationOnce(async () => { await flush.promise; });
@@ -69,7 +83,7 @@ describe("captured task Home navigation", () => {
     const f = fixture();
     f.execute.mockImplementationOnce(async (intent, current) => {
       if (intent.kind !== "session") throw new Error("Expected a task intent");
-      f.change({ ...f.read()!, sessionId: intent.sessionId, runtimeKey: "other-backend/other-target/9" });
+      f.change({ ...f.read()!, sessionId: intent.sessionId, taskKey: "other-backend/other-target", runtimeGeneration: 9n });
       expect(current()).toBe(true);
     });
     f.navigator.request({ kind: "session", sessionId: "b" }, false); await settle();

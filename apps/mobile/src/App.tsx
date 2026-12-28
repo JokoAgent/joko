@@ -8670,10 +8670,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       const current = client.state;
       const selected = current.detail?.sessions.find((item) => item.sessionId === current.selectedId)
         ?? (current.taskSource?.kind === "joined" ? undefined : current.owner?.sessions.find((item) => item.sessionId === current.selectedId));
+      const joined = current.taskSource?.kind === "joined" ? current.taskSource : undefined;
       return { sourceKey: mobileHomeSourceKey(current), sessionId: current.selectedId,
-        runtimeKey: JSON.stringify([current.owner?.generation?.toString(), current.node?.apiVersion,
-          selected?.backendId, selected?.targetId, selected?.nativeBinding?.runtimeGeneration?.toString(),
-          current.status === "revoked" || current.status === "unpaired" ? current.status : ""]) };
+        taskKey: JSON.stringify([current.owner?.generation?.toString(), current.node?.apiVersion,
+          selected?.backendId, selected?.targetId, selected?.createdAt?.seconds.toString(), selected?.createdAt?.nanos,
+          joined && [joined.homeServerId, joined.homeProfileId, joined.homeOrigin, joined.joined?.joinId],
+          current.status === "revoked" || current.status === "unpaired" ? current.status : ""]),
+        runtimeGeneration: selected?.nativeBinding?.runtimeGeneration,
+        localBack: !!selected && !joined && !queueEditRef.current && current.status !== "revoked" && current.status !== "unpaired" };
     },
     prepare: async (current, intent) => {
       if (!current()) return;

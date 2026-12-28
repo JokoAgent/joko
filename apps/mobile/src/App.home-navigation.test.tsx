@@ -1727,6 +1727,30 @@ describe("actual Home navigation hosts", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it.each(["refresh", "new task", "other profile", "other target", "membership", "revoked"] as const)(
+    "revalidates task Back during draft flush after a reply (%s)", async change => {
+      await renderTask();
+      let release!: () => void;
+      draftFlush.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+      await press("Task back");
+      expect(draftFlush).toHaveBeenCalledExactlyOnceWith({ profileId: "profile", sessionId: "current" });
+      expect(onBack).not.toHaveBeenCalled();
+      const original = state.detail!;
+      const sessions = original.sessions.map(item => item.sessionId !== "current" ? item : create(SessionSchema, {
+        ...item, nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 7n }),
+        ...(change === "other target" && { targetId: "elsewhere" })
+      }));
+      state = { ...state, detail: create(SnapshotSchema, { ...original, sessions }),
+        ...(change === "new task" && { selectedId: "other" }),
+        ...(change === "other profile" && { activeProfileId: "other" }),
+        ...(change === "membership" && { taskSource: { kind: "joined" } as MobileState["taskSource"] }),
+        ...(change === "revoked" && { status: "revoked" as const }) };
+      await renderTask();
+      await act(async () => release());
+      expect(onBack).toHaveBeenCalledTimes(change === "refresh" ? 1 : 0);
+      expect(select).not.toHaveBeenCalled();
+    });
+
   it("retires the selected task navigation when the same session changes its sharing host or membership", async () => {
     const { JoinedTaskShareSchema } = await import("@joko/contracts");
     await renderTask();

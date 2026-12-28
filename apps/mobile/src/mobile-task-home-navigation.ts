@@ -18,7 +18,9 @@ export type MobileHomeNavigationIntent =
 export interface MobileTaskHomeNavigationScope {
   readonly sourceKey: string;
   readonly sessionId: string | undefined;
-  readonly runtimeKey: string;
+  readonly taskKey: string;
+  readonly runtimeGeneration: bigint | undefined;
+  readonly localBack: boolean;
 }
 
 export interface MobileTaskHomeNavigationPorts {
@@ -33,6 +35,16 @@ export interface MobileTaskHomeNavigationPorts {
 interface PendingNavigation {
   readonly scope: MobileTaskHomeNavigationScope;
   readonly intent: MobileHomeNavigationIntent;
+}
+
+function sameTask(pending: PendingNavigation, actual: MobileTaskHomeNavigationScope): boolean {
+  const { scope } = pending;
+  if (actual.sourceKey !== scope.sourceKey || actual.sessionId !== scope.sessionId || actual.taskKey !== scope.taskKey) return false;
+  // A local Back only saves the product task's drafts. A reply can renew its
+  // native binding during that save. Queue edits and remote operations still
+  // require the exact runtime that owned the original request.
+  return actual.runtimeGeneration === scope.runtimeGeneration
+    || pending.intent.kind === "home" && scope.localBack && actual.localBack;
 }
 
 /** An ephemeral UI intent without task content, credentials or effect receipts. */
@@ -97,7 +109,7 @@ export class MobileTaskHomeNavigation {
     if (!pending) return;
     const actual = this.ports.readScope();
     if (actual?.sourceKey === pending.scope.sourceKey) {
-      if (actual.sessionId === pending.scope.sessionId && actual.runtimeKey === pending.scope.runtimeKey) return;
+      if (sameTask(pending, actual)) return;
       if (this.#executing && pending.intent.kind === "session" && actual.sessionId === pending.intent.sessionId) return;
     }
     this.retire();
@@ -111,8 +123,7 @@ export class MobileTaskHomeNavigation {
       && this.ports.readScope()?.sourceKey === pending.scope.sourceKey;
     const current = (): boolean => {
       const actual = this.ports.readScope();
-      return actual !== undefined && sourceCurrent() && actual.sessionId === pending.scope.sessionId
-        && actual.runtimeKey === pending.scope.runtimeKey;
+      return actual !== undefined && this.#running === pending && sameTask(pending, actual);
     };
     try {
       if (!current()) return;
