@@ -503,6 +503,27 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
   background-repeat: no-repeat;
 }
 
+/* Plugin visibility is local to this window. Retain the mounted editors and
+   the user's pane sizes while keeping recovery and decisions reachable. */
+:root[data-plugin-hidden~="workspace"] :is(.app, .desktop-window-controls) { visibility: hidden; }
+:root[data-plugin-hidden~="workspace"] :is(.plugin-visibility-reset, .interaction-dialog, .interaction-takeover-minimized) { visibility: visible; }
+:root[data-plugin-hidden~="sidebar"] .app > :is(.sidebar, .panel-scrim--navigation),
+:root[data-plugin-hidden~="header"] .app :is(.session-header, .new-task-page__header),
+:root[data-plugin-hidden~="messages"] .app .timeline-shell,
+:root[data-plugin-hidden~="composer"] .app :is(.session-composer-layer, .new-task-page .composer),
+:root[data-plugin-hidden~="tools"] .app > :is(.inspector, .inspector-dock-layout, .panel-scrim--inspector),
+:root[data-plugin-hidden~="windowControls"] .desktop-window-controls { display: none !important; }
+:root[data-plugin-hidden~="tools"] .app:has(.inspector-dock-layout) {
+  --dock-left: 0px !important; --dock-right: 0px !important;
+  --dock-top: 0px !important; --dock-bottom: 0px !important;
+}
+.plugin-visibility-reset {
+  position: fixed; z-index: 800; inset-inline-end: 14px; bottom: max(14px, env(safe-area-inset-bottom));
+  color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 8px 12px; font-size: var(--text-12); cursor: pointer; -webkit-app-region: no-drag;
+}
+.plugin-visibility-reset:focus-visible { outline: 2px solid var(--accent-edge); }
+
 /* App shell */
 .app { width: 100%; height: 100%; min-height: 0; display: grid; grid-template-columns: 0 minmax(0, 1fr) 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; background: var(--bg); transition: grid-template-columns 250ms cubic-bezier(.4, 0, .2, 1); }
 .app.has-navigation:not(:has(.inspector-dock-layout)) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) 0; }

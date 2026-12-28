@@ -2,6 +2,7 @@ import { isWallpaperMode } from "@joko/contracts";
 
 export const DESKTOP_CHANNELS = {
   windowMinimize: "joko:window:minimize",
+  windowPluginVisibility: "joko:window:plugin-visibility",
   windowToggleMaximize: "joko:window:toggle-maximize",
   windowToggleFullscreen: "joko:window:toggle-fullscreen",
   windowSetZoomFactor: "joko:window:set-zoom-factor",

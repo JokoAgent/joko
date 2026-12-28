@@ -125,6 +125,7 @@ const DESKTOP_CHANNELS = {
   localAgentsSetVisibleSessions: "joko:local-agents:set-visible-sessions",
   localAgentsRevoke: "joko:local-agents:revoke",
   windowMinimize: "joko:window:minimize",
+  windowPluginVisibility: "joko:window:plugin-visibility",
   windowToggleMaximize: "joko:window:toggle-maximize",
   windowToggleFullscreen: "joko:window:toggle-fullscreen",
   windowSetZoomFactor: "joko:window:set-zoom-factor",
@@ -769,6 +770,8 @@ const desktopApi = Object.freeze({
     ...(startupTheme === undefined ? {} : { startupTheme, mirrorTheme: (theme: "light" | "dark" | "system"): Promise<void> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.windowMirrorTheme, theme) }),
     minimize: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.windowMinimize),
+    pluginVisibility: (command: { visible?: boolean; windowControls?: boolean }): Promise<boolean> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.windowPluginVisibility, command),
     toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke(DESKTOP_CHANNELS.windowToggleMaximize),
     toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke(DESKTOP_CHANNELS.windowToggleFullscreen),
     setZoomFactor: (zoomFactor: number): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.windowSetZoomFactor, zoomFactor),

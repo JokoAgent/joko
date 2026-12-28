@@ -1,3 +1,4 @@
+import { visibilityOwner, windowVisibility } from "./extension-visibility.js";
 import { bindExtensionDraftBridge } from "./extension-draft-bridge.js";
 import { extensionDraftOwner } from "./extension-draft.js";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -125,6 +126,37 @@ export function ExtensionMainViewPage({
   const settingsResume = useRef<((original: PendingExtensionSettingsOperation) => void) | undefined>(undefined);
   const settingsRecovery = useRef<{ readonly api: ExtensionSettingsApi; readonly owner: string; readonly extensionId: string;
     readonly signal: AbortSignal; readonly refresh: () => Promise<PendingExtensionSettingsOperation | undefined> } | undefined>(undefined);
+
+  const application = useRef(liveController);
+  application.current = liveController;
+  useEffect(() => {
+    if (state.phase !== "ready" || !state.surface.visibilityEnabled || !state.surface.hostUi
+      || state.extension.revision !== hostRevision || state.surface.taskSessionId !== taskSessionId) return;
+    const target = ownerDocument.defaultView;
+    const expected = state.surface;
+    const owner = visibilityOwner(application.current, state.extension);
+    if (!target || !owner) return;
+    const abort = new AbortController();
+    const receive = (event: MessageEvent) => {
+      const frame = frameRef.current?.contentWindow;
+      if (!frame || event.origin !== "null" || event.source !== frame || event.data?.type !== "joko:host-visibility"
+        || event.data.version !== 1 || event.data.surfaceId !== expected.id || event.ports.length !== 1) return;
+      const port = event.ports[0]!;
+      const current = () => {
+        if (abort.signal.aborted || surfaceRef.current !== expected || liveOwnerRef.current !== controllerOwner
+          || frameRef.current?.contentWindow !== frame) return false;
+        const entry = application.current.state.snapshot.extensions.find(item => item.id === extensionId);
+        return !!entry && visibilityOwner(application.current, entry) === owner;
+      };
+      const native = application.current.state.activeProfile?.managedLocal === true ? target.jokoDesktop?.window.pluginVisibility : undefined;
+      void windowVisibility(ownerDocument).apply(owner, event.data.command,
+        async () => current() && sameExtensionMainViewSurface(expected,
+          await controller.getExtensionMainViewSurface(expected.id, abort.signal)), current, native)
+        .then(result => { if (!abort.signal.aborted) port.postMessage(result); }).finally(() => port.close());
+    };
+    target.addEventListener("message", receive);
+    return () => { abort.abort(); target.removeEventListener("message", receive); };
+  }, [controller, controllerOwner, extensionId, hostRevision, ownerDocument, state, taskSessionId]);
 
   const draftOwner = state.phase === "ready" && state.surface.draftEnabled
     ? extensionDraftOwner(liveController, taskSessionId, hostUiSessionGeneration) : undefined;
@@ -976,7 +1008,8 @@ export function sameExtensionMainViewSurface(left: ExtensionMainViewSurfaceView,
     && (left.purpose !== "settings" ? right.expiresAt >= left.expiresAt : left.expiresAt === right.expiresAt)
     && left.title === right.title && left.icon === right.icon
     && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings && left.taskSessionId === right.taskSessionId
-    && left.draftEnabled === right.draftEnabled && sameHostUiPlacement(left.hostUi, right.hostUi);
+    && left.draftEnabled === right.draftEnabled && left.visibilityEnabled === right.visibilityEnabled
+    && sameHostUiPlacement(left.hostUi, right.hostUi);
 }
 
 function sameHostUiPlacement(left: ExtensionHostUiOpenView | undefined, right: ExtensionHostUiOpenView | undefined): boolean {

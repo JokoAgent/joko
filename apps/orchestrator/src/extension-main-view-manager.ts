@@ -7,7 +7,7 @@ import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } fro
 import { extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId } from "@joko/contracts";
 
 import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionLibraryDescriptor, type ExtensionMainViewDescriptor, type ExtensionTaskViewDescriptor, type ExtensionSettingsDescriptor, type ExtensionRoutineEventsDescriptor, type ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
-import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT, HOST_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
+import { hostViewLifecycleScript, EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT, HOST_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
 import { inspectPiPackageCatalog } from "./pi-package-compatibility.js";
 import { isolatedExtensionDocument } from "./extension-main-view-document.js";
 import { MCP_APPS_MAX_BYTES } from "./mcp-apps/protocol.js";
@@ -54,6 +54,7 @@ export interface ExtensionMainViewAuthority {
     readonly taskGeneration?: number;
     readonly contextEnabled?: true;
     readonly draftEnabled?: true;
+    readonly visibilityEnabled?: true;
   };
   readonly settings?: ExtensionSettingsDescriptor;
   readonly mobileSettings?: true;
@@ -571,6 +572,7 @@ export class ExtensionMainViewManager {
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
       const lifecycleScript = surface.authority.mobileSettings ? MOBILE_SETTINGS_LIFECYCLE_SCRIPT
+        : surface.authority.hostUi?.visibilityEnabled ? hostViewLifecycleScript(surface.id, surface.authority.hostUi.hasSettings === true)
         : surface.authority.hostUi?.hasSettings ? HOST_SETTINGS_LIFECYCLE_SCRIPT : EXTENSION_VIEW_LIFECYCLE_SCRIPT;
       const inlineStyle = input.method === "POST" && input.materializeAsset === "style" && input.inlineStyle !== undefined;
       if (input.method !== "GET" && input.method !== "HEAD" && !inlineStyle) throw new ExtensionMainViewError(405, "Extension main views allow only read requests.");

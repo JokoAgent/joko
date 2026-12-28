@@ -14732,6 +14732,9 @@ function requireExtensionMainViewAuthority(
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(hostView === undefined || hostPlacement === undefined ? {} : { hostUi: { placement: hostPlacement, viewId: hostView.id, scope: hostView.scope,
       ...(control?.position === "message.selection" ? { acceptsSelection: true as const } : {}),
+      ...(control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.capabilities?.includes("visibility")
+        && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_VISIBILITY_PERMISSION && item.granted)
+        ? { visibilityEnabled: true as const } : {}),
       ...(hostView.scope === "task" && task && !task.worktree?.checkoutPending && dependencies.store.getTarget(task.targetId).descriptor.trusted
         && (hostPlacement.kind === "command" || hostPlacement.kind === "contribution"
           && control?.position !== "message.body" && control?.position !== "tool.body")
@@ -16239,6 +16242,7 @@ function mapExtensionMainViewSurface(surface: NativeExtensionMainViewSurface): c
     ...(surface.authority.hostUi?.placement.kind === "command" ? { hostUiCommandId: surface.authority.hostUi.placement.id } : {}),
     ...(surface.authority.hostUi?.placement.kind === "page" ? { hostUiPageId: surface.authority.hostUi.placement.id } : {}),
     draftEnabled: surface.authority.hostUi?.draftEnabled === true,
+    visibilityEnabled: surface.authority.hostUi?.visibilityEnabled === true,
     composerPet: surface.authority.hostUi?.placement.kind === "composerPet"
   });
 }

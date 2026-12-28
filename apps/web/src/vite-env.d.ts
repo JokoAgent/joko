@@ -647,6 +647,7 @@ interface JokoDesktopApi {
     minimize(): Promise<void>;
     toggleMaximize(): Promise<boolean>;
     toggleFullscreen(): Promise<boolean>;
+    pluginVisibility?(command: { visible?: boolean; windowControls?: boolean }): Promise<boolean>;
     setZoomFactor(zoomFactor: number): Promise<void>;
     close(): Promise<void>;
   };

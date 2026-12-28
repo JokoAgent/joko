@@ -1317,6 +1317,21 @@ packagedIt("keeps the native window controls clickable and restores project regi
     await videoPicker.dispose();
     await main.emulateMedia({ reducedMotion: null });
   }
+
+  const pluginVisibility = (command: { visible?: boolean; windowControls?: boolean }) =>
+    main.evaluate(cmd => (window as unknown as {
+      jokoDesktop: { window: { pluginVisibility(input: typeof cmd): Promise<boolean> } }
+    }).jokoDesktop.window.pluginVisibility(cmd), command);
+  const nativeVisibility = () =>
+    application.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.isVisible(), frame.id);
+  expect(await pluginVisibility({})).toBe(true);
+  try {
+    expect(await pluginVisibility({ visible: false, windowControls: false })).toBe(false);
+    expect(await nativeVisibility()).toBe(false);
+  } finally {
+    expect(await pluginVisibility({ visible: true, windowControls: true })).toBe(true);
+  }
+  expect(await nativeVisibility()).toBe(true);
 });
 
 windowsPackagedIt("restores the saved dark backing and maximization when the Windows application starts cold", { timeout: 180_000 }, async () => {

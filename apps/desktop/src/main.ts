@@ -533,6 +533,7 @@ import {
   canShowDesktopWindow,
   applyDesktopMainWindowCloseBehavior,
   createDesktopMainWindowCloseController,
+  applyPluginWindowVisibility,
   hideWindowToAvailableTray,
   onDesktopWindowClosed,
   readPersistedMainWindowMaximization,
@@ -10330,6 +10331,16 @@ function registerIpc(): void {
     const action = parseDesktopPageSearchStopAction(parameters[0]);
     pageSearchTokensByContents.get(event.sender)?.clear();
     event.sender.stopFindInPage(action);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.windowPluginVisibility, (event, ...args: unknown[]) => {
+    assertTrustedIpcSender(event);
+    const window = assertTrustedWindowControlSender(event);
+    if (args.length !== 1) throw new TypeError("Invalid plugin visibility request.");
+    const frame = event.senderFrame;
+    return applyPluginWindowVisibility(window, args[0], process.platform, () => window === mainWindow
+      ? ensureTrayAvailable() : Promise.resolve(ownedSessionWindowForContents(event.sender) === window),
+    () => !window.isDestroyed() && event.sender.mainFrame === frame && isTrustedDesktopIpcSender(event)
+      && trustedApplicationWindowForContents(event.sender) === window);
   });
   ipcMain.handle(DESKTOP_CHANNELS.windowMinimize, (event) => {
     assertTrustedWindowControlSender(event).minimize();

@@ -73,7 +73,7 @@ export interface ExtensionComposerPet {
 
 export interface ExtensionHostUiDescriptor {
   readonly settings?: readonly PluginSettingField[];
-  readonly capabilities?: readonly ("context" | "draft")[];
+  readonly capabilities?: readonly ("context" | "draft" | "visibility")[];
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
   readonly commands?: readonly ExtensionHostUiCommand[];
@@ -690,7 +690,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings"], [], "Extension host UI");
   const settings = raw.settings === undefined ? [] : parsePluginSettingFields(raw.settings);
   if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || !raw.capabilities.length
-    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft")))
+    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft" && item !== "visibility")))
     throw new Error("Invalid extension host capabilities.");
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
     requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");

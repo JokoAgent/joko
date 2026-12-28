@@ -37,6 +37,7 @@ import {
 import { ArchiveSessionDialog, BulkDeleteSessionDialog, DeleteSessionDialog, RenameSessionDialog } from "./components/SessionDialogs.js";
 import { TaskTagDialog } from "./components/TaskTags.js";
 import { NewSessionPage } from "./components/NewSessionPage.js";
+import { usePluginVisibility } from "./components/extension-visibility.js";
 import { DesktopWindowControls } from "./components/DesktopWindowControls.js";
 import { DesktopPageSearchBar } from "./components/DesktopPageSearchBar.js";
 import { DesktopPageSearchTextAccess } from "./components/desktop-page-search.js";
@@ -399,6 +400,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     : undefined;
   const t = useCallback((key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(state.effectiveLocale, key, values), [state.effectiveLocale]);
   const connectionOwner = authenticatedConnectionKey(state);
+  const visibility = usePluginVisibility(controller);
   const regionCaptureOwner = useRef(connectionOwner);
   regionCaptureOwner.current = connectionOwner;
   const [layoutNotice, setLayoutNotice] = useState<string>();
@@ -2684,7 +2686,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const navigationWidth = navigationDrag?.visualWidth ?? navigationVisualWidth(preferredNavigation);
   const navigationOpen = navigationMode !== "hidden";
   const settingsRoute = state.route.kind === "settings";
-  const shellNavigationOpen = navigationOpen && !settingsRoute;
+  const shellNavigationOpen = navigationOpen && !settingsRoute && !visibility.hidden.has("sidebar");
   const creatingNewSession = state.route.kind === "newSession";
   const commandKey = JSON.stringify([commandOwner, state.navigationRevision, state.route.kind, activeSession?.id, activeSession?.generation.toString()]);
   const openCommandRoute = (route: { kind: "newSession" } | { kind: "settings" }) => {
@@ -3562,7 +3564,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     <TaskActivityProvider controller={controller} t={t}>
     <div
       ref={appShellRef}
-      className={cx("app", shellNavigationOpen && "has-navigation", settingsRoute ? "navigation-hidden" : `navigation-${navigationMode}`, formalFilesMode && "workspace-files-mode", navigationDrag !== undefined && !settingsRoute && "is-navigation-resizing", inspectorAttached && "has-inspector")}
+      className={cx("app", shellNavigationOpen && "has-navigation", settingsRoute ? "navigation-hidden" : `navigation-${navigationMode}`, formalFilesMode && "workspace-files-mode", navigationDrag !== undefined && !settingsRoute && "is-navigation-resizing", inspectorAttached && !visibility.hidden.has("tools") && "has-inspector")}
       data-wallpaper-active={wallpaperActive ? "true" : undefined}
       data-wallpaper-video={wallpaperVideo ? "true" : undefined}
       data-wallpaper-preset={selectedWallpaper?.preset}
@@ -3591,6 +3593,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         <IconButton label={t("settings.shortcuts.items.session-history-forward.label")} disabled={nextVisit === undefined}
           onClick={() => { visitTask(nextVisit); }}><ArrowRight aria-hidden="true" /></IconButton>
       </div>}
+      {visibility.hidden.size > 0 && <button className="plugin-visibility-reset" type="button"
+        onClick={visibility.reset}>{t("extensions.hostUi.restore")}</button>}
       <TaskActivityBanner />
       <a className="skip-link" href="#main-content">{t("app.skipToContent")}</a>
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />

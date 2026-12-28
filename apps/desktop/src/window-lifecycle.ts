@@ -88,6 +88,28 @@ export async function hideWindowToAvailableTray(
   return "hidden";
 }
 
+/** Only the already authenticated application window is eligible. A plugin
+ * cannot supply a window ID, close a document or remove its own recovery UI. */
+export async function applyPluginWindowVisibility(
+  window: DesktopWindowLifecycleTarget & { isVisible(): boolean; setWindowButtonVisibility(visible: boolean): void },
+  command: unknown, platform: string, canRestore: () => Promise<boolean>, current: () => boolean
+): Promise<boolean> {
+  if (!command || typeof command !== "object" || Array.isArray(command)
+    || Object.entries(command).some(([key, value]) => !["visible", "windowControls"].includes(key) || typeof value !== "boolean")) {
+    throw new TypeError("Invalid plugin visibility request.");
+  }
+  if (window.isDestroyed() || !current()) throw new Error("The original window was closed.");
+  const { visible, windowControls } = command as { visible?: boolean; windowControls?: boolean };
+  if (visible === false) {
+    if (await hideWindowToAvailableTray(window, canRestore, current) !== "hidden") {
+      throw new Error("The original window cannot be restored.");
+    }
+  } else if (visible) showWindowFromTray(window);
+  if (window.isDestroyed() || !current()) throw new Error("The original window was closed.");
+  if (windowControls !== undefined && platform === "darwin") window.setWindowButtonVisibility(windowControls);
+  return window.isVisible();
+}
+
 export interface DesktopMainWindowCloseController {
   request(): Promise<void>;
   cancelPending(): void;

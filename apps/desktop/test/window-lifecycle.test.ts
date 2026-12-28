@@ -3,6 +3,7 @@ import {
   canShowDesktopWindow,
   applyDesktopMainWindowCloseBehavior,
   createDesktopMainWindowCloseController,
+  applyPluginWindowVisibility,
   hideWindowToAvailableTray,
   onDesktopWindowClosed,
   showWindowFromTray,
@@ -34,6 +35,27 @@ function fakeWindow(options: { destroyed?: boolean; fullScreen?: boolean; minimi
 }
 
 describe("Desktop tray window lifecycle", () => {
+  it("limits plugin visibility to a restorable window and checks ownership again after tray creation", async () => {
+    const { target } = fakeWindow();
+    const window = Object.assign(target, { isVisible: vi.fn(() => true), setWindowButtonVisibility: vi.fn() });
+    let current = true;
+    const apply = (input: unknown, restore = async () => true) =>
+      applyPluginWindowVisibility(window, input, "darwin", restore, () => current);
+    await expect(apply({ id: 7, visible: false })).rejects.toThrow("Invalid");
+    await expect(apply({ windowControls: 1 })).rejects.toThrow("Invalid");
+    await expect(apply({ visible: false }, async () => false)).rejects.toThrow();
+    await expect(apply({ visible: false, windowControls: false }, async () => { current = false; return true; })).rejects.toThrow();
+    expect(window.hide).not.toHaveBeenCalled();
+    expect(window.setWindowButtonVisibility).not.toHaveBeenCalled();
+    current = true;
+    window.isVisible.mockReturnValueOnce(false);
+    expect(await apply({ visible: false, windowControls: false })).toBe(false);
+    expect(window.hide).toHaveBeenCalledOnce();
+    expect(window.setWindowButtonVisibility).toHaveBeenCalledWith(false);
+    expect(await apply({ visible: true, windowControls: true })).toBe(true);
+    expect(window.show).toHaveBeenCalledOnce();
+    expect(window.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
+  });
   it("captures renderer ownership before a destroyed BrowserWindow emits closed", () => {
     const contents = { id: 7 };
     const cleanup = vi.fn();

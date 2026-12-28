@@ -1,5 +1,6 @@
 export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
 export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
+export const EXTENSION_HOST_UI_VISIBILITY_PERMISSION = "extension-host-ui-visibility";
 export const EXTENSION_COMPOSER_DRAFT_PERMISSION = "extension-composer-draft";
 export const EXTENSION_COMPOSER_COMPLETION_PERMISSION = "extension-composer-completion";
 export const EXTENSION_COMPOSER_ATTACHMENT_PERMISSION = "extension-composer-attachment";

@@ -333,7 +333,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(hostUi && { runtime: { html: "runtime/index.html", tasks: {},
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
-              capabilities: ["context", "draft"],
+              capabilities: ["context", "draft", "visibility"],
               settings: [
                 { id: "labels", title: "Show labels", type: "boolean", default: false },
                 { id: "scale", title: "Label scale", type: "number", min: 0.25, max: 2, default: 1 },

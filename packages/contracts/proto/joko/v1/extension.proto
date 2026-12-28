@@ -727,6 +727,8 @@ message ExtensionMainViewSurface {
   // Separate, revocable permission for this surface and its original task editor.
   // Draft data stays between the mounted editor and the isolated view.
   bool draft_enabled = 19;
+  // Only for the approved plugin UI in its owning window.
+  bool visibility_enabled = 20;
 }
 
 message ExtensionFormOption {

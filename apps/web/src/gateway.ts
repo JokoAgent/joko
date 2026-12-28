@@ -22607,6 +22607,7 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     ...(surface.settings ? { purpose: "settings" as const } : {}),
     ...(surface.taskSessionId === undefined ? {} : { purpose: "task" as const, taskSessionId: surface.taskSessionId }),
     ...(surface.draftEnabled && { draftEnabled: true as const }),
+    ...(surface.visibilityEnabled && { visibilityEnabled: true as const }),
     ...(surface.hostUiContributionId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "contribution" as const, id: surface.hostUiContributionId } }),
     ...(surface.hostUiCommandId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "command" as const, id: surface.hostUiCommandId } }),
     ...(surface.hostUiPageId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "page" as const, id: surface.hostUiPageId } }),
