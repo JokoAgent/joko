@@ -4,7 +4,7 @@ import { create } from "@bufbuild/protobuf";
 import { PartnerImportCategory, PartnerImportPreviewPageSchema, PartnerImportResultSchema, PartnerImportSourceSchema, PartnerImportStatus,
   ListPartnerHomeTargetsResponseSchema, InspectPartnerHomeTargetResponseSchema, MovePartnerHomeResponseSchema,
   GetPartnerHomeMoveResponseSchema, RetryPartnerHomeMoveResponseSchema, PartnerHomeMovePhase, PermissionMode, type PartnerHomeApi,
-  PartnerImportSourceKind, type PartnerImportApi, type PartnerImportResult, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
+  PartnerImportSourceKind, type PartnerImportApi, type PartnerImportResult, MemoryDrafts, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
 import { act, StrictMode, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -480,6 +480,102 @@ describe("PartnersPage", () => {
     expect(modal().textContent).toContain("No saved memories."); expect(localStorage.length).toBe(0);
     await act(async () => { view.root.render(<StrictMode>{page(controller({}, "next-node"), snapshot(), selected.id)}</StrictMode>); await settle(); });
     expect(document.body.querySelector(".partner-memory")).toBeNull();
+  });
+  function partnerMemoryFixture() {
+    const lifetime = new AbortController(), selected = partner();
+    const owner = { partnerId: selected.id, homeTargetId: selected.homeTargetId, canonicalSessionId: selected.canonicalSessionId!,
+      revision: selected.revision, readOnly: false, memoryEnabled: true };
+    let entry: MemoryDetail = { owner, id: "memory", kind: "project", title: "Release steps", preview: "Old", body: "Old", updatedAt: 2000, revision: 3n };
+    const save = vi.fn<PartnerMemoryApi["save"]>(async (base, draft) => entry = { ...base, ...draft, revision: base.revision + 1n });
+    const api: PartnerMemoryApi = { ownerKey: "", drafts: new MemoryDrafts(lifetime.signal),
+      list: async () => ({ owner, groups: [{ kind: "project", count: 1, entries: [entry] }], truncated: false }),
+      read: vi.fn(async () => ({ owner: entry.owner, entry })), save, remove: vi.fn(), preferences: vi.fn(), savePreferences: vi.fn() };
+    const open = async () => {
+      const view = await mount({ strict: true, partners: [selected], focusPartnerId: selected.id,
+        controllerOverrides: { partnerMemoryApi: (_id, ownerKey) => ({ ...api, ownerKey }) } });
+      await act(async () => { button(document.body, "partners.profileSettings").click(); await settle(); });
+      await act(async () => { button(document.body, "Saved memories").click(); await settle(); });
+      const modal = required(document.querySelector<HTMLElement>(".partner-memory"));
+      await act(async () => { required(modal.querySelector<HTMLButtonElement>('button[aria-label="Release steps"]')).click(); await settle(); });
+      const click = (name: string) => act(async () => { button(modal, name).click(); await settle(); });
+      const body = () => required(modal.querySelector<HTMLTextAreaElement>("textarea"));
+      return { modal, click, body, leave: () => act(async () => { view.root.render(null); await settle(); }),
+        type: (text: string) => act(async () => { setNativeValue(body(), text); body().dispatchEvent(new Event("input", { bubbles: true })); }) };
+    };
+    return { open, save, api, owner, lifetime, update: (patch: Partial<MemoryDetail>) => { entry = { ...entry, ...patch }; } };
+  }
+  it("finishes a partner memory edit on navigation and waits for the original receipt before reopening", async () => {
+    const f = partnerMemoryFixture(), first = await f.open();
+    await first.click("Edit"); await first.type("Ready to ship.");
+    const pending = Promise.withResolvers<void>();
+    f.save.mockImplementationOnce(async (base, draft) => {
+      await pending.promise;
+      const next = { ...base, ...draft, revision: 4n };
+      f.update(next); return next;
+    });
+    await first.leave();
+    expect(f.save).toHaveBeenCalledOnce();
+    const second = await f.open();
+    expect(f.api.read).toHaveBeenCalledTimes(2);
+    expect(f.save.mock.calls[0]![2].aborted).toBe(false);
+    await act(async () => { pending.resolve(); await settle(); });
+    expect(f.api.read).toHaveBeenCalledTimes(3);
+    await second.click("Edit");
+    expect(second.body().value).toBe("Ready to ship.");
+    expect(second.modal.textContent).not.toContain("Restored");
+    await second.leave(); expect(f.save).toHaveBeenCalledOnce();
+  });
+  it("restores a failed partner memory edit without overwriting a later revision, including a second leave", async () => {
+    const f = partnerMemoryFixture(), first = await f.open();
+    await first.click("Edit"); await first.type("My recovery draft");
+    f.save.mockRejectedValueOnce(new Error("lost receipt"));
+    await first.leave();
+    f.update({ revision: 4n, body: "Updated on phone" });
+    const second = await f.open(); await second.click("Edit");
+    expect(second.body().value).toBe("My recovery draft");
+    expect(second.modal.textContent).toContain("Restored your unsaved memory draft.");
+    expect(second.modal.textContent).toContain("Updated on phone");
+    await second.type("Edited after returning"); await second.leave();
+    const third = await f.open(); await third.click("Edit");
+    expect(third.body().value).toBe("Edited after returning");
+    expect(f.save).toHaveBeenCalledOnce();
+    await third.click("Use latest"); await third.leave();
+    const fourth = await f.open(); await fourth.click("Edit");
+    expect(fourth.body().value).toBe("Updated on phone");
+    expect(fourth.modal.textContent).not.toContain("Restored");
+    expect(f.save).toHaveBeenCalledOnce();
+    expect(localStorage.length).toBe(0);
+  });
+  it("keeps unfinished composition local and discards it on explicit confirmation or connection loss", async () => {
+    const f = partnerMemoryFixture(), first = await f.open();
+    await first.click("Edit");
+    await act(async () => { first.body().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    await first.type("正在输入"); await first.leave();
+    const second = await f.open(); await second.click("Edit");
+    expect(second.body().value).toBe("正在输入");
+    vi.useFakeTimers(); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); vi.useRealTimers();
+    expect(f.save).not.toHaveBeenCalled();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await second.type(""); await second.click("Back"); await second.leave();
+    const third = await f.open(); await third.click("Edit");
+    expect(third.body().value).toBe("Old");
+    await third.type("Before disconnect"); f.lifetime.abort(); await third.leave();
+    expect(f.save).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+  });
+  it.each(["read-only", "owner revision", "other task"] as const)("rechecks partner memory authority on leave after %s changes", async change => {
+    const f = partnerMemoryFixture(), first = await f.open();
+    await first.click("Edit"); await first.type("Do not apply to a changed owner.");
+    f.update({ owner: { ...f.owner, ...(change === "read-only" ? { readOnly: true }
+      : change === "other task" ? { canonicalSessionId: "another-task" } : { revision: f.owner.revision + 1n }) } });
+    await first.leave();
+    expect(f.api.read).toHaveBeenCalledTimes(2);
+    expect(f.save).not.toHaveBeenCalled();
+    if (change === "owner revision") {
+      const second = await f.open(); await second.click("Edit");
+      expect(second.modal.textContent).toContain("Use latest");
+      await second.leave(); expect(f.save).not.toHaveBeenCalled();
+    }
   });
   it("distinguishes Grok review from paused routines in the import dialog", async () => {
     const source = create(PartnerImportSourceSchema, { id: "grok", name: "Analyst", kind: PartnerImportSourceKind.GROK_BOT });

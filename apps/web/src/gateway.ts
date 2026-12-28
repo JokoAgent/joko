@@ -7806,11 +7806,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   partnerMemoryApi(partnerId: string, ownerKey: string) {
-    const transport = this.requireTransport();
-    return createPartnerMemoryApi({ rpc: createClient(PartnerService, transport), partnerId, ownerKey, assertCurrent: signal => {
+    const transport = this.requireTransport(), lifetime = this.#abort;
+    if (!lifetime) throw new GatewayError("The memory connection is unavailable.");
+    const api = createPartnerMemoryApi({ rpc: createClient(PartnerService, transport), partnerId, ownerKey, assertCurrent: signal => {
       signal.throwIfAborted();
-      if (this.#transport !== transport || this.#abort?.signal.aborted) throw new GatewayError("Memory connection owner changed.");
+      if (this.#transport !== transport || this.#abort !== lifetime || lifetime.signal.aborted) throw new GatewayError("Memory connection owner changed.");
     } });
+    return { ...api, drafts: this.#memoryDrafts ??= new MemoryDrafts(lifetime.signal) };
   }
 
   partnerSkillsApi(partnerId: string, ownerKey: string) {

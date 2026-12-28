@@ -1,7 +1,7 @@
 import type { SavedMemoryScope } from "./gen/joko/v1/settings_pb.js";
 import { normalizedMemoryDraft, type MemoryDraft } from "./partner-memory.js";
 
-type Unsent = { draft: MemoryDraft; revision: bigint };
+type Unsent = { draft: MemoryDraft; revision: bigint; partnerRevision?: bigint };
 
 export function savedMemoryDraftKey(scope: SavedMemoryScope, id: string): string {
   return JSON.stringify(["saved", scope.targetId, scope.targetRevision.toString(), id]);

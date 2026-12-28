@@ -870,7 +870,8 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
     {permissionConfirmation.dialog}
     {connectionsVisible && <PartnerConnectionsDialog key={JSON.stringify([ownerKey, partner.id, baseline.homeTargetId, baseline.canonicalSessionId])} controller={controller} partner={baseline}
       ownerKey={ownerKey} focusSkills={initialLearningDestination === "skills"} onClose={() => setConnectionsVisible(false)} />}
-    {memoryVisible && <PartnerMemoryDialog key={`${ownerKey}:${partner.id}`} controller={controller} partner={baseline} ownerKey={ownerKey} onClose={() => setMemoryVisible(false)} />}
+    {memoryVisible && <PartnerMemoryDialog key={JSON.stringify([ownerKey, baseline.id, baseline.homeTargetId, baseline.canonicalSessionId])}
+      controller={controller} partner={baseline} ownerKey={ownerKey} onClose={() => setMemoryVisible(false)} />}
     {resumeVisible && <PartnerResumeDialog controller={controller} ownerKey={ownerKey} foreground={restartForeground} partner={baseline}
       onBusyChange={setResumeBusy} onClose={() => setResumeVisible(false)} onChanged={(profile) => { setBaseline(profile); setDraft(editorDraft(profile)); onActivityUpdated(profile); }} />}
     {routinesVisible && <PartnerRoutineDialog key={`${ownerKey}:${partner.id}`} controller={controller} partnerId={partner.id} ownerKey={ownerKey} onClose={() => setRoutinesVisible(false)} />}

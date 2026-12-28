@@ -17,21 +17,33 @@ export function PartnerMemoryDialog({ controller, partner, ownerKey, onClose }: 
     partnerId: partner.id, homeTargetId: partner.homeTargetId, canonicalSessionId: partner.canonicalSessionId!
   }), [ownerKey, partner.id, partner.homeTargetId, partner.canonicalSessionId]);
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot); const foreground = usePartnerDocumentForeground();
+  const closed = useRef(false);
   const [composing, setComposing] = useState(false); const composingRef = useRef(false);
   const [compositionDraft, setCompositionDraft] = useState<MemoryDraft>(); const compositionDraftRef = useRef<MemoryDraft | undefined>(undefined);
   const connected = foreground && controller.state.connectionState === "connected";
   const m = partnerMemoryMessages(controller.state.effectiveLocale);
   useEffect(() => {
     if (connected) { editor.activate(); void editor.refresh(); } else editor.suspend();
-    return () => editor.suspend();
   }, [editor, connected]);
+  useEffect(() => () => {
+    if (closed.current) editor.suspend();
+    else editor.leavePage(compositionDraftRef.current);
+  }, [editor]);
   useEffect(() => {
-    if (!connected || composing || state.view !== "edit" || !state.draft || !editor.dirty || !editor.writable || !validMemoryDraft(state.draft)) return;
+    if (!connected || composing || state.restored || state.view !== "edit" || !state.draft || !editor.dirty || !editor.writable || !validMemoryDraft(state.draft)) return;
     const timer = setTimeout(() => { if (!composingRef.current) void editor.save(); }, 800);
     return () => clearTimeout(timer);
-  }, [editor, state.draft, state.view, connected, composing]);
-  const close = async () => { if (state.busy || composingRef.current) return; if (editor.dirty && !await editor.save() && !window.confirm(m.discardBody)) return; onClose(); };
-  const back = async () => { if (!await editor.back() && editor.dirty && window.confirm(m.discardBody)) { editor.discard(); await editor.back(); } };
+  }, [editor, state.draft, state.view, state.restored, connected, composing]);
+  const close = async () => {
+    if (state.busy || composingRef.current) return;
+    if (editor.dirty && !await editor.save() && !window.confirm(m.discardBody)) return;
+    closed.current = true;
+    onClose();
+  };
+  const back = async () => {
+    if (composingRef.current) return;
+    if (!await editor.back() && editor.dirty && window.confirm(m.discardBody)) editor.discard();
+  };
   const entry = state.detail; const locked = !connected || !editor.writable;
   const fieldsLocked = !connected || !editor.editable;
   const composition = { onCompositionStart: () => { composingRef.current = true; compositionDraftRef.current = state.draft; setCompositionDraft(state.draft); setComposing(true); },
@@ -71,9 +83,11 @@ export function PartnerMemoryDialog({ controller, partner, ownerKey, onClose }: 
         <div className="partner-memory__actions"><Button disabled={locked} onClick={() => editor.edit()}>{m.edit}</Button>
           <Button tone="danger" disabled={locked} onClick={() => { if (window.confirm(m.removeBody)) void editor.remove(); }}>{m.remove}</Button></div>
       </> : state.view === "edit" && shownDraft ? <>
+        {state.restored && <p role="status">{controller.state.effectiveLocale === "zh-CN"
+          ? "已恢复未保存的记忆草稿。" : "Restored your unsaved memory draft."}</p>}
         {state.latest && <div role="alert"><pre className="partner-memory__body">{state.latest.body}</pre>
-          <div className="partner-memory__actions"><Button disabled={state.busy} onClick={() => editor.useLatest()}>{m.useLatest}</Button>
-            <Button disabled={!connected || state.busy} onClick={() => { void editor.keepMine(); }}>{m.keepMine}</Button></div></div>}
+          <div className="partner-memory__actions"><Button disabled={state.busy || composing} onClick={() => editor.useLatest()}>{m.useLatest}</Button>
+            <Button disabled={!connected || state.busy || composing || state.latest.owner.readOnly || !validMemoryDraft(shownDraft)} onClick={() => { void editor.keepMine(); }}>{m.keepMine}</Button></div></div>}
         <label>{m.titleField}<input value={shownDraft.title} maxLength={100} disabled={fieldsLocked} {...composition} onChange={event => change({ title: event.currentTarget.value })} /></label>
         <label>{m.bodyField}<textarea value={shownDraft.body} rows={12} disabled={fieldsLocked} {...composition} onChange={event => change({ body: event.currentTarget.value })} /></label>
         <Button disabled={locked || composing} onClick={() => { void back(); }}>{m.done}</Button>

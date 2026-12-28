@@ -1,4 +1,5 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
+import type { MemoryDrafts } from "./memory-drafts.js";
 import { PartnerMemoryKind, type PartnerMemoryOwner, type PartnerMemorySummary, type PartnerMemoryEntry,
   type ListPartnerMemoriesResponse, type ReadPartnerMemoryResponse, type UpdatePartnerMemoryResponse,
   type DeletePartnerMemoryResponse, type UpdatePartnerMemoryRequestSchema, type DeletePartnerMemoryRequestSchema,
@@ -16,6 +17,7 @@ export interface MemoryCatalog { readonly owner: MemoryOwner; readonly groups: r
 export interface MemoryDraft { readonly title: string; readonly body: string; }
 export interface PartnerMemoryApi {
   readonly ownerKey: string;
+  readonly drafts?: MemoryDrafts;
   list(query: string, signal: AbortSignal): Promise<MemoryCatalog>;
   read(id: string, signal: AbortSignal): Promise<{ readonly owner: MemoryOwner; readonly entry?: MemoryDetail }>;
   save(detail: MemoryDetail, draft: MemoryDraft, signal: AbortSignal): Promise<MemoryDetail>;
@@ -129,6 +131,7 @@ export function createPartnerMemoryApi(input: { readonly rpc: MemoryRpc; readonl
 }
 
 export interface PartnerMemoryState {
+  readonly restored?: boolean;
   readonly view: "list" | "detail" | "edit" | "preferences";
   readonly query: string; readonly busy: boolean;
   readonly catalog?: MemoryCatalog; readonly detail?: MemoryDetail; readonly draft?: MemoryDraft; readonly latest?: MemoryDetail;
@@ -142,6 +145,8 @@ export class PartnerMemoryEditor {
   #state: PartnerMemoryState = { view: "list", query: "", busy: false };
   #listeners = new Set<() => void>(); #request?: AbortController; #search?: ReturnType<typeof setTimeout>; #active = true; #disposed = false;
   #submitted?: MemoryDraft;
+  #staleBase?: { revision: bigint; partnerRevision?: bigint };
+  #saving?: Promise<boolean>;
   #submittedPreferences?: MemoryPreferencesDraft;
   constructor(readonly api: PartnerMemoryApi, readonly initial: Pick<MemoryOwner, "partnerId" | "homeTargetId" | "canonicalSessionId">) {}
   get state(): PartnerMemoryState { return this.#state; }
@@ -149,7 +154,8 @@ export class PartnerMemoryEditor {
     : !!this.state.draft && !!this.state.detail && !same(this.state.draft, this.state.detail); }
   get writable(): boolean { return this.#active && !this.#disposed && !this.state.busy && !this.state.pending && !this.state.requiresRefresh && !this.state.latest && !this.state.latestPreferences
     && !(this.state.view === "preferences" ? this.state.preferences?.owner.readOnly : this.state.detail?.owner.readOnly ?? this.state.catalog?.owner.readOnly); }
-  get editable(): boolean { return this.#active && !this.#disposed && !this.state.requiresRefresh && !this.state.latest && !this.state.detail?.owner.readOnly
+  get editable(): boolean { return this.#active && !this.#disposed && !this.state.requiresRefresh && !this.state.detail?.owner.readOnly
+    && (!this.state.latest || !!this.api.drafts && !this.state.latest.owner.readOnly)
     && (!this.state.pending || this.state.pending === "save" && this.state.busy); }
   snapshot = (): PartnerMemoryState => this.#state;
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
@@ -184,14 +190,42 @@ export class PartnerMemoryEditor {
     this.#set({ view: "detail", selectedId: id, detail: undefined, draft: undefined, latest: undefined, error: undefined });
     await this.check();
   }
-  edit(): void { if (!this.state.detail || !this.writable) return; this.#set({ view: "edit", draft: { title: this.state.detail.title, body: this.state.detail.body }, error: undefined, receipt: undefined }); }
-  change(patch: Partial<MemoryDraft>): void { if (!this.editable || !this.state.draft) return; this.#set({ draft: { ...this.state.draft, ...patch }, receipt: undefined, error: undefined }); }
+  #draftKey(id: string): string {
+    const { partnerId, homeTargetId, canonicalSessionId } = this.initial;
+    return JSON.stringify(["partner", partnerId, homeTargetId, canonicalSessionId, id]);
+  }
+  edit(): void {
+    const { detail } = this.state;
+    if (!detail || !this.writable) return;
+    const restored = this.api.drafts?.take(this.#draftKey(detail.id), detail);
+    this.#staleBase = restored && (restored.revision !== detail.revision || restored.partnerRevision !== detail.owner.revision)
+      ? { revision: restored.revision, partnerRevision: restored.partnerRevision } : undefined;
+    const conflict = this.#staleBase !== undefined;
+    this.#set({ view: "edit", draft: restored?.draft ?? { title: detail.title, body: detail.body }, restored: !!restored,
+      latest: conflict ? detail : undefined, error: conflict ? "changed" : undefined, receipt: undefined });
+  }
+  leavePage(composition?: MemoryDraft): void {
+    const { view, detail, draft } = this.state;
+    if (view !== "edit" || !detail || !draft || !this.api.drafts) { this.suspend(); return; }
+    this.api.drafts.finish(this.#draftKey(detail.id), () => this.#saving
+      ?? (composition || !this.writable || !this.dirty ? Promise.resolve(false) : this.save()), () => {
+      const current = this.state.detail ?? detail;
+      const remaining = composition ?? this.state.draft;
+      return remaining && !same(remaining, this.state.latest ?? current)
+        ? { draft: remaining, ...(this.#staleBase ?? { revision: current.revision, partnerRevision: current.owner.revision }) } : undefined;
+    }, () => this.suspend());
+  }
+  change(patch: Partial<MemoryDraft>): void {
+    if (!this.editable || !this.state.draft) return;
+    this.#set({ draft: { ...this.state.draft, ...patch }, restored: false, receipt: undefined, error: this.state.latest ? "changed" : undefined });
+  }
   async check(): Promise<void> {
     const id = this.state.selectedId;
     if (!id) { await this.refresh(); return; }
     // A native file is only displayable while its original bytes verify.
     if (this.state.detail?.nativeFile) this.#set({ detail: undefined });
     await this.#run(async request => {
+      if (!this.state.detail && this.api.drafts) await this.api.drafts.beforeOpen(this.#draftKey(id), request.signal);
       const response = await this.api.read(id, request.signal);
       if (!this.#current(request)) return; this.#owner(response.owner);
       const next = response.entry;
@@ -203,9 +237,10 @@ export class PartnerMemoryEditor {
       if (this.state.pending === "save" && this.#submitted && same(next, this.#submitted)) {
         const draft = this.state.draft && !same(this.state.draft, this.#submitted) ? this.state.draft : normalizedMemoryDraft(next);
         this.#submitted = undefined;
-        this.#set({ detail: next, draft, latest: undefined, pending: undefined, requiresRefresh: false, error: undefined, receipt: same(draft, next) ? "saved" : undefined }); return;
+        this.#set({ detail: next, draft, restored: false, latest: undefined, pending: undefined, requiresRefresh: false, error: undefined, receipt: same(draft, next) ? "saved" : undefined }); return;
       }
-      const changed = !!this.state.detail && next.revision !== this.state.detail.revision;
+      const changed = !!this.state.detail && (next.revision !== (this.#staleBase?.revision ?? this.state.detail.revision)
+        || next.owner.revision !== (this.#staleBase?.partnerRevision ?? this.state.detail.owner.revision));
       if (changed && (this.dirty || this.state.pending === "delete")) {
         this.#set({ latest: next, error: "changed", pending: undefined, requiresRefresh: false });
       } else {
@@ -215,8 +250,14 @@ export class PartnerMemoryEditor {
     });
     if (this.state.view === "list" && !this.state.catalog && !this.state.busy) { const receipt = this.state.receipt; await this.refresh(); if (receipt) this.#set({ receipt }); }
   }
-  async save(): Promise<boolean> {
+  save(): Promise<boolean> {
     if (this.state.view === "preferences") return this.savePreferences();
+    if (this.#saving) return this.#saving;
+    const saving = this.#saveEntry().finally(() => { if (this.#saving === saving) this.#saving = undefined; });
+    this.#saving = saving;
+    return saving;
+  }
+  async #saveEntry(): Promise<boolean> {
     if (!this.dirty) return !this.state.pending && !this.state.requiresRefresh;
     if (!this.writable || !this.state.detail || !this.state.draft) return false;
     await this.#run(async request => {
@@ -226,6 +267,9 @@ export class PartnerMemoryEditor {
         const fresh = await this.api.read(base.id, request.signal);
         if (!this.#current(request)) return; this.#owner(fresh.owner);
         if (!fresh.entry) { this.#set({ error: "missing", requiresRefresh: true }); return; }
+        if (fresh.entry.owner.readOnly || fresh.entry.owner.revision !== base.owner.revision) {
+          this.#set({ error: "changed", requiresRefresh: true }); return;
+        }
         if (fresh.entry.revision !== base.revision) { this.#set({ latest: fresh.entry, error: "changed" }); return; }
         this.#submitted = draft;
         this.#set({ pending: "save", detail: fresh.entry });
@@ -233,14 +277,24 @@ export class PartnerMemoryEditor {
         if (!this.#current(request)) return; this.#owner(next.owner);
         const shown = this.state.draft && !same(this.state.draft, draft) ? this.state.draft : normalizedMemoryDraft(next);
         this.#submitted = undefined;
-        this.#set({ detail: next, draft: shown, latest: undefined, pending: undefined, error: undefined, requiresRefresh: false, receipt: same(shown, next) ? "saved" : undefined });
+        this.#set({ detail: next, draft: shown, restored: false, latest: undefined, pending: undefined, error: undefined, requiresRefresh: false, receipt: same(shown, next) ? "saved" : undefined });
       }
     });
     if (this.state.pending && this.#active && !this.state.busy) await this.check();
     return !this.dirty && !this.state.pending && !this.state.requiresRefresh && !this.state.latest;
   }
-  useLatest(): void { if (!this.state.latest || this.state.busy) return; const next = this.state.latest; this.#set({ detail: next, draft: { title: next.title, body: next.body }, latest: undefined, error: undefined, receipt: undefined }); }
-  async keepMine(): Promise<void> { if (!this.state.latest || this.state.busy || !this.#active) return; this.#set({ detail: this.state.latest, latest: undefined, error: undefined }); await this.save(); }
+  useLatest(): void {
+    const next = this.state.latest;
+    if (!next || this.state.busy) return;
+    this.#staleBase = undefined;
+    this.#set({ detail: next, draft: { title: next.title, body: next.body }, latest: undefined, restored: false, error: undefined, receipt: undefined });
+  }
+  async keepMine(): Promise<void> {
+    if (!this.state.latest || this.state.latest.owner.readOnly || this.state.busy || !this.#active) return;
+    this.#staleBase = undefined;
+    this.#set({ detail: this.state.latest, latest: undefined, restored: false, error: undefined });
+    await this.save();
+  }
   async remove(): Promise<void> {
     if (!this.writable || !this.state.detail || this.dirty) return;
     const base = this.state.detail;
@@ -252,20 +306,26 @@ export class PartnerMemoryEditor {
       this.#set({ pending: "delete", detail: fresh.entry });
       await this.api.remove(fresh.entry, request.signal);
       if (!this.#current(request)) return;
+      this.api.drafts?.forget(this.#draftKey(base.id));
       this.#set({ view: "list", selectedId: undefined, detail: undefined, draft: undefined, pending: undefined, error: undefined, requiresRefresh: false, catalog: undefined, receipt: "deleted" });
     });
     if (this.state.pending && this.#active && !this.state.busy) await this.check();
     if (this.state.view === "list" && !this.state.catalog && !this.state.busy) { await this.refresh(); this.#set({ receipt: "deleted" }); }
   }
-  discard(): void { if (!this.state.busy && !this.state.pending) this.#set({ draft: undefined, latest: undefined, preferencesDraft: undefined, latestPreferences: undefined, view: this.state.view === "preferences" ? "list" : "detail", error: undefined }); }
+  discard(): void {
+    if (this.state.busy || this.state.pending) return;
+    this.#staleBase = undefined;
+    this.#set({ detail: this.state.latest ?? this.state.detail, draft: undefined, latest: undefined, restored: false,
+      preferencesDraft: undefined, latestPreferences: undefined, view: this.state.view === "preferences" ? "list" : "detail", error: undefined });
+  }
   async back(): Promise<boolean> {
     if (this.state.busy || this.state.pending) return false;
     if (this.state.view === "preferences") { if (this.dirty && !await this.savePreferences()) return false;
       this.#set({ view: "list", preferencesDraft: undefined, latestPreferences: undefined }); await this.refresh(); return true; }
-    if (this.state.view === "edit") { if (this.dirty && !await this.save()) return false; this.#set({ view: "detail", draft: undefined }); return true; }
+    if (this.state.view === "edit") { if (this.dirty && !await this.save()) return false; this.discard(); return true; }
     this.#set({ view: "list", selectedId: undefined, detail: undefined, draft: undefined, latest: undefined, error: undefined }); await this.refresh(); return true;
   }
-  suspend(): void { this.#active = false; this.#request?.abort(); this.#request = undefined; if (this.#search) clearTimeout(this.#search); this.#search = undefined; this.#set({ busy: false, requiresRefresh: true, error: "suspended" }); }
+  suspend(): void { this.#active = false; this.#request?.abort(); this.#request = undefined; this.#saving = undefined; if (this.#search) clearTimeout(this.#search); this.#search = undefined; this.#set({ busy: false, requiresRefresh: true, error: "suspended" }); }
   activate(): void { if (!this.#disposed) this.#active = true; }
   dispose(): void { this.suspend(); this.#disposed = true; this.#listeners.clear(); }
   async openPreferences(): Promise<void> {
