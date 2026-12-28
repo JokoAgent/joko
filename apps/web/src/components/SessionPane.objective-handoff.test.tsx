@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { create } from "@bufbuild/protobuf";
+import { TaskShareRuntimeControlSchema } from "@joko/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -64,6 +66,27 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+});
+
+it("keeps the original model only for a failed model switch on the current owner task", async () => {
+  const effective = { backendId: session.backendId, providerId: "current", modelId: "wide", fastMode: false };
+  let control = create(TaskShareRuntimeControlSchema, { generation: 7n, effective, pendingGeneration: 7n,
+    pending: { ...effective, modelId: "small" }, failedModelSwitchToken: "original-switch" });
+  const withdrawFailedModelSwitch = vi.fn(async () => { control = create(TaskShareRuntimeControlSchema, { generation: 8n, effective }); });
+  const controller = Object.assign(objectiveController(), { getSessionRuntimeControl: vi.fn(async () => control), withdrawFailedModelSwitch });
+  const button = () => [...host.querySelectorAll("button")].find(node => node.textContent === "Keep current model");
+  const renderTask = (task: SessionView) => render(controller, task, objectiveHandoff(), vi.fn());
+  await renderTask(session);
+  expect(host.textContent).toContain("Couldn’t check context usage");
+  expect(host.textContent).not.toContain("Applies to the next input");
+  expect(button()).toBeDefined();
+  await renderTask({ ...session, archived: true });
+  expect(button()).toBeUndefined();
+  await renderTask(session);
+  await act(async () => button()!.click());
+  expect(withdrawFailedModelSwitch).toHaveBeenCalledExactlyOnceWith(session.id, 7n, "original-switch");
+  expect(button()).toBeUndefined();
+  expect(host.textContent).not.toContain("Couldn’t check context usage");
 });
 
 it("locks the permission selector and shortcut until local app ownership is released", async () => {

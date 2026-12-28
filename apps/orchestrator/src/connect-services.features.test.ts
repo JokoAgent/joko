@@ -1711,6 +1711,29 @@ describe("Connect typed feature boundaries", () => {
     expect(getRuntimeTools).not.toHaveBeenCalled();
   });
 
+  it("only withdraws the exact failed model switch through an exclusive owner operation", async () => {
+    const store = { findOperation: () => undefined, findSetting: () => undefined };
+    const setSessionRuntimeControl = vi.fn();
+    const withdrawFailedModelSwitch = vi.fn(async (input: { assertAuthority: () => void }) => { input.assertAuthority(); });
+    const services = createConnectServices(stubApplication({
+      store, sessionHost: immediateHost(store, { setSessionRuntimeControl, withdrawFailedModelSwitch })
+    }));
+    const submit = (operationId: string, extra = {}) => invoke(services.operation.submitOperation, {
+      operationId, connectionId: connection.id, mutation: create(contract.OperationMutationSchema, {
+        payload: { case: "setSessionRuntime", value: { sessionId: "task", expectedRuntimeGeneration: 7n,
+          withdrawFailedModelSwitchToken: "original-failure", ...extra } }
+      })
+    });
+    for (const [index, extra] of [{ modelId: "other" }, { fastMode: false }, { taskModelGroupSessionGeneration: 3n },
+      { taskModelGroup: { groupId: "work" } }, { taskModelGroupSwitch: { sessionId: "task" } }, { withdrawFailedModelSwitchToken: "" }].entries()) {
+      await expect(submit("combined-" + index, extra)).rejects.toThrow("separately");
+    }
+    await submit("keep-current");
+    expect(withdrawFailedModelSwitch).toHaveBeenCalledExactlyOnceWith({ sessionId: "task", expectedGeneration: 7,
+      token: "original-failure", assertAuthority: expect.any(Function) });
+    expect(setSessionRuntimeControl).not.toHaveBeenCalled();
+  });
+
   it("commits the Backend-observed effort and clears it for models without public effort choices", async () => {
     const patches: unknown[] = [];
     const store = {

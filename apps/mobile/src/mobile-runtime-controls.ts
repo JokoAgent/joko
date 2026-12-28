@@ -99,6 +99,7 @@ export interface MobileRuntimeControls {
   readonly taskModelGroupSelectionAvailable?: boolean;
   readonly taskModelGroupId?: string;
   readonly pendingModel?: MobileModelRoute & MobileModelControlSelection;
+  readonly failedModelSwitch?: { readonly generation: bigint; readonly token: string };
 }
 
 export interface MobileModelControlSelection {

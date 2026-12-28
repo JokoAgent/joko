@@ -29,6 +29,8 @@ message TaskShareRuntimeControl {
   string handoff_state = 6;
   bool task_model_group_selection_available = 7;
   optional string task_model_group_id = 8;
+  // Owner-only. Valid for this pending selection and generation until it is replaced or withdrawn.
+  optional string failed_model_switch_token = 9;
 }
 message GetRuntimeControlRequest { string session_id = 1; }
 message GetRuntimeControlResponse { TaskShareRuntimeControl control = 1; }

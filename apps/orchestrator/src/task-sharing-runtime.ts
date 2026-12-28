@@ -38,6 +38,7 @@ export function createTaskSharingRuntime(
       const sessionId = lease.scope.sessionId;
       const currentBackendId = store.getSession(sessionId).descriptor.backendId;
       if (mutation.payload.case === "setSessionRuntime" && (mutation.payload.value.workerTarget
+        || mutation.payload.value.withdrawFailedModelSwitchToken !== undefined
         || mutation.payload.value.backendId !== undefined && mutation.payload.value.backendId !== currentBackendId)) throw denied();
       const backend = store.getBackend(currentBackendId).descriptor;
       if (["sendInput", "setSessionRuntime", "resumeQueue", "resumeSession", "editQueueItem", "setSessionModel", "resolveInteraction"].includes(mutation.payload.case)

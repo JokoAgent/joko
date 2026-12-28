@@ -3439,6 +3439,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline),
         effective: toProtoRuntimeProfile(control.effective),
         ...(control.pending ? { pending: toProtoRuntimeProfile(control.pending.profile), pendingGeneration: BigInt(control.pending.generation) } : {}),
+        failedModelSwitchToken: control.failedModelSwitchToken,
         handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) },
         handoff: handoff && { ...handoff, metrics: toProtoRuntimeHandoffMetrics(handoff.metrics) } };
     },
@@ -21885,6 +21886,15 @@ async function dispatchMutation(
         const modelGroupSwitch = value.taskModelGroupSwitch;
         const explicitRoute = value.backendId !== undefined || value.providerId !== undefined || value.modelId !== undefined
           || value.effort !== undefined || value.fastMode !== undefined || value.ultrafastMode !== undefined;
+        if (value.withdrawFailedModelSwitchToken !== undefined) {
+          if (!value.withdrawFailedModelSwitchToken || value.workerTarget !== undefined || modelGroupSwitch !== undefined || explicitRoute
+            || value.taskModelGroup !== undefined || value.taskModelGroupSessionGeneration !== 0n) {
+            throw invalidArgument("Withdraw the failed model selection separately from choosing a new runtime.");
+          }
+          await host.withdrawFailedModelSwitch({ sessionId: value.sessionId, expectedGeneration,
+            token: value.withdrawFailedModelSwitchToken, assertAuthority });
+          return;
+        }
         if (value.taskModelGroup !== undefined || value.taskModelGroupSessionGeneration !== 0n) {
           if (value.taskModelGroup === undefined || value.taskModelGroupSessionGeneration < 1n || modelGroupSwitch !== undefined || explicitRoute) {
             throw invalidArgument("Model group selection requires the original task binding and one group.");

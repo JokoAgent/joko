@@ -387,6 +387,12 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const [modelRuntimeControl, setModelRuntimeControl] = useState<{
     readonly sessionId: string; readonly ownerKey: string; readonly control: import("@joko/contracts").TaskShareRuntimeControl;
   }>();
+  const showRuntimeControl = useCallback((control: import("@joko/contracts").TaskShareRuntimeControl) => {
+    setModelRuntimeControl(previous => previous?.ownerKey === providerGroupOwnerKey
+      && previous.control.generation > control.generation
+      ? previous : { sessionId: session.id, ownerKey: providerGroupOwnerKey, control });
+  }, [providerGroupOwnerKey, session.id]);
+  const [withdrawingModelSwitch, setWithdrawingModelSwitch] = useState<string>();
   const [taskModelGroupCatalog, setTaskModelGroupCatalog] = useState<{
     readonly ownerKey: string; readonly runtimeGeneration: bigint; readonly config: import("@joko/contracts").TaskModelGroupConfig;
   }>();
@@ -398,14 +404,14 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       try {
         const control = await controller.getSessionRuntimeControl!(session.id);
         if (!current || providerGroupOwnerRef.current !== providerGroupOwnerKey) return;
-        setModelRuntimeControl({ sessionId: session.id, ownerKey: providerGroupOwnerKey, control });
+        showRuntimeControl(control);
         if (control.pending) timer = setTimeout(() => { void read(); }, 2_000);
       } catch { /* The current Session snapshot remains authoritative when a read fails. */ }
     };
     void read();
     return () => { current = false; if (timer) clearTimeout(timer); };
   }, [providerGroupOwnerKey, session.id, session.generation, session.backendId, session.activeRunId, guest,
-    modelRuntimeControl?.control.pendingGeneration, controller.getSessionRuntimeControl]);
+    modelRuntimeControl?.control.pendingGeneration, controller.getSessionRuntimeControl, showRuntimeControl]);
   const [objectiveDialogRequest, setObjectiveDialogRequest] = useState<(ObjectiveDialogRequest & { readonly handoffId?: string })>();
   const objectiveDialogRequestIdRef = useRef(0);
   const collaborationButtonRef = useRef<HTMLButtonElement>(null);
@@ -2829,11 +2835,14 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
 
   const pickerRuntime = modelRuntimeControl?.sessionId === session.id && modelRuntimeControl.ownerKey === providerGroupOwnerKey
     ? modelRuntimeControl.control : undefined;
-  const runtimeSelection = pickerRuntime?.pending ?? pickerRuntime?.effective;
+  const failedModelSwitch = !guest && !reviewReadOnly && !nativeRuntimeLocked && !session.archived
+    && controller.withdrawFailedModelSwitch && pickerRuntime?.pending && pickerRuntime.pendingGeneration === pickerRuntime.generation
+    ? pickerRuntime.failedModelSwitchToken : undefined;
+  const runtimeSelection = (failedModelSwitch ? undefined : pickerRuntime?.pending) ?? pickerRuntime?.effective;
   const refreshPickerRuntime = async (loadGroups: boolean): Promise<void> => {
     const control = await controller.getSessionRuntimeControl?.(session.id);
     if (!control || providerGroupOwnerRef.current !== providerGroupOwnerKey) return;
-    setModelRuntimeControl({ sessionId: session.id, ownerKey: providerGroupOwnerKey, control });
+    showRuntimeControl(control);
     if (loadGroups && control.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection) {
       const result = await taskModelsApi.list();
       const config = selectableTaskModelGroupConfig(result);
@@ -2947,7 +2956,22 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           }
         }}
       />}
-      {modelRuntimeControl?.sessionId === session.id && modelRuntimeControl.ownerKey === providerGroupOwnerKey && modelRuntimeControl.control.pending && <Pill>{t("taskSharing.pending")}</Pill>}
+      {failedModelSwitch && pickerRuntime ? <>
+        <span role="status">{t("controls.modelUsageUnknown")}</span>
+        <button type="button" className="control-toggle" disabled={withdrawingModelSwitch === failedModelSwitch}
+          onClick={() => runAction("withdraw-model-switch", async () => {
+            if (providerGroupOwnerRef.current !== providerGroupOwnerKey) return;
+            setWithdrawingModelSwitch(failedModelSwitch);
+            try {
+              await controller.withdrawFailedModelSwitch!(session.id, pickerRuntime.generation, failedModelSwitch);
+            } finally {
+              if (providerGroupOwnerRef.current === providerGroupOwnerKey) {
+                setWithdrawingModelSwitch(undefined);
+                await refreshPickerRuntime(false).catch(() => undefined);
+              }
+            }
+          })}>{t("controls.keepCurrentModel")}</button>
+      </> : pickerRuntime?.pending && !pickerRuntime.failedModelSwitchToken && <Pill>{t("taskSharing.pending")}</Pill>}
     </div>
   );
 

@@ -1114,6 +1114,8 @@ message SetSessionRuntimeMutation {
   TaskModelGroupSelection task_model_group = 10;
   uint64 task_model_group_session_generation = 11;
   CollaborationWorkerRuntimeTarget worker_target = 12;
+  // Exclusive of all selection fields. Keeps the current model after usage could not be verified.
+  optional string withdraw_failed_model_switch_token = 13;
 }
 
 message SendInputMutation {

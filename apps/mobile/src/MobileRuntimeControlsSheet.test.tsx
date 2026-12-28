@@ -159,6 +159,7 @@ let host: HTMLDivElement;
 let root: Root;
 const close = vi.fn();
 const setModel = vi.fn(async () => true);
+const withdrawFailedModelSwitch = vi.fn(async () => true);
 const mutateFavorite = vi.fn(async () => true);
 
 beforeEach(() => {
@@ -166,6 +167,7 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
   close.mockReset();
   setModel.mockClear();
+  withdrawFailedModelSwitch.mockClear();
   mutateFavorite.mockClear();
   modelAlert.mockClear();
   dismiss.mockClear();
@@ -192,6 +194,7 @@ async function render(value: MobileRuntimeControls = controls, transport?: Mobil
     locale: "en",
     onClose: close,
     onSetModel: setModel,
+    onWithdrawFailedModelSwitch: withdrawFailedModelSwitch,
     onMutateFavorite: mutateFavorite,
     newFavoriteId: () => "favorite-new",
     onSetPermission: async () => true,
@@ -217,6 +220,17 @@ async function clickText(text: string): Promise<void> {
   expect(found, text).toBeDefined();
   await act(async () => found!.click());
 }
+
+it("keeps the original model for the failed model switch displayed in the task sheet", async () => {
+  await render({ ...controls, failedModelSwitch: { generation: 24n, token: "original-failure" } });
+  expect(host.textContent).toContain("Couldn’t check context usage");
+  await click("Keep current model");
+  expect(withdrawFailedModelSwitch).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, 24n, "original-failure");
+  expect(setModel).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+  await render(controls);
+  expect(host.textContent).not.toContain("Keep current model");
+});
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
   it.each(["new task", "existing task"])("edits a group favorite without changing the route on %s and retires the original menu", async surface => {

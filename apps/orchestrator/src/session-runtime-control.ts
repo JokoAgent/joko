@@ -38,6 +38,7 @@ export interface PendingSessionRuntimeMutation {
 }
 
 export interface SessionRuntimeControlSnapshot {
+  readonly failedModelSwitchToken?: string;
   readonly handoffState?: "pending" | "closed" | "effect" | "ready" | "unknown";
   readonly generation: number;
   readonly baseline?: SessionRuntimeProfile;

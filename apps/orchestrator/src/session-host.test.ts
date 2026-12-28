@@ -4227,6 +4227,81 @@ describe("SessionHost", () => {
       expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(0);
     });
 
+    async function deferWindowSelection(
+      extra: Partial<Parameters<SessionHost["setSessionRuntimeControl"]>[0]> = {},
+      options: Parameters<typeof windowFixture>[0] = { tokens: 0 }
+    ) {
+      const fixture = await windowFixture(options);
+      const { adapter, host, sessionId, send, select } = fixture;
+      let markStarted!: () => void, release!: () => void;
+      const started = new Promise<void>(resolve => { markStarted = resolve; });
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const originalSend = adapter.send.bind(adapter);
+      const wire = vi.spyOn(adapter, "send").mockImplementationOnce(async (input, context) => {
+        markStarted(); await released; return originalSend(input, context);
+      });
+      const turn = send("window-withdrawal", "Finish the original turn.");
+      await started;
+      const read = () => host.getSessionRuntimeControl(sessionId);
+      try {
+        await expect(select(extra)).resolves.toMatchObject({ status: "deferred", generation: 1 });
+        expect(read().failedModelSwitchToken).toBeUndefined();
+      } finally { release(); }
+      await turn;
+      await eventually(() => fixture.store.listDiagnostics({ component: "session_runtime_control_boundary" }).length > 0);
+      await host.currentQueueDrain(sessionId);
+      const withdraw = (token: string, generation = 1, assertAuthority = () => {}) =>
+        host.withdrawFailedModelSwitch({ sessionId, expectedGeneration: generation, token, assertAuthority });
+      return { ...fixture, wire, read, withdraw };
+    }
+
+    it("keeps the original model and delivers a held input once after owner withdrawal of a failed pending choice", async () => {
+      const { sessionId, host, store, binding, read, withdraw, wire, adapter, handoffs } = await deferWindowSelection();
+      await eventually(() => !!read().failedModelSwitchToken);
+      const token = read().failedModelSwitchToken!;
+      const change = vi.spyOn(adapter, "setModel");
+      const connection = store.createConnection({ id: "waiting-model", name: "Original owner", authKeyDigest: "hold-digest" });
+      const { queueItemId, runId } = host.enqueueInput({ operationId: "window-hold", connection, sessionId,
+        prompt: { text: "Send me once.", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await host.currentQueueDrain(sessionId);
+      expect(store.getQueueItem(queueItemId).state).toBe("accepted");
+      await expect(withdraw(token + "x")).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(withdraw(token, 0)).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(withdraw(token, 1, () => { throw new Error("Revoked"); })).rejects.toThrow("Revoked");
+      expect(read()).toMatchObject({ generation: 1, pending: { profile: { providerId: "narrow" } }, failedModelSwitchToken: token });
+      expect(wire).toHaveBeenCalledTimes(1);
+      await withdraw(token);
+      await expect(withdraw(token)).rejects.toMatchObject({ code: "CONFLICT" });
+      await eventually(() => store.getRun(runId).descriptor.state === "completed");
+      expect(read()).toMatchObject({ generation: 2, effective: { providerId: "test" } });
+      expect(read().pending).toBeUndefined();
+      expect(read().failedModelSwitchToken).toBeUndefined();
+      expect(wire.mock.calls.map(([input]) => input.text)).toEqual(["Finish the original turn.", "Send me once."]);
+      expect(change).not.toHaveBeenCalled();
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(handoffs.read(sessionId)?.pending).toBeUndefined();
+      expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(0);
+    });
+
+    it("cannot withdraw a newer selection even with its generation and the original token", async () => {
+      const { read, select, withdraw, adapter } = await deferWindowSelection();
+      await eventually(() => !!read().failedModelSwitchToken);
+      const token = read().failedModelSwitchToken!;
+      adapter.tokens = 18_001;
+      await select();
+      expect(read().failedModelSwitchToken).toBeUndefined();
+      await expect(withdraw(token, read().generation)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(read()).toMatchObject({ handoffState: "pending", pending: { profile: { providerId: "narrow" } } });
+    });
+
+    it.each(["agent", "fallback", "unverified window"] as const)("does not offer owner withdrawal for %s", async kind => {
+      const { read } = await deferWindowSelection(kind === "unverified window" ? {} :
+        { ownerOperationId: undefined, source: kind, allowNativeProviderHandoff: false, routeActor: "user" },
+      { tokens: 0, displayOnly: kind === "unverified window" });
+      expect(read()).toMatchObject({ generation: 1, pending: { profile: { providerId: "narrow" } } });
+      expect(read().failedModelSwitchToken).toBeUndefined();
+    });
+
     it("rechecks live pressure before applying a deferred selection and rejects a stale generation", async () => {
       const { adapter, host, sessionId, send, select, handoffs } = await windowFixture({ tokens: 500 });
       let markStarted!: () => void, release!: () => void;

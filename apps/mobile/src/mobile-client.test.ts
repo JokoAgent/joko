@@ -3,7 +3,7 @@ import { TaskModelGroupSwitchSchema, ViewedPartnerReplyJournal } from "@joko/con
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { ModelGroupFavoritesSchema, ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
+import { ModelGroupFavoritesSchema, ModelSourceKind, ModelSourceDescriptorSchema, SetSessionRuntimeMutationSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema, DecideProviderReshareResponseSchema,
@@ -16139,6 +16139,45 @@ describe("native current-task runtime controls", () => {
       payload: { case: "setSessionRuntime", value: { expectedRuntimeGeneration: 27n, taskModelGroupSwitch: offer } }
     });
     expect(await choice!.confirm()).toBe(false); expect(network.submit).toHaveBeenCalledOnce();
+  });
+
+  it("only withdraws the failed model switch on the original device, task and generation", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));
+    network.readSession = vi.fn(async () => runtimeControlProjection(runtimeSession, true));
+    let runtime = create(TaskShareRuntimeControlSchema, { generation: 24n, pendingGeneration: 24n, failedModelSwitchToken: "original-failure",
+      pending: { backendId: "backend", providerId: "retired", modelId: "no-longer-listed" } });
+    network.getSessionRuntimeControl = vi.fn(async () => runtime);
+    const app = client(network, saved.storage);
+    await app.start();
+    await app.refreshTaskRuntimeSelection();
+    const controls = app.taskRuntimeControls()!;
+    expect(controls.failedModelSwitch).toEqual({ token: "original-failure", generation: 24n });
+    expect(controls.pendingModel).toBeUndefined();
+    const withdraw = (generation = 24n, token = "original-failure", key = controls.authorityKey) => app.withdrawFailedModelSwitch(key, generation, token);
+    await expect(withdraw(23n)).rejects.toThrow("changed");
+    await expect(withdraw(24n, "other")).rejects.toThrow("changed");
+    await expect(withdraw(24n, "original-failure", "other")).rejects.toThrow("changed");
+    expect(network.submit).not.toHaveBeenCalled();
+    const old = runtime;
+    let resume!: () => void;
+    const slow = new Promise<void>(resolve => { resume = resolve; });
+    vi.mocked(network.getSessionRuntimeControl).mockImplementationOnce(async () => { await slow; return old; });
+    const read = app.refreshTaskRuntimeSelection();
+    runtime = create(TaskShareRuntimeControlSchema, { generation: 25n });
+    await expect(withdraw()).resolves.toBe(true);
+    resume();
+    await expect(read).resolves.toBe(false);
+    expect(saved.storage.savePending).toHaveBeenCalledBefore(network.submit as ReturnType<typeof vi.fn>);
+    const sent = vi.mocked(network.submit).mock.calls[0]![2];
+    expect(sent.preconditions).toMatchObject([{ entity: { id: "session" }, expectedGeneration: 8n }]);
+    expect(sent.payload).toEqual({ case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
+      sessionId: "session", expectedRuntimeGeneration: 24n, withdrawFailedModelSwitchToken: "original-failure"
+    }) });
+    expect(app.taskRuntimeControls()?.failedModelSwitch).toBeUndefined();
+    await expect(withdraw()).rejects.toThrow("changed");
+    expect(network.submit).toHaveBeenCalledOnce();
+    app.setForeground(false);
   });
 
   it("changes an exact remote model source using runtime-control generation rather than the native Session generation", async () => {

@@ -1094,6 +1094,8 @@ export class SessionRuntimeControlError extends Error {
   }
 }
 
+class ModelContextUsageUnknownError extends SessionRuntimeControlError {}
+
 export interface SessionRuntimeMutationResult {
   readonly status: "applied" | "deferred";
   readonly generation: number;
@@ -1334,6 +1336,11 @@ export class SessionHost {
   readonly #prewarmReleaseOperations = new Map<string, { readonly operationId: string; readonly bodyHash: string; readonly binding: NativeSessionBinding; closed: boolean }>();
   readonly #assertPrewarmResources: ((target: TargetDescriptor) => string) | undefined;
   readonly #sessionRuntimeControlEffects = new Set<string>();
+  // The pending object is replaced on every new selection. Never transfer a
+  // withdrawal capability to another selection or to a restored native intent.
+  readonly #ownerModelSwitches = new WeakMap<NonNullable<SessionRuntimeControlSnapshot["pending"]>, {
+    readonly binding: string; token?: string;
+  }>();
   readonly #exclusiveModelSelections = new Set<string>();
   readonly #lifetime = new AbortController();
   readonly #sessionRuntimeRecoveries = new Map<string, SessionRuntimeRecoveryState>();
@@ -3200,8 +3207,45 @@ export class SessionHost {
     if (handoff !== undefined) this.#sessionRuntimeControl.restoreDurableMutation(sessionId, handoff.generation,
       handoff.pending === undefined ? undefined : { generation: handoff.pending.generation, source: handoff.pending.source,
         profile: handoff.pending.profile, routeActor: handoff.pending.routeActor });
-    return { ...this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(stored.descriptor)),
+    const snapshot = this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(stored.descriptor));
+    const owner = snapshot.pending && this.#ownerModelSwitches.get(snapshot.pending);
+    return { ...snapshot,
+      ...(owner?.token && !handoff?.pending && snapshot.pending?.generation === snapshot.generation
+        && this.#ownerSwitchBinding(stored) === owner.binding ? { failedModelSwitchToken: owner.token } : {}),
       ...(handoff?.pending === undefined ? {} : { handoffState: handoff.pending.phase }) };
+  }
+
+  #ownerSwitchBinding(stored: StoredSession): string | undefined {
+    const { id, backendId, targetId, binding } = stored.descriptor;
+    const target = this.#store.getTarget(targetId);
+    if (!target.descriptor.trusted || isTargetDeleted(target) || !this.isOrdinaryLocalSession(stored)
+      || this.#store.findCollaborationWorkerBySession(id) || this.#sessionLifecycleFences.has(id)
+      || this.#store.findPendingSessionLifecycleCleanup(id)) return;
+    return JSON.stringify([id, backendId, targetId, binding.generation, binding.nativeSessionId, binding.opaqueRef]);
+  }
+
+  async withdrawFailedModelSwitch(input: {
+    readonly sessionId: string; readonly expectedGeneration: number; readonly token: string;
+    readonly assertAuthority: () => void;
+  }): Promise<void> {
+    this.#assertOpen();
+    const { sessionId } = input;
+    const conflict = () => new SessionRuntimeControlError("CONFLICT", "The failed model selection changed. Refresh the task before retrying.");
+    if (this.#sessionRuntimeControlEffects.has(sessionId)) throw conflict();
+    await this.#withSessionRuntimeControlLock(sessionId, async () => {
+      this.#assertOpen();
+      input.assertAuthority();
+      const current = this.getSessionRuntimeControl(sessionId);
+      if (!input.token || current.generation !== input.expectedGeneration || current.failedModelSwitchToken !== input.token
+        || this.#sessionRuntimeControlEffects.has(sessionId)) throw conflict();
+      this.#sessionRuntimeControl.cancelPending(sessionId, true);
+      this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId));
+    });
+    // The failed attempt may still be releasing the queue. Do not lose the
+    // wakeup by joining only that drain or by resending the held input.
+    void Promise.resolve(this.#drainSettlements.get(sessionId)).then(() => {
+      if (!this.#disposed) return this.drain(sessionId);
+    }).catch((error: unknown) => this.recordFailure("session_runtime_control_boundary", error));
   }
 
   /** Internal native readings for safe task suggestions. Durable usage is only
@@ -3570,6 +3614,11 @@ export class SessionHost {
           );
         }
         const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, snapshot.baseline);
+        if (routeExplicit && input.ownerOperationId && input.allowNativeProviderHandoff && input.sharedTaskBackendId === undefined
+          && source !== "fallback" && routeActor === "user" && accepted.pending) {
+          const binding = this.#ownerSwitchBinding(stored);
+          if (binding) this.#ownerModelSwitches.set(accepted.pending, { binding });
+        }
         this.#publishSessionRuntimeControlChanged(stored);
         return {
           status: "deferred",
@@ -9076,6 +9125,8 @@ export class SessionHost {
       const snapshot = this.#sessionRuntimeControl.snapshot(sessionId, baseline);
       const pending = snapshot.pending;
       if (pending === undefined) return true;
+      const owner = this.#ownerModelSwitches.get(pending);
+      if (owner?.token) return false;
       if (this.#store.listRuns({
         sessionId,
         states: ["running", "waiting", "retrying", "dispatch_unknown"],
@@ -9117,6 +9168,15 @@ export class SessionHost {
         return true;
       } catch (error) {
         if (sharedRouteRetired()) return true;
+        if (owner && error instanceof ModelContextUsageUnknownError) {
+          const current = this.#store.getSession(sessionId);
+          const latest = this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(current.descriptor));
+          if (latest.pending === pending && latest.generation === pending.generation && !this.#runtimeHandoffs.read(sessionId)?.pending
+            && this.#ownerSwitchBinding(current) === owner.binding) {
+            owner.token = randomUUID();
+            this.#publishSessionRuntimeControlChanged(current);
+          }
+        }
         this.recordFailure("session_runtime_control_boundary", error);
         return false;
       } finally {
@@ -9166,7 +9226,7 @@ export class SessionHost {
         && injection.binding.nativeSessionId === observed.binding.nativeSessionId) {
         return { targetWindow, tokens, rebuild: true, verifyPi };
       }
-      throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE",
+      throw new ModelContextUsageUnknownError("ROUTE_UNAVAILABLE",
         "Current context usage is unknown. Keep the current model or choose a model with a verified window at least as large.");
     }
     if (verifyPi && !currentWindow) {
@@ -9189,7 +9249,7 @@ export class SessionHost {
     try { await active.adapter.closeSession(current.descriptor.binding, this.contextFor(current)); }
     finally { this.deleteActiveSession(sessionId, active); }
     if (!targetWindow) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Pi did not confirm the requested context window.");
-    if (unknownShrink) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Context usage is unknown and Pi reported a smaller window.");
+    if (unknownShrink) throw new ModelContextUsageUnknownError("ROUTE_UNAVAILABLE", "Context usage is unknown and Pi reported a smaller window.");
     return targetWindow;
   }
 

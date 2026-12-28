@@ -57,3 +57,16 @@ it("refuses to overwrite an unknown handoff before sending any mutation", async 
     expect(f.payloads).toEqual([]);
   } finally { f.gateway.disconnect(); }
 });
+
+it("withdraws only the failed model switch that the owner saw without refreshing its generation", async () => {
+  const f = fixture(); await f.gateway.connect({ snapshotOnly: true });
+  try {
+    await f.gateway.withdrawFailedModelSwitch!("task", 12n, "original-failure");
+    expect(f.payloads).toEqual([{ case: "setSessionRuntime", value: create(contract.SetSessionRuntimeMutationSchema, {
+      sessionId: "task", expectedRuntimeGeneration: 12n, withdrawFailedModelSwitchToken: "original-failure"
+    }) }]);
+    f.reject();
+    await expect(f.gateway.withdrawFailedModelSwitch!("task", 12n, "original-failure")).rejects.toThrow();
+    expect(f.payloads).toHaveLength(2);
+  } finally { f.gateway.disconnect(); }
+});

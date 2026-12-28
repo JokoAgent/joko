@@ -27,6 +27,12 @@ export function createSessionRuntimeGateway(port: SessionRuntimeGatewayPort) {
   };
   return {
     getSessionRuntimeControl: read,
+    withdrawFailedModelSwitch: async (sessionId: string, generation: bigint, token: string): Promise<void> => {
+      const scope = port.capture(); scope.assertCurrent();
+      await port.submit({ case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema,
+        { sessionId, expectedRuntimeGeneration: generation, withdrawFailedModelSwitchToken: token }) });
+      scope.assertCurrent();
+    },
     setRuntimeModel: async (sessionId: string, selection: SessionRuntimeModelSelection): Promise<void> => {
       const scope = port.capture(); scope.assertCurrent();
       const control = await createClient(SessionService, scope.transport).getSessionRuntimeControl({ sessionId }, { signal: scope.signal });

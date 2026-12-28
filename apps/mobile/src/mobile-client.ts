@@ -14887,8 +14887,12 @@ export class MobileClient {
     const runtime = runtimeSelection?.ownerKey === this.#taskAuthorityKey() ? runtimeSelection?.control : undefined;
     const pending = runtime?.pending;
     const route = pending ? controls.models.find(route => route.backendId === pending.backendId && route.providerId === pending.providerId && route.modelId === pending.modelId) : undefined;
+    const failed = controls.canSwitchModel && runtime?.pending && runtime.failedModelSwitchToken
+      && runtime.generation === runtime.pendingGeneration
+      ? { generation: runtime.generation, token: runtime.failedModelSwitchToken } : undefined;
     return { ...controls, taskModelGroupSelectionAvailable: runtime?.taskModelGroupSelectionAvailable, taskModelGroupId: runtime?.taskModelGroupId,
-      ...(route && pending ? { pendingModel: { ...route, effortId: pending.effort, fastMode: decodeModelSpeed(pending) } } : {}) };
+      ...(failed ? { failedModelSwitch: failed } : {}),
+      ...(!failed && route && pending ? { pendingModel: { ...route, effortId: pending.effort, fastMode: decodeModelSpeed(pending) } } : {}) };
   }
 
   async refreshTaskRuntimeSelection(): Promise<boolean> {
@@ -14896,6 +14900,10 @@ export class MobileClient {
     if (!credential || !session || !ownerKey || this.#joinedTask || !this.network.getSessionRuntimeControl) return false;
     const control = await this.network.getSessionRuntimeControl(credential, session.sessionId, this.#abort?.signal);
     if (credential !== this.#credential || ownerKey !== this.#taskAuthorityKey()) return false;
+    const previous = this.#runtimeModelSelection;
+    if (previous?.ownerKey === ownerKey && previous.control.generation > control.generation) {
+      return previous.control.pending !== undefined;
+    }
     this.#runtimeModelSelection = { ownerKey, control }; this.#set({});
     return control.pending !== undefined;
   }
@@ -16347,6 +16355,29 @@ export class MobileClient {
         }) }
       }), { kind: "session-model", sessionId: controls.session.sessionId });
       if (result.accepted && result.definitive) await this.refreshTaskRuntimeSelection().catch(() => undefined);
+      return result.accepted && result.definitive;
+    } finally { this.#releaseMutation(action); }
+  }
+
+  async withdrawFailedModelSwitch(authorityKey: string, generation: bigint, token: string): Promise<boolean> {
+    const controls = this.#runtimeControlContext(authorityKey);
+    const failed = controls.failedModelSwitch;
+    if (this.#joinedTask || !failed || failed.generation !== generation || failed.token !== token) {
+      throw new Error("The failed model selection changed. Reopen the task controls.");
+    }
+    const sessionId = controls.session.sessionId;
+    this.#assertNoPendingRuntimeControl(sessionId);
+    const action = this.#claimMutation();
+    try {
+      const result = await this.#submitTerminal(create(OperationMutationSchema, {
+        preconditions: [this.#sessionRuntimePrecondition(controls.session)],
+        payload: { case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
+          sessionId, expectedRuntimeGeneration: generation, withdrawFailedModelSwitchToken: token
+        }) }
+      }), { kind: "session-model", sessionId });
+      if (result.definitive && this.taskRuntimeControls()?.surfaceOwnerKey === controls.surfaceOwnerKey) {
+        await this.refreshTaskRuntimeSelection().catch(() => undefined);
+      }
       return result.accepted && result.definitive;
     } finally { this.#releaseMutation(action); }
   }

@@ -7274,6 +7274,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getSessionCodeHostReferences?(sessionId: string, signal?: AbortSignal): Promise<import("@joko/contracts").SessionCodeHostReferenceSet>;
   setSessionCodeHostReferences?(input: import("@bufbuild/protobuf").MessageInitShape<typeof import("@joko/contracts").SetSessionCodeHostReferencesRequestSchema>,
     signal?: AbortSignal): Promise<import("@joko/contracts").SessionCodeHostReferenceSet>;
+  withdrawFailedModelSwitch?(sessionId: string, generation: bigint, token: string): Promise<void>;
   setRuntimeModel?(sessionId: string, selection: import("./session-runtime-gateway.js").SessionRuntimeModelSelection): Promise<void>;
   setPermission(sessionId: string, mode: PermissionMode): Promise<void>;
   setPlanMode(sessionId: string, enabled: boolean): Promise<void>;

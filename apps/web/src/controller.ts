@@ -6046,6 +6046,8 @@ export function useAppController(): AppController {
       ?? Promise.reject(new Error("Pull request associations are unavailable.")),
     setSessionCodeHostReferences: (input, signal) => gateway().setSessionCodeHostReferences?.(input, signal)
       ?? Promise.reject(new Error("Pull request associations are unavailable.")),
+    withdrawFailedModelSwitch: (sessionId, generation, token) => gateway().withdrawFailedModelSwitch?.(sessionId, generation, token)
+      ?? Promise.reject(new Error("The task runtime controls are unavailable.")),
     setRuntimeModel: (sessionId, selection) => gateway().setRuntimeModel?.(sessionId, selection)
       ?? Promise.reject(new Error("The task runtime selection is unavailable.")),
     setPermission: (sessionId, mode) => gateway().setPermission(sessionId, mode),

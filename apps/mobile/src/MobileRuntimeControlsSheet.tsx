@@ -58,7 +58,7 @@ export function MobileRuntimeControlsSheet({
   locale,
   onClose,
   onSetModel,
-  modelGroups, onSetModelGroup,
+  modelGroups, onSetModelGroup, onWithdrawFailedModelSwitch,
   onMutateFavorite,
   newFavoriteId,
   onSetPermission,
@@ -84,6 +84,7 @@ export function MobileRuntimeControlsSheet({
   readonly onError: (message: string) => void;
   readonly providerUsageTransport?: MobileProviderUsageTransport;
   readonly modelGroups?: MobileGroupCatalogTransport;
+  readonly onWithdrawFailedModelSwitch?: (authorityKey: string, generation: bigint, token: string) => Promise<boolean>;
   readonly onSetModelGroup?: (authorityKey: string, choice: MobileTaskModelGroupChoice) => Promise<boolean>;
 }) {
   const [view, setView] = useState<RuntimeControlsView>({ kind: "root" });
@@ -147,6 +148,7 @@ export function MobileRuntimeControlsSheet({
 
   if (!controls) return null;
 
+  const failed = controls.failedModelSwitch;
   const back = (): void => {
     if (disabled) return;
     if (view.kind === "root") onClose();
@@ -249,6 +251,11 @@ export function MobileRuntimeControlsSheet({
           scrollEventThrottle={16} onScroll={(event) => {
             if (view.kind === "root") rootScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
           }}>
+          {visible && view.kind === "root" && controls.canSwitchModel && failed && onWithdrawFailedModelSwitch && <View style={styles.stack}>
+            <Text accessibilityLiveRegion="polite" style={[styles.warning, { color: colors.negative }]}>{mobileMessage(locale, "controls.modelUsageUnknown")}</Text>
+            <SheetButton label={mobileMessage(locale, "controls.keepCurrentModel")} disabled={disabled} colors={colors}
+              onPress={() => void settle(key => onWithdrawFailedModelSwitch(key, failed.generation, failed.token))} />
+          </View>}
           {visible && view.kind === "root" && controls.canSwitchModel && modelGroups && onSetModelGroup && <MobileTaskModelGroupPicker
             transport={modelGroups} value={controls.taskModelGroupId} colors={colors} locale={locale} disabled={disabled}
             onSelect={choice => {

@@ -10075,6 +10075,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileRuntimeControlsSheet visible={!workerReadOnly && runtimeControlsVisible && runtimeControls !== undefined && partnerRead.ready && !partnerRead.partner} locale={locale}
       modelGroups={runtimeControls?.taskModelGroupSelectionAvailable && runtimeControlsVisible
         ? client.taskModelGroupTransport?.(runtimeControls.session.targetId, runtimeControls.favoritesAvailable !== false) : undefined}
+      onWithdrawFailedModelSwitch={(key, generation, token) => client.withdrawFailedModelSwitch(key, generation, token)}
       onSetModelGroup={(key, choice) => client.setTaskModelGroup(key, choice)}
       providerUsageTransport={providerUsageTransport}
       controls={runtimeControls} busy={state.busy || runtimeControlPending || modelFavoritePending || attachmentBusy} colors={colors}

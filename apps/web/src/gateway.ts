@@ -4535,6 +4535,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result.references;
   }
 
+  withdrawFailedModelSwitch(sessionId: string, generation: bigint, token: string): Promise<void> {
+    if (this.#taskSharing !== undefined) throw new GatewayError("Only the task owner can withdraw a failed model switch.");
+    return this.sessionRuntimeGateway().withdrawFailedModelSwitch(sessionId, generation, token);
+  }
+
   setRuntimeModel(sessionId: string, selection: SessionRuntimeModelSelection): Promise<void> {
     if (this.#taskSharing !== undefined) {
       if (selection.workerTarget) throw new GatewayError("Worker runtime changes require the task owner.");
