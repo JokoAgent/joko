@@ -48,7 +48,8 @@ it("runs the explicit standalone keyless Pi Provider through its original owner 
     expect(result).not.toHaveProperty("trialAttemptId");
     expect(result).not.toHaveProperty("reward");
     expect(result).not.toHaveProperty("resultClass");
-    expect(result).not.toHaveProperty("memory");
+    expect(result.memory).toEqual({ status: "configured", makerEnabled: false, requestedBackendMemory: false,
+      backendKind: "compaction-digest", effectiveBackendMemory: false });
     expect(fixture.application.credentials?.list({ providerId })).toEqual([]);
     expect(fixture.providerRequests).toHaveLength(2);
     for (const request of fixture.providerRequests) {
@@ -88,7 +89,7 @@ it.skipIf(process.env.JOKO_STANDALONE_WEB_CLI !== "1" || process.platform !== "l
       expect(result).not.toHaveProperty("resultClass");
       expect(result).not.toHaveProperty("trialAttemptId");
       expect(result).toMatchObject({ status: "completed", backendId: "pi", turns: [{ state: "completed", text: REAL_PI_RESPONSE_TEXT }],
-        memory: { makerEnabled: false, requestedBackendMemory: false, backendKind: "compaction-digest", effectiveBackendMemory: false } });
+        memory: { status: "configured", makerEnabled: false, requestedBackendMemory: false, backendKind: "compaction-digest", effectiveBackendMemory: false } });
       expect(JSON.stringify(requests[0]!.body)).not.toContain("memory_list");
       expect(requests).toHaveLength(1);
       expect(requests[0]!.headers.authorization).toBe("Bearer joko-local-provider");
