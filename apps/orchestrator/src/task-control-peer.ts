@@ -242,7 +242,11 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       if (!validRequest(request)) throw new TaskControlError("INVALID_ARGS");
       const requestBytes = toBinary(TaskControlPeerRequestSchema, request);
       if (requestBytes.byteLength > limits(request).request) throw new TaskControlError("INVALID_ARGS");
-      const timeout = AbortSignal.timeout(30_000);
+      // Only the confirmed allocation may run Git. Keep the original route
+      // and cancellation signal live for its one-hour bound and cleanup.
+      const registering = change.case === "projectAction" && change.value.action.case === "registration"
+        && change.value.action.value.phase.case === "confirm";
+      const timeout = AbortSignal.timeout(registering ? 60 * 60_000 + 30_000 : 30_000);
       const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
       try { authority.assertCurrent(required); active.throwIfAborted(); }
       catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }

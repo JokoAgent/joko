@@ -12,6 +12,7 @@ import { resolveProjectArtwork } from "./project-artwork.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { receivePeerProjectEdit, sendPeerProjectEdit } from "./session-helper-peer-project-edits.js";
+import { receivePeerRegistration, sendPeerRegistration } from "./session-helper-peer-project-registration.js";
 import { peerReviews } from "./session-helper-peer-review.js";
 import type { HelperProjectServices } from "./session-helper-project-changes.js";
 import { captureProjectProfile, readProjectProfile } from "./session-helper-project-profile.js";
@@ -34,6 +35,7 @@ export async function receivePeerProject(services: HelperProjectServices, input:
   const authority = new PeerHistoryAuthority(origin, input.ownerScope, () => { route.throwIfAborted(); assertCurrent(); });
   authority.assertCurrent();
   const { action, projectKey } = input;
+  if (action.case === "registration") return receivePeerRegistration(services, action.value, authority, route, origin.signal);
   const project = captureProjectProfile(services, projectKey);
   if (action.case === "edit") return receivePeerProjectEdit(services, action.value, projectKey, project, authority, route, origin.signal);
   const { before, target, capture } = project;
@@ -82,14 +84,14 @@ export async function receivePeerProject(services: HelperProjectServices, input:
 }
 
 export async function sendPeerProject(services: HelperProjectServices, pending: Set<string>, capture: CaptureTaskControl | undefined,
-  device: string, action: "get_project_info" | "get_project_icon" | "update_project_info", args: Readonly<Record<string, unknown>>,
+  device: string, action: "get_project_info" | "get_project_icon" | "update_project_info" | "create_project", args: Readonly<Record<string, unknown>>,
   context: BridgeToolCallContext, owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean },
   signal?: AbortSignal) {
   const { connection } = owner;
   const { store, approve, redact, revoke } = services;
   const input = context.inputQueueItem;
-  const projectKey = args.project_key;
-  const { path, hostId } = projectAddress(projectKey, redact, true);
+  const projectKey = action === "create_project" ? "" : args.project_key;
+  const { path, hostId } = action === "create_project" ? { path: "", hostId: undefined } : projectAddress(projectKey, redact, true);
   if (!input || typeof projectKey !== "string" || containsRecognizedCredential(device) || redact(device) !== device
     || /[\p{C}\p{Zl}\p{Zp}]/u.test(device)) throw denied();
   const ownerScope = historyScopeDigest([connection.id, context.sessionId, String(context.generation),
@@ -110,6 +112,16 @@ export async function sendPeerProject(services: HelperProjectServices, pending: 
       if (!validProjectResult(request, result)) throw unknown();
       return result;
     };
+    if (action === "create_project") {
+      if (owner.localOnly) throw denied();
+      const monitor = setInterval(() => {
+        try { check(); } catch { controller.abort(); }
+      }, 1000);
+      monitor.unref();
+      try {
+        return await sendPeerRegistration({ services, pending, device, args, context, ownerScope, connection, check, active, invoke });
+      } finally { clearInterval(monitor); }
+    }
     if (action === "update_project_info") {
       if (owner.localOnly) throw denied();
       return await sendPeerProjectEdit({ services, pending, device, args, context, ownerScope, connection, check, active, invoke }, path, hostId);

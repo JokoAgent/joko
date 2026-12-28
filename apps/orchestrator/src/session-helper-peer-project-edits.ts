@@ -25,7 +25,7 @@ const conflict = () => new SessionHelperError("REQUEST_CONFLICT", "The original 
 const unknown = () => new TaskControlError("REMOTE_RESULT_UNKNOWN");
 const reviews = peerReviews<{ services: HelperProjectServices; review: Awaited<ReturnType<typeof reviewProjectProfile>> }>(stale);
 
-function unpack(patch: TaskControlPeerProjectPatch) {
+export function unpackProjectPatch(patch: TaskControlPeerProjectPatch) {
   if (patch.notificationsMuted !== undefined) return { field: "notificationsMuted", value: patch.notificationsMuted };
   return { field: "profile", value: {
     ...(patch.name !== undefined && { name: patch.name }), ...(patch.icon !== undefined && { icon: patch.icon || null }),
@@ -47,7 +47,7 @@ export async function receivePeerProjectEdit(services: HelperProjectServices, in
   if (existing && (existing.kind !== operation.kind || existing.bodyHash !== operationBodyHash(operation.body))) throw conflict();
   if (phase.case === "preview") {
     if (existing) throw stale();
-    const review = await reviewProjectProfile(services, project, unpack(phase.value));
+    const review = await reviewProjectProfile(services, project, unpackProjectPatch(phase.value));
     check();
     const previous = review.change.directories ? review.rows.map(row => ({ path: services.redact(row.path), writable: row.access === "read_write" })) : [];
     const token = reviews.remember(route, request, { services, review });
@@ -90,8 +90,8 @@ export type PeerProjectSender = {
 // The local receipt records permission only. An approved replay may query
 // the operation on the original peer but may never dispatch another write.
 export async function reviewPeerProjectOperation<T>(sender: PeerProjectSender, tool: "update_project_info" | "create_project",
-  prepare: (operationId: string) => Promise<string | undefined>,
-  finish: (operationId: string, receiptId: string, token?: string) => Promise<T>) {
+  prepare: (operationId: string) => Promise<{ token: string; pathHash?: string } | undefined>,
+  finish: (operationId: string, receiptId: string, token?: string, pathHash?: string) => Promise<T>) {
   const { context, connection, check, services: { store }, ownerScope, pending, args } = sender;
   const { requestIdentity, effectIdentity, inputQueueItem } = context;
   if (!inputQueueItem || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
@@ -105,16 +105,16 @@ export async function reviewPeerProjectOperation<T>(sender: PeerProjectSender, t
     check();
     const existing = store.findOperation(id);
     if (existing && (existing.kind !== operation.kind || existing.bodyHash !== operationBodyHash(operation.body))) throw conflict();
-    const token = existing ? undefined : await prepare(operationId);
+    const review = existing ? undefined : await prepare(operationId);
     check();
-    const approval = store.runAuthorizedOperation<{ approved: boolean }>(connection.id, connection.authKeyDigest, operation, () => {
+    const approval = store.runAuthorizedOperation<{ approved: boolean; pathHash?: string }>(connection.id, connection.authKeyDigest, operation, () => {
       check();
       if (existing) throw stale();
-      return { approved: !!token };
+      return { approved: !!review, ...(review?.pathHash && { pathHash: review.pathHash }) };
     });
     if (!approval.value.approved) throw denied();
     check();
-    return await finish(operationId, id, approval.replayed ? undefined : token);
+    return await finish(operationId, id, approval.replayed ? undefined : review?.token, approval.value.pathHash);
   } finally { pending.delete(id); }
 }
 
@@ -144,7 +144,7 @@ export async function sendPeerProjectEdit(sender: PeerProjectSender, path: strin
         path: row.path, access: row.writable ? "read_write" : "read_only"
       })), redact)
     }, active);
-    return approved ? reply.value.token : undefined;
+    return approved ? { token: reply.value.token } : undefined;
   }, async (operationId, id, token) => {
     const result = await edit(operationId, token ? { case: "confirm", value: token } : { case: "status", value: true });
     if (result.case !== "projectSaved") throw unknown();

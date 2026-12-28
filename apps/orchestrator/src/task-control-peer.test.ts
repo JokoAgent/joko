@@ -3,7 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
-  TaskControlPeerProjectActionSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
+  TaskControlPeerProjectActionSchema, TaskControlPeerProjectDraftSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
@@ -12,6 +12,7 @@ import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.j
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { forwardTaskReply, issueTaskReply } from "./task-reply.js";
 import { appliedTaskChange, createTaskControlCapture, withTaskControlPeerPort } from "./task-control-peer.js";
+import { projectDraftDigest } from "./task-control-projects.js";
 import { appliedRuntime, runtimeCommand, runtimePatch, runtimePayload } from "./task-control-runtime.js";
 
 const controller = { deviceId: "owner", id: "original" } as ConnectionRecord;
@@ -72,6 +73,30 @@ it("validates the original paired project key, artwork proof, settings and order
     original, result: { case: "artwork", value: { source: { case: "local", value: "assets/logo.png" }, png: new Uint8Array([0]) } }
   })));
   await expect(remote.invoke(confirm)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+});
+
+it("admits only a complete paired registration preview and refuses another destination or a claimed restore during cloning", async () => {
+  const f = route(), remote = f.open().project!;
+  const draft = create(TaskControlPeerProjectDraftSchema, { backendId: "pi", adapterKind: "pi", workingDirectory: "/project",
+    repositoryUrl: "https://example.org/source.git", profile: { name: "Docs", directories: { entries: [{ path: "/docs", writable: true }] } } });
+  const request = (inputDigest = projectDraftDigest(draft)) => create(TaskControlPeerProjectActionSchema, {
+    ownerScope: "a".repeat(64), action: { case: "registration", value: { operationId: "b".repeat(64), inputDigest,
+      phase: { case: "preview", value: draft } } }
+  });
+  await expect(remote.invoke(request("0".repeat(64)))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(remote.invoke(create(TaskControlPeerProjectActionSchema, { ...request(), projectKey: "local:/other" })))
+    .rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  const respond = (workingDirectory: string, restore = false) => f.response.mockImplementationOnce(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "registrationReview", value: { token: randomUUID(), backendId: "pi", workingDirectory, restore } }
+    })));
+  respond("/other");
+  await expect(remote.invoke(request())).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  respond("/project", true);
+  await expect(remote.invoke(request())).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  respond("/project");
+  await expect(remote.invoke(request())).resolves.toMatchObject({ case: "registrationReview", value: { workingDirectory: "/project" } });
 });
 
 it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {

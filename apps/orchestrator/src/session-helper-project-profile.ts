@@ -147,7 +147,9 @@ export async function reviewProjectProfile(services: HelperProjectServices, proj
   const snapshot = hostId && !directories?.manager.ssh ? undefined : directories?.manager.projectSnapshot(target.id);
   const rows = snapshot?.records ?? [];
   if (hostId && !snapshot && record(args.value) && Object.hasOwn(args.value, "directories")) throw unsupported();
-  const change = await parseProjectChange(args.field, args.value, path, redact, restore, !!hostId);
+  const change = restore && args.field === "profile" && record(args.value) && !Object.keys(args.value).length
+    ? { name: undefined, patch: {} as ProjectProfilePatch, directories: undefined }
+    : await parseProjectChange(args.field, args.value, path, redact, restore, !!hostId);
   const next = change.directories;
   const additions: string[] = [];
   if (next) {

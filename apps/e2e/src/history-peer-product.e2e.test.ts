@@ -630,9 +630,10 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it("reads paired project artwork and commits an ordered profile only after separate approvals on the original Pi task", { timeout: 150_000 }, async () => {
+it("reads paired artwork, updates the ordered project profile and clones through separate approvals on the original Pi task", { timeout: 150_000 }, async () => {
   const replies: unknown[] = [];
-  let device = "", project_key = "", extra = "";
+  let device = "", project_key = "", extra = "", destination = "";
+  let origin: Awaited<ReturnType<typeof serveProjectGit>> | undefined;
   const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
@@ -642,6 +643,9 @@ it("reads paired project artwork and commits an ordered profile only after separ
       if (replies.length === 2) return tool("update_project_info", { device, project_key, field: "profile",
         value: { name: "Remote review", icon: "text:RR:teal", directories: [{ path: extra, access: "write" }] } });
       if (replies.length === 3) return tool("get_project_info", { device, project_key });
+      if (replies.length === 4) return tool("create_project", { device, working_dir: destination, repository_url: origin!.url,
+        name: "Remote checkout", icon: "text:RC:blue" });
+      if (replies.length === 5) return tool("get_project_info", { device, project_key: "local:" + destination });
       return { kind: "text", text: "Saved the paired project." };
     } });
   let remote: RealPiSystemFixture | undefined;
@@ -656,11 +660,15 @@ it("reads paired project artwork and commits an ordered profile only after separ
       const root = project.descriptor.workspaceRoot;
       device = peer.deviceId;
       project_key = "local:" + root;
-      extra = join(await realpath(target.rootDirectory), "paired-extra");
+      const base = await realpath(target.rootDirectory);
+      extra = join(base, "paired-extra");
+      destination = join(base, "paired-clone");
       await mkdir(extra);
+      await mkdir(destination);
+      origin = await serveProjectGit(base);
       await writeFile(join(root, "favicon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>');
       const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-        sendInputMutation(caller, BigInt(task.binding.generation), "Check the icon, update the paired project and add its requested directory.")));
+        sendInputMutation(caller, BigInt(task.binding.generation), "Review the paired icon and directory settings, then clone the requested project on that computer.")));
       const review = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         Boolean, "the paired artwork permission on the sender", 30_000);
       expect(review!.payload).toMatchObject({ kind: "permission", toolName: "get_project_icon", summary: expect.stringContaining(root) });
@@ -681,21 +689,36 @@ it("reads paired project artwork and commits an ordered profile only after separ
       expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
         connectionId: owner.connectionId, generation: BigInt(edit!.generation), interactionId: edit!.id,
         decision: PermissionDecisionKind.ALLOW_ONCE }))).state).toBe(OperationState.SUCCEEDED);
+      const registration = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        current => !!current && current.id !== edit!.id, "the paired Git approval on the sender", 30_000);
+      expect(registration!.payload).toMatchObject({ kind: "permission", toolName: "create_project", summary: expect.stringContaining(origin.url) });
+      expect(registration!.payload).toMatchObject({ summary: expect.stringContaining(destination) });
+      expect(origin.requests).toEqual([]);
+      expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
+        connectionId: owner.connectionId, generation: BigInt(registration!.generation), interactionId: registration!.id,
+        decision: PermissionDecisionKind.ALLOW_ONCE }))).state).toBe(OperationState.SUCCEEDED);
       await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
-        "the paired project profile and icon", 30_000);
+        "the paired project profile, icon and Git checkout", 30_000);
       expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { icon: {
         kind: "local", source: "favicon.svg", image: expect.stringMatching(/^data:image\/png;base64,/u), candidate: false
       } } });
       expect(replies[2]).toMatchObject({ ok: true, data: { saved: true, replayed: false } });
       expect(replies[3]).toMatchObject({ ok: true, data: { project: { device, project_key, name: "Remote review",
         icon: "text:RR:teal", directories: [{ path: extra, access: "write" }] } } });
+      expect(replies[4]).toMatchObject({ ok: true, data: { device, project_key: "local:" + destination, project_path: destination, replayed: false } });
+      expect(replies[5]).toMatchObject({ ok: true, data: { project: { device, main_directory: destination, name: "Remote checkout", icon: "text:RC:blue" } } });
+      expect(origin.requests).toContain("POST /example.git/git-upload-pack");
+      expect(await readFile(join(destination, "version.txt"), "utf8")).toBe("second");
+      expect(target.application.store.listTargets().filter(row => row.descriptor.workspaceRoot === destination))
+        .toMatchObject([{ descriptor: { displayName: "Remote checkout", trusted: false } }]);
+      expect(store.listTargets().some(row => row.descriptor.workspaceRoot === destination)).toBe(false);
       expect(target.application.store.getTarget(project.descriptor.id).descriptor.displayName).toBe("Remote review");
       expect(target.application.sessionHost.extraDirectories.projectSnapshot(project.descriptor.id).records)
         .toMatchObject([{ path: extra, access: "read_write" }]);
       expect(store.getTarget(task.targetId)).toEqual(original);
       expect(JSON.stringify(replies)).not.toContain(original.descriptor.workspaceRoot);
     });
-  } finally { await Promise.all([local.close(), remote?.close()]); }
+  } finally { await Promise.all([origin?.close(), local.close(), remote?.close()]); }
 });
 
 it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {

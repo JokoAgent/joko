@@ -8,7 +8,8 @@ const responseLimit = 256 * 1024;
 // Only a project preview may include a normalized thumbnail and ten paths.
 // Its receipt also echoes the request and lists the existing grants.
 export function taskControlLimits({ change }: TaskControlPeerRequest) {
-  return change.case === "projectAction" && change.value.action.case === "edit" && change.value.action.value.phase.case === "preview"
+  const project = change.case === "projectAction" ? change.value.action : undefined;
+  return (project?.case === "edit" || project?.case === "registration") && project.value.phase.case === "preview"
     ? { request: projectPreviewRequestLimit, response: 384 * 1024 }
     : { request: taskControlRequestLimit, response: responseLimit };
 }

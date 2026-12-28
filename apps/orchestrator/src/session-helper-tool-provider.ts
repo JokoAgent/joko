@@ -705,14 +705,14 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "create_project",
     "control",
-    "With owner approval, add or restore an existing local directory or omit working_dir to allocate a numbered folder under projects_root. Set repository_url to clone a repository into a new or empty unregistered directory using Git on the task computer. Never include credentials. Set name, a project icon or null for automatic artwork, and up to ten disjoint additional directories in this call. Omit directories to keep existing grants. Use [] to clear, keep existing access and use write for new entries. Additional access and project trust require approval. Use the returned project_key with get_project_info.",
+    "On local or a paired device from list_projects, add or restore an existing directory with owner approval or omit working_dir for a numbered folder under projects_root. Set repository_url to clone a repository into a new or empty unregistered directory using Git on the selected computer. Never include credentials. Set name, a project icon or null for automatic artwork, and up to ten disjoint additional directories in this call. Omit directories to keep existing grants. Use [] to clear, keep existing access and use write for new entries. Additional access and project trust require approval. Use the returned project_key with get_project_info.",
     objectSchema({ working_dir: { type: "string", minLength: 1, maxLength: 4096 },
       repository_url: { type: "string", minLength: 1, maxLength: 4096 },
       icon: { type: ["string", "null"], maxLength: 300_000 },
       directories: { type: "array", maxItems: 10, items: objectSchema({
         path: { type: "string", minLength: 1, maxLength: 4096 }, access: { type: "string", enum: ["read", "write"], default: "write" }
       }, ["path"]) },
-      name: { type: "string", maxLength: 80 }, device: { type: "string", enum: ["local"] } }),
+      name: { type: "string", maxLength: 80 }, device: { type: "string", minLength: 1, maxLength: 128 } }),
     false
   ),
   nestedTool(
@@ -1837,9 +1837,6 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           name === "rename_project" ? ["working_dir", "name"] :
           name === "create_project" ? ["working_dir", "device", "name", "icon", "directories", "repository_url"] : ["working_dir"]);
         const device = modelLocation(input)?.device ?? "local";
-        if (!readOnly && name !== "update_project_info" && device !== "local") {
-          throw new SessionHelperError("INVALID_ARGS", "Choose a project on the task computer.");
-        }
         const owner = this.#taskControlOwner(caller, context, signal, readOnly);
         const service = this.#projectChanges?.();
         if (!service) throw new SessionHelperError("HOST_NOT_READY", "Project settings are unavailable.");
@@ -1851,7 +1848,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             throw new SessionHelperError("PERMISSION_DENIED", "Use an original local task to manage this project.");
           }
         };
-        if ((readOnly || name === "update_project_info") && device !== "local") {
+        if ((readOnly || name === "update_project_info" || name === "create_project") && device !== "local") {
           assertCurrent();
           return service.remote(this.#taskControl, device, name, input, context,
             { connection: owner.connection, assertCurrent, localOnly: !!caller.planMode }, signal);

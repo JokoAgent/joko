@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { toBinary } from "@bufbuild/protobuf";
 import { posix, win32 } from "node:path";
 import {
-  parseProjectArtwork, parseProjectIcon, ProjectArtworkKind, type TaskControlPeerArtwork,
+  parseProjectArtwork, parseProjectIcon, parseProjectRepository, ProjectArtworkKind,
+  TaskControlPeerProjectDraftSchema, type TaskControlPeerProjectDraft, type TaskControlPeerArtwork,
   type TaskControlPeerProjectAction, type TaskControlPeerProjectProfile, type TaskControlPeerReceipt,
   TaskControlPeerProjectPatchSchema, type TaskControlPeerProjectPatch, type TaskControlPeerProjectDirectory
 } from "@joko/contracts";
@@ -22,17 +23,38 @@ function validIcon(value: string) {
   return !!icon && (icon.kind !== "image" || icon.format === "png" && value.length <= 66_000);
 }
 
-function validPatch(key: string, value: TaskControlPeerProjectPatch) {
+function validPatch(key: string, value: TaskControlPeerProjectPatch, creation = false) {
   const { name, icon, notificationsMuted, directories } = value;
   if (value.$unknown?.length) return false;
-  if (notificationsMuted !== undefined) return name === undefined && icon === undefined && !directories;
-  return (name !== undefined || icon !== undefined || !!directories) && (!name || publicText(name, 80) && name.trim() === name)
+  if (notificationsMuted !== undefined) return !creation && name === undefined && icon === undefined && !directories;
+  return (creation || name !== undefined || icon !== undefined || !!directories) && (!name || publicText(name, 80) && name.trim() === name)
     && (!icon || validIcon(icon)) && (!directories || !directories.$unknown?.length && validDirectories(key, directories.entries));
+}
+
+export function projectDraftDigest(value: TaskControlPeerProjectDraft) {
+  return createHash("sha256").update(toBinary(TaskControlPeerProjectDraftSchema, value)).digest("hex");
+}
+
+const directoryPath = (path: string) => publicText(path, 4096) && (posix.isAbsolute(path) || win32.isAbsolute(path));
+
+function validDraft(value: TaskControlPeerProjectDraft) {
+  const { workingDirectory, repositoryUrl, adapterKind, backendId, profile } = value;
+  return !value.$unknown?.length && publicText(backendId, 256) && publicText(adapterKind, 128)
+    && (workingDirectory === undefined || directoryPath(workingDirectory))
+    && (repositoryUrl === undefined || publicText(repositoryUrl, 4096) && parseProjectRepository(repositoryUrl)?.url === repositoryUrl)
+    && !!profile && validPatch(workingDirectory ? "local:" + workingDirectory : "", profile, true);
 }
 
 export function validProjectAction(input: TaskControlPeerProjectAction) {
   const { action, projectKey } = input;
-  if (input.$unknown?.length || !/^[a-f0-9]{64}$/u.test(input.ownerScope) || !publicText(projectKey, 4096)) return false;
+  if (input.$unknown?.length || !/^[a-f0-9]{64}$/u.test(input.ownerScope)) return false;
+  if (action.case === "registration") {
+    const { phase, operationId, inputDigest } = action.value;
+    return !projectKey && !action.value.$unknown?.length && /^[a-f0-9]{64}$/u.test(operationId) && /^[a-f0-9]{64}$/u.test(inputDigest)
+      && (phase.case === "preview" && validDraft(phase.value) && inputDigest === projectDraftDigest(phase.value)
+        || phase.case === "confirm" && token.test(phase.value) || phase.case === "status" && phase.value);
+  }
+  if (!publicText(projectKey, 4096)) return false;
   try { projectAddress(projectKey, text => text, true); } catch { return false; }
   if (action.case === "edit") {
     const { phase, operationId, inputDigest } = action.value;
@@ -52,7 +74,7 @@ function validProfile(projectKey: string, value: TaskControlPeerProjectProfile) 
 }
 
 function validDirectories(projectKey: string, entries: TaskControlPeerProjectDirectory[]) {
-  const { path, hostId } = projectAddress(projectKey, text => text, true);
+  const { path, hostId } = projectKey ? projectAddress(projectKey, text => text, true) : { path: "", hostId: undefined };
   const seen = new Set([path]);
   if (entries.length > 10) return false;
   for (const row of entries) {
@@ -82,6 +104,19 @@ function validOrigin(value: string) {
 
 export function validProjectResult(input: TaskControlPeerProjectAction, result: TaskControlPeerReceipt["result"]) {
   const { action } = input;
+  if (action.case === "registration") {
+    const { phase } = action.value;
+    if (phase.case === "preview") {
+      if (result.case !== "registrationReview" || result.value.$unknown?.length || !token.test(result.value.token)) return false;
+      const { backendId, workingDirectory, restore, previous } = result.value;
+      return publicText(backendId, 256) && directoryPath(workingDirectory) && workingDirectory.length <= 4090
+        && (!phase.value.workingDirectory || phase.value.workingDirectory === workingDirectory)
+        && (!restore || !!phase.value.workingDirectory && !phase.value.repositoryUrl)
+        && (restore && phase.value.profile?.directories ? validDirectories("local:" + workingDirectory, previous) : !previous.length);
+    }
+    return result.case === "registeredProject" && !result.value.$unknown?.length && result.value.workingDirectory.length <= 4090
+      && directoryPath(result.value.workingDirectory);
+  }
   if (action.case === "edit") {
     const { phase } = action.value;
     if (phase.case === "preview") return result.case === "projectEditReview" && !result.value.$unknown?.length

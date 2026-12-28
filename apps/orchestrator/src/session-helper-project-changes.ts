@@ -59,7 +59,7 @@ export class HelperProjectChanges {
     return receivePeerProject(this.services, input, origin, assertCurrent);
   }
 
-  remote(capture: CaptureTaskControl | undefined, device: string, action: ProjectInfoAction,
+  remote(capture: CaptureTaskControl | undefined, device: string, action: ProjectInfoAction | "create_project",
     input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
     owner: { connection: ConnectionRecord; assertCurrent: () => void; localOnly?: boolean }, signal?: AbortSignal) {
     return sendPeerProject(this.services, this.#pending, capture, device, action, input, context, owner, signal);

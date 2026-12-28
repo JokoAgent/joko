@@ -108,6 +108,8 @@ message TaskControlPeerReceipt {
     TaskControlPeerArtwork artwork = 18;
     TaskControlPeerProjectEditReview project_edit_review = 19;
     TaskControlPeerProjectSaved project_saved = 20;
+    TaskControlPeerRegistrationReview registration_review = 21;
+    TaskControlPeerRegisteredProject registered_project = 22;
   }
 }
 
@@ -172,6 +174,8 @@ message TaskControlPeerProjectAction {
     bool prepare_artwork_online = 4;
     string confirm_artwork = 5;
     TaskControlPeerProjectEdit edit = 6;
+    // Registration may allocate a new folder. project_key must be empty.
+    TaskControlPeerRegistration registration = 7;
   }
 }
 
@@ -209,6 +213,37 @@ message TaskControlPeerProjectEditReview {
 
 message TaskControlPeerProjectSaved {
   bool saved = 1;
+  bool runtime_refresh_pending = 2;
+}
+
+message TaskControlPeerProjectDraft {
+  string backend_id = 1;
+  string adapter_kind = 2;
+  optional string working_directory = 3;
+  optional string repository_url = 4;
+  TaskControlPeerProjectPatch profile = 5;
+}
+
+message TaskControlPeerRegistration {
+  string operation_id = 1;
+  string input_digest = 2;
+  oneof phase {
+    TaskControlPeerProjectDraft preview = 3;
+    string confirm = 4;
+    bool status = 5;
+  }
+}
+
+message TaskControlPeerRegistrationReview {
+  string token = 1;
+  string working_directory = 2;
+  string backend_id = 3;
+  bool restore = 4;
+  repeated TaskControlPeerProjectDirectory previous = 5;
+}
+
+message TaskControlPeerRegisteredProject {
+  string working_directory = 1;
   bool runtime_refresh_pending = 2;
 }
 

@@ -1922,7 +1922,9 @@ describe("SessionHelperToolBridgeProvider", () => {
       requestIdentity: id.repeat(64), effectIdentity: "a".repeat(64)
     });
     expect(errorData(await call("remove_project", "1", { working_dir: roots.a + "/sub" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
-    expect(errorData(await call("create_project", "2", { device: "peer" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await call("create_project", "2", { device: "" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await call("create_project", "2", { device: "peer" }))).toMatchObject({ errorCode: "REMOTE_UNSUPPORTED" });
+    expect(store.findOperation("helper-create-project-" + "2".repeat(64))).toBeUndefined();
     expect(approve).not.toHaveBeenCalled();
     expect(resultData(await call("remove_project", "3"))).toMatchObject({ removed: true, working_dir: roots.a, replayed: false });
     const hidden = store.getTarget(target.id);
@@ -2097,6 +2099,94 @@ describe("SessionHelperToolBridgeProvider", () => {
       store.listOperations({ kind: "peer_project_edit" })], (_key, value) => typeof value === "bigint" ? String(value) : value);
     expect(receipts).not.toContain("Team docs");
     expect(receipts).not.toContain("project-docs");
+  });
+
+  it("allocates only on the paired computer, reviews grants separately and restores the original profile without a duplicate", async ({ onTestFinished }) => {
+    const f = await pairedProjects();
+    onTestFinished(() => f.workspaces.close());
+    const { remote: { store, roots }, local, invoke, input, approve, manager } = f;
+    const backend = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }) });
+    const createOnPeer = (request: string, value: Record<string, unknown> = {}) => callNested(f.provider, "create_project",
+      { device: "away", ...value }, { ...input, requestIdentity: request.repeat(64) });
+    const extra = join(roots.base, "more"), collision = join(roots.base, "Delivery"), path = collision + "-2";
+    mkdirSync(extra); mkdirSync(collision);
+    const draft = { name: "Delivery", icon: "text:DE:teal", directories: [{ path: extra }] };
+    const before = store.listTargets().length;
+    approve.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(errorData(await createOnPeer("1", draft))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(approve.mock.calls[0]![0].summary).toContain(path);
+    expect(approve.mock.calls[1]![0]).toMatchObject({ risk: "high", summary: expect.stringContaining(extra) });
+    expect(existsSync(path)).toBe(false);
+    expect(store.listTargets()).toHaveLength(before);
+    approve.mockImplementationOnce(async () => { mkdirSync(path); return true; });
+    expect(errorData(await createOnPeer("2", { name: "Delivery" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(existsSync(path)).toBe(true);
+    expect(existsSync(collision + "-3")).toBe(false);
+    const choice = { ...draft, working_dir: path };
+    expect(resultData(await createOnPeer("3", choice))).toMatchObject({ approved: true, device: "away",
+      project_key: "local:" + path, project_path: path, working_dir: path, replayed: false });
+    expect(store.listTargets()).toHaveLength(before + 1);
+    expect(existsSync(join(local.roots.base, "Delivery"))).toBe(false);
+    const target = store.listTargets().find(row => row.descriptor.workspaceRoot === path)!;
+    expect(target).toMatchObject({ descriptor: { backendId: backend.id, trusted: false }, metadata: { projectIcon: draft.icon } });
+    expect(manager.projectSnapshot(target.descriptor.id).records).toMatchObject([{ path: extra, access: "read_write" }]);
+    expect(resultData(await createOnPeer("3", choice))).toMatchObject({ project_path: path, replayed: true });
+    const last = invoke.mock.calls.at(-1)![0].action;
+    expect(last).toMatchObject({ case: "registration", value: { phase: { case: "status" } } });
+    expect(errorData(await createOnPeer("3", { ...choice, name: "Other" }))).toMatchObject({ errorCode: "REQUEST_CONFLICT" });
+    store.upsertTarget(target.descriptor, { ...target.metadata as object, state: "archived" });
+    expect(resultData(await createOnPeer("4", { working_dir: path, name: "Restored", directories: [] })))
+      .toMatchObject({ project_path: path, replayed: false });
+    expect(store.listTargets()).toHaveLength(before + 1);
+    expect(store.getTarget(target.descriptor.id)).toMatchObject({ descriptor: { displayName: "Restored", trusted: false },
+      metadata: { state: "active", projectIcon: draft.icon } });
+    expect(manager.projectSnapshot(target.descriptor.id).records).toEqual([]);
+    expect(resultData(await createOnPeer("5", { working_dir: path }))).toMatchObject({ project_path: path });
+    expect(store.getTarget(target.descriptor.id).descriptor.displayName).toBe("Restored");
+  });
+
+  it("clones on the approved peer once and keeps a lost registration reply separate from a cancelled download", { timeout: 25_000 }, async ({ onTestFinished }) => {
+    const f = await pairedProjects();
+    onTestFinished(() => f.workspaces.close());
+    const { remote: { store, roots }, invoke, input, approve } = f;
+    let hold = false;
+    const origin = await serveProjectGit(roots.base, () => hold);
+    onTestFinished(() => origin.close());
+    const call = (request: string, args: Record<string, unknown> = {}) => callNested(f.provider, "create_project",
+      { device: "away", repository_url: origin.url, ...args }, { ...input, requestIdentity: request.repeat(64) });
+    for (const repository_url of ["file:///tmp", "https://guest:pass@example.org/source"]) {
+      expect(errorData(await call("1", { repository_url }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(approve).not.toHaveBeenCalled();
+    const path = join(roots.base, "example");
+    const originalInvoke = invoke.getMockImplementation()!;
+    invoke.mockImplementationOnce(originalInvoke).mockImplementationOnce(async value => {
+      expect((await originalInvoke(value)).case).toBe("registeredProject");
+      throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    });
+    expect(errorData(await call("2"))).toMatchObject({ errorCode: "REMOTE_RESULT_UNKNOWN" });
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: f.connection.id,
+      risk: "high", summary: expect.stringContaining(origin.url) }), expect.anything());
+    expect(approve.mock.calls[0]![0].summary).toContain(path);
+    expect(readFileSync(join(path, "version.txt"), "utf8")).toBe("second");
+    const count = origin.requests.length;
+    expect(count).toBeGreaterThan(1);
+    expect(resultData(await call("2"))).toMatchObject({ device: "away", project_path: path, replayed: true });
+    expect(origin.requests).toHaveLength(count);
+    expect(existsSync(join(f.local.roots.base, "example"))).toBe(false);
+    expect(store.listTargets().filter(row => row.descriptor.workspaceRoot === path)).toMatchObject([{ descriptor: { trusted: false } }]);
+    const operations = store.listOperations({ kind: "peer_project_register" });
+    expect(operations).toHaveLength(1);
+    expect(JSON.stringify(operations.map(row => [row.body, row.response]))).not.toContain(origin.url);
+    hold = true;
+    const interrupted = call("3", { name: "Interrupted" });
+    await vi.waitFor(() => expect(origin.requests.length).toBeGreaterThan(count), { timeout: 8_000 });
+    f.assertCurrent.mockImplementation(() => { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); });
+    expect((await interrupted).isError).toBe(true);
+    expect(store.listTargets().some(row => row.descriptor.displayName === "Interrupted")).toBe(false);
+    expect(store.listOperations({ kind: "peer_project_register" }).map(row => row.status).sort()).toEqual(["completed", "failed"]);
   });
 
   it("binds an SSH project profile and its automatic artwork to the encoded Host, remote path and original task", async () => {
@@ -2971,6 +3061,8 @@ async function pairedProjects() {
   const publish = vi.fn(), refresh = vi.fn(async (_id: string) => {});
   const manager = new ExtraDirectoryManager(store);
   const receiver = new HelperProjectChanges({ store, workspaces, approve: async () => { throw new Error("Approval belongs to the sender."); },
+    registration: { privateRoot: join(roots.base, "private"), validate: async () => {},
+      register: value => workspaces.register(value), unregister: id => workspaces.unregister(id) },
     run: (_id, task) => task(), revoke: () => () => {}, publish, redact: text => text, directories: { manager, refresh } });
   const away = new SessionHelperToolBridgeProvider({ store, host: () => remote.hostState as unknown as SessionHost, projectChanges: () => receiver });
   const host = { ...local.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
@@ -2978,8 +3070,8 @@ async function pairedProjects() {
     route: new AbortController().signal };
   const receive = (value: TaskControlPeerProjectAction, source: PeerTaskOrigin = origin) =>
     away.executeRemoteTaskChange("", { case: "projectAction", value }, vi.fn(), source);
-  const invoke = vi.fn(async (value: TaskControlPeerProjectAction) => {
-    const result = await receive(value);
+  const invoke = vi.fn(async (value: TaskControlPeerProjectAction, signal?: AbortSignal) => {
+    const result = await receive(value, signal ? { ...origin, signal } : origin);
     if (result.case === "failure") throw new TaskControlError(result.value === TaskControlPeerFailure.PRECONDITION_FAILED
       ? "PRECONDITION_FAILED" : "PERMISSION_DENIED");
     return result;

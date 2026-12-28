@@ -42,6 +42,83 @@ interface Request {
 type Receipt = { approved: false } | { approved: true; working_dir: string; project_path: string; project_key: string; device: "local" };
 const changed = () => new SessionHelperError("PRECONDITION_FAILED", "Review the local directory and project list again.");
 
+type RegistrationRequest = Pick<Request, "store" | "directories" | "check" | "path" | "repository" | "name" | "profile" | "redact">;
+
+export async function reviewProjectRegistration(service: ProjectRegistration, request: RegistrationRequest, backendId: string) {
+  const { store, check, name } = request;
+  const backend = store.getBackend(backendId).descriptor;
+  check();
+  const allocation = await inspectProjectAllocation(request, service.privateRoot).catch(error => {
+    check();
+    if (error instanceof ProjectCloneError && error.reason === "directory_not_empty") {
+      throw new SessionHelperError("PRECONDITION_FAILED", "Choose an empty directory for cloning.");
+    }
+    throw changed();
+  });
+  const { path, original } = allocation;
+  const displayName = name || basename(path);
+  const profile = await parseProjectChange("profile", { name: displayName, ...request.profile }, path, request.redact, true);
+  const extras = profile.directories ?? [];
+  const checkChoices = () => {
+    const live = store.getBackend(backendId).descriptor;
+    if (live.adapterKind !== backend.adapterKind || live.instanceGeneration !== backend.instanceGeneration) throw changed();
+    if (!extras.length) return;
+    const modes = supportedExtraDirectoryAccessModes(store.getBackend(backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
+    if (!request.directories || extras.some(row => !modes.includes(row.access))) {
+      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The Backend cannot grant this type of directory access.");
+    }
+    if (projectRootConflicts(store, service.privateRoot, extras.map(row => row.path))) throw changed();
+  };
+  const current = () => { check(); checkChoices(); };
+  current();
+  const grants = extras.length ? await request.directories!.prepareInitialProjectDirectories(path, extras, current)
+    .catch(() => { current(); throw changed(); }) : undefined;
+  const verify = () => {
+    checkChoices();
+    try { grants?.verify(); } catch { throw changed(); }
+  };
+  verify();
+  return { path, backendId, allocation, displayName, profile, grants, verify };
+}
+
+/** Both local and paired requests commit on the project computer. Only the
+ * authority that claimed this operation can select the completing transaction. */
+export async function persistProjectRegistration<T>(service: ProjectRegistration,
+  request: Pick<RegistrationRequest, "store" | "repository" | "redact">,
+  review: Awaited<ReturnType<typeof reviewProjectRegistration>>, signal: AbortSignal, checkReviewed: () => void,
+  complete: (write: (transaction: OperationalStore) => string) => T,
+  fail: (error: SessionHelperError) => void) {
+  const { store, repository } = request;
+  const { path, backendId, allocation, displayName, profile, grants } = review;
+  const workspaceId = "workspace-" + randomUUID();
+  const target: TargetDescriptor = { id: "target-" + randomUUID(), backendId, displayName,
+    workspaceRoot: path, managed: false, trusted: false };
+  let registering = false;
+  try {
+    return await withProjectAllocation({ store, check: checkReviewed, signal, ...(repository && { repository }), redact: request.redact }, service.privateRoot, allocation, async verify => {
+      await service.validate(target);
+      verify();
+      registering = true;
+      await service.register({ id: workspaceId, displayName, root: path, trusted: false });
+      return complete(transaction => {
+        verify();
+        transaction.upsertTarget(target, projectProfileMetadata({ workspaceId }, profile.patch));
+        grants?.commit(target.id, workspaceId);
+        transaction.recordTargetCatalogChange();
+        return target.id;
+      });
+    });
+  } catch (error) {
+    if (registering) service.unregister(workspaceId);
+    const failure = error instanceof ProjectCloneError
+      ? new SessionHelperError("PRECONDITION_FAILED", error.message, { reason: error.reason, exitUnconfirmed: error.exitUnconfirmed })
+      : changed();
+    fail(failure);
+    if (signal.aborted) throw error;
+    throw failure;
+  }
+}
+
 /** The owner reviews the exact allocation. Replays never choose another suffix or reissue trust. */
 export async function registerProject(service: ProjectRegistration, request: Request) {
   const { store, connection, check, sessionId, generation, id, effectIdentity, input, name, repository } = request;
@@ -58,35 +135,13 @@ export async function registerProject(service: ProjectRegistration, request: Req
     const replay = store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => { throw changed(); });
     return result(replay.value, true);
   }
-  check();
-  const allocation = await inspectProjectAllocation(request, service.privateRoot).catch(error => {
-    check();
-    if (error instanceof ProjectCloneError && error.reason === "directory_not_empty") {
-      throw new SessionHelperError("PRECONDITION_FAILED", "Choose an empty directory for cloning.");
-    }
-    throw changed();
-  });
-  const { path, original } = allocation;
   const backendId = store.getSession(sessionId).descriptor.backendId;
-  const displayName = name || basename(path);
-  const profile = await parseProjectChange("profile", { name: displayName, ...request.profile }, path, request.redact, true);
-  const extras = profile.directories ?? [];
-  const checkChoices = () => {
+  const review = await reviewProjectRegistration(service, request, backendId);
+  const { path, allocation: { original }, profile, grants } = review;
+  const checkReviewed = () => {
     check();
     if (store.getSession(sessionId).descriptor.backendId !== backendId) throw changed();
-    if (!extras.length) return;
-    const modes = supportedExtraDirectoryAccessModes(store.getBackend(backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
-    if (!request.directories || extras.some(row => !modes.includes(row.access))) {
-      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The Backend cannot grant this type of directory access.");
-    }
-    if (projectRootConflicts(store, service.privateRoot, extras.map(row => row.path))) throw changed();
-  };
-  checkChoices();
-  const grants = extras.length ? await request.directories!.prepareInitialProjectDirectories(path, extras, checkChoices)
-    .catch(() => { checkChoices(); throw changed(); }) : undefined;
-  const checkReviewed = () => {
-    checkChoices();
-    try { grants?.verify(); } catch { throw changed(); }
+    review.verify();
   };
   const zh = persistedLocale(store) === "zh-CN";
   checkReviewed();
@@ -117,33 +172,11 @@ export async function registerProject(service: ProjectRegistration, request: Req
   }
   const claim = store.claimAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest, operation, checkReviewed);
   if (!claim.claimed) return result(claim.value, true);
-  const workspaceId = "workspace-" + randomUUID();
-  const target: TargetDescriptor = { id: "target-" + randomUUID(), backendId, displayName,
-    workspaceRoot: path, managed: false, trusted: false };
-  let registering = false;
-  try {
-    return await withProjectAllocation({ ...request, check: checkReviewed }, service.privateRoot, allocation, async verify => {
-      await service.validate(target);
-      verify();
-      registering = true;
-      await service.register({ id: workspaceId, displayName, root: path, trusted: false });
-      const saved = store.completeAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest,
-        id, claim.operation.bodyHash, transaction => {
-          verify();
-          transaction.upsertTarget(target, projectProfileMetadata({ workspaceId }, profile.patch));
-          grants?.commit(target.id, workspaceId);
-          transaction.recordTargetCatalogChange();
-          return { approved: true, working_dir: path, project_path: path, project_key: "local:" + path, device: "local" };
-        });
-      return result(saved.value, saved.replayed);
-    });
-  } catch (error) {
-    if (registering) service.unregister(workspaceId);
-    const failure = error instanceof ProjectCloneError
-      ? new SessionHelperError("PRECONDITION_FAILED", error.message, { reason: error.reason, exitUnconfirmed: error.exitUnconfirmed })
-      : changed();
-    store.failEffectOperation(id, claim.operation.bodyHash, failure);
-    if (request.signal.aborted) throw error;
-    throw failure;
-  }
+  const saved = await persistProjectRegistration(service, request, review, request.signal, checkReviewed, write =>
+    store.completeAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest,
+      id, claim.operation.bodyHash, transaction => {
+        write(transaction);
+        return { approved: true, working_dir: path, project_path: path, project_key: "local:" + path, device: "local" };
+      }), failure => store.failEffectOperation(id, claim.operation.bodyHash, failure));
+  return result(saved.value, saved.replayed);
 }
