@@ -1529,9 +1529,9 @@ export class SessionHost {
             && value.modelId === profile.modelId && value.effort === profile.effort && value.fastMode === profile.fastMode;
           if (original?.generation !== options.recoverGeneration || pending && (!sameProfile(pending.profile) || pending.generation !== options.recoverGeneration)) return "unknown";
           if (!pending) {
-            const session = this.#store.getSession(sessionId).descriptor, injection = original.injection;
-            return injection?.generation === options.recoverGeneration && injection.binding.opaqueRef === session.binding.opaqueRef
-              && injection.binding.nativeSessionId === session.binding.nativeSessionId && sameProfile(current.effective) ? "committed" : "unknown";
+            const session = this.#store.getSession(sessionId).descriptor, adopted = original.adopted;
+            return adopted && sameNativeBinding(adopted.binding, session.binding) && session.backendId === profile.backendId
+              && sameProfile(adopted.profile) && sameProfile(current.effective) ? "committed" : "unknown";
           }
         } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", routeActor: "provider-group", fresh: true, ...(options.localAccounts ? { nativeProvider: true } : {}) }, this.#store.getSession(sessionId), current);
         else await this.setSessionRuntimeControl({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", routeActor: "provider-group", assertAuthority: assertCurrent, ...(options.localAccounts ? { allowNativeProviderHandoff: true } : {}) });
@@ -9627,8 +9627,9 @@ export class SessionHost {
       if (native.pending?.origin) return native.pending.generation === handoff.generation && native.pending.origin.backendId === record.backendId
         && native.pending.origin.binding.generation === record.generation && privatePromptDigest(native.pending.origin.binding.opaqueRef) === record.nativeFingerprint
         && providerGroupRuntimeProfileFingerprint(native.pending.profile) === providerGroupRuntimeProfileFingerprint(handoff.profile);
-      return native.pending === undefined && native.injection?.generation === handoff.generation
-        && native.injection.binding.opaqueRef === session.binding.opaqueRef && native.injection.binding.nativeSessionId === session.binding.nativeSessionId
+      return native.adopted !== undefined && sameNativeBinding(native.adopted.binding, session.binding)
+        && session.backendId === handoff.profile.backendId
+        && providerGroupRuntimeProfileFingerprint(native.adopted.profile) === providerGroupRuntimeProfileFingerprint(handoff.profile)
         && providerGroupRuntimeProfileFingerprint(profile) === providerGroupRuntimeProfileFingerprint(handoff.profile);
     } catch { return false; }
   }

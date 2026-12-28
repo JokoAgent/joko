@@ -84,6 +84,8 @@ export interface RuntimeHandoffRecord {
   readonly format: 1; readonly generation: number;
   readonly parked: readonly ParkedRuntimeBinding[];
   readonly pending?: PendingRuntimeHandoff;
+  /** Receipt for this control generation, independent of optional first-send text. */
+  readonly adopted?: { readonly profile: RuntimeHandoffProfile; readonly binding: NativeSessionBinding };
   readonly injection?: {
     readonly generation: number; readonly binding: NativeSessionBinding; readonly text: string;
     readonly metrics?: RuntimeHandoffMetrics; readonly queueItemId?: string;
@@ -186,15 +188,16 @@ export class SessionRuntimeHandoffStore {
     const setting = this.store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
     if (setting === undefined) return undefined;
     const record = readRuntimeHandoffRecord(setting.value);
-    if (!record.pending && !record.injection && record.parked.length === 0) return record;
+    if (!record.pending && !record.adopted && !record.injection && record.parked.length === 0) return record;
     const reset = this.store.findSessionResetBoundary(sessionId);
     if (reset === undefined) return record;
     // Older stores left this service setting intact when the task was cleared.
     if (setting.revision <= reset.revision) return { format: 1, generation: record.generation, parked: [] };
-    const { pending, injection, parked, ...base } = record;
+    const { pending, adopted, injection, parked, ...base } = record;
     return {
       ...base,
       parked: parked.filter(row => row.binding.generation >= reset.generation),
+      ...(adopted === undefined || adopted.binding.generation < reset.generation ? {} : { adopted }),
       ...(pending === undefined || pending.origin !== undefined && pending.origin.binding.generation < reset.generation ? {} : { pending }),
       ...(injection === undefined || injection.binding.generation < reset.generation ? {} : { injection })
     };
@@ -267,7 +270,7 @@ export class SessionRuntimeHandoffStore {
     const queueItemId = pending.mediaContinuationQueueItemId ?? pending.pairedAccountQueueItemId;
     const { targetId: _target, targetRevision: _revision, workspaceRoot: _root, realWorkspaceRoot: _realRoot, worktreeJson: _worktree,
       permissionMode: _mode, planMode: _plan, promptDigest: _prompt, nativeHistoryEmpty: _empty, modelId: _model, ...parked } = pending.origin;
-    this.save(sessionId, { ...remaining,
+    this.save(sessionId, { ...remaining, adopted: { profile: pending.profile, binding },
       parked: [...current.parked.filter(row => row.backendId !== parked.backendId && row.backendId !== pending.profile.backendId),
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
       ...(!pending.handoff ? {} : { injection: { generation, binding, text: pending.handoff,
@@ -392,10 +395,13 @@ function handoffPreview(text: string): string {
 }
 
 export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
-  if (!object(value) || !keys(value, ["format", "generation", "parked", "pending", "injection"])
+  if (!object(value) || !keys(value, ["format", "generation", "parked", "pending", "adopted", "injection"])
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
+  const adopted = value["adopted"];
+  if (adopted !== undefined && (pending !== undefined || !object(adopted) || !keys(adopted, ["profile", "binding"])
+    || !profile(adopted["profile"]) || !binding(adopted["binding"]))) throw invalid();
   if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "worker", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "windowSwitch", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
     || pending["worker"] !== undefined && (!runtimeWorker(pending["worker"]) || pending["pairedAccountQueueItemId"] !== undefined
       || pending["mediaContinuationQueueItemId"] !== undefined)

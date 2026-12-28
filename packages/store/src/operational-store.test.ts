@@ -988,6 +988,7 @@ describe("OperationalStore", () => {
       binding, backendInstanceGeneration: 0, resumed: false, handoff, switchContext: { hasHistory: !!handoff } });
     const { modelId: _model, ...incomplete } = source;
     const record = handoffs.read("session-1")!;
+    expect(() => readRuntimeHandoffRecord({ ...record, adopted: { profile, binding } })).toThrow(/current-v1/u);
     expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, switchContext: undefined } })).toThrow(/current-v1/u);
     expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, resumed: true } })).toThrow(/current-v1/u);
     expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, origin: incomplete } })).toThrow(/current-v1/u);
@@ -997,6 +998,7 @@ describe("OperationalStore", () => {
         owner.adoptSessionRuntimeHandoff("session-1", 1);
       })).toThrow(/runtime authority/u);
       expect(handoffs.read("session-1")?.pending?.phase).toBe("ready");
+      expect(handoffs.read("session-1")?.adopted).toBeUndefined();
       expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
       expect(store.listEvents().some(event => event.payload.type === "runtime_handoff")).toBe(false);
     }
@@ -1010,6 +1012,8 @@ describe("OperationalStore", () => {
     expect(store.getAttempt(queued.attemptId!).descriptor.generation).toBe(1);
     const path = store.filePath; store.close(); f.replaceStore(new OperationalStore(path));
     const reopened = new SessionRuntimeHandoffStore(f.store);
+    expect(reopened.read("session-1")?.adopted).toEqual({ profile, binding });
+    expect(() => readRuntimeHandoffRecord({ ...reopened.read("session-1"), adopted: { profile } })).toThrow(/current-v1/u);
     expect(f.store.getRetainedSessionContextCursors("session-1")?.has(original.globalCursor)).toBe(true);
     expect(f.store.findVisibleSessionMessageOrigin({ sessionId: "session-1", eventId: original.id }))
       .toEqual({ eventId: original.id, messageId: original.id });
@@ -1028,6 +1032,10 @@ describe("OperationalStore", () => {
       expect(reopened.claimInjection("session-1", queued.id)).toBeUndefined();
       expect(reopened.read("session-1")?.injection).toBeUndefined();
     }
+    reopened.stage("session-1", 2, profile, "fallback");
+    expect(reopened.read("session-1")?.adopted).toBeUndefined();
+    reopened.cancel("session-1", 3);
+    expect(reopened.read("session-1")?.adopted).toBeUndefined();
   });
 
   it.each(["session", "runtime"] as const)("adopts only a distinct verified model window history for %s selections", scope => {

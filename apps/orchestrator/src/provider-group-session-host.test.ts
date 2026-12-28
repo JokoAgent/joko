@@ -342,6 +342,32 @@ it.each([
   expect(second.mock.calls[0]![0].text).toContain("use the original input");
   expect(f.groups.store.cooling(localOpenAiPoolKey(f.key), Date.now())).toMatchObject([{ memberKey: f.members[0]!.key, cause: failure.cause }]);
   expect(f.store.getSession(sessionId).descriptor).toMatchObject({ targetId: "target", backendId: f.second.id });
+  const receipt = new SessionRuntimeHandoffStore(f.store).read(sessionId)!;
+  expect(receipt.injection).toBeUndefined();
+  expect(f.store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(receipt.adopted!.binding.generation);
+  await expect(f.host.providerGroupSessionPort().handoff(sessionId, receipt.adopted!.profile,
+    { beforeSend: false, isCurrent: () => true, recoverGeneration: receipt.generation })).resolves.toBe("unknown");
+  expect(second).toHaveBeenCalledOnce();
+  expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(1);
+});
+
+it("recovers a textless provider handoff only on the exact adopted profile and native generation", async () => {
+  const f = await fixture(), sessionId = (await f.create("empty-switch")).value.sessionId;
+  const port = f.host.providerGroupSessionPort(), profile = { ...port.read(sessionId)!.profile, backendId: f.second.id };
+  const create = vi.spyOn(f.second, "createSession");
+  await expect(port.handoff(sessionId, profile, { beforeSend: false, isCurrent: () => true, fresh: true })).resolves.toBe("committed");
+  const receipt = new SessionRuntimeHandoffStore(f.store).read(sessionId)!;
+  expect(receipt.injection).toBeUndefined();
+  expect(receipt.adopted).toEqual({ profile, binding: f.store.getSession(sessionId).descriptor.binding });
+  const options = { beforeSend: false, isCurrent: () => true, recoverGeneration: receipt.generation };
+  await expect(port.handoff(sessionId, profile, options)).resolves.toBe("committed");
+  await expect(port.handoff(sessionId, profile, { ...options, recoverGeneration: receipt.generation + 1 })).resolves.toBe("unknown");
+  await expect(port.handoff(sessionId, { ...profile, effort: "high" }, options)).resolves.toBe("unknown");
+  const current = f.store.getSession(sessionId);
+  f.store.updateSession(sessionId, { binding: { ...current.descriptor.binding, generation: current.descriptor.binding.generation + 1 } }, current.revision);
+  await expect(port.handoff(sessionId, profile, options)).resolves.toBe("unknown");
+  expect(create).toHaveBeenCalledOnce();
+  expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(1);
 });
 
 function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contract.TaskModelGroupStrategy, firstWeight?: number) {
