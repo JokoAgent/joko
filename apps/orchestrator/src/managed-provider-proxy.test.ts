@@ -1830,6 +1830,8 @@ describe("Managed Provider native proxy", () => {
     [402, "payment", undefined, "QUOTA_EXCEEDED"],
     [429, "insufficient_quota", "30", "QUOTA_EXCEEDED"],
     [429, "project_spend_limit_exceeded", undefined, "QUOTA_EXCEEDED"],
+    [429, "budget_exceeded", "45", "QUOTA_EXCEEDED"],
+    [429, "insufficient_balance_error", undefined, "QUOTA_EXCEEDED"],
     [429, "rate_limit_exceeded", "17.5", 17_500],
     [429, "unknown", undefined, 30 * 60_000],
     [529, "overloaded", undefined, 2 * 60_000],

@@ -173,6 +173,22 @@ describe("testProviderEndpointConnection", () => {
     expect(rateLimit).toMatchObject({ ok: false, code: "rate_limited", httpStatus: 429, retryAfterMs: 15_000 });
   });
 
+  it("distinguishes a declared request budget from a temporary provider limit", async () => {
+    for (const [body, code] of [
+      [{ type: "budget_exceeded" }, "quota_exceeded"],
+      [{ error: { code: "insufficient_balance_error" } }, "quota_exceeded"],
+      [{ error: { code: "rate_limit_exceeded", type: "budget_exceeded" } }, "rate_limited"],
+      [{ type: "rate_limit_error", code: "budget_exceeded" }, "rate_limited"],
+      [{ error: { message: "budget_exceeded" } }, "rate_limited"]
+    ] as const) {
+      const result = await testProviderEndpointConnection({
+        baseUrl: "https://api.example.com/v1", api: "openai-responses", modelId: "model"
+      }, async () => new Response(JSON.stringify(body), { status: 429, headers: { "retry-after": "16" } }));
+      expect(result.code).toBe(code);
+      expect(result.retryAfterMs).toBe(code === "rate_limited" ? 16_000 : undefined);
+    }
+  });
+
   it("supports custom provider logoutManaged retaining config, live testProviderConnection clearing holds, and TaskModelGroups OpenAI key pause projection", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-d2e5-"));
     const store = new OperationalStore(":memory:");
@@ -362,7 +378,8 @@ describe("testProviderEndpointConnection", () => {
       expect((await pick()).available).toBe(true);
 
       for (const [status, code, reason] of [[401, "", "AUTH_INVALID"], [402, "", "QUOTA_EXCEEDED"],
-        [429, "organization_usage_limit_exceeded", "QUOTA_EXCEEDED"], [429, "rate_limit_exceeded", "RATE_LIMITED"]] as const) {
+        [429, "organization_usage_limit_exceeded", "QUOTA_EXCEEDED"], [429, "budget_exceeded", "QUOTA_EXCEEDED"],
+        [429, "insufficient_balance_error", "QUOTA_EXCEEDED"], [429, "rate_limit_exceeded", "RATE_LIMITED"]] as const) {
         await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4",
           async () => new Response(JSON.stringify({ error: { code, message: "private insufficient_quota" } }), { status }));
         expect(groups.list().sources.find(item => item.source?.providerId === "custom-openai")).toMatchObject({

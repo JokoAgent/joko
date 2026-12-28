@@ -169,23 +169,29 @@ export function isZhipuQuotaExceeded(status: number, endpoint: URL, body: unknow
     && object(body) && object(body.error) && (body.error.code === 1113 || body.error.code === "1113");
 }
 
-/** HTTP 429 can indicate a hard billing block. Free-form details never establish a durable hold. */
-export function isKeyBillingLimit(value: unknown): boolean {
-  if (!object(value)) return false;
-  const fields = object(value.error) ? value.error : value;
-  return (typeof fields.code === "string" && KEY_BILLING_CODES.has(fields.code))
-    || (fields.code !== "rate_limit_exceeded" && fields.type === "insufficient_quota");
+/** Only explicit fields on a 429 establish a billing hold for the original key. */
+export function providerLimitKind(value: unknown): "rate" | "budget" | "billing" | undefined {
+  if (!object(value)) return;
+  const fields = value.error ?? value;
+  if (!object(fields)) return;
+  const { code, type } = fields;
+  if (code === "rate_limit_exceeded" || type === "rate_limit_exceeded" || type === "rate_limit_error") return "rate";
+  if (code === "budget_exceeded" || type === "budget_exceeded"
+    || code === "insufficient_balance_error" || type === "insufficient_balance_error") return "budget";
+  if ((typeof code === "string" && KEY_BILLING_CODES.has(code)) || type === "insufficient_quota") return "billing";
 }
 
 function classifyHttpFailure(status: number, bodyText: string, keyAccount = false): ProviderConnectionTestCode {
   if (status === 401) return "unauthorized";
   if (status === 403) return "forbidden";
   if (status === 404) return "model_not_found";
-  if (status === 429 && keyAccount) {
-    try { return isKeyBillingLimit(JSON.parse(bodyText)) ? "quota_exceeded" : "rate_limited"; }
-    catch { return "rate_limited"; }
+  if (status === 429) {
+    try {
+      const kind = providerLimitKind(JSON.parse(bodyText));
+      if (kind) return kind === "rate" ? "rate_limited" : "quota_exceeded";
+    } catch { /* No complete structured limit. */ }
+    return !keyAccount && BILLING_BODY_RE.test(bodyText) ? "quota_exceeded" : "rate_limited";
   }
-  if (status === 429) return BILLING_BODY_RE.test(bodyText) ? "quota_exceeded" : "rate_limited";
   if (status === 529) return "rate_limited";
   if (status === 402) return "quota_exceeded";
   if (status === 400 || status === 422) return BILLING_BODY_RE.test(bodyText) ? "quota_exceeded" : "invalid_request";

@@ -16,7 +16,7 @@ import { ManagedClaudeChildUsage, type ClaudeUsageObserver } from "./managed-cla
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
-import { isKeyBillingLimit, isZhipuQuotaExceeded, parseRetryAfterMs } from "./provider-connection-test.js";
+import { isZhipuQuotaExceeded, parseRetryAfterMs, providerLimitKind } from "./provider-connection-test.js";
 import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
 import { createManagedResponsesSseRepair, createManagedSseRepair, type ManagedResponsesObserver } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
@@ -1386,7 +1386,10 @@ async function writeUpstreamFailure(
             ...(anthropic ? {} : { code: "insufficient_quota" }) };
           break;
         }
-        if (upstreamStatus === 429) billing = isKeyBillingLimit(root);
+        if (upstreamStatus === 429) {
+          const limit = providerLimitKind(root);
+          billing = limit === "billing" || limit === "budget";
+        }
         if (anthropic && (upstreamStatus === 400 || upstreamStatus === 403)
           && !isProviderRefusalError(root) && isProviderModelAccessDenied(upstreamStatus, text)) {
           error = { type: "user_model_access_denied", message: "This connection cannot access the selected model." };
