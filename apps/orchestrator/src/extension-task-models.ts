@@ -8,7 +8,7 @@ export interface ExtensionTaskRoute {
   readonly effort?: string; readonly fastMode: boolean | "ultrafast";
   readonly agentDeviceId?: string; readonly modelGroup?: string; readonly selectionKey?: string;
 }
-interface Model {
+export interface ExtensionTaskModel {
   readonly route: ExtensionTaskRoute;
   readonly efforts: readonly string[];
   readonly supportsFastMode: boolean;
@@ -53,9 +53,9 @@ export class ExtensionTaskModels {
   #catalog(controllerDeviceId = "") {
     return companionCatalog(this.store, this.routing, controllerDeviceId, this.#offered(), true);
   }
-  list(controllerDeviceId = ""): Model[] {
+  list(controllerDeviceId = ""): ExtensionTaskModel[] {
     const { models, modelSources, modelGroups } = this.#catalog(controllerDeviceId);
-    const result: Model[] = models.map(model => {
+    const result: ExtensionTaskModel[] = models.map(model => {
       const device = modelSources.find(source => source.backendId === model.route.backendId);
       return device ? { ...model, sourceName: device.name, route: { ...model.route, agentDeviceId: device.executionDeviceId,
         selectionKey: deviceKey(model.route, device.key) } } : model;
