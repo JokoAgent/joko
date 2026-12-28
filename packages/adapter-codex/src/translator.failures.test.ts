@@ -45,6 +45,12 @@ describe("native failure signals at the public event boundary", () => {
 
   it.each([
     [403, '{"error":{"code":"user_model_access_denied"}}', "CODEX_MODEL_ACCESS_DENIED"],
+    [400, '{"error":{"type":"user_model_access_denied"}}', "CODEX_MODEL_ACCESS_DENIED"],
+    [400, "Access to Anthropic models is not allowed for this account.", "CODEX_MODEL_ACCESS_DENIED"],
+    [403, "Access to Anthropic models is not allowed for this account.", "CODEX_MODEL_ACCESS_DENIED"],
+    [403, "Invalid API key. Access to Anthropic models is not allowed for this account.", "AUTH_REQUIRED"],
+    [503, "Access to Anthropic models is not allowed for this account.", "NETWORK_ERROR"],
+    [400, '{"error":{"metadata":{"code":"user_model_access_denied"}}}', "INVALID_REQUEST"],
     [403, "User not allowed to access model private", "CODEX_MODEL_ACCESS_DENIED"],
     [403, '{"code":"model_not_found"}', "AUTH_REQUIRED"],
     [403, 'Invalid API key {"type":"user_model_access_denied"}', "AUTH_REQUIRED"],
@@ -68,6 +74,14 @@ describe("native failure signals at the public event boundary", () => {
 
   it("uses a bounded native HTTP status for model denials without overriding typed failures", () => {
     const translator = new CodexEventTranslator();
+    for (const [detail, code] of [
+      ['{"code":"user_model_access_denied"}', "CODEX_MODEL_ACCESS_DENIED"],
+      ['{"error":{"type":"user_model_access_denied"}}', "CODEX_MODEL_ACCESS_DENIED"],
+      ["Access to Anthropic models is not allowed for this account.", "CODEX_TURN_FAILED"]
+    ] as const) {
+      expect(translator.translate("error", { error: { message: "Error running remote compact task", additionalDetails: detail } },
+        createTranslatorState())[0]).toMatchObject({ error: { code } });
+    }
     const translate = (codexErrorInfo: JsonValue, prefix = "") => translator.translate("error", { error: {
       message: prefix + 'unexpected status 403 Forbidden: {"error":{"type":"user_model_access_denied"}}', codexErrorInfo
     } }, createTranslatorState());

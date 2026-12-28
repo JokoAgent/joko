@@ -1,4 +1,4 @@
-import { isProviderRefusalError, JokoError, type PublicError } from "@joko/core";
+import { isProviderModelAccessDenied, isProviderRefusalError, JokoError, type PublicError } from "@joko/core";
 
 export type CodexFailurePhase = "probe" | "provision" | "dispatch" | "stream" | "interaction" | "shutdown";
 
@@ -48,8 +48,8 @@ export function codexModelRejection(status: number | undefined, ...diagnostics: 
   const effective = status ?? (textStatus === undefined ? undefined : Number(textStatus));
   if (effective !== undefined && ![400, 403, 404].includes(effective)
     || texts.some(text => AUTH_DIAGNOSTIC.test(text) || isProviderRefusalError(text))) return;
+  if (texts.some(text => isProviderModelAccessDenied(effective, text))) return "user_model_access_denied";
   for (const text of texts) {
-    if (effective === 403 && /\buser not allowed to access model\b/iu.test(text)) return "user_model_access_denied";
     if (effective !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/iu.test(text)) {
       return "model_not_found";
     }
@@ -58,9 +58,6 @@ export function codexModelRejection(status: number | undefined, ...diagnostics: 
     try {
       const body = objectRecord(JSON.parse(text.slice(start, end + 1)));
       const error = objectRecord(body?.["error"] ?? body);
-      if (error?.["code"] === "user_model_access_denied" || error?.["type"] === "user_model_access_denied") {
-        return effective === 403 ? "user_model_access_denied" : "model_not_found";
-      }
       if (effective !== 403 && error?.["code"] === "model_not_found") return "model_not_found";
     } catch { /* An incomplete diagnostic supplies no structured error. */ }
   }
