@@ -18,6 +18,7 @@ import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-docum
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 import { SESSION_HELPER_TOOL_PROVIDER_ID, type RuntimeServer, type RuntimeTool } from "./session-helper-runtime-catalog.js";
 import { projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
+import { projectProfileMetadata, type ProjectProfilePatch } from "./project-profile.js";
 import { PLUGIN_MARKET_SEARCH, PLUGIN_MARKET_SERVER, PluginMarketTools } from "./plugin-market-tools.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS, MakerMemoryBridgeProvider } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
@@ -334,6 +335,7 @@ export interface BridgeToolCallContext {
   readonly assertNativeRoot?: () => void;
   /** Only the reviewed local rename can advance the target for its own reply. */
   readonly acceptProjectRename?: (nextRevision: bigint, displayName: string) => void;
+  readonly acceptProjectProfile?: (nextRevision: bigint, displayName: string, patch: ProjectProfilePatch) => void;
   readonly acceptProjectVisibility?: (nextRevision: bigint, archivedAt: number | undefined) => void;
   /** The original input when the parent Pi RPC tied it to this native root proof. */
   readonly nativeRootQueueInput?: PiNativeRootQueueInput;
@@ -1753,6 +1755,21 @@ export class McpRouter {
                       || operationBodyHash({ ...originalTarget.descriptor, displayName }) !== operationBodyHash(current.descriptor)
                       || operationBodyHash(originalTarget.metadata) !== operationBodyHash(current.metadata)) {
                       throw new Error("The reviewed project changed during its rename.");
+                    }
+                    targetRevision = nextRevision;
+                    guard();
+                  }
+                } : {}),
+              ...(!input.hostedExecutor && grant.productScope && assertNativeRoot && admission?.inputQueueItem
+                && input.serverId === SESSION_HELPER_TOOL_PROVIDER_ID && input.toolName === "call_tool"
+                && input.arguments?.["name"] === "update_project_info" ? {
+                  acceptProjectProfile: (nextRevision: bigint, displayName: string, patch: ProjectProfilePatch) => {
+                    const current = this.#store.getTarget(context.targetId);
+                    if (targetRevision !== originalTarget.revision || nextRevision <= targetRevision || current.revision !== nextRevision
+                      || !visibleProject(originalTarget, true)
+                      || operationBodyHash({ ...originalTarget.descriptor, displayName }) !== operationBodyHash(current.descriptor)
+                      || operationBodyHash(projectProfileMetadata(originalTarget.metadata, patch)) !== operationBodyHash(current.metadata)) {
+                      throw new Error("The approved project changed while saving its settings.");
                     }
                     targetRevision = nextRevision;
                     guard();

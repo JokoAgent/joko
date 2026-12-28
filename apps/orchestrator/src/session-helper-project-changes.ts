@@ -1,17 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { containsRecognizedCredential } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { registerProject, type ProjectRegistration } from "./session-helper-project-registration.js";
-import { hiddenWithProject, projectIdentity, projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
+import { captureLocalProject as capture, hiddenWithProject, localProjectKey as key, projectIdentity, projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
+import type { ExtraDirectoryManager } from "./extra-directory-manager.js";
+import { projectInfoAction, type ProjectInfoAction } from "./session-helper-project-profile.js";
 import type { SessionHost } from "./session-host.js";
 
-interface Services {
+export interface HelperProjectServices {
   store: OperationalStore;
+  directories?: { manager: ExtraDirectoryManager; refresh: (targetId: string) => Promise<void> };
   registration?: ProjectRegistration;
   run<T>(id: string, commit: () => Promise<T>): Promise<T>;
   approve: SessionHost["requestOwnerToolApproval"];
@@ -22,20 +25,6 @@ interface Services {
 
 const changed = () => new SessionHelperError("PRECONDITION_FAILED", "The registered project changed. Check list_projects again.");
 const denied = () => new SessionHelperError("PERMISSION_DENIED", "The original task owner must approve this project change.");
-const key = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
-
-// Match only a registered local path. Several backends can share one workspace,
-// but independent registrations for the same path cannot be renamed by guess.
-function capture(store: OperationalStore, path: string) {
-  const rows = store.listTargets().filter(row => visibleProject(row, true)
-    && isAbsolute(row.descriptor.workspaceRoot) && key(row.descriptor.workspaceRoot) === key(path));
-  // createTarget allocates separate target and workspace IDs. The configured
-  // shared workspace instead has one primary target plus Backend variants.
-  const root = rows.length === 1 ? rows[0] : rows.find(row => row.descriptor.id === projectIdentity(row));
-  if (!root || root.descriptor.workspaceRoot !== path || rows.some(row => projectIdentity(row) !== projectIdentity(root))) throw changed();
-  const stamp = JSON.stringify(rows.map(row => [row.descriptor.id, row.revision.toString()]).sort());
-  return { root, rows, stamp };
-}
 
 type Action = "rename_project" | "remove_project" | "create_project";
 type Receipt = { approved: false } | { approved: true; working_dir: string; project_path?: string; project_key?: string;
@@ -54,7 +43,12 @@ function message(tool: Action, zh: boolean) {
 
 export class HelperProjectChanges {
   readonly #pending = new Set<string>();
-  constructor(private readonly services: Services) {}
+  constructor(private readonly services: HelperProjectServices) {}
+
+  info(action: ProjectInfoAction, input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
+    owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {
+    return projectInfoAction(this.services, this.#pending, action, input, context, owner, signal);
+  }
 
   async change(tool: Action, path: unknown, name: unknown, context: BridgeToolCallContext,
     owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {

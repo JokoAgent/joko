@@ -1,0 +1,219 @@
+import { randomUUID } from "node:crypto";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { capabilityNames, supportedExtraDirectoryAccessModes } from "@joko/contracts";
+import { containsRecognizedCredential } from "@joko/core";
+import { operationBodyHash, type ConnectionRecord, type StoredTarget } from "@joko/store";
+import type { ProjectDirectoryInput } from "./extra-directory-manager.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
+import { prepareProjectIcon, projectProfileMetadata, type ProjectProfilePatch } from "./project-profile.js";
+import { persistedLocale } from "./service-locale.js";
+import { SessionHelperError } from "./session-helper-error.js";
+import type { HelperProjectServices } from "./session-helper-project-changes.js";
+import { captureLocalProject, localProjectKey, projectIdentity, visibleProject } from "./session-helper-projects.js";
+
+export type ProjectInfoAction = "get_project_info" | "update_project_info";
+type Fields = Readonly<Record<string, unknown>>;
+type Owner = { connection: ConnectionRecord; assertCurrent: () => void };
+type Saved = { approved: false } | { approved: true; saved: true; refresh?: string };
+
+const invalid = (message: string) => new SessionHelperError("INVALID_ARGS", message);
+const denied = () => new SessionHelperError("PERMISSION_DENIED", "The original task owner must approve this project change.");
+const changed = () => new SessionHelperError("PRECONDITION_FAILED", "Review the current project with get_project_info and try again.");
+const unsupported = () => new SessionHelperError("UNSUPPORTED_CAPABILITY", "This project cannot grant the requested additional directories.");
+const record = (value: unknown): value is Fields => !!value && typeof value === "object" && !Array.isArray(value);
+const ordinaryText = (value: string, redact: (text: string) => string) =>
+  !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) && !containsRecognizedCredential(value) && value === redact(value);
+
+function within(path: string, root: string): boolean {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep);
+}
+
+function checkNewRoots(services: HelperProjectServices, target: StoredTarget, paths: readonly string[]) {
+  if (!paths.length) return;
+  if (!target.descriptor.trusted) throw denied();
+  const backend = services.store.getBackend(target.descriptor.backendId);
+  if (!supportedExtraDirectoryAccessModes(backend.descriptor.capabilities.get(capabilityNames.workspaceExtraDirs)).includes("read_write")) throw unsupported();
+  const protectedRoots = [
+    ...(services.registration?.privateRoot ? [services.registration.privateRoot] : []),
+    ...services.store.listTargets().filter(row => !row.descriptor.remoteWorkspace && !visibleProject(row, true))
+      .map(row => row.descriptor.workspaceRoot),
+    ...services.store.listSessions({ includeArchived: true }).flatMap(({ descriptor }) =>
+      descriptor.worktree && !descriptor.worktree.remote ? [descriptor.worktree.path] : [])
+  ];
+  if (paths.some(path => protectedRoots.some(root => isAbsolute(root) && (within(path, root) || within(root, path))))) throw denied();
+}
+
+function parseDirectories(value: unknown, root: string, redact: (text: string) => string): ProjectDirectoryInput[] {
+  if (!Array.isArray(value) || value.length > 10) throw invalid("Use an array of up to ten additional directories.");
+  const seen = new Set([localProjectKey(root)]);
+  return value.map(item => {
+    if (!record(item) || Object.keys(item).some(key => key !== "path" && key !== "access")) throw invalid("Use only path and access.");
+    const { path, access } = item;
+    if (typeof path !== "string" || path.length > 4096 || path.trim() !== path || !ordinaryText(path, redact)
+      || !isAbsolute(path) || path !== resolve(path) || dirname(path) === path || seen.has(localProjectKey(path))
+      || process.platform === "win32" && (!/^[a-z]:\\/iu.test(path) || path.slice(2).includes(":"))
+      || (access !== "read" && access !== "write")) throw invalid("Use distinct canonical additional directories with read or write access.");
+    seen.add(localProjectKey(path));
+    return { path, access: access === "write" ? "read_write" : "read_only" };
+  });
+}
+
+async function parseChange(field: unknown, value: unknown, path: string, redact: (text: string) => string) {
+  let profile: Fields;
+  if (field === "profile" && record(value) && Object.keys(value).length
+    && Object.keys(value).every(key => ["name", "icon", "directories"].includes(key))) profile = value;
+  else if (field === "name" || field === "icon") profile = { [field]: value };
+  else if (field === "notificationsMuted" && typeof value === "boolean") profile = { notificationsMuted: value };
+  else throw invalid("Use name, icon, profile or a boolean notificationsMuted value.");
+  let name: string | undefined;
+  let icon: string | undefined;
+  if (Object.hasOwn(profile, "name")) {
+    if (typeof profile.name !== "string" || profile.name.length > 80 || !ordinaryText(profile.name, redact)) {
+      throw invalid("Use a public name of up to 80 characters.");
+    }
+    name = profile.name.trim() || basename(path) || path;
+  }
+  if (Object.hasOwn(profile, "icon")) {
+    if (profile.icon === null) icon = "";
+    else if (typeof profile.icon === "string" && profile.icon) {
+      try { icon = await prepareProjectIcon(profile.icon); }
+      catch { throw invalid("Use a project symbol, letters, emoji, bounded PNG, JPEG or WebP data URI, or null."); }
+    } else throw invalid("Use an icon or null to reset.");
+  }
+  const patch: ProjectProfilePatch = {
+    ...(icon !== undefined && { projectIcon: icon }),
+    ...(typeof profile.notificationsMuted === "boolean" && { projectNotificationsMuted: profile.notificationsMuted })
+  };
+  return { name, patch, directories: Object.hasOwn(profile, "directories") ? parseDirectories(profile.directories, path, redact) : undefined };
+}
+
+function describeChange(zh: boolean, path: string, change: Awaited<ReturnType<typeof parseChange>>,
+  previous: readonly ProjectDirectoryInput[], redact: (text: string) => string) {
+  const { name, patch, directories } = change;
+  const lines = [redact(path)];
+  if (name !== undefined) lines.push((zh ? "名称　" : "Name   ") + redact(name));
+  if (patch.projectIcon !== undefined) {
+    const icon = patch.projectIcon.startsWith("data:") ? (zh ? "自定义图片" : "Custom photo") : patch.projectIcon;
+    lines.push((zh ? "图标　" : "Icon   ") + (icon || (zh ? "自动" : "Automatic")));
+  }
+  if (patch.projectNotificationsMuted !== undefined) lines.push(patch.projectNotificationsMuted
+    ? zh ? "静音任务完成通知，保留错误和输入请求。" : "Mute completions. Keep errors and requests for input."
+    : zh ? "恢复任务完成通知。" : "Restore completion notifications.");
+  if (directories) {
+    lines.push(zh ? "替换项目额外目录，任务单独选择的设置不变。" : "Replace project directories. Separate task selections stay unchanged.");
+    for (const row of previous) if (!directories.some(item => item.path === row.path)) lines.push((zh ? "移除　" : "Remove   ") + redact(row.path));
+    for (const item of directories) {
+      const mode = item.access === "read_write" ? zh ? "读写" : "Read and write" : zh ? "只读" : "Read only";
+      lines.push(mode + "   " + item.path);
+    }
+    if (!directories.length) lines.push(zh ? "清空全部额外目录。" : "Clear all project directories.");
+  }
+  return lines.join("\n");
+}
+
+export async function projectInfoAction(services: HelperProjectServices, pending: Set<string>, action: ProjectInfoAction,
+  args: Fields, context: BridgeToolCallContext, owner: Owner, signal?: AbortSignal) {
+  const { store, directories, approve, redact, publish, run, revoke } = services;
+  const { connection, assertCurrent } = owner;
+  assertCurrent();
+  const projectKey = args.project_key;
+  const path = typeof projectKey === "string" && projectKey.startsWith("local:") ? projectKey.slice(6) : "";
+  if (path.length > 4096 || !isAbsolute(path) || !ordinaryText(path, redact)) throw invalid("Use local: followed by the exact registered project path.");
+  const before = captureLocalProject(store, path);
+  const target = before.root.descriptor;
+  const snapshot = directories?.manager.projectSnapshot(target.id);
+  const rows = snapshot?.records ?? [];
+  if (action === "get_project_info") {
+    const metadata = record(before.root.metadata) ? before.root.metadata : {};
+    const modes = supportedExtraDirectoryAccessModes(store.getBackend(target.backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
+    return { project: { project_key: projectKey, device: "local", main_directory: path, settings_version: 9,
+      name: target.displayName === (basename(path) || path) ? null : redact(target.displayName),
+      icon: typeof metadata.projectIcon === "string" ? metadata.projectIcon : null,
+      directories: rows.map(row => ({ path: redact(row.path), access: row.access === "read_write" ? "write" : "read" })),
+      directories_supported: !!directories && (modes.length > 0 || rows.length > 0),
+      notifications_muted: metadata.projectNotificationsMuted === true } };
+  }
+  const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
+  if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
+    || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
+  const id = "helper-update-project-info-" + requestIdentity;
+  if (pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This project change is in progress.");
+  pending.add(id);
+  const controller = new AbortController();
+  const detach = revoke(connection.id, () => controller.abort());
+  try {
+    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const check = () => { active.throwIfAborted(); assertCurrent(); };
+    const operation = { id, kind: action, body: { effectIdentity, inputHash: operationBodyHash(args), targetId: target.id,
+      sessionId: context.sessionId, generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId } };
+    const execute = (write: () => Saved) => store.runAuthorizedOperation<Saved>(connection.id, connection.authKeyDigest, operation, write);
+    const present = async ({ value, replayed }: ReturnType<typeof execute>) => {
+      if (!value.approved) throw denied();
+      const receipt = { saved: true, operation_id: id, replayed };
+      const key = "project.directory_refresh";
+      if (value.refresh && directories && store.findSetting("target", target.id, key)?.value === id) {
+        try {
+          await directories.refresh(target.id);
+          if (store.findSetting("target", target.id, key)?.value === id) store.deleteSetting("target", target.id, key);
+        } catch { check(); return { ...receipt, runtime_refresh_pending: true }; }
+        check();
+      }
+      return receipt;
+    };
+    check();
+    if (store.findOperation(id)) return await present(execute(() => { throw changed(); }));
+    const change = await parseChange(args.field, args.value, path, redact);
+    const { name, patch, directories: next } = change;
+    check();
+    const additions: string[] = [];
+    if (next) {
+      if (!directories || !snapshot) throw unsupported();
+      for (const row of next) {
+        const previous = rows.find(item => localProjectKey(item.path) === localProjectKey(row.path));
+        if (previous ? previous.access !== row.access || previous.path !== row.path : row.access !== "read_write") {
+          throw invalid("Keep existing access unchanged and use write for new project directories.");
+        }
+        if (!previous) additions.push(row.path);
+      }
+    }
+    const checkReviewed = () => {
+      check();
+      if (captureLocalProject(store, path).stamp !== before.stamp
+        || next && directories?.manager.projectSnapshot(target.id).stamp !== snapshot?.stamp) throw changed();
+      checkNewRoots(services, before.root, additions);
+    };
+    checkReviewed();
+    const zh = persistedLocale(store) === "zh-CN";
+    const approved = await approve({
+      id: "helper-project-profile-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation: context.generation,
+      tool: action, assertCurrent: checkReviewed, ...(next && { risk: "high" as const }),
+      title: zh ? "保存项目设置？" : "Save project settings?", summary: describeChange(zh, path, change, rows, redact)
+    }, active);
+    check();
+    if (!approved) return await present(execute(() => ({ approved: false })));
+    return await run(target.id, async () => {
+      checkReviewed();
+      const replace = next && directories && snapshot ? await directories.manager.prepareProjectReplacement(target.id, snapshot.stamp, next, checkReviewed)
+        .catch(() => { checkReviewed(); throw changed(); }) : undefined;
+      checkReviewed();
+      const displayName = name ?? target.displayName;
+      let committed: bigint | undefined;
+      const result = execute(() => {
+        checkReviewed();
+        const metadata = projectProfileMetadata(before.root.metadata, patch);
+        const refresh = replace?.() === true;
+        if (refresh) store.setSetting("target", target.id, "project.directory_refresh", id);
+        if (displayName !== target.displayName || operationBodyHash(metadata) !== operationBodyHash(before.root.metadata)) {
+          committed = store.upsertTarget({ ...target, displayName }, metadata).revision;
+        }
+        return { approved: true, saved: true, ...(refresh && { refresh: target.id }) };
+      });
+      if (committed !== undefined) {
+        if (displayName !== target.displayName) publish(projectIdentity(before.root), path, displayName);
+        if (target.id === context.targetId) context.acceptProjectProfile?.(committed, displayName, patch);
+      }
+      return await present(result);
+    });
+  } finally { detach(); pending.delete(id); }
+}

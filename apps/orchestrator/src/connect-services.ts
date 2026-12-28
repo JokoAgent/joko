@@ -1687,6 +1687,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
   sessionLifecycleRetryDisposed.delete(application.store);
   application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
+    directories: {
+      manager: dependencies.sessionHost.extraDirectories,
+      refresh: targetId => dependencies.sessionHost.refreshTargetExtraDirectories(targetId)
+    },
     registration: {
       privateRoot: application.config.dataDirectory,
       validate: target => dependencies.sessionHost.validateTarget(target),

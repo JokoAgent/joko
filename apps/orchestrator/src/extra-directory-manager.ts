@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, resolve, posix, win32 } from "node:path";
 
@@ -6,9 +7,15 @@ import { JokoError, type ApprovedDirectory } from "@joko/core";
 import type { OperationalStore, SettingRecord, StoredTarget } from "@joko/store";
 
 const SETTING_PREFIX = "extra_directory.";
+const PROJECT_ORDER = "project.directory_order";
 const MAX_EXTRA_DIRECTORIES = 32;
 
 export type ExtraDirectoryAccess = ApprovedDirectory["access"];
+
+export interface ProjectDirectoryInput {
+  readonly path: string;
+  readonly access: ExtraDirectoryAccess;
+}
 
 export interface ExtraDirectoryRecord extends ApprovedDirectory {
   readonly workspaceId: string;
@@ -142,15 +149,85 @@ export class ExtraDirectoryManager {
       if (!grant.current()) continue;
       for (const { record, current } of grant.records) if (!current || current()) byId.set(record.id, record);
     }
-    return [...byId.values()].sort((left, right) => left.workspaceId.localeCompare(right.workspaceId) || left.path.localeCompare(right.path));
+    return [...byId.values()].sort((left, right) => left.workspaceId.localeCompare(right.workspaceId));
   }
 
   #ordinary(targetId?: string): readonly ExtraDirectoryRecord[] {
-    return this.store.listSettings("target", targetId)
+    const settings = this.store.listSettings("target", targetId);
+    const ranks = new Map<string, number>();
+    for (const setting of settings) {
+      if (setting.key !== PROJECT_ORDER || !Array.isArray(setting.value)) continue;
+      setting.value.forEach((id, rank) => { if (typeof id === "string") ranks.set(setting.scopeId + ":" + id, rank); });
+    }
+    const rank = (row: ExtraDirectoryRecord) => ranks.get(row.targetId + ":" + row.id) ?? MAX_EXTRA_DIRECTORIES;
+    return settings
       .filter((setting) => setting.key.startsWith(SETTING_PREFIX))
       .map(parseSetting)
       .filter((value): value is ExtraDirectoryRecord => value !== undefined)
-      .sort((left, right) => left.workspaceId.localeCompare(right.workspaceId) || left.path.localeCompare(right.path));
+      .sort((left, right) => left.workspaceId.localeCompare(right.workspaceId) || rank(left) - rank(right) || left.path.localeCompare(right.path));
+  }
+
+  // Only ordinary approvals are editable here. Keep task selections and the
+  // workbench projection out of the list and the compare-and-swap stamp.
+  projectSnapshot(targetId: string) {
+    const records = this.#ordinary(targetId);
+    const order = this.store.findSetting("target", targetId, PROJECT_ORDER);
+    const stamp = JSON.stringify([this.store.getTarget(targetId).revision.toString(), order?.revision.toString(),
+      ...records.map(entry => [entry.id, entry.revision.toString()])]);
+    return { records, stamp };
+  }
+
+  /** Resolve paths after explicit approval. Invoke the returned closure inside
+   * the same store transaction as the target and operation receipt. */
+  async prepareProjectReplacement(targetId: string, expectedStamp: string, directories: readonly ProjectDirectoryInput[],
+    assertCurrent: () => void): Promise<() => boolean> {
+    const invalid = () => directoryError("PROJECT_DIRECTORY_CHANGED", "The reviewed project directories changed.",
+      "Review the current project and use only canonical additional directories.");
+    assertCurrent();
+    const target = this.store.getTarget(targetId);
+    const current = this.projectSnapshot(targetId);
+    if (target.descriptor.remoteWorkspace || target.descriptor.managed || expectedStamp !== current.stamp || directories.length > 10) throw invalid();
+    const idFor = (path: string) => stableDirectoryId(targetId, path);
+    const desired = new Map<string, { path: string; access: ExtraDirectoryAccess; dev?: bigint; ino?: bigint }>();
+    for (const directory of directories) {
+      const { path, access } = directory;
+      if (!isAbsolute(path) || path !== resolve(path) || path !== path.trim() || samePath(path, target.descriptor.workspaceRoot)
+        || (access !== "read_only" && access !== "read_write")) throw invalid();
+      const id = idFor(path);
+      if (desired.has(id)) throw invalid();
+      const existing = current.records.find(row => row.id === id);
+      if (existing) {
+        if (existing.access !== access || existing.path !== path) throw invalid();
+        desired.set(id, { path, access });
+        continue;
+      }
+      if (access !== "read_write" || !target.descriptor.trusted || await canonicalDirectory(path) !== path) throw invalid();
+      assertCurrent();
+      const info = await lstat(path, { bigint: true });
+      assertCurrent();
+      if (!info.isDirectory() || info.isSymbolicLink()) throw invalid();
+      desired.set(id, { path, access, dev: info.dev, ino: info.ino });
+    }
+    return () => {
+      assertCurrent();
+      if (this.projectSnapshot(targetId).stamp !== expectedStamp) throw invalid();
+      const order = [...desired.keys()];
+      if (order.length === current.records.length && current.records.every((row, i) => row.id === order[i])) return false;
+      const now = Date.now();
+      for (const [id, entry] of desired) {
+        if (entry.dev === undefined) continue;
+        const info = lstatSync(entry.path, { bigint: true });
+        if (!info.isDirectory() || info.isSymbolicLink() || info.dev !== entry.dev || info.ino !== entry.ino
+          || realpathSync.native(entry.path) !== entry.path) throw invalid();
+        const value: PersistedExtraDirectory = { id, targetId, workspaceId: workspaceIdForTarget(target),
+          access: entry.access, path: entry.path, approved: true, approvedAt: now };
+        this.store.setSetting("target", targetId, SETTING_PREFIX + id, value, now);
+      }
+      for (const row of current.records) if (!desired.has(row.id)) this.store.deleteSetting("target", targetId, SETTING_PREFIX + row.id);
+      if (order.length) this.store.setSetting("target", targetId, PROJECT_ORDER, order, now);
+      else this.store.deleteSetting("target", targetId, PROJECT_ORDER);
+      return true;
+    };
   }
 
   listForTarget(targetId: string): readonly ExtraDirectoryRecord[] {
@@ -159,7 +236,7 @@ export class ExtraDirectoryManager {
     if (!grant?.current()) return ordinary;
     const byId = new Map(ordinary.map((entry) => [entry.id, entry]));
     for (const { record, current } of grant.records) if (!current || current()) byId.set(record.id, record);
-    return [...byId.values()].sort((left, right) => left.path.localeCompare(right.path));
+    return [...byId.values()];
   }
 
   assertCurrent(targetId: string, directories: readonly ApprovedDirectory[]): void {

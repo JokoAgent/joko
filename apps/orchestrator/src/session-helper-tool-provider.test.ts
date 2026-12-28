@@ -15,6 +15,7 @@ import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
+import { ExtraDirectoryManager } from "./extra-directory-manager.js";
 import { peerModelPage, remoteModelDirectory, validModelPage } from "./task-control-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
@@ -51,12 +52,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(71);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(71);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(73);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(73);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(37);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(39);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -69,7 +70,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 37 },
+        { name: "control", tool_count: 39 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -116,6 +117,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       "steer_session",
       "stop_session_turn",
       "list_projects",
+      "get_project_info",
+      "update_project_info",
       "rename_project",
       "remove_project",
       "create_project",
@@ -1803,6 +1806,89 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.getTarget("independent")).toEqual(independent);
     expect(store.getSession("session-a")).toEqual(task);
     expect(existsSync(roots.a)).toBe(true);
+  });
+
+  it("reads and edits a reviewed local profile atomically and preserves existing roots, task choices and workbench grants", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "profile", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const backend = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }) });
+    const manager = new ExtraDirectoryManager(store);
+    const target = store.getTarget("target-b");
+    const task = store.getSession("session-b");
+    const id = target.descriptor.id;
+    const key = "local:" + roots.b;
+    const path = join(roots.base, "new-root");
+    const old = join(roots.base, "first");
+    const separate = join(roots.base, "workbench");
+    for (const root of [path, old, separate]) mkdirSync(root);
+    manager.replaceWorkbenchGrant({ targetId: id, revision: 1n, directories: [{ path: separate, addedAt: NOW }], current: () => true });
+    const initial = await manager.add({ workspaceId: id, serverPath: old, access: "read_only" });
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const refresh = vi.fn(async (_id: string) => {});
+    const publish = vi.fn(), acceptProjectProfile = vi.fn();
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(), revoke: () => () => {},
+      directories: { manager, refresh }, publish, redact: text => text.replace(/sensitive/gu, "[redacted]") });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const input = { ...context("session-b", id), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "profile-input", runId: "current", attemptId: "attempt" }, acceptProjectProfile, effectIdentity: "a".repeat(64) };
+    const read = (project_key = key) => callNested(provider, "get_project_info", { project_key }, input);
+    const write = (request: string, value: unknown, field = "profile", extra = {}) => callNested(provider, "update_project_info",
+      { project_key: key, field, value, ...extra }, { ...input, requestIdentity: request.repeat(64) });
+    const original = { path: old, access: "read" };
+    const added = { path, access: "write" };
+    const profile = { name: "Delivery", icon: "symbol:Rocket:blue", directories: [added, original] };
+    expect(resultData(await read())).toMatchObject({ project: { project_key: key, device: "local", main_directory: roots.b,
+      settings_version: 9, name: null, icon: null, notifications_muted: false, directories_supported: true, directories: [original] } });
+    expect(errorData(await read("local:" + path))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    for (const bad of [{}, { name: "sensitive" }, { icon: "text:abc" }, { name: "x", trusted: false },
+      { directories: [{ ...added, access: "read" }] }, { directories: [{ ...original, access: "write" }] }, { directories: [added, added] },
+      { directories: [{ ...added, path: roots.b }] }, { directories: Array(11).fill(added) }, { directories: [{ ...added, nickname: "extra" }] }]) {
+      expect(errorData(await write("1", bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await write("1", "true", "notificationsMuted"))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await write("1", profile, "profile", { device: "foreign" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await write("2", profile))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await write("2", profile))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledOnce();
+    expect(store.getTarget(id)).toEqual(target);
+    expect(manager.projectSnapshot(id).records).toEqual([initial]);
+    expect(resultData(await write("3", profile))).toMatchObject({ saved: true, replayed: false });
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.id, risk: "high",
+      summary: expect.stringContaining(path), tool: "update_project_info" }), expect.any(AbortSignal));
+    expect(acceptProjectProfile).toHaveBeenCalledExactlyOnceWith(store.getTarget(id).revision, "Delivery", { projectIcon: profile.icon });
+    expect(publish).toHaveBeenCalledExactlyOnceWith(id, roots.b, "Delivery");
+    expect(resultData(await write("3", profile))).toMatchObject({ saved: true, replayed: true });
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(id);
+    expect(manager.resolveSelection(id, [initial.id])).toEqual([initial]);
+    expect(resultData(await read())).toMatchObject({ project: { ...profile, notifications_muted: false } });
+    const saved = new ExtraDirectoryManager(store).projectSnapshot(id).records;
+    expect(saved.map(row => row.path)).toEqual([path, old]);
+    expect(resultData(await write("4", { directories: [original, added] }))).toMatchObject({ saved: true });
+    expect(manager.projectSnapshot(id).records).toEqual([initial, saved[0]]);
+    expect(resultData(await write("5", true, "notificationsMuted"))).toMatchObject({ saved: true });
+    expect(resultData(await read())).toMatchObject({ project: { ...profile, notifications_muted: true, directories: [original, added] } });
+    expect(resultData(await write("6", { name: "", icon: null }))).toMatchObject({ saved: true });
+    expect(resultData(await read())).toMatchObject({ project: { name: null, icon: null, directories: [original, added] } });
+    refresh.mockRejectedValueOnce(new Error("backend offline"));
+    expect(resultData(await write("7", { directories: [] }))).toMatchObject({ saved: true, runtime_refresh_pending: true });
+    expect(manager.projectSnapshot(id).records).toEqual([]);
+    expect(manager.listForTarget(id).map(row => row.path)).toEqual([separate]);
+    expect(resultData(await write("7", { directories: [] }))).toEqual({ saved: true, operation_id: "helper-update-project-info-" + "7".repeat(64), replayed: true });
+    expect(refresh).toHaveBeenCalledTimes(4);
+    expect(store.getSession("session-b")).toEqual(task);
+    approve.mockImplementationOnce(async () => { await manager.add({ workspaceId: id, serverPath: old, access: "read_only" }); return true; });
+    expect(errorData(await write("8", { ...profile, directories: [added] }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.getTarget(id).descriptor).toEqual(target.descriptor);
+    const unsafe = join(roots.base, "unsafe");
+    symlinkSync(path, unsafe, "junction");
+    expect(errorData(await write("9", { name: "No", directories: [{ path: unsafe, access: "write" }] }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.getTarget(id).descriptor).toEqual(target.descriptor);
+    expect(manager.projectSnapshot(id).records.map(row => row.path)).toEqual([old]);
   });
 
   it("renames only the reviewed local project and never moves, reveals, or retargets its tasks", async () => {

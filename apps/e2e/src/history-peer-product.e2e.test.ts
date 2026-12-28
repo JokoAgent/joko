@@ -864,6 +864,75 @@ it("registers and allocates local projects from the approved Pi task without gra
   } finally { await fixture.close(); }
 });
 
+it("saves a project profile and its ordered roots through the current Pi owner and rereads the same project after a new turn",
+  { timeout: 120_000 }, async () => {
+    const replies: { ok: boolean; data?: { project?: { name: string | null } } }[] = [];
+    let projectKey = "";
+    let extra = "";
+    const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: ({ request }) => {
+        const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+        if (last?.role === "tool") replies.push(JSON.parse(last.content));
+        if (replies.length === 4 && last?.role === "tool") return { kind: "text", text: "The project is saved." };
+        switch (replies.length) {
+          case 0: case 3: case 4: return tool("get_project_info", { project_key: projectKey });
+          case 1: return tool("update_project_info", { project_key: projectKey, field: "profile",
+            value: { name: "Review project", icon: "text:RP:teal", directories: [{ path: extra, access: "write" }] } });
+          case 2: return tool("update_project_info", { project_key: projectKey, field: "notificationsMuted", value: true });
+          default: return { kind: "text", text: "The settings are still available." };
+        }
+      } });
+    const refresh = vi.spyOn(PiBackendAdapter.prototype, "setExtraDirectories");
+    try {
+      const owner = authorizeDesktop(fixture, "Profile owner");
+      const other = authorizeDesktop(fixture, "Different owner");
+      const { store, sessionHost } = fixture.application;
+      const caller = await createTask(owner, "Review project settings");
+      const original = store.getSession(caller).descriptor;
+      const target = store.getTarget(original.targetId).descriptor;
+      projectKey = "local:" + target.workspaceRoot;
+      extra = join(await realpath(fixture.rootDirectory), "project-extra");
+      await mkdir(extra);
+      const run = async (prompt: string) => queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(caller, BigInt(original.binding.generation), prompt)));
+      const first = await run("Review this project, set the requested name and icon, add the folder and mute completions.");
+      const seen = new Set<string>();
+      for (const index of [0, 1]) {
+        const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId: first, status: "open" })[0],
+          entry => !!entry && !seen.has(entry.id), "the separate profile approval " + index, 30_000);
+        seen.add(open!.id);
+        expect(open!.payload).toMatchObject({ kind: "permission", toolName: "update_project_info",
+          summary: expect.stringContaining(index === 0 ? extra : target.workspaceRoot) });
+        const decide = (client: PairedClient) => submit(client.clients.operation, client.connectionId, resolvePermissionMutation({
+          connectionId: client.connectionId, generation: BigInt(open!.generation), interactionId: open!.id,
+          decision: PermissionDecisionKind.ALLOW_ONCE }));
+        await expect(decide(other)).rejects.toMatchObject({ code: Code.Unauthenticated });
+        expect(store.getInteraction(open!.id).status).toBe("open");
+        expect(sessionHost.extraDirectories.projectSnapshot(target.id).records).toHaveLength(index);
+        expect(store.projectNotificationsMuted(target.id)).toBe(false);
+        expect((await decide(owner)).state).toBe(OperationState.SUCCEEDED);
+      }
+      const complete = (runId: string) => waitFor(() => owner.clients.run.getRun({ runId }),
+        result => result.run?.state === RunState.SUCCEEDED, "project profile completion", 30_000);
+      await complete(first);
+      expect(refresh.mock.calls.some(([roots, context]) => context.target.id === target.id &&
+        roots.some(row => row.path === extra && row.access === "read_write"))).toBe(true);
+      const saved = { ok: true, data: { project: { project_key: projectKey, main_directory: target.workspaceRoot, name: "Review project",
+        icon: "text:RP:teal", notifications_muted: true, directories: [{ path: extra, access: "write" }] } } };
+      expect(replies).toMatchObject([
+        { ok: true, data: { project: { project_key: projectKey, settings_version: 9, directories: [], notifications_muted: false } } },
+        { ok: true, data: { saved: true, replayed: false } }, { ok: true, data: { saved: true, replayed: false } }, saved
+      ]);
+      expect((await owner.clients.target.getTarget({ targetId: target.id })).target).toMatchObject({
+        displayName: "Review project", projectIcon: "text:RP:teal", projectNotificationsMuted: true
+      });
+      await complete(await run("Check the saved project again."));
+      expect(replies).toHaveLength(5);
+      expect(replies[4]).toMatchObject(saved);
+      expect(store.getSession(caller).descriptor).toMatchObject({ targetId: original.targetId, binding: original.binding });
+    } finally { refresh.mockRestore(); await fixture.close(); }
+  });
+
 it.each(["configured", "registered"])("renames a project discovered by Pi only after each original owner decision without moving the active task (%s)",
   { timeout: 120_000 }, async mode => {
   const replies: { ok: boolean; data?: { projects?: { working_dir: string; alias: string | null }[] } }[] = [];

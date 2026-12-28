@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { create, toBinary } from "@bufbuild/protobuf";
 import { TaskControlPeerProjectPageSchema, TaskControlPeerProjectSchema, type TaskControlPeerProjectPage,
   type TaskControlPeerProjectQuery } from "@joko/contracts";
@@ -25,6 +25,21 @@ export function visibleProject(row: StoredTarget, includeHidden = false) {
 export function projectIdentity(row: StoredTarget) {
   const key = metadata(row).workspaceId;
   return typeof key === "string" && key ? key : row.descriptor.id;
+}
+
+export const localProjectKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+
+// Different Backend variants can share one registered workspace. Never guess
+// between independent registrations for the same path.
+export function captureLocalProject(store: OperationalStore, path: string) {
+  const rows = store.listTargets().filter(row => visibleProject(row, true)
+    && isAbsolute(row.descriptor.workspaceRoot) && localProjectKey(row.descriptor.workspaceRoot) === localProjectKey(path));
+  const root = rows.length === 1 ? rows[0] : rows.find(row => row.descriptor.id === projectIdentity(row));
+  if (!root || root.descriptor.workspaceRoot !== path || rows.some(row => projectIdentity(row) !== projectIdentity(root))) {
+    throw new SessionHelperError("PRECONDITION_FAILED", "The registered project changed. Check list_projects again.");
+  }
+  const stamp = JSON.stringify(rows.map(row => [row.descriptor.id, row.revision.toString()]).sort());
+  return { root, rows, stamp };
 }
 
 // Hiding a project changes navigation only. Keep the Backend variants together,

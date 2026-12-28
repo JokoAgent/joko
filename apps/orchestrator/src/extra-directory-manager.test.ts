@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,26 @@ afterEach(() => {
 });
 
 describe("ExtraDirectoryManager", () => {
+  it("rejects a swapped directory and rolls back a partial replacement with its project transaction", async () => {
+    const { store, root } = createFixture();
+    const target = store.getTarget("target-one");
+    const id = target.descriptor.id;
+    store.upsertTarget({ ...target.descriptor, managed: false }, target.metadata);
+    const manager = new ExtraDirectoryManager(store);
+    const paths = [join(root, "first"), join(root, "second")];
+    for (const path of paths) mkdirSync(path);
+    const prepare = () => manager.prepareProjectReplacement(id, manager.projectSnapshot(id).stamp,
+      paths.map(path => ({ path, access: "read_write" as const })), () => {});
+    const commit = await prepare();
+    renameSync(paths[1]!, join(root, "old"));
+    mkdirSync(paths[1]!);
+    expect(() => store.transaction(commit)).toThrow("changed");
+    expect(manager.list()).toEqual([]);
+    const replaced = await prepare();
+    const added = await manager.add({ workspaceId: "workspace-one", serverPath: paths[1]!, access: "read_only" });
+    expect(() => store.transaction(replaced)).toThrow("changed");
+    expect(manager.list()).toEqual([added]);
+  });
   it("derives all 50 workbench grants without consuming ordinary approvals, and revokes them with their owner", async () => {
     const fixture = createFixture(); const manager = new ExtraDirectoryManager(fixture.store); let current = true;
     const directories = Array.from({ length: 50 }, (_, index) => ({ path: join(fixture.root, `project-${index}`), addedAt: index + 1 }));
