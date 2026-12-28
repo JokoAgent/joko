@@ -19,6 +19,12 @@
 [hidden] { display: none !important; }
 html, body, #view, #stage { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { color: var(--text); background: var(--surface); }
+#view {
+  --region-top: 0px;
+  --region-left: 0px;
+  --region-width: 0px;
+  --region-height: 0px;
+}
 #stage { display: grid; place-items: center; }
 canvas { display: block; touch-action: none; user-select: none; }
 #pixel-sampler {
