@@ -1141,6 +1141,66 @@ struct ShapeReader {
   }
 };
 
+// A wheel step is sent to one previously sampled XID, never to the global
+// pointer. Recheck the stack, local X server, client process and coordinates.
+bool ScrollCaptureWindow(LayoutOwner& owner, int x, int y, int) {
+  if (x < 0 || y < 0 || x > 32767 || y > 32767 || !owner.server_pid) return false;
+  Connection connection(Clock::now() + kActivationTimeout);
+  ServerIdentity server{};
+  if (!connection.OpenDisplay() || !connection.ReadServer(&server) ||
+      uint32_t(server.peer.instance.process) != owner.server_pid || server.peer.instance.start_ticks != owner.server_ticks) return false;
+  const auto* res = xcb_get_extension_data(connection.get(), &xcb_res_id);
+  if (!res || !res->present) return false;
+  const auto version_cookie = xcb_res_query_version(connection.get(), 1, 2);
+  const auto version = connection.ReadReply<xcb_res_query_version_reply_t>(version_cookie.sequence);
+  if (!version || version->server_major != 1 || version->server_minor < 2) return false;
+  const auto at = [&](xcb_window_t parent) {
+    const auto request = xcb_translate_coordinates(connection.get(), connection.root(), parent, x, y);
+    return connection.ReadReply<xcb_translate_coordinates_reply_t>(request.sequence);
+  };
+  const auto top = at(connection.root());
+  if (!top || !top->same_screen || top->child != owner.window) return false;
+  const auto geometry = xcb_get_geometry(connection.get(), top->child);
+  const auto rect = connection.ReadReply<xcb_get_geometry_reply_t>(geometry.sequence);
+  if (!rect || rect->root != connection.root() || rect->x != owner.x || rect->y != owner.y ||
+      rect->width + 2 * rect->border_width != owner.width || rect->height + 2 * rect->border_width != owner.height) return false;
+  xcb_window_t target = top->child;
+  auto point = at(target);
+  for (int depth = 0; point && point->child && depth < 4; ++depth) {
+    if (std::find(owner.descendants.begin(), owner.descendants.end(), point->child) == owner.descendants.end()) return false;
+    target = point->child;
+    point = at(target);
+  }
+  if (!point || !point->same_screen || point->child || !Viewable(connection, target)) return false;
+  ProcessInstance client{};
+  if (!ReadOwner(connection, target, &client)) return false;
+  if (owner.scroll_window && (target != owner.scroll_window || uint32_t(client.process) != owner.pid ||
+      client.start_ticks != owner.start_ticks)) return false;
+  const auto confirm = at(connection.root());
+  if (!confirm || confirm->child != top->child) return false;
+  owner.scroll_window = target;
+  owner.pid = static_cast<uint32_t>(client.process);
+  owner.start_ticks = client.start_ticks;
+  xcb_button_press_event_t button{};
+  button.detail = 5;
+  button.root = connection.root();
+  button.event = target;
+  button.same_screen = true;
+  button.time = XCB_CURRENT_TIME;
+  button.root_x = x;
+  button.root_y = y;
+  button.event_x = point->dst_x;
+  button.event_y = point->dst_y;
+  for (const bool press : {true, false}) {
+    button.response_type = press ? XCB_BUTTON_PRESS : XCB_BUTTON_RELEASE;
+    button.state = press ? 0 : XCB_BUTTON_MASK_5;
+    const auto sent = xcb_send_event_checked(connection.get(), false, target, XCB_EVENT_MASK_NO_EVENT,
+        reinterpret_cast<const char*>(&button));
+    if (!connection.Checked(sent)) return false;
+  }
+  return true;
+}
+
 // XQueryTree orders siblings from back to front. Frame windows can have a
 // client child, so use the root stack and keep children inside their parent.
 void CaptureTree(Connection& connection, CaptureLayout& layout, ShapeReader& shapes, xcb_window_t parent,
@@ -1163,7 +1223,11 @@ void CaptureTree(Connection& connection, CaptureLayout& layout, ShapeReader& sha
     if (!shapes.append(connection, window, left + border, top + border, *bounds, false, mask) ||
         !shapes.append(connection, window, left + border, top + border, *bounds, true, mask)) continue;
     if (!layout.add(depth != 0, left, top, bounds->width + 2 * border, bounds->height + 2 * border)) continue;
-    if (!depth) layout.regions.emplace_back();
+    if (!depth) {
+      layout.regions.emplace_back();
+      layout.owners.push_back({window, 0, double(left), double(top), double(bounds->width + 2 * border),
+          double(bounds->height + 2 * border)});
+    } else layout.owners.back().descendants.push_back(window);
     const int index = static_cast<int>(layout.regions.back().size());
     layout.regions.back().push_back(std::move(mask));
     unsigned subtree = std::min(budget, 128u);
@@ -1178,7 +1242,13 @@ void SampleLayout(CaptureLayout& layout) {
   if (!connection.OpenDisplay()) return;
   unsigned budget = 4096;
   ShapeReader shapes(connection);
+  ServerIdentity server{};
+  const bool local = connection.ReadServer(&server);
   CaptureTree(connection, layout, shapes, connection.root(), 0, 0, -1, 0, budget);
+  if (local) for (auto& owner : layout.owners) {
+    owner.server_ticks = server.peer.instance.start_ticks;
+    owner.server_pid = static_cast<uint32_t>(server.peer.instance.process);
+  }
 }
 
 void DestroyOwner(void* data) {

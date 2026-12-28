@@ -61,6 +61,17 @@ bool MatchesFrame(const LayoutOwner& owner) {
       rect.left == owner.x && rect.top == owner.y && rect.right - rect.left == owner.width && rect.bottom - rect.top == owner.height;
 }
 
+bool ScrollCaptureWindow(LayoutOwner& owner, int x, int y, int distance) {
+  if (x < -32768 || x > 32767 || y < -32768 || y > 32767 || !MatchesFrame(owner)) return false;
+  const POINT point{x, y};
+  HWND hit = WindowFromPoint(point);
+  DWORD pid = 0;
+  if (!hit || GetAncestor(hit, GA_ROOT) != reinterpret_cast<HWND>(owner.window) ||
+      !GetWindowThreadProcessId(hit, &pid) || pid != owner.pid || !IsWindowEnabled(hit)) return false;
+  return MatchesFrame(owner) && WindowFromPoint(point) == hit &&
+      PostMessageW(hit, WM_MOUSEWHEEL, MAKEWPARAM(0, -distance), MAKELPARAM(x, y));
+}
+
 void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y) {
   using Microsoft::WRL::ComPtr;
   using Clock = std::chrono::steady_clock;

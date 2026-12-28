@@ -178,8 +178,8 @@ export async function beginRegionRecording(format, grant, options) {
           previous = frame;
         } else {
           const offset = regionScrollOffset(previous, frame);
-          if (offset === undefined) { options.unmatched(); return; }
-          if (offset === 0) return;
+          if (offset === undefined) { options.sample?.(undefined); options.unmatched(); return; }
+          if (offset === 0) { options.sample?.(0); return; }
           position += offset;
           const before = Math.max(0, firstRow - position);
           const after = Math.max(0, position + frame.height - afterLastRow);
@@ -191,6 +191,7 @@ export async function beginRegionRecording(format, grant, options) {
           if (after) { parts.push(regionScrollExtraRows(frame, after)); afterLastRow = position + frame.height; }
           previous = frame;
           options.progress({ seconds, height: afterLastRow - firstRow });
+          options.sample?.(offset);
         }
       } catch (error) { fail(error); }
     };

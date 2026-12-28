@@ -1,5 +1,6 @@
 import { createRegionFrame } from "./region-capture-frame.js";
 import { mountImageViewport } from "./region-capture-viewport.js";
+import { CaptureAutoScroll } from "./region-capture-automatic.js";
 import { WindowSelection } from "./region-capture-window.js";
 import { createCaptureInk } from "./region-capture-ink.js";
 import { markSize } from "./region-capture-annotations.js";
@@ -79,11 +80,14 @@ const chinese = {
   scroll: "滚动截图", video: "录制视频", audio: "音频", microphone: "麦克风", systemAudio: "电脑声音",
   videoFormat: "视频格式", replay: "重新播放", minimize: "最小化", saved: "已保存", copied: "已复制",
   fitWidth: "适应宽度", fit: "适应窗口", actual: "原始大小",
+  automatic: "自动滚动", manual: "停止滚动", manualHint: "请手动滚动", autoFailed: "无法自动滚动，请手动滚动或检查辅助功能权限。",
   playbackFailed: "无法预览录制内容，仍可保存文件。", videoFailed: "无法录制 MP4，请检查权限或尝试 WebM。",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
 };
 const english = {
+  automatic: "Auto-scroll", manual: "Stop scrolling", manualHint: "Scroll manually",
+  autoFailed: "Auto-scroll unavailable. Scroll manually or check Accessibility access.",
   languageFailed: "Could not save the translation language. Try again.", languageUnavailable: "Screenshot translation language unavailable.",
   unavailable: "Screen capture could not complete.", noWindows: "No capturable windows are available.",
   select: "Choose a window", closed: "The action did not complete.",
@@ -473,6 +477,26 @@ async function startRecording(format) {
   try {
     const capture = await bridge.startLive(format, microphone, systemAudio);
     recording.dimensions = capture.width + " × " + capture.height;
+    const auto = element("auto-scroll");
+    auto.hidden = !(format === "scroll" && capture.autoScroll && bridge.autoScroll);
+    auto.disabled = false;
+    auto.textContent = copy.automatic;
+    auto.setAttribute("aria-pressed", "false");
+    auto.removeAttribute("title");
+    if (!auto.hidden) recording.scroll = new CaptureAutoScroll(command => bridge.autoScroll(command), state => {
+      if (activeRecording !== recording) return;
+      const active = state === "starting" || state === "automatic";
+      auto.textContent = active ? copy.manual : copy.automatic;
+      auto.setAttribute("aria-pressed", String(active));
+      if (state === "unavailable") {
+        auto.title = copy.autoFailed;
+        recording.unavailable = true;
+        element("live-status").textContent = copy.manualHint;
+      } else {
+        auto.removeAttribute("title");
+        recording.unavailable = false;
+      }
+    });
     recording.abort.signal.throwIfAborted();
     recording.runtime = await beginRegionRecording(format, capture, {
       microphone, systemAudio, signal: recording.abort.signal,
@@ -483,8 +507,9 @@ async function startRecording(format) {
         return bridge.showLive();
       },
       progress: ({ seconds, height }) => {
-        element("live-status").textContent = format === "scroll" ? `${copy.scrolling} · ${height} px` : `${copy.recording} · ${seconds}s`;
+        element("live-status").textContent = format === "scroll" ? `${recording.unavailable ? copy.manualHint : copy.scrolling} · ${height} px` : `${copy.recording} · ${seconds}s`;
       },
+      sample: offset => recording.scroll?.sample(offset),
       unmatched: () => { element("live-status").textContent = copy.joining; },
       finish: () => { setTimeout(() => { if (activeRecording === recording) void finishRecording(); }, 0); }
     });
@@ -505,6 +530,7 @@ async function finishRecording() {
     return;
   }
   recording.finishing = true;
+  recording.scroll?.stop();
   busy = true;
   try {
     const result = await recording.runtime.finish();
@@ -590,10 +616,16 @@ element("minimize-recording").addEventListener("click", () => {
   if (mode === "recording" && !busy) void bridge.minimizeRecording?.().catch(() => notice(copy.unavailable));
 });
 element("finish").addEventListener("click", () => { void finishRecording(); });
+element("auto-scroll").addEventListener("click", () => {
+  const record = activeRecording;
+  if (record?.runtime && !record.paused && !record.finishing) void record.scroll?.toggle();
+});
 element("pause").addEventListener("click", () => {
   const record = activeRecording;
   if (!record?.runtime || record.finishing) return;
   record.paused = !record.paused;
+  if (record.paused) record.scroll?.stop();
+  element("auto-scroll").disabled = record.paused;
   record.runtime.pause(record.paused);
   element("pause").textContent = record.paused ? copy.resume : copy.pause;
 });
@@ -628,6 +660,7 @@ window.addEventListener("pagehide", () => {
   if (pendingPaint) cancelAnimationFrame(pendingPaint);
   pendingPaint = 0;
   activeRecording?.abort.abort();
+  activeRecording?.scroll?.stop();
   if (playbackUrl) URL.revokeObjectURL(playbackUrl);
   playbackUrl = recordedBlob = undefined;
 }, { once: true });

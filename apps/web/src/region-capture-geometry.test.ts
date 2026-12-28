@@ -1,10 +1,58 @@
 import { expect, it, vi } from "vitest";
 import { WindowSelection } from "./region-capture-window.js";
 import { imageScale } from "./region-capture-viewport.js";
+import { CaptureAutoScroll } from "./region-capture-automatic.js";
 import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, remapRegionPoint, type RegionHandle } from "./region-capture-geometry.js";
 
 const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
 const selection = { left: 200, top: 100, right: 520, bottom: 320 };
+
+it("advances only an active scrolling capture and stops on drift, a moved target or eight still frames", async () => {
+  const request = vi.fn(async (_command: string) => true);
+  const state = vi.fn();
+  const scroll = new CaptureAutoScroll(request, state);
+  scroll.sample(0);
+  expect(request).not.toHaveBeenCalled();
+  await scroll.toggle();
+  for (let i = 0; i < 7; i++) { scroll.sample(0); await Promise.resolve(); await Promise.resolve(); }
+  expect(request.mock.calls.map(([command]) => command)).toEqual(["start", ...Array(7).fill("step")]);
+  scroll.sample(0);
+  expect(request).toHaveBeenLastCalledWith("stop");
+  await scroll.toggle();
+  scroll.sample(undefined);
+  expect(state).toHaveBeenLastCalledWith("manual");
+  await scroll.toggle();
+  request.mockResolvedValueOnce(false);
+  scroll.sample(26);
+  await vi.waitFor(() => expect(state).toHaveBeenLastCalledWith("unavailable"));
+  const count = request.mock.calls.length;
+  scroll.sample(26);
+  expect(request).toHaveBeenCalledTimes(count);
+});
+
+it("ignores an automatic start or wheel receipt after pause and coalesces outstanding samples", async () => {
+  let release!: (value: boolean) => void;
+  const wait = () => new Promise<boolean>(resolve => { release = resolve; });
+  const request = vi.fn(async (_command: string) => true).mockImplementationOnce(wait);
+  const state = vi.fn();
+  const scroll = new CaptureAutoScroll(request, state);
+  const starting = scroll.toggle();
+  scroll.stop();
+  release(true);
+  await starting;
+  expect(state).toHaveBeenLastCalledWith("manual");
+  await scroll.toggle();
+  request.mockImplementationOnce(wait);
+  scroll.sample(5);
+  scroll.sample(5);
+  scroll.stop();
+  await scroll.toggle();
+  release(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(state).toHaveBeenLastCalledWith("automatic");
+  expect(request.mock.calls.map(([command]) => command)).toEqual(["start", "stop", "start", "step", "stop", "start"]);
+});
 
 it("fits long screenshots by width or by both axes without enlarging small images", () => {
   const stage = { clientWidth: 832, clientHeight: 512 };

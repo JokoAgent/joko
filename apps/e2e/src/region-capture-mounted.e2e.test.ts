@@ -462,7 +462,14 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
     let preview: Uint8Array | undefined;
     Object.assign(window, { regionTest: evidence, jokoRegionCapture: {
       read: async () => ({ ...await initial(), mode: "screen", locale: "en", dark: false, attachAvailable: true }),
-      select: initial, startLive: (mode: string) => { evidence.modes.push(mode); return { selection, width, height, shortcutStops: false }; },
+      select: initial, startLive: (mode: string) => {
+        evidence.modes.push(mode);
+        return { selection, width, height, shortcutStops: false, autoScroll: mode === "scroll" };
+      },
+      autoScroll: async (command: string) => {
+        if (command === "step") evidence.draw(24);
+        return true;
+      },
       action, recordingAction: (name: string) => {
         if (!preview) throw new Error("Missing validated preview");
         return action(name, preview);
@@ -490,6 +497,21 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.getByText("Scroll within the selected area · 90 px").waitFor();
   await page.evaluate(() => Reflect.get(window, "regionTest").draw(24));
   await page.getByText("Scroll within the selected area · 114 px").waitFor();
+  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await page.getByRole("button", { name: "Attach to draft", exact: true }).click();
+  await expect.poll(async () => (await evidence()).actions.at(-1)?.action).toBe("attach");
+  expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);
+  await open();
+  await page.getByRole("button", { name: "Scrolling capture" }).click();
+  await page.getByText("Scroll within the selected area · 90 px").waitFor();
+  const automatic = page.getByRole("button", { name: "Auto-scroll", exact: true });
+  await automatic.click();
+  await page.getByText("Scroll within the selected area · 114 px").waitFor();
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  expect(await automatic.isDisabled()).toBe(true);
+  expect(await automatic.getAttribute("aria-pressed")).toBe("false");
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  expect(await automatic.isEnabled()).toBe(true);
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByText("160 × 114", { exact: true }).waitFor();
   const editor = page.locator("#capture");

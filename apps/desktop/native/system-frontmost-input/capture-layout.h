@@ -15,6 +15,13 @@ struct LayoutOwner {
   uintptr_t window;
   uint32_t pid;
   double x, y, width, height;
+#ifdef __linux__
+  uintptr_t scroll_window = 0;
+  uint64_t start_ticks = 0;
+  uint64_t server_ticks = 0;
+  uint32_t server_pid = 0;
+  std::vector<uint32_t> descendants;
+#endif
 };
 
 struct CaptureLayout {
@@ -41,6 +48,7 @@ struct CaptureLayout {
 };
 
 void SampleLayout(CaptureLayout& layout);
+bool ScrollCaptureWindow(LayoutOwner& owner, int x, int y, int distance);
 #if defined(_WIN32) || defined(__APPLE__)
 void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y);
 #endif
@@ -109,6 +117,43 @@ bool LayoutNumbers(napi_env env, const std::vector<double>& coordinates, napi_va
   return true;
 }
 
+// Private to Main. The overlay supplies no window identity, position,
+// direction, or wheel amount. A failed check ends the automatic capture.
+napi_value AdvanceCapture(napi_env env, napi_callback_info info) {
+  size_t count = 4;
+  napi_value args[4], result;
+  void* data = nullptr;
+  uint32_t index = 0;
+  int32_t x = 0, y = 0, distance = 0;
+  bool ok = false;
+  if (napi_get_cb_info(env, info, &count, args, nullptr, &data) == napi_ok && count == 4 && data &&
+      napi_get_value_uint32(env, args[0], &index) == napi_ok && napi_get_value_int32(env, args[1], &x) == napi_ok &&
+      napi_get_value_int32(env, args[2], &y) == napi_ok && napi_get_value_int32(env, args[3], &distance) == napi_ok &&
+      distance > 0 && distance <= 120) {
+    auto& owners = *static_cast<std::vector<LayoutOwner>*>(data);
+    if (index < owners.size()) {
+      auto& owner = owners[index];
+      if (owner.window && x >= owner.x && y >= owner.y && x < owner.x + owner.width && y < owner.y + owner.height) {
+        try { ok = ScrollCaptureWindow(owner, x, y, distance); } catch (...) { ok = false; }
+      }
+    }
+  }
+  return napi_get_boolean(env, ok, &result) == napi_ok ? result : nullptr;
+}
+
+void BindLayoutAction(napi_env env, napi_value rows, const char* name, napi_callback callback,
+                      std::vector<LayoutOwner>* owners) {
+  napi_value action;
+  if (!owners || napi_create_function(env, name, NAPI_AUTO_LENGTH, callback, owners, &action) != napi_ok ||
+      napi_add_finalizer(env, action, owners, [](napi_env, void* value, void*) {
+        delete static_cast<std::vector<LayoutOwner>*>(value);
+      }, nullptr, nullptr) != napi_ok) {
+    delete owners;
+    return;
+  }
+  napi_set_named_property(env, rows, name, action);
+}
+
 napi_value LayoutRows(napi_env env, CaptureLayout& layout) {
   napi_value rows;
   if (napi_create_array_with_length(env, layout.windows.size(), &rows) != napi_ok) return nullptr;
@@ -128,16 +173,11 @@ napi_value LayoutRows(napi_env env, CaptureLayout& layout) {
     if (napi_set_element(env, rows, i, row) != napi_ok) return nullptr;
   }
   if (!layout.owners.empty() && layout.owners.size() == layout.windows.size()) {
-    auto* owners = new (std::nothrow) std::vector<LayoutOwner>(std::move(layout.owners));
-    napi_value query;
-    if (!owners || napi_create_function(env, "elements", NAPI_AUTO_LENGTH, CaptureElements, owners, &query) != napi_ok ||
-        napi_add_finalizer(env, query, owners, [](napi_env, void* value, void*) {
-          delete static_cast<std::vector<LayoutOwner>*>(value);
-        }, nullptr, nullptr) != napi_ok) {
-      delete owners;
-      return rows;
-    }
-    napi_set_named_property(env, rows, "elements", query);
+#if defined(_WIN32) || defined(__APPLE__)
+    try { BindLayoutAction(env, rows, "elements", CaptureElements, new std::vector<LayoutOwner>(layout.owners)); }
+    catch (...) { return rows; }
+#endif
+    BindLayoutAction(env, rows, "scroll", AdvanceCapture, new (std::nothrow) std::vector<LayoutOwner>(std::move(layout.owners)));
   }
   return rows;
 }

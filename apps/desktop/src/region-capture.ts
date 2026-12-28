@@ -73,6 +73,7 @@ interface RecordingPreview {
 }
 
 export const REGION_CAPTURE_IPC = {
+  scroll: "joko:region-capture:live:scroll",
   minimizeEditor: "joko:region-capture:editor:minimize",
   elements: "joko:region-capture:elements",
   color: "joko:region-capture:color", pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
@@ -95,6 +96,10 @@ interface RegionLiveCapture {
   readonly originalBounds: Rectangle;
   readonly controls?: Rectangle;
   grantAvailable: boolean;
+  advance?: () => boolean;
+  shown: boolean;
+  automatic: boolean;
+  lastStep: number;
 }
 
 export function regionCaptureCrop(value: unknown, image: { width: number; height: number }): Rectangle | undefined {
@@ -251,10 +256,35 @@ export class DesktopRegionCapture {
         window.setBounds(live.controls, false);
         window.showInactive();
       }
+      live.shown = true;
+    });
+    ipc.handle(REGION_CAPTURE_IPC.scroll, (event, command: unknown, ...extra: unknown[]) => {
+      const live = this.#requireLive(event);
+      if (extra.length || live.mode !== "scroll" || !live.shown || live.grantAvailable || !live.advance || !live.controls
+        || (command !== "start" && command !== "step" && command !== "stop")) {
+        throw new Error("Automatic scrolling is unavailable.");
+      }
+      if (command === "stop") { live.automatic = false; return true; }
+      if (command === "start") {
+        if (process.platform === "darwin" && !systemPreferences.isTrustedAccessibilityClient(false)) {
+          systemPreferences.isTrustedAccessibilityClient(true);
+          return false;
+        }
+        live.automatic = true;
+        return true;
+      }
+      if (!live.automatic) return false;
+      const now = performance.now();
+      if (now - live.lastStep < 160) return true;
+      live.lastStep = now;
+      try { live.automatic = live.advance(); }
+      catch { live.automatic = false; }
+      return live.automatic;
     });
     ipc.handle(REGION_CAPTURE_IPC.endLive, (event, keepOutput: unknown, bytes: unknown) => {
       const live = this.#requireLive(event);
       if (typeof keepOutput !== "boolean") throw new TypeError("Screen recording outcome is invalid.");
+      live.automatic = false;
       const output = live.surface.output;
       if (keepOutput && live.mode === "scroll") {
         if (!output || !(bytes instanceof Uint8Array) || bytes.length < 33) throw new Error("Missing scrolling screenshot.");
@@ -315,6 +345,7 @@ export class DesktopRegionCapture {
       || [...this.#surfaces.values()].some(surface => surface.mode === "screen" && !surface.window.isDestroyed()))) return false;
     const live = this.#live;
     if (live !== undefined && !live.surface.window.isDestroyed()) {
+      live.automatic = false;
       live.surface.window.webContents.send(REGION_CAPTURE_IPC.stopLive);
       return false;
     }
@@ -478,8 +509,11 @@ export class DesktopRegionCapture {
     const dimension = (n: number) => mode === "mp4" ? 2 * Math.max(1, Math.floor(n * scale / 2)) : Math.max(1, Math.round(n * scale));
     const width = dimension(size.width), height = dimension(size.height);
     surface.output = { mode, width, height };
-    this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls, grantAvailable: true };
-    return { selection, width, height, shortcutStops: controls === undefined };
+    const advance = mode === "scroll" && controls && controls.width >= 400 && width >= 32 && height >= 32
+      ? surface.snapshot?.scrollTarget?.(selection) : undefined;
+    this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls, grantAvailable: true,
+      ...(advance && { advance }), shown: false, automatic: false, lastStep: -Infinity };
+    return { selection, width, height, shortcutStops: controls === undefined, ...(advance && { autoScroll: true }) };
   }
 
   #select(surface: CaptureSurface, image: NativeImage): CaptureImage {

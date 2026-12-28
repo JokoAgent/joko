@@ -514,8 +514,11 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   const shaped = execFile(sample, { timeout: 75_000 });
   try {
     const ready = createInterface({ input: shaped.stdout! });
-    const line = await ready[Symbol.asyncIterator]().next();
+    const messages = ready[Symbol.asyncIterator]();
+    const line = await messages.next();
     expect(line.value).toBe("ready");
+    const events: string[] = [];
+    ready.on("line", value => events.push(value));
     // Both holes must reach the second window. The accepted area still snaps
     // to the full window, never to the partial shape or the prior selection.
     for (const [x, y, size] of [[250, 300, [320, 240]], [470, 300, [400, 300]], [250, 470, [400, 300]]] as const) {
@@ -527,6 +530,27 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
       expect(await capture.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual(size);
       await closeX11Capture(application, capture);
     }
+    await button.click();
+    const scroll = await getCapture();
+    await scroll.locator('[data-mode="screen"] #capture').waitFor();
+    await scroll.mouse.move(240, 310);
+    await scroll.mouse.down();
+    await scroll.mouse.move(400, 400, { steps: 4 });
+    await scroll.mouse.up();
+    await scroll.locator("#scroll").click();
+    await scroll.locator('#live-status').filter({ hasText: "90 px" }).waitFor();
+    expect(events).toHaveLength(0);
+    await scroll.locator("#auto-scroll").click();
+    await expect.poll(() => events[0], { timeout: 10_000 }).toBe("front 5 320 355");
+    // The test X client does not repaint. Eight unchanged frames must stop
+    // scrolling, and all received presses must target the original center.
+    await scroll.locator('#auto-scroll[aria-pressed="false"]').waitFor();
+    expect(new Set(events)).toEqual(new Set(["front 5 320 355"]));
+    await scroll.locator("#finish").click();
+    await scroll.locator("[data-long-image] #viewport-actions").waitFor();
+    const detached = await application.browserWindow(scroll);
+    expect(await detached.evaluate(window => [window.isResizable(), window.isAlwaysOnTop()])).toEqual([true, false]);
+    await closeX11Capture(application, scroll);
   } finally { shaped.stdin?.end(); }
 });
 

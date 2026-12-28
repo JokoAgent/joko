@@ -47,6 +47,23 @@ vi.mock("electron", () => capture.electron);
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
 import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame } from "../src/region-capture-layout.js";
 
+it("binds automatic scroll exclusively to the matching private row at the selected display center", () => {
+  const scroll = vi.fn(() => true);
+  const top = Object.assign([-800, 0, 800, 800], { regions: [[-1, -1, 1, -800, 0, 200, 800]] });
+  const raw = Object.assign([[0, 0, 200, 200], top, [-800, 0, 800, 800]], { scroll });
+  const capture = captureWindowSnapshot(raw, { x: -800, y: 0, width: 800, height: 800 });
+  const behind = capture.scrollTarget?.({ left: 0.1, right: 0.9, top: 0, bottom: 1 });
+  const front = capture.scrollTarget?.({ left: 0.05, right: 0.2, top: 0.25, bottom: 0.5 });
+  expect(scroll).not.toHaveBeenCalled();
+  expect(behind?.()).toBe(true);
+  expect(scroll).toHaveBeenLastCalledWith(2, -400, 400, 120);
+  scroll.mockReturnValueOnce(false);
+  expect(front?.()).toBe(false);
+  expect(scroll).toHaveBeenLastCalledWith(1, -700, 300, 40);
+  expect(JSON.stringify(capture.windows)).not.toContain("scroll");
+  expect(captureWindowSnapshot([[0, 0, 800, 800]], { x: 0, y: 0, width: 800, height: 800 }).scrollTarget).toBeUndefined();
+});
+
 it("clips X11 shapes without filling single-pixel strips and rebases visible ancestry across displays", () => {
   const frame = { x: -100, y: 0, width: 100, height: 100 };
   const layout = [-140, 0, 130, 100, -140, 10, 20, 10, -110, 0, 30, 50, -100, 25, 30, 50];
@@ -205,6 +222,8 @@ it("detaches only a validated long image and keeps the editor bound to its origi
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   await expect(call("minimizeEditor")).rejects.toThrow();
   await call("startLive", "scroll", false, false);
+  await expect(call("scroll", "start")).rejects.toThrow();
+  await expect(call("scroll", "step", 8, 8)).rejects.toThrow();
   await expect(call("endLive", true)).rejects.toThrow();
   const wrongHeight = Buffer.from(capture.png);
   wrongHeight.writeUInt32BE(9, 20);

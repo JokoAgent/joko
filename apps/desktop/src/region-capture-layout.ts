@@ -84,14 +84,30 @@ const same = (a: CaptureBounds, b: CaptureBounds) =>
 
 /** The native query and its window identities stay in Main. Only geometry
  * within the frozen top window on this display may enter the overlay. */
-export function captureWindowSnapshot(raw: unknown, frame: Rectangle | undefined) {
+export function captureWindowSnapshot(raw: unknown, frame: Rectangle | undefined): CaptureWindowSnapshot {
   const rows: number[] = [];
   const windows = captureWindowRects(raw, frame, rows);
+  const wheel = Array.isArray(raw) && "scroll" in raw && typeof raw.scroll === "function"
+    ? raw.scroll as (row: number, x: number, y: number, pixels: number) => boolean : undefined;
+  const capture = { windows, ...(wheel && frame && {
+    scrollTarget(selection: CaptureBounds) {
+      const x = (selection.left + selection.right) / 2, y = (selection.top + selection.bottom) / 2;
+      const index = windows.findIndex(({ bounds, regions }) => {
+        const mask = regions?.[0];
+        return contains(bounds, x, y) && (!mask?.bounding || mask.bounding.some(piece => contains(piece, x, y)))
+          && (!mask?.input || mask.input.some(piece => contains(piece, x, y)));
+      });
+      if (index < 0) return;
+      const cx = Math.floor(frame.x + x * frame.width), cy = Math.floor(frame.y + y * frame.height);
+      const pixels = Math.min(120, Math.max(1, Math.floor((selection.bottom - selection.top) * frame.height / 5)));
+      return () => wheel(rows[index]!, cx, cy, pixels) === true;
+    }
+  }) };
   const query = Array.isArray(raw) && "elements" in raw && typeof raw.elements === "function"
     ? raw.elements as (index: number, x: number, y: number) => Promise<unknown> : undefined;
-  if (!query || !frame || !windows.length) return { windows };
+  if (!query || !frame || !windows.length) return capture;
   let busy = false;
-  return { windows, query: async (x: number, y: number) => {
+  return { ...capture, query: async (x: number, y: number) => {
     if (busy || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const index = windows.findIndex(window => contains(window.bounds, x, y));
     if (index < 0) return;
@@ -110,4 +126,10 @@ export function captureWindowSnapshot(raw: unknown, frame: Rectangle | undefined
   } };
 }
 
-export type CaptureWindowSnapshot = ReturnType<typeof captureWindowSnapshot>;
+export type CaptureWindowSnapshot = {
+  readonly windows: readonly CaptureWindow[];
+  readonly scrollTarget?: (selection: CaptureBounds) => (() => boolean) | undefined;
+  readonly query?: (x: number, y: number) => Promise<{
+    index: number; children: readonly CaptureBounds[]; preferred?: CaptureBounds;
+  } | undefined>;
+};

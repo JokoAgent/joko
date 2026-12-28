@@ -90,6 +90,25 @@ bool ElementFrame(AXUIElementRef element, CGRect* frame) {
       frame->size.width >= 3 && frame->size.height >= 3;
 }
 
+bool ScrollCaptureWindow(LayoutOwner& owner, int x, int y, int distance) {
+  @autoreleasepool {
+    if (!AXIsProcessTrusted() || !MatchesFrame(owner)) return false;
+    CaptureLayout current;
+    SampleLayout(current);
+    for (const auto& candidate : current.owners) {
+      if (x < candidate.x || x >= candidate.x + candidate.width || y < candidate.y || y >= candidate.y + candidate.height) continue;
+      if (candidate.window != owner.window || candidate.pid != owner.pid) return false;
+      const ScopedCF<CGEventRef> event(CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, -distance));
+      if (!event.get() || !MatchesFrame(owner) || !AXIsProcessTrusted()) return false;
+      CGEventSetLocation(event.get(), CGPointMake(x, y));
+      CGEventSetFlags(event.get(), 0);
+      CGEventPostToPid(static_cast<pid_t>(owner.pid), event.get());
+      return true;
+    }
+    return false;
+  }
+}
+
 void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, double y) {
   @autoreleasepool {
     if (!AXIsProcessTrusted() || !MatchesFrame(owner)) return;

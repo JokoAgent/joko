@@ -1,6 +1,7 @@
 // Private Xvfb fixture. Keep two undecorated windows stacked until stdin closes.
 #include <stdio.h>
 #include <stdlib.h>
+#include <poll.h>
 #include <xcb/xcb.h>
 #include <xcb/shape.h>
 
@@ -31,7 +32,18 @@ int main(void) {
       XCB_CLIP_ORDERING_UNSORTED, top, 0, 0, 1, &input));
   puts("ready");
   fflush(stdout);
-  getchar();
+  struct pollfd watch[] = {{0, POLLIN, 0}, {xcb_get_file_descriptor(connection), POLLIN, 0}};
+  while (poll(watch, 2, 75000) > 0 && !watch[0].revents && !xcb_connection_has_error(connection)) {
+    xcb_generic_event_t* event;
+    while ((event = xcb_poll_for_event(connection))) {
+      if ((event->response_type & 0x7f) == XCB_BUTTON_PRESS) {
+        xcb_button_press_event_t* press = (xcb_button_press_event_t*)event;
+        printf("%s %d %d %d\n", press->event == top ? "front" : "back", press->detail, press->root_x, press->root_y);
+        fflush(stdout);
+      }
+      free(event);
+    }
+  }
   xcb_disconnect(connection);
   return 0;
 }
