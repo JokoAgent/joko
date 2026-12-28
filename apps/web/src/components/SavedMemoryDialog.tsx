@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 import remarkGfm from "remark-gfm";
-import { partnerMemoryMessages, SavedMemoryEditor, validMemoryDraft, type SavedMemoryEntry, type SavedMemoryScope } from "@joko/contracts";
+import { partnerMemoryMessages, savedMemoryDraftKey, SavedMemoryEditor, validMemoryDraft, type SavedMemoryEntry, type SavedMemoryScope } from "@joko/contracts";
 import type { SavedMemoryApi } from "../saved-memory.js";
 import { Button, Modal } from "./ui.js";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
@@ -106,6 +106,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryD
     finally { if (!abort.signal.aborted) { request.current = undefined; setBusy(false); } }
   };
   const open = (id: string) => void act(async (current, signal) => {
+    if (api.drafts) await api.drafts.beforeOpen(savedMemoryDraftKey(current, id), signal);
     const [entry] = await api.browse(current, { case: "entryId", value: id }, signal);
     if (signal.aborted || !entry) return;
     setSelected(entry); setEditor(undefined); setConfirmDelete(false);
@@ -114,6 +115,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryD
     if (!selected || !confirmDelete || editor) return;
     void act(async (current, signal) => {
       await api.change(current, selected, undefined, signal);
+      api.drafts?.forget(savedMemoryDraftKey(current, selected.entryId));
       if (!signal.aborted) reload();
     });
   };
@@ -122,6 +124,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryD
     if (editor) {
       const saved = await editor.save();
       if (!editor.active || editor.snapshot().composing || !saved && !window.confirm(labels.discardBody)) return;
+      if (!saved) editor.discard();
       const next = editor.snapshot().latest ?? editor.snapshot().entry;
       if (next.revision !== selected?.revision) setContentVersion(version => version + 1);
       setSelected(next); setEditor(undefined); setError("");
@@ -154,6 +157,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryD
           <Button disabled={busy} tone="danger" onClick={() => setConfirmDelete(true)}>{labels.remove}</Button>
         </div>}
       </> : editor && editing ? <>
+        {editing.restored && <p role="status">{zh ? "已恢复未保存的记忆草稿。" : "Restored your unsaved memory draft."}</p>}
         {editing.latest && <div role="alert">
           <p>{labels.changed}</p>
           <strong>{editing.latest.title}</strong> {updated(editing.latest)}

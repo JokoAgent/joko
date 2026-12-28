@@ -234,6 +234,22 @@ mountedIt("opens the right same-title memory from the final Pi reply and recheck
     await page.reload();
     await reconnectSavedMountedNode(page, fixture.baseUrl);
     await open(1, "Project", project.body, personal.body);
+    const updated = "Revised before switching pages.";
+    let changes = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/ChangeSavedMemory")) changes++;
+    });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+    await dialog.locator("textarea").fill(updated);
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await dialog.locator("textarea").waitFor({ state: "detached" });
+    await waitFor(async () => makerMemory!.read(targetId, project.id), entry => entry.body === updated,
+      "the original project edit to finish after leaving the reply", 10_000);
+    await page.evaluate(id => { location.hash = "#/tasks/" + encodeURIComponent(id); }, sessionId);
+    await open(1, "Project", updated, personal.body);
+    expect(makerMemory!.read(targetId, project.id).revision).toBeGreaterThan(project.revision);
+    expect(changes).toBe(1);
     expect(fixture.providerRequests).toHaveLength(provider.length);
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });

@@ -1,5 +1,6 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { MemorySearchProvidersSchema } from "./gen/joko/v1/settings_pb.js";
+import { savedMemoryDraftKey, type MemoryDrafts } from "./memory-drafts.js";
 import type {
   MemorySearchProvider, MemorySearchProviders, SetMemorySearchProviderRequestSchema,
   BrowseSavedMemoryRequestSchema, BrowseSavedMemoryResponse, ChangeSavedMemoryRequestSchema, ChangeSavedMemoryResponse,
@@ -84,7 +85,8 @@ export function createSavedMemoryApi(client: SavedMemoryRpc, assertCurrent: (sig
   };
 }
 type Api = ReturnType<typeof createSavedMemoryApi>;
-export type SavedMemoryApi = Omit<Api, "reads" | "searchProviders"> & Partial<Pick<Api, "reads" | "searchProviders">>;
+export type SavedMemoryApi = Omit<Api, "reads" | "searchProviders"> & Partial<Pick<Api, "reads" | "searchProviders">>
+  & { readonly drafts?: MemoryDrafts };
 
 export type MemorySearchTask = { sessionId: string; runtimeGeneration: bigint };
 export type MemorySearchSelection = {
@@ -129,6 +131,7 @@ export function sameSavedMemoryRead(a: SavedMemoryRead, b: SavedMemoryRead): boo
 
 /** Recheck the turn before opening its original entry. An identical title is not an identity. */
 export async function openSavedMemoryRead(api: SavedMemoryApi, sessionId: string, read: SavedMemoryRead, signal: AbortSignal) {
+  if (read.scope && api.drafts) await api.drafts.beforeOpen(savedMemoryDraftKey(read.scope, read.entryId), signal);
   const rows = await api.reads?.(sessionId, [read.runId], signal);
   const current = rows?.get(read.runId)?.find(row => sameSavedMemoryRead(row, read));
   if (!current?.scope) throw new Error("The memory is no longer available for this turn.");

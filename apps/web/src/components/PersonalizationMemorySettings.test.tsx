@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi, MemorySearchProvidersSchema,
+import { MemoryDrafts, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi, MemorySearchProvidersSchema,
   GetMemorySearchProvidersResponseSchema, SetMemorySearchProviderResponseSchema,
   ListSavedMemoryReadsResponseSchema, ListSavedMemoryScopesResponseSchema, BrowseSavedMemoryResponseSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
@@ -143,18 +143,23 @@ async function openSavedEditor() {
     current = { ...original, ...draft, revision: original.revision + 1n };
     return current;
   });
-  const api = { scopes: vi.fn(async () => [scope]), browse, change };
-  await act(async () => root.render(<SavedMemoryDialog api={api} zh={false} onClose={vi.fn()} />));
+  const owner = new AbortController();
+  const api = { scopes: vi.fn(async () => [scope]), browse, change, drafts: new MemoryDrafts(owner.signal) };
+  const show = () => act(async () => root.render(<SavedMemoryDialog api={api} zh={false} onClose={vi.fn()} />));
+  const leave = () => act(async () => root.render(null));
+  await show();
   const click = async (label: string) => act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === label)!.click());
   await click("Language"); await click("Edit");
   const field = container.querySelector("textarea")!;
   const type = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const active = container.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(active, text);
+    active.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const remote = (body: string) => { current = { ...current, body, revision: current.revision + 1n }; return current; };
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  return { root, container, api, scope, field, click, type, remote, advance };
+  const reopen = async () => { await show(); await click("Language"); await click("Edit"); return container.querySelector("textarea")!; };
+  return { root, container, api, scope, field, click, type, remote, advance, owner, leave, show, reopen };
 }
 
 describe("PersonalizationMemorySettings", () => {
@@ -218,9 +223,104 @@ describe("PersonalizationMemorySettings", () => {
     await f.type("汉".repeat(2800)); await f.advance(900);
     expect(f.container.textContent).toContain("8192 UTF-8 bytes");
     await f.type("Portuguese");
+    f.owner.abort();
     await act(async () => f.root.render(null));
     await f.advance(1000);
     expect(f.api.change).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes a memory edit across navigation and reopens only after the final revision", async () => {
+    const f = await openSavedEditor();
+    vi.useFakeTimers();
+    let finish!: () => void;
+    f.api.change.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return f.remote("First");
+    });
+    await f.type("First"); await f.advance(800);
+    await f.type("Second"); await f.leave();
+    await f.show(); await f.click("Language");
+    expect(f.container.querySelector(".markdown-body")).toBeNull();
+    expect(f.api.change).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(f.api.change).toHaveBeenLastCalledWith(f.scope, expect.objectContaining({ revision: 4n }),
+      { title: "Language", body: "Second" }, expect.any(AbortSignal));
+    expect(f.container.querySelector(".markdown-body")?.textContent).toBe("Second");
+    await f.click("Edit");
+    expect(f.container.textContent).not.toContain("Restored");
+    await f.advance(1000);
+    expect(f.api.change).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores a failed background memory edit against the last confirmed write without resubmitting it", async () => {
+    const f = await openSavedEditor();
+    f.api.change.mockRejectedValueOnce(new Error("Unavailable"));
+    await f.type("French"); await f.leave();
+    expect(f.api.change).toHaveBeenCalledOnce();
+    expect((await f.reopen()).value).toBe("French");
+    expect(f.container.textContent).toContain("Restored your unsaved memory draft.");
+    expect(f.container.querySelector("pre")).toBeNull();
+    expect(f.api.change).toHaveBeenCalledOnce();
+    await f.click("Save");
+    expect(f.container.textContent).not.toContain("Restored");
+    await f.leave();
+    expect((await f.reopen()).value).toBe("French");
+    expect(f.container.textContent).not.toContain("Restored");
+    expect(f.api.change).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains the original conflict over repeated exits, then clears only on explicit discard", async () => {
+    const f = await openSavedEditor();
+    f.api.change.mockRejectedValueOnce(new Error("Offline"));
+    await f.type("French"); await f.leave();
+    f.remote("German");
+    expect((await f.reopen()).value).toBe("French");
+    expect(f.container.querySelector("pre")?.textContent).toBe("German");
+    await f.type("Italian"); await f.leave();
+    expect((await f.reopen()).value).toBe("Italian");
+    expect(f.container.querySelector("pre")?.textContent).toBe("German");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await f.click("Back");
+      expect(f.container.querySelector("textarea")?.value).toBe("Italian");
+      await f.click("Back");
+      expect(f.container.querySelector(".markdown-body")?.textContent).toBe("German");
+      await f.leave();
+      expect((await f.reopen()).value).toBe("German");
+      expect(f.container.textContent).not.toContain("Restored");
+      expect(f.api.change).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally { confirm.mockRestore(); }
+  });
+
+  it("does not commit an unfinished composition or resurrect it after reverting to saved text", async () => {
+    const f = await openSavedEditor();
+    await act(async () => { f.field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    await f.type("zhong"); await f.leave();
+    expect((await f.reopen()).value).toBe("zhong");
+    await f.type("English"); await f.leave();
+    expect((await f.reopen()).value).toBe("English");
+    expect(f.container.textContent).not.toContain("Restored");
+    expect(f.api.change).not.toHaveBeenCalled();
+  });
+
+  it("does not continue a detached memory write after the connection changes", async () => {
+    const f = await openSavedEditor();
+    vi.useFakeTimers();
+    let finish!: () => void;
+    f.api.change.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return f.remote("First");
+    });
+    await f.type("First"); await f.advance(800);
+    await f.type("Private"); await f.leave();
+    f.owner.abort();
+    expect(f.api.change.mock.calls[0]![3].aborted).toBe(true);
+    await act(async () => finish());
+    expect(f.api.change).toHaveBeenCalledOnce();
+    f.api.drafts = new MemoryDrafts(new AbortController().signal);
+    expect((await f.reopen()).value).toBe("First");
+    expect(f.container.textContent).not.toContain("Restored");
   });
 
   it.each(["en", "zh-CN"] as const)("groups only the active scope's search results and restores entry focus in %s", async locale => {

@@ -104,6 +104,7 @@ import { createPartnerHomeApi, PartnerHomeService } from "@joko/contracts";
 import { createPartnerGroupApi, PartnerGroupService, PartnerNetworkService } from "@joko/contracts";
 import { createPartnerMemoryApi } from "@joko/contracts";
 import { savedMemoryApi } from "./saved-memory.js";
+import { MemoryDrafts } from "@joko/contracts";
 import { projectPartnerLearningFeedback } from "@joko/contracts";
 import { createPartnerConnectionsApi, createPartnerSkillsApi } from "@joko/contracts";
 import { base64Encode } from "@bufbuild/protobuf/wire";
@@ -1476,6 +1477,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     transport: Transport; signal: AbortSignal; targetId: string; revision: bigint
   }>();
   #abort: AbortController | undefined;
+  #memoryDrafts?: MemoryDrafts;
   #snapshot: AppSnapshot | undefined;
   #rawSnapshot: Snapshot | undefined;
   #streamTask: Promise<void> | undefined;
@@ -1870,6 +1872,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     this.#sharingApi = undefined;
     this.#abort?.abort();
     this.#abort = undefined;
+    this.#memoryDrafts = undefined;
     if (this.#eventRefreshTimer !== undefined) {
       clearTimeout(this.#eventRefreshTimer);
       this.#eventRefreshTimer = undefined;
@@ -7794,10 +7797,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   savedMemoryApi() {
     const transport = this.requireTransport(), lifetime = this.#abort;
-    return savedMemoryApi(createClient(SettingsService, transport), signal => {
+    if (!lifetime) throw new GatewayError("The memory connection is unavailable.");
+    const api = savedMemoryApi(createClient(SettingsService, transport), signal => {
       signal.throwIfAborted();
-      if (this.#transport !== transport || this.#abort !== lifetime || lifetime?.signal.aborted) throw new GatewayError("Memory connection owner changed.");
+      if (this.#transport !== transport || this.#abort !== lifetime || lifetime.signal.aborted) throw new GatewayError("Memory connection owner changed.");
     });
+    return { ...api, drafts: this.#memoryDrafts ??= new MemoryDrafts(lifetime.signal) };
   }
 
   partnerMemoryApi(partnerId: string, ownerKey: string) {
