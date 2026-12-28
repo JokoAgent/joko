@@ -334,7 +334,11 @@ async function closeX11Capture(application: ElectronApplication, page: Page) {
   const win = await application.browserWindow(page);
   const xid = await win.evaluate(window => window.getNativeWindowHandle().readUInt32LE(0));
   expect(xid).toBeGreaterThan(0);
-  await promisify(execFile)("xdotool", ["windowfocus", "--sync", String(xid), "key", "Escape"], { timeout: 5000 });
+  await promisify(execFile)("xdotool", ["windowfocus", "--sync", String(xid)], { timeout: 5000 });
+  // X11 focus moves before Chromium has necessarily focused the capture document.
+  await page.waitForFunction(() => document.hasFocus(), undefined, { timeout: 5000 });
+  expect(await win.evaluate(window => window.isFocused() && window.webContents.isFocused())).toBe(true);
+  await promisify(execFile)("xdotool", ["key", "Escape"], { timeout: 5000 });
   await expect.poll(() => page.isClosed()).toBe(true);
 }
 
