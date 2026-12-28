@@ -89,8 +89,9 @@ mounted("edits and moves existing annotations without exporting selection handle
   };
   const source = await exportPng("Copy", 1);
   await click("Line");
-  await page.getByLabel("Ink", { exact: true }).selectOption("#2f668f");
-  await page.getByLabel("Size", { exact: true }).selectOption("2");
+  const ink = page.getByRole("combobox", { name: "Ink", exact: true });
+  await ink.selectOption("#2f668f");
+  await page.getByRole("combobox", { name: "Size", exact: true }).selectOption("2");
   await page.keyboard.down("Shift");
   await line(12, 40, 90, 50);
   await page.keyboard.up("Shift");
@@ -100,7 +101,7 @@ mounted("edits and moves existing annotations without exporting selection handle
   await page.mouse.click(...await point(28, 40));
   await page.locator("#mark-bounds").waitFor();
   expect((await exportPng("Save", 3)).signature).toBe(blue.signature);
-  await page.getByLabel("Ink", { exact: true }).selectOption("#197451");
+  await ink.selectOption("#197451");
   const green = await exportPng("Copy", 4);
   expect(green.pixels[1]).toEqual([25, 116, 81, 255]);
   await line(32, 40, 32, 58);
