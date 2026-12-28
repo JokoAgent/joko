@@ -2085,7 +2085,7 @@ describe("SessionHost", () => {
 
     await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
       patch: { backendId: claude.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
-    for (const [index, command] of ["/compact focus", "/clear", "/learn", "/joko:learn topic"].entries()) {
+    for (const [index, command] of ["/compact focus", "/clear", "/learn", "/joko:learn topic", "/skill:learn topic", " /JoKo:Learn topic"].entries()) {
       await send("claude-defer-" + index, command);
       expect(claudeWire.at(-1)).toBe(command);
       expect(handoffs.read(sessionId)?.injection?.text).toContain("Continue.");

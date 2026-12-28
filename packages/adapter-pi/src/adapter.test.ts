@@ -6672,6 +6672,9 @@ describe("PiBackendAdapter", () => {
       placement => placement === "defer" ? "" : "History");
     expect(composeWithLearn("/learn now")).toBe(" /learn now");
     expect(composeWithLearn("/skill:learn now")).toBe("/skill:learn now");
+    expect(composeWithLearn("/JoKo:Learn now")).toBe(" /JoKo:Learn now");
+    expect(composeWithLearn("/editor:learn now")).toBe("History\n\n/editor:learn now");
+    expect(composeWithLearn("/joko:learning now")).toBe("History\n\n/joko:learning now");
   });
 
   it("expands only an unambiguous short name of a loaded managed Skill", () => {

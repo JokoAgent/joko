@@ -91,7 +91,7 @@ import type {
   UserShellResult,
   UsageSnapshot
 } from "@joko/core";
-import { isInternalContinuation, JokoError, NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD, NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD, containsRecognizedCredential, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
+import { isInternalContinuation, isPureControlSlashCommand, JokoError, NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD, NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD, NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD, NATIVE_HISTORY_USER_IMAGES_FIELD, containsRecognizedCredential, decideToolCall, evaluateOrderedPolicyRules, policyRiskForToolRisk, nativeHistoryEventContext, redactSecrets, supportsNativeStartNavigation, toPublicError, validInlineTextRanges, validInputMentionRanges, type ToolRisk } from "@joko/core";
 import {
   AuthorizationError,
   ensureSideChatHistoryBoundary,
@@ -136,7 +136,7 @@ import type { ExternalNativeImportRequest, StagedExternalNativeImport } from "./
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { assertHistoryAuthority, claimHistoryEffect, completeHistoryEffect, PeerHistoryAuthority, type HistoryAuthority } from "./history-operation-authority.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { historyRunCapture, workspaceIdFor } from "./workspace-run-capture.js";

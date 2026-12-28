@@ -14,6 +14,11 @@ export function isProductSlashCommand(name: string): boolean {
   return productSlashCommands.has(name.toLowerCase());
 }
 
+/** These controls can finish without a model turn, leaving the handoff for the next prompt. */
+export function isPureControlSlashCommand(text: string): boolean {
+  return /^\s*\/(?:compact|clear|(?:(?:skill|joko):)?learn)(?:\s|$)/iu.test(text);
+}
+
 /** Private service authority, never a wire resource or a model prompt. */
 export interface ApprovedSkillSeed {
   readonly resource: RuntimeResource & { readonly kind: "skill"; readonly revision: string; readonly resourceVersion: bigint };

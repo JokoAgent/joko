@@ -17,6 +17,7 @@ import {
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   NATIVE_PROMPT_IMAGE_MEDIA_TYPES,
   isProductSlashCommand,
+  isPureControlSlashCommand,
   redactSecrets,
   snapshotNativeSkills,
   nativeTextInferenceImages,
@@ -7879,7 +7880,7 @@ export function composePiCommandHandoff(
   if (!input.trimStart().startsWith("/")) return handoff("before") + "\n\n" + input;
   const requested = input.trimStart().match(/^\/(\S+)(?:\s|$)/u)?.[1];
   if (requested && !command.extensionCommand && !isProductSlashCommand(requested)
-    && !/^(?:compact|clear|(?:(?:skill|cindy|joko):)?learn)$/iu.test(requested)) {
+    && !isPureControlSlashCommand(input)) {
     if (command.skillResourceId && /^\/skill:\S+(?: |$)/u.test(command.message)) {
       return command.message + (command.message.includes(" ") ? "\n\n" : " \n") + handoff("after");
     }
