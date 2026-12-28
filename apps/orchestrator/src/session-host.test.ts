@@ -1883,6 +1883,7 @@ describe("SessionHost", () => {
       const handoffs = new SessionRuntimeHandoffStore(store);
       const profile = { backendId, providerId: "test", modelId: "text", fastMode: false };
       const origin = { backendId, targetId, binding, permissionMode, planMode,
+        ...(original.descriptor.providerId ? { providerId: original.descriptor.providerId } : {}), modelId: original.descriptor.modelId ?? null,
         backendInstanceGeneration: backend.instanceGeneration, targetRevision: target.revision.toString(),
         cursor: store.findEvent("second-assistant")!.globalCursor.toString(), workspaceRoot: target.descriptor.workspaceRoot,
         realWorkspaceRoot: target.descriptor.workspaceRoot, worktreeJson: "null", promptDigest: "a".repeat(64) };

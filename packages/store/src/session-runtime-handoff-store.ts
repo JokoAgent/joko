@@ -28,8 +28,8 @@ export interface ParkedRuntimeBinding {
   readonly contextTokens?: number;
 }
 export interface RuntimeHandoffSource extends ParkedRuntimeBinding {
-  /** Absent on legacy receipts. A captured route distinguishes an unset model from a later selection. */
-  readonly modelId?: string | null;
+  /** A null value records that the source had no model selected. */
+  readonly modelId: string | null;
   readonly targetId: string; readonly targetRevision: string; readonly workspaceRoot: string;
   readonly realWorkspaceRoot: string;
   readonly worktreeJson: string; readonly permissionMode: PermissionMode; readonly planMode: boolean;
@@ -423,7 +423,7 @@ function origin(value: unknown): value is RuntimeHandoffSource {
   return parked(base) && boundedText(targetId, 512) && typeof targetRevision === "string" && /^[1-9][0-9]*$/u.test(targetRevision)
     && boundedText(workspaceRoot, 8192) && boundedText(realWorkspaceRoot, 8192) && typeof worktreeJson === "string" && worktreeJson.length <= 16384
     && ["ask", "acceptEdits", "auto", "bypassPermissions"].includes(String(permissionMode)) && typeof planMode === "boolean"
-    && (modelId === undefined || modelId === null || boundedText(modelId, 512))
+    && (modelId === null || boundedText(modelId, 512))
     && (nativeHistoryEmpty === undefined || nativeHistoryEmpty === true)
     && typeof promptDigest === "string" && /^[a-f0-9]{64}$/u.test(promptDigest);
 }

@@ -25,6 +25,7 @@ import {
   OperationPreviouslyFailedError,
   ensureSideChatHistoryBoundary,
   readSideChatHistoryBoundary,
+  readRuntimeHandoffRecord,
   RevisionConflictError,
   scheduleGithubJournalPrefix,
   SCHEMA_BASELINE_ID,
@@ -975,7 +976,7 @@ describe("OperationalStore", () => {
     const source = { backendId: "pi", binding: store.getSession("session-1").descriptor.binding, backendInstanceGeneration: 0, cursor: original.globalCursor.toString(),
       targetId: "target-1", targetRevision: store.getTarget("target-1").revision.toString(), workspaceRoot: "D:/workspace", realWorkspaceRoot: "D:/workspace",
       worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64),
-      contextTokens: 321, ...(handoff ? { modelId: null } : {}) };
+      contextTokens: 321, modelId: null };
     const profile = { backendId: "second-runtime", providerId: "test", modelId: "text", fastMode: false };
     const binding = { opaqueRef: "native/second", nativeSessionId: "second", generation: 1 };
     handoffs.stage("session-1", 1, profile, "agent");
@@ -985,16 +986,17 @@ describe("OperationalStore", () => {
     expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "ready",
       binding, backendInstanceGeneration: 0, resumed: false, handoff });
-    if (handoff) {
-      for (const patch of [{ modelId: "late-model" }, { providerId: "late-provider" }]) {
-        expect(() => store.transaction(owner => {
-          owner.updateSession("session-1", patch, owner.getSession("session-1").revision);
-          owner.adoptSessionRuntimeHandoff("session-1", 1);
-        })).toThrow(/runtime authority/u);
-        expect(handoffs.read("session-1")?.pending?.phase).toBe("ready");
-        expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
-        expect(store.listEvents().some(event => event.payload.type === "runtime_handoff")).toBe(false);
-      }
+    const { modelId: _model, ...incomplete } = source;
+    const record = handoffs.read("session-1")!;
+    expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, origin: incomplete } })).toThrow(/current-v1/u);
+    for (const patch of [{ modelId: "late-model" }, { providerId: "late-provider" }]) {
+      expect(() => store.transaction(owner => {
+        owner.updateSession("session-1", patch, owner.getSession("session-1").revision);
+        owner.adoptSessionRuntimeHandoff("session-1", 1);
+      })).toThrow(/runtime authority/u);
+      expect(handoffs.read("session-1")?.pending?.phase).toBe("ready");
+      expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
+      expect(store.listEvents().some(event => event.payload.type === "runtime_handoff")).toBe(false);
     }
     const observed: string[] = [];
     store.subscribe(event => { if (event.payload.type === "runtime_handoff") observed.push(store.getSession("session-1").descriptor.backendId); });
@@ -1026,16 +1028,31 @@ describe("OperationalStore", () => {
     }
   });
 
-  it("keeps only the bounded consumption preview of the accepted runtime handoff across reopen", () => {
-    const f = createFixture(), handoffs = new SessionRuntimeHandoffStore(f.store);
-    const sessionId = "session-1", session = f.store.getSession(sessionId).descriptor, binding = session.binding;
+  function adoptRuntime(f: ReturnType<typeof createFixture>) {
+    const { store } = f, handoffs = new SessionRuntimeHandoffStore(store);
+    const sessionId = "session-1", session = store.getSession(sessionId).descriptor;
+    const { backendId, targetId, permissionMode, planMode, binding } = session;
+    const target = store.getTarget(targetId), workspaceRoot = target.descriptor.workspaceRoot;
+    const origin = { backendId, binding, targetId, targetRevision: target.revision.toString(),
+      workspaceRoot, realWorkspaceRoot: workspaceRoot, worktreeJson: "null", permissionMode, planMode,
+      ...(session.providerId ? { providerId: session.providerId } : {}), modelId: session.modelId ?? null, promptDigest: "a".repeat(64),
+      backendInstanceGeneration: store.getBackend(backendId).descriptor.instanceGeneration, cursor: "0" };
+    const profile = { backendId: "next-runtime", providerId: "test", modelId: "text", fastMode: false };
+    store.upsertBackend({ ...store.getBackend(backendId).descriptor, id: profile.backendId });
     const claimed = "Original prepared handoff";
-    const applied = { text: `Visible beginning\n${"\u0001".repeat(3_500)}\nVisible end 🚀`, condensed: true, handoffTokens: 910 };
     const metrics = { handoffCoverage: "complete", workLedgerCount: 7, handoffTokens: 979 } as const;
-    const event = f.store.appendEvent({ id: "original-handoff", sessionId, backendId: session.backendId, targetId: session.targetId,
-      generation: binding.generation, traceId: "runtime-handoff", payload: { type: "runtime_handoff",
-        fromBackendId: "previous", toBackendId: session.backendId, modelId: "text", resumed: false, metrics } });
-    handoffs.save(sessionId, { format: 1, generation: 1, parked: [], injection: { generation: 1, binding, text: claimed, metrics } });
+    handoffs.stage(sessionId, 1, profile, "agent");
+    handoffs.transition(sessionId, 1, { generation: 1, source: "agent", profile, phase: "ready", origin,
+      binding: { opaqueRef: "native/adopted-handoff.jsonl", nativeSessionId: "adopted-handoff", generation: binding.generation + 1 },
+      backendInstanceGeneration: origin.backendInstanceGeneration, resumed: false, handoff: claimed, handoffMetrics: metrics });
+    const adopted = store.adoptSessionRuntimeHandoff(sessionId, 1);
+    const event = store.listEvents({ sessionId, activeNativeTimeline: true }).find(row => row.payload.type === "runtime_handoff")!;
+    return { handoffs, sessionId, binding: adopted.descriptor.binding, claimed, metrics, event, adopted };
+  }
+
+  it("keeps only the bounded consumption preview of the accepted runtime handoff across reopen", () => {
+    const f = createFixture(), { handoffs, sessionId, binding, claimed, metrics, event } = adoptRuntime(f);
+    const applied = { text: `Visible beginning\n${"\u0001".repeat(3_500)}\nVisible end 🚀`, condensed: true, handoffTokens: 910 };
     expect(handoffs.inspect(sessionId, event!.id)).toEqual({ consumed: false, preview: claimed, characters: claimed.length, metrics });
     expect(handoffs.inspect("another-session", event!.id)).toBeUndefined();
     expect(handoffs.claimInjection(sessionId, "original-queue")).toBe(claimed);
@@ -1065,26 +1082,23 @@ describe("OperationalStore", () => {
     expect(reopened.inspect(sessionId, event!.id)).toBeUndefined();
   });
 
-  it("projects a legacy runtime handoff only for its originally adopted binding after a generation advance", () => {
-    const { store } = createFixture(), source = store.getSession("session-1").descriptor;
-    const sessionId = "legacy-handoff", binding = { opaqueRef: "native/adopted-handoff.jsonl", nativeSessionId: "adopted-handoff", generation: 2 };
-    const boundary = { sessionId, backendId: source.backendId, targetId: source.targetId, generation: binding.generation,
-      traceId: "runtime-handoff", payload: { type: "runtime_handoff" as const, fromBackendId: "previous", toBackendId: source.backendId,
-        modelId: "text", resumed: false } };
-    const original = store.transaction(transaction => {
-      transaction.createSession({ ...source, id: sessionId, binding });
-      return transaction.appendEvent({ id: "legacy-original-handoff", ...boundary });
-    });
-    const unrelated = store.appendEvent({ id: "legacy-unproven-handoff", ...boundary });
-    const current = store.getSession(sessionId);
-    const promoted = store.updateSession(sessionId, { binding: { ...binding, generation: 3 } }, current.revision);
-    const read = () => store.listEvents({ sessionId, activeNativeTimeline: true, afterCursor: original.globalCursor - 1n });
-    expect(store.findEvent(original.id)?.metadata).toBeUndefined();
-    expect(read().find(row => row.id === original.id)?.metadata?.fields.nativeBindingFingerprint).toBe(
-      `sha256:${createHash("sha256").update(binding.opaqueRef).digest("hex")}`);
-    expect(read().some(row => row.id === unrelated.id)).toBe(false);
-    store.updateSession(sessionId, { binding: { opaqueRef: "native/different.jsonl", nativeSessionId: "different", generation: 4 } }, promoted.revision);
-    expect(read().some(row => row.id === original.id)).toBe(false);
+  it("projects the runtime handoff from its original adoption only across a same-binding generation advance", () => {
+    const f = createFixture(), { store } = f;
+    const { event, sessionId, binding, adopted } = adoptRuntime(f);
+    const fingerprint = (ref: string) => `sha256:${createHash("sha256").update(ref).digest("hex")}`;
+    expect(event.metadata).toMatchObject({ namespace: "joko.runtime_handoff", fields: {
+      nativeBindingFingerprint: fingerprint(binding.opaqueRef), sourceBackendId: "pi", sourceGeneration: binding.generation - 1
+    } });
+    expect(() => store.appendEvent({ sessionId, backendId: adopted.descriptor.backendId, targetId: adopted.descriptor.targetId,
+      generation: binding.generation, traceId: "forged-handoff", payload: event.payload, metadata: event.metadata }))
+      .toThrow(/adoption/u);
+    const promoted = store.updateSession(sessionId, { binding: { ...binding, generation: binding.generation + 1 } }, adopted.revision);
+    const read = () => store.listEvents({ sessionId, activeNativeTimeline: true, afterCursor: event.globalCursor - 1n });
+    expect(store.findEvent(event.id)).toEqual(event);
+    expect(read().filter(row => row.payload.type === "runtime_handoff")).toEqual([event]);
+    store.updateSession(sessionId, { binding: { opaqueRef: "native/different.jsonl", nativeSessionId: "different",
+      generation: binding.generation + 2 } }, promoted.revision);
+    expect(read().some(row => row.id === event.id)).toBe(false);
   });
 
   it("publishes immutable owner Device content only after commit and keeps Session routing strict", () => {
