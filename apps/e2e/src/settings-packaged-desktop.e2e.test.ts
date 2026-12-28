@@ -396,15 +396,21 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
     backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName: "Original screenshot task",
     providerId: "vision", modelId: "multimodal"
   })));
+  // The other connection's create receipt can precede this window's directory
+  // event. A route to a task missing from that directory falls back to the list.
+  await main.evaluate(() => { location.hash = "/tasks/"; });
+  await main.locator(`.sidebar button[data-session-id="${taskId}"]`).waitFor();
   await main.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, taskId);
   await main.locator(`.timeline[data-timeline-session-id="${taskId}"]`).waitFor();
-  const editor = main.locator('.session-pane .ProseMirror[contenteditable="true"]');
+  const task = main.locator(`.session-pane[data-input-session-id="${taskId}"]`);
+  const editor = task.locator('.ProseMirror[contenteditable="true"]');
   await editor.fill("Keep this text in the task");
+  expect(new URL(main.url()).hash).toBe("#/tasks/" + encodeURIComponent(taskId));
   const incoming = await open(true);
   await incoming.locator("#capture-task-actions summary").click();
   await incoming.locator("#attach").click({ noWaitAfter: true });
   await expect.poll(() => incoming.isClosed(), { timeout: 10_000 }).toBe(true);
-  const attached = main.locator(".session-pane .attachment-chip");
+  const attached = task.locator(".attachment-chip");
   await attached.waitFor({ timeout: 15_000 });
   expect(await attached.textContent()).toContain(".png");
   expect(await editor.textContent()).toBe("Keep this text in the task");
