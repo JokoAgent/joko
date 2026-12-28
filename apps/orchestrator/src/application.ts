@@ -1510,7 +1510,7 @@ export async function createOrchestratorApplication(
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
-    dialogues: { ...managedDialogues, validate: async target => {
+    destinations: { ...managedDialogues, validate: async target => {
       if (!sessionHostForHelperTools) throw new Error("The import host is unavailable.");
       await sessionHostForHelperTools.validateTarget(target);
     } },

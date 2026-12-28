@@ -723,6 +723,15 @@ export class WorkspaceService {
     });
   }
 
+  /** Publish an untrusted, local project after the import transaction. The
+   * directory worker has resolved the canonical root. Do not follow a new
+   * symlink in the service process between that check and publication. */
+  registerImportedProject(id: string, root: string, displayName: string): void {
+    const registration = { id, root, displayName, trusted: false };
+    this.#workspaces.set(id, registration);
+    void this.#changeStream.workspaceRegistered(registration).catch(() => undefined);
+  }
+
   async register(input: WorkspaceRegistration, pinnedDirectoryCurrent?: () => boolean): Promise<WorkspaceRegistration> {
     const previous = this.#workspaces.get(input.id);
     if (input.remote !== undefined) {

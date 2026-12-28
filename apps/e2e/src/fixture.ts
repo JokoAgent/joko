@@ -125,7 +125,8 @@ export interface FixtureOptions {
   readonly createAuxiliaryServices?: (
     store: OperationalStore,
     dataDirectory: string,
-    artifacts: ArtifactStore
+    artifacts: ArtifactStore,
+    runtime: () => { workspaces: WorkspaceService; sessionHost: SessionHost }
   ) => Promise<FixtureAuxiliaryServices>;
   /** Only for factories whose Adapter construction requires the returned owners. */
   readonly createAuxiliaryServicesBeforeBackendProvision?: (
@@ -341,7 +342,8 @@ export class OrchestratorE2eFixture {
       create: () => options.createAdapter?.(profile) ?? new InstrumentedFakeAdapter(profile)
     })), ...(options.backendFactories ?? [])];
     await backendInstances.provision(factories);
-    const postProvisionAuxiliaryServices = await options.createAuxiliaryServices?.(store, dataDirectory, artifacts);
+    const runtime = (): { workspaces: WorkspaceService; sessionHost: SessionHost } => ({ workspaces, sessionHost });
+    const postProvisionAuxiliaryServices = await options.createAuxiliaryServices?.(store, dataDirectory, artifacts, runtime);
     const auxiliaryServices = factoryAuxiliaryServices === undefined
       ? postProvisionAuxiliaryServices
       : postProvisionAuxiliaryServices === undefined

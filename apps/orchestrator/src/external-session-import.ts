@@ -114,7 +114,10 @@ interface ActiveJob extends StoredImportJob {
 export interface ExternalSessionImportManagerOptions {
   readonly store: OperationalStore;
   readonly dataDirectory: string;
-  readonly dialogues?: ManagedDialogues & { readonly validate: SessionHost["validateTarget"] };
+  readonly destinations: Omit<ManagedDialogues, "workspaces"> & {
+    readonly workspaces: () => Pick<WorkspaceService, "register" | "unregister" | "registerImportedProject"> | undefined;
+    readonly validate: SessionHost["validateTarget"];
+  };
   readonly homeDir?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
@@ -247,7 +250,7 @@ function cloneJobView(view: ImportJobView): ImportJobView {
 
 export class ExternalSessionImportManager {
   readonly #store: OperationalStore;
-  readonly #dialogues?: ExternalSessionImportManagerOptions["dialogues"];
+  readonly #destinations: ExternalSessionImportManagerOptions["destinations"];
   readonly #homeDir: string;
   readonly #env: NodeJS.ProcessEnv;
   readonly #platform: NodeJS.Platform;
@@ -267,7 +270,7 @@ export class ExternalSessionImportManager {
 
   constructor(options: ExternalSessionImportManagerOptions) {
     this.#store = options.store;
-    this.#dialogues = options.dialogues;
+    this.#destinations = options.destinations;
     this.#homeDir = options.homeDir ?? homedir();
     this.#env = options.env ?? process.env;
     this.#platform = options.platform ?? process.platform;
@@ -878,13 +881,23 @@ export class ExternalSessionImportManager {
     return { backend: fallback, harness, harnessLabel: fallback.descriptor.displayName, nativeMatch: false };
   }
 
-  #ensureProjectTarget(backendId: string, workspaceRoot: string): StoredTarget {
-    const existing = this.#store.listTargets().find((t) => {
+  #findProject(backendId: string, workspaceRoot: string): StoredTarget | undefined {
+    if (isWithin(workspaceRoot, this.#destinations.root)) throw new Error("Managed dialogues cannot be used as projects.");
+    const matches = this.#store.listTargets(backendId).filter(t => t.descriptor.remoteWorkspace === undefined
+      && isWithin(workspaceRoot, t.descriptor.workspaceRoot) && isWithin(t.descriptor.workspaceRoot, workspaceRoot));
+    const active = matches.filter(t => {
       const meta = t.metadata as Record<string, unknown> | undefined;
-      const active = (meta?.["state"] === undefined || meta?.["state"] === "active") && meta?.["deletedAt"] === undefined;
-      return active && t.descriptor.backendId === backendId && t.descriptor.remoteWorkspace === undefined
-        && normalizeWorkingDirForStorage(t.descriptor.workspaceRoot) === workspaceRoot;
+      return !t.descriptor.managed && (meta?.["state"] === undefined || meta["state"] === "active") && meta?.["deletedAt"] === undefined;
     });
+    if (active.length > 1 || (matches.length && !active.length) || matches.some(t => t.descriptor.managed)
+      || (!active.length && this.#store.findTarget(importedTargetId(backendId, workspaceRoot)))) {
+      throw new Error("The project directory is unavailable or ambiguous.");
+    }
+    return active[0];
+  }
+
+  #ensureProjectTarget(backendId: string, workspaceRoot: string): StoredTarget {
+    const existing = this.#findProject(backendId, workspaceRoot);
     if (existing) return existing;
     const now = this.#now();
     const id = importedTargetId(backendId, workspaceRoot);
@@ -1028,9 +1041,9 @@ export class ExternalSessionImportManager {
       signal.throwIfAborted();
       const checkSource = async () => {
         if (dialogue || !normalizedCwd) return;
-        const result = await probe.inspect({ kind: "resolve", value: normalizedCwd, captureIdentity: !!this.#images }, true);
+        const result = await probe.inspect({ kind: "resolve", value: normalizedCwd, captureIdentity: true }, true);
         signal.throwIfAborted();
-        return { root: normalizeWorkingDirForStorage(result.path) ?? undefined, exists: result.exists, identity: result.identity };
+        return { root: normalizeWorkingDirForStorage(result.path) ?? undefined, path: result.path, exists: result.exists, identity: result.identity };
       };
       // Only a project already trusted through the ordinary Target flow may supply file-backed images.
       const directory = this.#images ? await checkSource() : undefined;
@@ -1044,7 +1057,7 @@ export class ExternalSessionImportManager {
       const imageTarget = imageRoot === undefined ? undefined : this.#store.listTargets().find(target => {
         const meta = target.metadata as Record<string, unknown> | undefined;
         return target.descriptor.backendId === route.backend.descriptor.id && target.descriptor.remoteWorkspace === undefined
-          && target.descriptor.trusted && normalizeWorkingDirForStorage(target.descriptor.workspaceRoot) === imageRoot
+          && !target.descriptor.managed && target.descriptor.trusted && normalizeWorkingDirForStorage(target.descriptor.workspaceRoot) === imageRoot
           && (typeof meta?.["workspaceId"] === "string" || target.descriptor.id !== importedTargetId(target.descriptor.backendId, imageRoot))
           && (meta?.["state"] === undefined || meta["state"] === "active") && meta?.["deletedAt"] === undefined;
       });
@@ -1098,25 +1111,32 @@ export class ExternalSessionImportManager {
       assertBackend();
       let project: StoredTarget | undefined;
       let target: StoredTarget["descriptor"];
-      if (sourceRoot !== undefined) {
-        project = this.#ensureProjectTarget(route.backend.descriptor.id, sourceRoot);
-        target = project.descriptor;
+      if (sourceRoot !== undefined && checked?.path) {
+        const backendId = route.backend.descriptor.id;
+        project = this.#findProject(backendId, sourceRoot);
+        // Transcript cwd is discovery data, never a project trust decision.
+        target = project?.descriptor ?? {
+          id: importedTargetId(backendId, sourceRoot), backendId, workspaceRoot: checked.path,
+          displayName: basename(sourceRoot) || sourceRoot, trusted: false, managed: false
+        };
       } else {
-        const services = this.#dialogues;
-        if (!services) throw new Error("Managed dialogues are unavailable.");
+        const services = this.#destinations;
         prepared = await prepareManagedDialogue(this.#store, services, route.backend.descriptor.id,
           job.view.requestId, services.validate, assertBackend);
         target = prepared.descriptor;
       }
       const assertTarget = () => {
         assertBackend();
-        if (this.#store.findTarget(target.id)?.revision !== project?.revision) {
-          throw new Error("The destination workspace changed during import.");
+        const current = sourceRoot ? this.#findProject(target.backendId, sourceRoot) : this.#store.findTarget(target.id);
+        // Two items may have discovered the same new project in this batch.
+        if (!project && sourceRoot && current?.descriptor.id === target.id && !current.descriptor.trusted) {
+          project = current;
         }
+        if (current?.revision !== project?.revision) throw new Error("The destination workspace changed during import.");
       };
       const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
       const selectedNative = route.nativeMatch && !needsDirectory;
-      if (selectedNative && nativeSource && this.#stageNativeHistory) {
+      if (selectedNative && target.trusted && nativeSource && this.#stageNativeHistory) {
         item.step = "copy";
         this.#emit(job.view);
         try {
@@ -1151,8 +1171,14 @@ export class ExternalSessionImportManager {
       const createdAt = source.createdAt > 0 ? source.createdAt : now;
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
-      if (attachedFiles && selectedNative && nativeSource) await verifyDirectory();
+      if (sourceRoot && (stagedNative || !project || attachedFiles)) {
+        const current = await checkSource();
+        if (current?.root !== sourceRoot || current.identity !== checked?.identity) {
+          throw new Error("The imported project changed.");
+        }
+      }
       await prepared?.verify();
+      let publishProject: (() => void) | undefined;
       const completion = this.#store.transaction((store) => {
         assertTarget();
         const recordReceipt = (record: StoredImportRecord) => {
@@ -1175,7 +1201,14 @@ export class ExternalSessionImportManager {
           if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
           image.assertProjectCurrent?.();
         }
-        prepared?.commit();
+        if (prepared) prepared.commit();
+        else if (!project) {
+          const workspaces = this.#destinations.workspaces();
+          if (!workspaces) throw new Error("The workspace service is unavailable.");
+          const workspaceId = "workspace-" + randomUUID();
+          store.upsertTarget(target, { workspaceId }, now);
+          publishProject = () => workspaces.registerImportedProject(workspaceId, target.workspaceRoot, target.displayName);
+        }
         store.createSession({
           id: sessionId,
           backendId: route.backend.descriptor.id,
@@ -1257,6 +1290,7 @@ export class ExternalSessionImportManager {
       });
 
       adopted = completion.adopted;
+      publishProject?.();
       Object.assign(item, completion.receipt);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

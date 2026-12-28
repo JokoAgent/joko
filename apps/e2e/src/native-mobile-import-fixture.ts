@@ -18,7 +18,7 @@ export function nativeMobileImportFixture() {
   const release = new AbortController();
   const sources: { path: string; bytes: string; title: string; workspace: string }[] = [];
 
-  const createAuxiliaryServices: NonNullable<FixtureOptions["createAuxiliaryServices"]> = async (store, dataDirectory) => {
+  const createAuxiliaryServices: NonNullable<FixtureOptions["createAuxiliaryServices"]> = async (store, dataDirectory, _artifacts, runtime) => {
     const root = dirname(dataDirectory);
     const home = join(root, "external-import-home");
     const first = join(root, "workspace"), second = join(root, "workspace-two");
@@ -45,6 +45,8 @@ export function nativeMobileImportFixture() {
     ]);
 
     return { externalSessionImport: new ExternalSessionImportManager({ store, dataDirectory, homeDir: home, env: {},
+      destinations: { root: join(dataDirectory, "managed-workspaces"), workspaces: () => runtime().workspaces,
+        validate: target => runtime().sessionHost.validateTarget(target) },
       jokoPaths: { dataDirectories: [dataDirectory], managedRuntimeHomes: [join(dataDirectory, "pi-agent-home")] },
       adapters: SOURCE_ADAPTERS.map(adapter => {
         const fixtureId = adapter.id === "pi" ? piId : adapter.id === "codex" ? codexId : undefined;
