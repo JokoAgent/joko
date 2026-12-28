@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { extensionDraftSdk } from "./extension-draft-sdk.js";
 import { PluginViewRetention } from "./plugin-view-retention.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
@@ -52,6 +53,7 @@ export interface ExtensionMainViewAuthority {
     readonly hasSettings?: true;
     readonly taskGeneration?: number;
     readonly contextEnabled?: true;
+    readonly draftEnabled?: true;
   };
   readonly settings?: ExtensionSettingsDescriptor;
   readonly mobileSettings?: true;
@@ -340,6 +342,7 @@ export class ExtensionMainViewManager {
           (extension.runtime?.network?.secrets ?? []).filter(secret => secret.source !== "oauth" && secret.check !== undefined).map(secret => secret.key)
         ), "utf8");
         const authority = copyAuthority(input.authority);
+        const draft = hostUi?.draftEnabled ? extensionDraftSdk(id) : "";
         const installedAuthority = extension.form ? { ...authority, form: true as const } : authority;
         for (const previous of previousViews) await this.#destroy(previous);
         this.#surfaces.set(id, {
@@ -350,7 +353,7 @@ export class ExtensionMainViewManager {
           connectionId: input.connectionId,
           ...(settingsBridgeScript === undefined ? {} : { settingsBridgeScript }),
           ...(selectedText !== undefined ? { taskContextScript: selectionScript(selectedText, contribution?.arguments,
-            hostUi?.scope === "task" ? input.authority.taskView?.sessionId : undefined) }
+            hostUi?.scope === "task" ? input.authority.taskView?.sessionId : undefined, draft) }
           : hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
             addEventListener("load", () => parent.postMessage({ type: "joko:composer-pet-ready", surfaceId: ${JSON.stringify(id)} }, "*"), { once: true });
           })();`, "utf8") }
@@ -364,12 +367,12 @@ export class ExtensionMainViewManager {
             const presentation = new Promise(resolve => {
               channel.port1.onmessage = event => { channel.port1.close(); resolve(event.data); };
             });
-            const taskContext = Object.freeze({ sessionId: ${JSON.stringify(input.authority.taskView.sessionId)}, presentation });
+            const taskContext = Object.freeze({ ${draft} sessionId: ${JSON.stringify(input.authority.taskView.sessionId)}, presentation });
             Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
             addEventListener("load", () => parent.postMessage({ type: "joko:host-presentation-ready", surfaceId: ${JSON.stringify(id)} },
               "*", [channel.port2]), { once: true });
           })();`, "utf8") } : { taskContextScript: Buffer.from(`(() => {
-            const taskContext = Object.freeze(${JSON.stringify({ sessionId: input.authority.taskView.sessionId })});
+            const taskContext = Object.freeze({ ${draft} sessionId: ${JSON.stringify(input.authority.taskView.sessionId)} });
             Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
           })();`, "utf8") }),
           root,
@@ -789,6 +792,8 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
     || authority.mainView.title !== authority.settings.title)
     || authority.mobileSettings !== undefined && authority.settings === undefined) throw new Error("Extension settings authority is invalid.");
   if (authority.hostUi && (authority.settings || authority.runtime || authority.routineEvents || authority.library || authority.form
+    || authority.hostUi.draftEnabled && (!authority.taskView || authority.hostUi.scope !== "task"
+      || !["contribution", "command"].includes(authority.hostUi.placement.kind))
     || authority.hostUi.acceptsSelection && (!authority.taskView || authority.hostUi.placement.kind !== "contribution" || authority.hostUi.contextEnabled)
     || (authority.hostUi.placement.kind === "page"
       ? !isExtensionTaskPageId(authority.hostUi.placement.id) || authority.hostUi.scope !== "task"
@@ -802,12 +807,12 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
 
 /** Only this isolated surface receives the click input. Never put selected
  * text in the surface descriptor, asset URL, task context or package. */
-function selectionScript(selection: string, args?: Readonly<Record<string, unknown>>, sessionId?: string) {
+function selectionScript(selection: string, args: Readonly<Record<string, unknown>> | undefined, sessionId: string | undefined, draft: string) {
   const input = JSON.stringify({ ...args, selection }).replaceAll("<", "\\u003c");
   return Buffer.from(`(() => {
     const input = Object.freeze(JSON.parse(${JSON.stringify(input)}));
     const api = { input };
-    ${sessionId === undefined ? "" : `api.taskContext = Object.freeze({ sessionId: ${JSON.stringify(sessionId)} });`}
+    ${sessionId === undefined ? "" : `api.taskContext = Object.freeze({ ${draft} sessionId: ${JSON.stringify(sessionId)} });`}
     Object.defineProperty(window, "joko", { value: Object.freeze(api), writable: false, configurable: false });
   })();`, "utf8");
 }

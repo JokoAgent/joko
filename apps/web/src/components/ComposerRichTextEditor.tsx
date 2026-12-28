@@ -4,13 +4,14 @@ import HardBreak from "@tiptap/extension-hard-break";
 import History from "@tiptap/extension-history";
 import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
+import { registerExtensionDraft } from "./extension-draft.js";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Selection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { insertPoint } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type JSX } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type JSX } from "react";
 import { composerDocumentIsEmpty, normalizeComposerDocument } from "../composer-quote-document.js";
 import { composerDocumentContainsList } from "../composer-list-document.js";
 import { serializeComposerMentionPath } from "../composer-mention-path.js";
@@ -98,6 +99,7 @@ export interface ComposerRichTextEditorHandle {
 
 export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
   readonly document: JSONContent;
+  readonly draftOwner?: string;
   readonly editable: boolean;
   readonly disabled: boolean;
   readonly placeholder: string;
@@ -111,7 +113,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
   readonly directoryPaste?: ComposerDirectoryPaste;
   readonly resolveRouteReference?: ComposerRouteReferenceResolver;
   readonly vim?: { readonly scope: string; readonly suspended: boolean; readonly label: (mode: ComposerVimMode) => string };
-}>(function ComposerRichTextEditor({ document, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, resolveRouteReference, vim }, forwardedRef): JSX.Element {
+}>(function ComposerRichTextEditor({ document, draftOwner, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, resolveRouteReference, vim }, forwardedRef): JSX.Element {
   const pasteRuntimeRef = useRef({ editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, resolveRouteReference });
   const vimPreference = useVimMode();
   const vimEnabled = vim !== undefined && vimPreference && editable && !disabled;
@@ -268,6 +270,11 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
       onDocumentChange(next, activeEditor.view.composing, rangeMapper);
     }
   });
+
+  useLayoutEffect(() => {
+    if (!draftOwner || !editor || editor.isDestroyed || !editable || disabled) return;
+    return registerExtensionDraft(editor, draftOwner);
+  }, [editor, draftOwner, editable, disabled]);
 
   useImperativeHandle(forwardedRef, () => ({
     focus: (position = "end", options) => {

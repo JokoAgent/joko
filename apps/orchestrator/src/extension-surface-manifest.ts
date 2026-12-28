@@ -73,7 +73,7 @@ export interface ExtensionComposerPet {
 
 export interface ExtensionHostUiDescriptor {
   readonly settings?: readonly PluginSettingField[];
-  readonly capabilities?: readonly ["context"];
+  readonly capabilities?: readonly ("context" | "draft")[];
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
   readonly commands?: readonly ExtensionHostUiCommand[];
@@ -689,7 +689,8 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   const raw = requirePlainObject(value, "Extension host UI");
   requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings"], [], "Extension host UI");
   const settings = raw.settings === undefined ? [] : parsePluginSettingFields(raw.settings);
-  if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || raw.capabilities.length !== 1 || raw.capabilities[0] !== "context"))
+  if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || !raw.capabilities.length
+    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft")))
     throw new Error("Invalid extension host capabilities.");
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
     requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");
@@ -794,7 +795,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
     throw new Error("Extension host UI must declare a contribution, command, settings, task page or composer pet.");
   }
   return { views, contributions, ...(settings.length ? { settings } : {}), ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),
-    ...(raw.capabilities === undefined ? {} : { capabilities: ["context"] as const }) };
+    ...(raw.capabilities === undefined ? {} : { capabilities: raw.capabilities }) };
 }
 
 function readHostUiList(value: unknown, limit: number, label: string): Record<string, unknown>[] {

@@ -1,3 +1,5 @@
+import { bindExtensionDraftBridge } from "./extension-draft-bridge.js";
+import { extensionDraftOwner } from "./extension-draft.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, ExternalLink, Menu, RefreshCcw } from "lucide-react";
@@ -123,6 +125,18 @@ export function ExtensionMainViewPage({
   const settingsResume = useRef<((original: PendingExtensionSettingsOperation) => void) | undefined>(undefined);
   const settingsRecovery = useRef<{ readonly api: ExtensionSettingsApi; readonly owner: string; readonly extensionId: string;
     readonly signal: AbortSignal; readonly refresh: () => Promise<PendingExtensionSettingsOperation | undefined> } | undefined>(undefined);
+
+  const draftOwner = state.phase === "ready" && state.surface.draftEnabled
+    ? extensionDraftOwner(liveController, taskSessionId, hostUiSessionGeneration) : undefined;
+  useEffect(() => {
+    if (!draftOwner || state.phase !== "ready" || !state.surface.draftEnabled || state.surface.taskSessionId !== taskSessionId
+      || state.extension.revision !== hostRevision || !hostUiId || (hostUiKind !== "contribution" && hostUiKind !== "command")
+      || state.surface.hostUi?.kind !== hostUiKind || state.surface.hostUi.id !== hostUiId) return;
+    const expected = state.surface;
+    return bindExtensionDraftBridge(ownerDocument, draftOwner, expected.id,
+      () => surfaceRef.current === expected && liveOwnerRef.current === controllerOwner ? frameRef.current?.contentWindow : null,
+      async signal => sameExtensionMainViewSurface(expected, await controller.getExtensionMainViewSurface(expected.id, signal)));
+  }, [controller, controllerOwner, draftOwner, hostRevision, hostUiKind, hostUiId, ownerDocument, state, taskSessionId]);
 
   useEffect(() => {
     if (!hostPresentation || state.phase !== "ready" || !taskSessionId || hostUiKind !== "contribution"
@@ -962,7 +976,7 @@ export function sameExtensionMainViewSurface(left: ExtensionMainViewSurfaceView,
     && (left.purpose !== "settings" ? right.expiresAt >= left.expiresAt : left.expiresAt === right.expiresAt)
     && left.title === right.title && left.icon === right.icon
     && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings && left.taskSessionId === right.taskSessionId
-    && sameHostUiPlacement(left.hostUi, right.hostUi);
+    && left.draftEnabled === right.draftEnabled && sameHostUiPlacement(left.hostUi, right.hostUi);
 }
 
 function sameHostUiPlacement(left: ExtensionHostUiOpenView | undefined, right: ExtensionHostUiOpenView | undefined): boolean {

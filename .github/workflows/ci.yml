@@ -323,7 +323,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-form-host.test.ts src/extension-view-lifecycle.test.ts src/extension-main-view-manager.test.ts src/extension-surface-manifest.test.ts src/extension-host-actions.test.ts src/extension-live-screens.test.ts src/extension-task-view-dispatcher.test.ts src/extension-composer.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExtensionHostUi.test.tsx src/composer-extensions.test.ts src/components/Composer.command-palette.test.tsx src/components/Composer.artifact-mention.test.tsx src/gateway.extension-settings.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopExtensionFormHost.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/ExtensionCard.test.tsx src/gateway.extension-catalog.test.ts src/components/NativeFileCopyMenu.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopExtensionFormHost.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/extension-draft.test.ts src/components/ExtensionCard.test.tsx src/gateway.extension-catalog.test.ts src/components/NativeFileCopyMenu.test.tsx
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build

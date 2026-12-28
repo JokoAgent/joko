@@ -49,6 +49,7 @@ import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActi
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
+import { extensionDraftOwner } from "./extension-draft.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import { taskCaptureAddress, useRegionCaptureComposer } from "../region-capture-composer.js";
 import { ExtensionComposerPet, ExtensionHostUiSlot, useExtensionComposerScope, usePluginApprovalPending } from "./ExtensionHostUi.js";
@@ -3294,6 +3295,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             ref={richEditorRef}
             document={editorDocument}
             editable={!composerEditorLocked}
+            draftOwner={!composerLocked && !effectiveBashMode && !beforeCheckout && hydratedSession === session.id
+              && !session.archived && !session.remoteWorkspace && !session.provisionalDraftId && trustedLocalWorkspace
+              ? extensionDraftOwner(controller, session.id, session.generation) : undefined}
             disabled={!effectiveBashMode && supportedModes.length === 0}
             vim={{ scope: voiceDictionaryOwnerKey, suspended: effectiveBashMode || palette !== undefined, label: mode => t(`vim.${mode}`) }}
             placeholder={partnerConversation?.partner?.lifecycle === "paused" ? partnerResumeMessages(controller.state.effectiveLocale).paused : effectiveBashMode ? t("composer.shellPlaceholder") : supportedModes.length === 0 ? t("composer.inputUnavailable") : partnerConversation?.partner === undefined ? t("composer.placeholder") : t("partners.messagePlaceholder", { name: partnerConversation.partner.displayName })}

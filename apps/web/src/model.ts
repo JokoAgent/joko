@@ -4885,6 +4885,7 @@ export interface ExtensionMainViewSurfaceView {
   readonly expiresAt: number;
   readonly purpose?: "settings" | "task" | "hostUi";
   readonly hostUi?: ExtensionHostUiOpenView;
+  readonly draftEnabled?: true;
   readonly taskSessionId?: string;
   readonly mobileSettings?: true;
 }

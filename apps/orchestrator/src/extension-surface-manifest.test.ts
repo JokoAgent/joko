@@ -52,9 +52,12 @@ describe("Extension surface manifest", () => {
       .map((position, index) => ({ id: "slot-" + index, position, title: "Inspect", view: "review" }));
     const contributions = [body, tool, ...positions];
     expect(inspect({ views, contributions, capabilities: ["context"] })[0]?.hostUi).toMatchObject({ contributions, capabilities: ["context"] });
+    expect(inspect({ views, contributions, capabilities: ["draft", "context"] })[0]?.hostUi?.capabilities).toEqual(["draft", "context"]);
     expect(inspect({ views, contributions })[0]?.hostUi?.capabilities).toBeUndefined();
     for (const bad of [
       { views, contributions, capabilities: ["all"] },
+      { views, contributions, capabilities: ["draft", "draft"] },
+      { views, contributions, capabilities: [] },
       { views, contributions, capabilities: ["context", "context"] },
       { views, contributions: [{ ...body, match: { roles: ["system"] } }] },
       { views, contributions: [{ ...body, match: { tools: ["read", "read"] } }] },

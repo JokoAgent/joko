@@ -4,7 +4,7 @@ import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
-  EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
+  EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
@@ -115,6 +115,7 @@ describe("mounted Extension Library main-view bridge", () => {
       await control.click();
       const task = page.locator(".composer").frameLocator("iframe[title='Task controls']").locator("#original-task");
       await waitFor(() => task.textContent(), text => text === sessionId, "the current task after enabling only plugin controls");
+      expect(await task.evaluate(() => "draft" in Reflect.get(window, "joko").taskContext)).toBe(false);
       await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: approved.revision, attemptId,
         decision: { case: "enabled", value: false } } });
       await control.waitFor({ state: "detached" });
@@ -128,7 +129,7 @@ describe("mounted Extension Library main-view bridge", () => {
         .rejects.toMatchObject({ code: Code.PermissionDenied });
       return;
     }
-    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
       EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: binding.revision, attemptId, fieldId, value: { case: "confirmed", value: true }
@@ -251,6 +252,40 @@ describe("mounted Extension Library main-view bridge", () => {
     const commandView = page.getByRole("dialog", { name: "Inspect task from command palette", exact: true });
     const commandTask = commandView.frameLocator("iframe[title='Task controls']").locator("#original-task");
     if (targetCase === "views") {
+      const draft = (input: Record<string, unknown>) => task.evaluate(async (_, request) => {
+        const context = Reflect.get(window, "joko").taskContext;
+        return await context.draft(request).catch((error: Error) => ({ error: error.message }));
+      }, input);
+      const editor = composer.locator(".composer-rich-editor__content[contenteditable=true]");
+      const starting = await draft({ mode: "read" });
+      expect(starting).toMatchObject({ nextOffset: null, revision: expect.any(String) });
+      const events = await task.evaluate(async () => {
+        const context = Reflect.get(window, "joko").taskContext;
+        const seen: { revision: string }[] = [];
+        return await new Promise<typeof seen>((resolve, reject) => {
+          const stop = context.watchDraft((event: { revision: string }) => {
+            seen.push(event);
+            if (seen.length === 1) {
+              context.draft({ mode: "replace", revision: event.revision, text: "Draft only" }).catch(reject);
+            } else { stop(); resolve(seen); }
+          }, reject);
+        });
+      });
+      expect(events[0]).toEqual({ revision: starting.revision, selection: null });
+      expect(events[1]).toEqual({ revision: expect.any(String), selection: null });
+      expect(events[1]!.revision).not.toBe(starting.revision);
+      await waitFor(() => editor.textContent(), value => value === "Draft only", "approved edit in original composer");
+      expect(await draft({ mode: "replace", revision: starting.revision, text: "Stale" })).toEqual({ error: "draft_changed" });
+      await editor.focus();
+      await editor.press("ControlOrMeta+a");
+      const selected = await draft({ mode: "read" });
+      expect(JSON.parse(selected.chunk).content[0].content[0].text).toBe("Draft only");
+      await draft({ mode: "replace-selection", text: "Original", revision: selected.revision });
+      await waitFor(() => editor.textContent(), value => value === "Original", "only the selected draft text was replaced");
+      await draft({ mode: "append", document: { type: "doc", content: [
+        { type: "paragraph", content: [{ type: "text", text: "Second" }] }
+      ] } });
+      await waitFor(() => editor.textContent(), value => value === "OriginalSecond", "structured append without sending");
       await companion.focus();
       await companion.press("Enter");
       await page.getByRole("dialog", { name: "Test companion" }).getByRole("button", { name: "Wave" }).click();
@@ -272,6 +307,8 @@ describe("mounted Extension Library main-view bridge", () => {
       await palette.getByRole("option", { name: /Inspect task from command palette/u }).waitFor();
       await search.press("Enter");
       await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
+      const readBack = await commandTask.evaluate(async () => Reflect.get(window, "joko").taskContext.draft({ mode: "read" }));
+      expect(JSON.parse(readBack.chunk).content.map((p: { content: { text: string }[] }) => p.content[0]?.text)).toEqual(["Original", "Second"]);
       await commandView.getByRole("button", { name: "Close", exact: true }).click();
       const sessionMenu = page.locator("details.session-header-menu");
       await sessionMenu.locator('summary[aria-label="Actions for Original plugin task"]').click();
@@ -661,7 +698,7 @@ describe("mounted Extension Library main-view bridge", () => {
     await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision } });
     const attemptId = (await plugin()).setup?.attemptId;
     if (!attemptId) throw new Error("Missing the Pi package setup.");
-    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
       EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: (await plugin()).revision, attemptId, fieldId, value: { case: "confirmed", value: true } } });
@@ -814,6 +851,7 @@ describe("mounted Extension Library main-view bridge", () => {
       await display.selectOption({ index: 1 });
       const body = timeline.frameLocator("iframe[title='Task controls']").locator("#original-task");
       await waitFor(() => body.textContent(), text => text === "assistant:" + answer, "the current Pi answer in the approved view");
+      expect(await body.evaluate(() => "draft" in Reflect.get(window, "joko").taskContext)).toBe(false);
       const composer = page.locator(".composer"), control = composer.getByRole("button", { name: "Inspect this task", exact: true });
       const inline = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
       await control.click();

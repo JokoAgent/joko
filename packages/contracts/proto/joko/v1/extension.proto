@@ -724,6 +724,9 @@ message ExtensionMainViewSurface {
   optional string host_ui_command_id = 17;
   // Independent page task owned by this package. This is never a native Session ID.
   optional string host_ui_page_id = 18;
+  // Separate, revocable permission for this surface and its original task editor.
+  // Draft data stays between the mounted editor and the isolated view.
+  bool draft_enabled = 19;
 }
 
 message ExtensionFormOption {
