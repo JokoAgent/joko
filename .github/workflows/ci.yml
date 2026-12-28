@@ -598,8 +598,9 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    # Leave room for the mounted and native suites after type checking.
-    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 105 || 75 }}
+    # Keep the trailing native, OpenSSH and mounted suites within reach on
+    # slower Linux runners too. Individual step and test deadlines still apply.
+    timeout-minutes: 105
     steps:
       - *regression_checkout
       - *regression_pnpm
