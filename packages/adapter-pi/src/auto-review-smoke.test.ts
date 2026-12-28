@@ -157,6 +157,75 @@ describe("real latest Pi auto-review smoke", () => {
 });
 
 describe("real managed Pi MCP bridge", () => {
+  it.each(["shorten", "overflow"])("fits the final Pi tool request before HTTP (%s)", { timeout: 60_000 }, async (mode) => {
+    const output = "记录😀".repeat(4_000) + "FULL_RESULT_END";
+    const toolName = "mcp__records__lookup";
+    const requests: string[] = [];
+    let calls = 0;
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.once("end", () => {
+        if (request.url === "/internal/mcp") {
+          calls++;
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+            content: [{ type: "text", text: output }]
+          }));
+          return;
+        }
+        requests.push(Buffer.concat(chunks).toString("utf8"));
+        if (requests.length === 1) {
+          writeToolCalls(response, "lookup", [{ id: "call-query", name: toolName, arguments: { query: "lookup" } }]);
+        } else writeTextCompletion(response, "Finished", "reply");
+      });
+    });
+    const agentHome = await mkdtemp(join(tmpdir(), "joko-mcp-window-home-"));
+    const sessionRoot = await mkdtemp(join(tmpdir(), "joko-mcp-window-sessions-"));
+    const workspace = await mkdtemp(join(tmpdir(), "joko-mcp-window-workspace-"));
+    await listenLoopback(server);
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot,
+      providers: [{ id: "window", baseUrl: `${url}/v1`, api: "openai-completions", keyless: true,
+        models: [{ id: "review-model", name: "Small window", contextWindow: 16_384, maxTokens: 1_024 }] }],
+      mcpBridge: { endpoint: `${url}/internal/mcp`, token: "mcp-window-token", tools: [{
+        serverId: "records", name: "lookup", description: "Look up a fixture record", requiresPermission: false,
+        inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] }
+      }] }
+    });
+    const target: TargetDescriptor = { id: "window", backendId: "pi", displayName: "Window", workspaceRoot: workspace, managed: true, trusted: false };
+    const sink = new SmokeSink();
+    const base = smokeContext(target, "mcp-window-session", sink, []);
+    try {
+      const binding = await adapter.createSession({ target, providerId: "window", modelId: "review-model",
+        effort: "off", fastMode: false, permissionMode: "bypassPermissions" }, base);
+      const context = { ...base, binding };
+      // Only the second request carries tool results. The actual user input must never be shortened.
+      const text = "Look up the record" + (mode === "overflow" ? "大".repeat(10_000) : "");
+      await adapter.send({ text, images: [], files: [], mentions: [], disposition: "prompt" }, context);
+      await sink.waitForDone();
+      expect(calls).toBe(1);
+      expect(sink.events.find(e => e.type === "tool_result")).toMatchObject({ output, isError: false });
+      if (mode === "overflow") {
+        expect(requests).toHaveLength(1);
+        expect(sink.events.filter(e => e.type === "error")).toMatchObject([
+          { terminal: true, error: { code: "CONTEXT_OVERFLOW", retryable: false, stateMayHaveChanged: true } }
+        ]);
+        expect(sink.events.at(-1)).toMatchObject({ type: "done", outcome: "failed" });
+      } else {
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toContain("记录😀");
+        expect(requests[1]).toContain("Tool output shortened");
+        expect(requests[1]).not.toContain("FULL_RESULT_END");
+        expect(sink.events.at(-1)).toMatchObject({ type: "done", outcome: "completed" });
+      }
+      await adapter.closeSession(binding, context);
+    } finally {
+      await adapter.dispose().catch(() => undefined);
+      await closeServer(server);
+    }
+  });
+
   it("delivers business failure text to both the task and the next model request", { timeout: 60_000 }, async () => {
     const reason = "Item ABC is locked.\nRetry after its owner releases it.";
     const fixtures = [

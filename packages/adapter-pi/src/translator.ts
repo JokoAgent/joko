@@ -82,6 +82,7 @@ export class PiEventTranslator {
   #latestSummarizationRetryAttempt: number | undefined;
   readonly #privateMemoryToolCalls = new Set<string>();
   #lastOutcome: "completed" | "aborted" | "failed" = "completed";
+  #requestWindowExceeded = false;
   #finalOutputLimit: AdapterEventMetadata | undefined;
   #finalReply: "empty" | "visible" | undefined;
   #finalResponse?: { providerId: string; modelId: string };
@@ -112,6 +113,10 @@ export class PiEventTranslator {
    * lifecycle terminal. Callers use this only after agent_settled completes. */
   terminalOutcome(): "completed" | "aborted" | "failed" {
     return this.#lastOutcome;
+  }
+
+  recordRequestWindowOverflow(): void {
+    this.#requestWindowExceeded = true;
   }
 
   /** The managed hook observes the exact persisted leaf before the native
@@ -222,6 +227,16 @@ export class PiEventTranslator {
       case "agent_settled": {
         const abortRequested = this.#wasAbortRequested();
         const failures: unknown[] = [];
+        // The managed hook aborts Pi before HTTP. Native aborted/error messages
+        // cannot distinguish this case from cancellation by the user.
+        if (this.#requestWindowExceeded) {
+          this.#requestWindowExceeded = false;
+          this.#pendingAssistantError = {
+            kind: "context_overflow",
+            message: "The request exceeds the context window even with shortened tool results. Try smaller inputs.",
+            metadata
+          };
+        }
         if (abortRequested) {
           this.#pendingAssistantError = undefined;
           this.#finalOutputLimit = undefined;
@@ -1005,6 +1020,7 @@ export class PiEventTranslator {
   }
 
   #resetRunOutcome(): void {
+    this.#requestWindowExceeded = false;
     this.#thinkingBlocks.clear();
     this.#finalReply = undefined;
     this.#finalResponse = undefined;

@@ -11,6 +11,7 @@ import {
 } from "./policy-decision-bridge.js";
 import { COMMAND_GATE_REQUEST_PREFIX } from "./command-gate-bridge.js";
 import { PI_CANONICAL_THINKING_LEVELS } from "./config.js";
+import { PI_CHILD_WINDOW_ERROR, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 
 export const MANAGED_SUBAGENT_RUNNER_FILE_NAME = "joko-managed-subagent-runner.cjs";
 export const MANAGED_SUBAGENT_POLICY_APPROVAL_LIMITS = {
@@ -831,6 +832,7 @@ async function main() {
   let observedThinking = null;
   let thinkingBound = false;
   let turnSettled = false;
+  let requestWindowExceeded = false;
   let latestAssistant;
   let transcriptBytes = 0;
   let transcriptTruncated = false;
@@ -1097,6 +1099,10 @@ async function main() {
       return;
     }
     if (event.type === "extension_ui_request") {
+      if (event.method === "setStatus" && event.statusKey === ${JSON.stringify(PI_REQUEST_WINDOW_STATUS)}) {
+        if (state === "running" && !turnSettled && event.statusText === "overflow") requestWindowExceeded = true;
+        return;
+      }
       const approval = boundedApproval(event);
       if (!approval) return;
       if (approval.unsupported || abortReason) {
@@ -1430,12 +1436,16 @@ async function main() {
       }
     }
 
-    resultText = assistantText(latestAssistant, redact).trim();
+    resultText = requestWindowExceeded ? "" : assistantText(latestAssistant, redact).trim();
     const stopReason = latestAssistant && typeof latestAssistant.stopReason === "string" ? latestAssistant.stopReason : "";
     const assistantError = latestAssistant && typeof latestAssistant.errorMessage === "string" ? redact(latestAssistant.errorMessage) : "";
     if (nativeLeaseFailure) {
       state = "failed";
       summary = "native credential lease was revoked";
+      error = summary;
+    } else if (requestWindowExceeded && !abortReason) {
+      state = "failed";
+      summary = ${JSON.stringify(PI_CHILD_WINDOW_ERROR)};
       error = summary;
     } else if (abortReason || stopReason === "aborted") {
       state = "aborted";

@@ -148,6 +148,7 @@ import {
   stopAndRemoveManagedSubagentRuns
 } from "./durable-subagent-runs.js";
 import { handleExtensionUiRequest } from "./interactions.js";
+import { PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel } from "./model-catalog-additions.js";
 import { deviceModelSnapshot, nativePiDeviceAccounts } from "./device-account-provider.js";
 import {
@@ -6334,6 +6335,10 @@ export class PiBackendAdapter implements
         delete lifecycle!.currentUserOccurrence;
       }
       const capturedLearningTurn = lifecycle?.currentPartnerLearningTurn;
+      const requestWindowStatus = isExtensionUiRequest(event) && event.method === "setStatus"
+        && rawEvent.statusKey === PI_REQUEST_WINDOW_STATUS;
+      const requestOverflow = requestWindowStatus && rawEvent.statusText === "overflow"
+        && lifecycle?.agentStarted === true && !lifecycle.settlementReceived && !runningExtensionCommand;
       const rootInput = event.type === "tool_execution_start" ? lifecycle?.userOccurrences.at(-1) : undefined;
       const queueItemId = capturedEventContext.inputQueueItemId;
       const queueInput = lifecycle !== undefined && rootInput?.message !== undefined
@@ -6404,6 +6409,10 @@ export class PiBackendAdapter implements
               })
             );
           } else if (isExtensionUiRequest(event)) {
+            if (requestWindowStatus) {
+              if (requestOverflow) runtime.translator.recordRequestWindowOverflow();
+              return;
+            }
             if (rootRequest !== undefined) {
               if (rootRequest.id !== "" && !runtime.transport.closed) await runtime.transport.notify({ type: "extension_ui_response", ...rootRequest });
               return;

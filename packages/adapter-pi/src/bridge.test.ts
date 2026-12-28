@@ -10,6 +10,7 @@ import {
   normalizeManagedBashTimeout
 } from "./bridge.js";
 import { DEFAULT_PI_JSONL_RECORD_BYTES } from "./jsonl.js";
+import { fitPiToolRequest } from "./tool-request-window.js";
 import { createPiShellPolicy, MANAGED_SHELL_POLICY_RUNTIME_SOURCE } from "./managed-shell-policy.js";
 import {
   MAXIMUM_PI_RUNTIME_TOOL_CATALOG_BYTES,
@@ -17,6 +18,51 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("fits Chat, Responses, Messages and Gemini tool text without changing calls, images or original results", () => {
+    const text = "😀中文".repeat(4_000);
+    const user = { role: "user", content: "unchanged" };
+    const image = { type: "input_image", image_url: "data:image/png;base64," + "A".repeat(50_000) };
+    const shorter = expect.stringContaining("Tool output shortened");
+    const signal = new AbortController().signal;
+    const requests = [
+      { messages: [user, { role: "tool", tool_call_id: "chat", content: text }], max_completion_tokens: 8000 },
+      { input: [user, { type: "function_call_output", call_id: "response", output: [{ type: "input_text", text }, image] }], max_output_tokens: 8000 },
+      { messages: [{ role: "user", content: [{ type: "text", text: "keep me" },
+        { type: "tool_result", tool_use_id: "msg", content: [{ type: "text", text }] }] }], max_tokens: 8000 },
+      { contents: [{ parts: [{ functionResponse: { name: "lookup", response: { output: text, result: 3, error: text } } }] }],
+        config: { maxOutputTokens: 8000, abortSignal: signal } }
+    ];
+    const snapshot = JSON.stringify(requests);
+    const results = requests.map(request => fitPiToolRequest(request, 4096));
+    expect(results).toMatchObject([
+      { messages: [user, { tool_call_id: "chat", content: shorter }] },
+      { input: [user, { call_id: "response", output: [{ type: "input_text", text: shorter }, image] }] },
+      { messages: [{ content: [{ text: "keep me" }, { tool_use_id: "msg", content: [{ text: shorter }] }] }] },
+      { contents: [{ parts: [{ functionResponse: { name: "lookup", response: { output: shorter, result: 3, error: shorter } } }] }] }
+    ]);
+    for (const result of results as typeof requests) {
+      const max = result.config?.maxOutputTokens ?? result.max_output_tokens ?? result.max_tokens ?? result.max_completion_tokens;
+      expect(max).toBeGreaterThanOrEqual(512);
+      expect(max).toBeLessThan(4096);
+      expect(JSON.stringify(result)).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
+    }
+    expect((results[3] as typeof requests[number]).config?.abortSignal).toBe(signal);
+    expect(JSON.stringify(requests)).toBe(snapshot);
+  });
+
+  it("reserves thinking space, schemas, images and instructions only for a valid window with tool output", () => {
+    const history = { messages: [{ role: "user", content: "keep" }], max_tokens: 4096 };
+    const request = { ...history, messages: [...history.messages, { role: "tool", content: "ok" }] };
+    expect(fitPiToolRequest(history, 1000)).toBe(history);
+    expect(fitPiToolRequest(request, undefined)).toBe(request);
+    expect(fitPiToolRequest(request, 8192)).toBe(request);
+    expect(fitPiToolRequest(request, 1000)).toMatchObject({ messages: request.messages, max_tokens: expect.any(Number) });
+    expect(fitPiToolRequest({ ...request, thinking: { type: "enabled", budget_tokens: 990 } }, 1000)).toBeNull();
+    expect(fitPiToolRequest({ ...request, instructions: "输入".repeat(1000) }, 1000)).toBeNull();
+    expect(fitPiToolRequest({ ...request, tools: [{ description: "x".repeat(5000) }] }, 1000)).toBeNull();
+    expect(fitPiToolRequest({ ...request, messages: [...request.messages, { type: "image", data: "" }] }, 1000)).toBeNull();
+  });
+
   it("uses Fast Mode only for the exact authorized Provider and model", () => {
     const start = MANAGED_BRIDGE_SOURCE.indexOf("function fastModeForModel(");
     const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction transientPromptImage", start);

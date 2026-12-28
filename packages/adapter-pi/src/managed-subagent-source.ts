@@ -1,4 +1,5 @@
 import { NATIVE_SUBAGENT_DEFAULT } from "./managed-subagent-route.js";
+import { PI_CHILD_WINDOW_ERROR, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 
 export const MANAGED_SUBAGENT_FILE_NAME = "joko-managed-subagent.ts";
 export const MANAGED_SUBAGENT_TOOL_NAME = "subagent";
@@ -2336,6 +2337,10 @@ function handleRpcLine(job, onProgress, controller, line, ctx) {
   try { event = JSON.parse(line); } catch { return; }
   if (!event || typeof event !== "object") return;
   if (event.type === "extension_ui_request") {
+    if (event.method === "setStatus" && event.statusKey === ${JSON.stringify(PI_REQUEST_WINDOW_STATUS)}) {
+      if (controller.currentTurn && event.statusText === "overflow") controller.currentTurn.requestWindowExceeded = true;
+      return;
+    }
     handleChildApproval(controller, event, ctx);
     return;
   }
@@ -2371,7 +2376,7 @@ function handleRpcLine(job, onProgress, controller, line, ctx) {
     if (controller.currentTurn) {
       const turn = controller.currentTurn;
       controller.currentTurn = null;
-      turn.resolve({ closed: false });
+      turn.resolve({ closed: false, requestWindowExceeded: turn.requestWindowExceeded === true });
     }
   }
 }
@@ -2599,6 +2604,10 @@ async function collectSnapshot(job, turnMessageStart) {
 
 function resultFromTurn(job, messages, closedOutcome) {
   const credentialValues = job.controller && job.controller.credentialValues;
+  if (closedOutcome && closedOutcome.requestWindowExceeded && !job.abortReason) {
+    const text = ${JSON.stringify(PI_CHILD_WINDOW_ERROR)};
+    return { text, fullText: text, isError: true, terminal: "failed" };
+  }
   if (closedOutcome && closedOutcome.closed) {
     const aborted = !!job.abortReason;
     return {

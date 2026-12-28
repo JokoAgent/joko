@@ -1160,7 +1160,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'Pi request limit|explicit provider context-window'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'Pi request limit|explicit provider context-window|request window overflow'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/auto-review-smoke.test.ts -t 'fits the final Pi tool request'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'rejects a handled Pi rebuild|rebuilds deletion context through a fresh supported Pi session|appends a bounded handoff only with live Skill evidence'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/provider-group-failure-policy.test.ts -t 'Pi request limit|does not automatically replay a context failure|leaves an external dispatch owner|defers prompt-timeout rebuilding'
       - name: Verify installed Pi native request size recovery against a loopback provider
@@ -1383,7 +1384,7 @@ jobs:
       - name: Verify Pi child retirement and observed thinking
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles|records the observed thinking level|stops every exact Provider child|fails Provider retirement closed for an active local child'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles|records the observed thinking level|stops every exact Provider child|fails Provider retirement closed for an active local child|request window overflow'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/subagent-generation-smoke.test.ts -t 'implicitly inherits native authentication|delegates across models|common observed thinking'
       - name: Verify managed Personal Development tasks and terminal authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

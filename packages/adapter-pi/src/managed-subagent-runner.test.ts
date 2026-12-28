@@ -908,6 +908,16 @@ describe("managed detached subagent runner", () => {
     expect(persisted).not.toContain("Bounded arguments");
   });
 
+  it("rejects prior assistant output after a child request window overflow", { timeout: 20_000 }, async () => {
+    const fixture = await createRunnerFixture({ settleDelayMs: 200, requestOverflow: true });
+    await runFixtureRunner(fixture);
+    const status = await waitForTerminalStatus(fixture.statusPath, 3_000);
+    expect(status).toMatchObject({ state: "failed", error: expect.stringContaining("context window") });
+    const result = JSON.parse(await readFile(join(fixture.runDirectory, "result.json"), "utf8"));
+    expect(result).toMatchObject({ state: "failed", result: status.error });
+    expect(result.result).not.toContain("done");
+  });
+
   it("forwards the whole private policy reply through the runner mailbox", { timeout: 20_000 }, async () => {
     const title = encodePolicyDecisionRequest({ policyGeneration: 7,
       observation: { subjectKind: "command", risk: "medium", toolName: "bash" },
@@ -1076,6 +1086,7 @@ async function createRunnerFixture(options: {
   readonly requestApproval?: true | string;
   readonly parallelCommandGate?: boolean;
   readonly transcriptEvidence?: boolean;
+  readonly requestOverflow?: boolean;
   readonly nativeAuthRequired?: boolean;
   readonly providerId?: string;
   readonly refreshNativeAuth?: boolean;
@@ -1124,7 +1135,7 @@ async function createRunnerFixture(options: {
       fakeChildPath,
       fakeChildSource(options.settleDelayMs, options.settleOnAbort ?? true, options.requestApproval,
         options.refreshNativeAuth !== false, childTracePath, options.parallelCommandGate === true, options.transcriptEvidence === true,
-        options.thinking),
+        options.requestOverflow === true, options.thinking),
       { encoding: "utf8", mode: 0o600 }
     ),
     writeFile(childTracePath, "", { encoding: "utf8", mode: 0o600 }),
@@ -1349,6 +1360,7 @@ function fakeChildSource(
   childTracePath: string,
   parallelCommandGate: boolean,
   transcriptEvidence: boolean,
+  requestOverflow: boolean,
   thinking?: ThinkingFixture
 ): string {
   const promptEffect = typeof requestApproval === "string"
@@ -1414,6 +1426,8 @@ function complete(text) {
   }
   assistant = { role: "assistant", content: [{ type: "text", text: text + " " + secret + " " + nativeSecret + " " + refreshedNativeSecret }], stopReason: "stop" };
   send({ type: "message_end", message: assistant });
+  if (${requestOverflow}) send({ type: "extension_ui_request", id: "request-window", method: "setStatus",
+    statusKey: "joko-request-window", statusText: "overflow" });
   send({ type: "agent_settled" });
   if (thinking) send({ type: "thinking_level_changed", level: "max" });
 }

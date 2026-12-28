@@ -973,6 +973,24 @@ describe("PiEventTranslator", () => {
     expect(events.find(event => event.type === "error")?.error.code).toBe("PI_REQUEST_BODY_LIMIT");
   });
 
+  it("keeps explicit host cancellation ahead of request window overflow and clears it on the next run", async () => {
+    const events: EventPayload[] = [];
+    const workspace = await mkdtemp(join(tmpdir(), "joko-pi-cancel-window-"));
+    let cancelled = true;
+    const translator = new PiEventTranslator({
+      context: context(workspace, events, []), artifactDirectory: workspace, wasAbortRequested: () => cancelled
+    });
+    await translator.translate({ type: "agent_start" } as PiRpcEvent);
+    translator.recordRequestWindowOverflow();
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.at(-1)).toMatchObject({ type: "done", outcome: "aborted" });
+    cancelled = false;
+    await translator.translate({ type: "agent_start" } as PiRpcEvent);
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.at(-1)).toMatchObject({ type: "done", outcome: "completed" });
+    expect(events.filter(e => e.type === "error")).toEqual([]);
+  });
+
   it("classifies only explicit provider context-window failures as a terminal overflow", async () => {
     const events: EventPayload[] = [];
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-context-window-workspace-"));

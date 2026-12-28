@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { PROJECT_SNAPSHOT_REGISTRATION } from "./project-snapshot-bridge.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES, requiresNativeRootCall } from "@joko/core";
 import { managedRuntimeFactorySource } from "./managed-runtime-factory-source.js";
+import { fitPiToolRequest, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
   MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
@@ -62,7 +63,7 @@ import { createPiDeviceAccounts, createPiModelCatalogAdditions } from "./joko-ma
 import { createPiHostedExecutor } from "./joko-managed-hosted-executor.mjs";
 import { createPiShellPolicy } from "./joko-managed-shell-policy.mjs";
 
-${managedRuntimeFactorySource("requiresNativeRootCall", requiresNativeRootCall)}
+${managedRuntimeFactorySource("requiresNativeRootCall", requiresNativeRootCall, [["fitPiToolRequest", fitPiToolRequest]])}
 
 type ApprovedRoot = { path: string; access: "read_only" | "read_write" };
 type Control = { generation: number; policyGeneration: number; permissionMode: "ask" | "auto" | "bypassPermissions"; planMode: boolean; fastMode: boolean; fastModeRoute?: { providerId: string; modelId: string }; approvedRoots: ApprovedRoot[]; runtimePolicy: "standard" | "review_read_only"; writtenAt: string };
@@ -927,7 +928,15 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     hostedExecutor?.assertModel(ctx.model?.provider, ctx.model?.id);
     const fastMode = fastModeForModel(readControl(), ctx.model, Number(process.env.JOKO_PI_SUBAGENT_DEPTH) > 0);
     const prepared = learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, fastMode) ?? event.payload, ctx.model);
-    return sanitizeChatToolHistory(prepared, ctx.model);
+    const request = sanitizeChatToolHistory(prepared, ctx.model);
+    if (request == null) return;
+    const fitted = fitPiToolRequest(request, ctx.model?.contextWindow);
+    if (fitted !== null) return fitted;
+    try {
+      ctx.ui.setStatus(${JSON.stringify(PI_REQUEST_WINDOW_STATUS)}, "overflow");
+    } finally {
+      ctx.abort();
+    }
   });
 
   // Override model and direct-user bash execution so provider/MCP credentials

@@ -104,6 +104,37 @@ describe("managed Pi subagent extension", () => {
     })).toMatchObject({ sessionPath: configuredSessionPath });
   });
 
+  it("attributes a foreground window abort only to the current child turn and discards a stale success", () => {
+    const slice = (from: string, to: string) => {
+      const start = MANAGED_SUBAGENT_SOURCE.indexOf(from);
+      const end = MANAGED_SUBAGENT_SOURCE.indexOf(to, start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      return MANAGED_SUBAGENT_SOURCE.slice(start, end);
+    };
+    const { handleRpcLine, resultFromTurn } = Function([
+      "function refreshNativeAuthCredentialValues() {}",
+      slice("function handleRpcLine(", "function publishTerminal("),
+      slice("function resultFromTurn(", "async function beginTurn("),
+      "return { handleRpcLine, resultFromTurn };"
+    ].join("\n"))();
+    const receipts: unknown[] = [];
+    const turn = () => ({ resolve: (value: unknown) => receipts.push(value) });
+    const controller = { currentTurn: turn(), settledCount: 0 };
+    const overflow = { type: "extension_ui_request", method: "setStatus", statusKey: "joko-request-window", statusText: "overflow" };
+    const send = (event: unknown) => handleRpcLine({}, undefined, controller, JSON.stringify(event), {});
+    send(overflow);
+    send({ type: "agent_settled" });
+    send(overflow);
+    controller.currentTurn = turn();
+    send({ type: "agent_settled" });
+    expect(receipts).toEqual([{ closed: false, requestWindowExceeded: true }, { closed: false, requestWindowExceeded: false }]);
+    const prior = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "stale" }] };
+    expect(resultFromTurn({}, [prior], receipts[0])).toMatchObject({
+      terminal: "failed", isError: true, text: expect.stringContaining("context window"), fullText: expect.not.stringContaining("stale")
+    });
+  });
+
   it("forwards foreground permission and capacity requests once and fails closed", async () => {
     const helpers = foregroundApprovalHelpers();
     const writes: string[] = [];
