@@ -519,9 +519,13 @@ describe("Provisional worktree precreation and discard reclamation", () => {
       } else if (scenario === "replaced") expect(await pathExists(join(worktree.path, "new-owner"))).toBe(true);
     });
 
-  it.each(["allow_once", "deny_once"] as const)("requires the original device for an on-demand Claude checkout even in bypass mode (%s)",
-    { timeout: 45_000 }, async decision => {
-      const f = await createWorktreePrewarmFixture("claude-agent-sdk-stdio");
+  it.each([
+    ["claude-agent-sdk-stdio", "external_read", "allow_once"], ["claude-agent-sdk-stdio", "external_read", "deny_once"],
+    ["codex", "task", "allow_once"], ["codex", "task", "deny_once"],
+    ["codex", "external_read", "allow_once"], ["codex", "external_read", "deny_once"]
+  ] as const)("requires the original device for an on-demand %s checkout even in bypass mode (%s, %s)",
+    { timeout: 45_000 }, async (kind, purpose, decision) => {
+      const f = await createWorktreePrewarmFixture(kind);
       const other = f.store.createConnection({ id: "another-device", name: "Other", authKeyDigest: "other-digest" });
       const sessionId = (await f.host.createSession({
         operationId: "create-" + decision, connection: f.connection, targetId: "target-git", title: "Work request",
@@ -531,7 +535,8 @@ describe("Provisional worktree precreation and discard reclamation", () => {
       const send = vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
         if (context.projectSnapshot) {
           const invoke = context.projectSnapshot.invoke!;
-          const result = invoke({ kind: "checkout", confirmation: "external_read", callId: "approve" }, context.signal);
+          await expect(invoke({ kind: "checkout", callId: "missing-purpose" }, context.signal)).rejects.toThrow();
+          const result = invoke({ kind: "checkout", confirmation: purpose, callId: "approve" }, context.signal);
           if (decision === "allow_once") await result;
           else await expect(result).rejects.toThrow("did not approve");
           await expect(invoke({ kind: "checkout", confirmation: "task", callId: "again" }, context.signal)).rejects.toThrow();
@@ -546,7 +551,9 @@ describe("Provisional worktree precreation and discard reclamation", () => {
         return one;
       }, { timeout: 10_000 });
       expect(opened.payload).toMatchObject({ kind: "permission", toolName: "joko_request_worktree",
-        summary: expect.stringContaining("outside the project"), choices: ["allow_once", "deny_once"] });
+        summary: expect.stringContaining(purpose === "external_read" ? "outside the project" : "continue this task"),
+        choices: ["allow_once", "deny_once"] });
+      expect(opened.payload).toMatchObject({ summary: expect.stringContaining("only checkout") });
       expect(() => f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: "allow_once" },
         "wrong-device", undefined, other.id)).toThrow("connection that started");
       f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision }, "own-device", undefined, f.connection.id);

@@ -1354,7 +1354,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const cwd = await realpath(input.target.workspaceRoot);
     const forkThreadId = input.nativeStart?.kind === "new" && input.nativeStart.parentNativeReference !== undefined
       ? nativeThreadId(input.nativeStart.parentNativeReference) : undefined;
-    const snapshotPrompt = projectSnapshotInstructions(context);
+    const snapshotPrompt = projectSnapshotInstructions(context, true);
     const reviewWorkingDirectory = runtimePolicy === "review_read_only" && !snapshotPrompt
       ? await createReviewWorkingDirectory()
       : undefined;
@@ -1613,7 +1613,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   ): Promise<NativeSessionState> {
     this.#assertOpen();
     const nativeAuthenticationEpoch = this.#nativeAuthenticationEpoch;
-    const snapshotPrompt = projectSnapshotInstructions(context);
+    const snapshotPrompt = projectSnapshotInstructions(context, true);
     const persistentReadOnly = context.runtimePolicy === "review_read_only" && (context.persistentReadOnly === "side_chat" || !!snapshotPrompt);
     if (!persistentReadOnly) assertStandardReviewContext(context, "resume native Session history");
     this.#assertContextTarget(context, context.target);
@@ -8524,14 +8524,14 @@ function snapshotThreadProfile(profile: JsonObject, instructions: string): JsonO
     ...profile,
     ephemeral: false,
     developerInstructions: instructions,
-    dynamicTools: projectSnapshotTools().map(tool => ({ type: "function", ...tool }))
+    dynamicTools: projectSnapshotTools(true).map(tool => ({ type: "function", ...tool }))
   };
 }
 
 async function executeSnapshotTool(params: JsonValue, context?: AdapterContext): Promise<JsonObject> {
   const text = context && isJsonObject(params) && params["namespace"] == null
-    ? await invokeProjectSnapshotTool(context, params["tool"], params["callId"], params["arguments"]) : undefined;
-  return text === undefined ? reviewToolResponse(false, "Project request unavailable.")
+    ? await invokeProjectSnapshotTool(context, params["tool"], params["callId"], params["arguments"], undefined, true) : undefined;
+  return text === undefined ? reviewToolResponse(false, "Project request unavailable. Respect any denial. Check the pinned tool descriptions before continuing.")
     : { success: true, contentItems: [{ type: "inputText", text }] };
 }
 

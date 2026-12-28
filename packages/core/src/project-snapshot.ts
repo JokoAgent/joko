@@ -32,7 +32,21 @@ export interface ProjectSnapshotAccess {
   readonly invoke?: (request: ProjectSnapshotRequest, signal: AbortSignal) => Promise<string>;
 }
 
-export function projectSnapshotInstructions(context: AdapterContext): string | undefined {
+const snapshotActions = "edits, builds, local tests or desktop actions explicitly requested by the user";
+export function projectCheckoutHint(confirmCheckout: boolean): string {
+  const task = "This read-only snapshot cannot operate desktop apps and has limited plugin and web tools. "
+    + "Try the approved project queries first for plugin and web reads. ";
+  const how = confirmCheckout
+    ? "Request user confirmation with joko_request_worktree and {} or purpose task for " + snapshotActions + ". "
+      + "Use purpose external_read only for an explicitly requested external read that approved queries cannot perform. "
+      + "A blocked command alone does not qualify. Never use task to get around plugin or web restrictions. "
+    : "Call joko_request_worktree with {} for " + snapshotActions
+      + ", or if the request needs local commands, scripts, plugins or MCP servers. Never retry an empty remote result via checkout. ";
+  return task + how + "A file change or commit is optional. Checkout grants no permission to run commands, access the network, "
+    + "invoke plugins or control desktop apps. Respect refusals and keep all tool and OS permissions in force.";
+}
+
+export function projectSnapshotInstructions(context: AdapterContext, confirmCheckout = false): string | undefined {
   const snapshot = context.projectSnapshot;
   if (!snapshot) return undefined;
   if (context.runtimePolicy !== "review_read_only" || context.persistentReadOnly || context.hostedExecution
@@ -41,15 +55,18 @@ export function projectSnapshotInstructions(context: AdapterContext): string | u
     throw new Error("A project snapshot requires an isolated local runtime and a pinned Git commit");
   }
   return "The project is pinned to Git commit " + snapshot.commit + ". Files have not been checked out. "
-    + "Use joko_project_query to inspect this commit. Do not read the filesystem or parent directories. "
-    + "If the request needs edits, a build or tests, call joko_request_worktree and end this turn immediately. "
+    + "Use joko_project_query with snapshot_list, snapshot_read and snapshot_search at this commit. "
+    + "For local history, changed files and containing branches use snapshot_log, snapshot_show and snapshot_branches. "
+    + "Only those history operations accept sha, the full lowercase hash of this commit or an ancestor. "
+    + "Do not read the filesystem or parent directories. " + projectCheckoutHint(confirmCheckout)
+    + " End this turn immediately after a successful checkout request, without a reply. "
     + "Joko will continue the same request after preparing an isolated checkout. Do not report completion yet.";
 }
 
 export const snapshotQueryName = "joko_project_query";
 export const snapshotCheckoutName = "joko_request_worktree";
 
-export function projectSnapshotTools(): {
+export function projectSnapshotTools(confirmCheckout = false): {
   name: string;
   description: string;
   inputSchema: {
@@ -91,8 +108,10 @@ export function projectSnapshotTools(): {
     },
     {
       name: snapshotCheckoutName,
-      description: "Request an isolated checkout at the pinned commit for editing, builds or tests. End this turn immediately.",
-      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] }
+      description: "Request an isolated checkout at the pinned commit for the same task. " + projectCheckoutHint(confirmCheckout)
+        + " End this turn immediately after success.",
+      inputSchema: { type: "object", additionalProperties: false, required: [],
+        properties: confirmCheckout ? { purpose: { type: "string", enum: ["task", "external_read"] } } : {} }
     }
   ];
 }

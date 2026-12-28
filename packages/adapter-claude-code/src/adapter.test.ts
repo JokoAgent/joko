@@ -4351,7 +4351,10 @@ describe("ClaudeCodeAdapter", () => {
       tools: [], persistSession: true, settingSources: [], strictMcpConfig: true, agents: {}, skills: [],
       settings: { allowedMcpServers: [{ serverName: server }], autoMemoryEnabled: false },
       systemPrompt: { append: expect.stringContaining(commit) },
-      mcpTools: [{ name: "joko_project_query", requiresNativeRoot: true }, { name: "joko_request_worktree", requiresNativeRoot: true }]
+      mcpTools: [{ name: "joko_project_query", requiresNativeRoot: true }, { name: "joko_request_worktree",
+        requiresNativeRoot: true, description: expect.stringContaining("user confirmation"),
+        inputSchema: { properties: { purpose: { enum: ["task", "external_read"] } }, additionalProperties: false, required: [] }
+      }]
     });
     expect(options.disallowedTools).toEqual(expect.arrayContaining(["Read", "Glob", "Grep", "Bash", "Write", "Agent"]));
     expect(options.disallowedTools).not.toContain("mcp__*");

@@ -222,14 +222,8 @@ const DEFAULT_SETTING_SOURCES = ["user", "project", "local"] as const;
 const NATIVE_CLI_PROFILE_VERSIONS = new Set(["2.1.292", "2.1.321"]);
 const MAX_TURN_INPUTS = 64;
 const SNAPSHOT_SERVER = "project-snapshot";
-const SNAPSHOT_TOOLS: readonly ClaudeMcpTool[] = projectSnapshotTools().map(tool => ({
-  ...tool, serverId: SNAPSHOT_SERVER, requiresNativeRoot: true, alwaysLoad: true,
-  ...(tool.name === snapshotCheckoutName ? {
-    description: "An isolated checkout requires explicit user confirmation. Request {} for edits, builds or tests. "
-      + "Use purpose external_read only for a necessary external read unavailable from project queries. "
-      + "This does not authorize any command or network activity. Do not retry a refusal. End the turn on approval.",
-    inputSchema: { ...tool.inputSchema, properties: { purpose: { type: "string", enum: ["task", "external_read"] } } }
-  } : {})
+const SNAPSHOT_TOOLS: readonly ClaudeMcpTool[] = projectSnapshotTools(true).map(tool => ({
+  ...tool, serverId: SNAPSHOT_SERVER, requiresNativeRoot: true, alwaysLoad: true
 }));
 const REVIEW_READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const REVIEW_DISALLOWED_TOOLS = [
@@ -4063,7 +4057,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await prepareClaudeHostedExecution(context);
     assertClaudeHostedModel(context.hostedExecution, launch.providerId ?? context.modelSelection?.providerId,
       launch.modelId ?? context.modelSelection?.modelId);
-    projectSnapshotInstructions(context);
+    projectSnapshotInstructions(context, true);
     if (launch.runtimePolicy !== (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")) {
       throw invalidReviewProfile();
     }
@@ -4687,7 +4681,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           systemPrompt: {
             type: "preset",
             preset: "claude_code",
-            ...(context.projectSnapshot ? { append: projectSnapshotInstructions(context)! }
+            ...(context.projectSnapshot ? { append: projectSnapshotInstructions(context, true)! }
               : context.hostedExecution ? { append: claudeHostedPrompt(context.hostedExecution, launch.appendSystemPrompt) }
               : launch.appendSystemPrompt === undefined ? {} : { append: launch.appendSystemPrompt })
           },

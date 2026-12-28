@@ -20108,7 +20108,7 @@ export class SessionHost {
         authorize: (call, readSignal, approval) => this.#authorizeMcpTool(sessionId, call.serverId, call.toolName, call.args,
           readSignal, true, true, approval)
       } } : {}),
-      connectionId: owner.connection.id, requiresConsent: backend.adapterKind === "claude-agent-sdk-stdio",
+      connectionId: owner.connection.id, requiresConsent: backend.adapterKind === "claude-agent-sdk-stdio" || backend.adapterKind === "codex",
       assertCurrent, confirm: (request, consentSignal) => this.requestOwnerToolApproval(request, consentSignal)
     });
     await worktrees.verifyReservation(session, { signal: turn.source.signal, assertCurrent });

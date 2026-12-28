@@ -89,7 +89,9 @@ export class ProjectCheckoutTurn {
   async #requestCheckout(request: Extract<ProjectSnapshotRequest, { kind: "checkout" }>, signal: AbortSignal,
     assertCurrent: () => void): Promise<string> {
     const owner = this.#owner;
-    if (this.#asked || owner.requiresConsent !== (request.confirmation !== undefined)) {
+    if (this.#asked || (owner.requiresConsent
+      ? request.confirmation !== "task" && request.confirmation !== "external_read"
+      : request.confirmation !== undefined)) {
       throw new StoreError("This turn cannot request a checkout again.");
     }
     this.#asked = true;
@@ -99,12 +101,15 @@ export class ProjectCheckoutTurn {
       const allowed = await owner.confirm({
         id: randomUUID(), queueId: owner.item.id, connectionId: owner.connectionId,
         generation: owner.session.descriptor.binding.generation, tool: "joko_request_worktree",
-        title: zh ? "为本次任务检出独立工作树？" : "Check out an isolated worktree for this task?",
-        summary: external
-          ? zh ? "允许从已固定的提交检出文件，以继续需要读取项目以外信息的请求。外部访问仍遵循原有权限。"
-            : "Check out the pinned commit to continue a request for information outside the project. Existing access rules still apply."
-          : zh ? "允许从已固定的提交检出文件，按当前任务的权限继续编辑、构建或测试。"
-            : "Check out the pinned commit and continue editing, building or testing with this task’s permissions.",
+        title: external
+          ? zh ? "为外部查询检出独立工作树？" : "Check out an isolated worktree for an external query?"
+          : zh ? "为本次任务检出独立工作树？" : "Check out an isolated worktree for this task?",
+        summary: (external
+          ? zh ? "从已固定的提交检出文件，以继续读取项目以外的信息。"
+            : "Check out the pinned commit to continue a request for information outside the project."
+          : zh ? "从已固定的提交检出文件，继续原任务。" : "Check out the pinned commit to continue this task.")
+          + (zh ? "本次仅批准检出。命令、网络、插件和桌面操作仍须遵守原有权限。"
+            : " This approves only checkout. Commands, network access, plugins and desktop actions still require their usual permissions."),
         assertCurrent
       }, signal);
       assertCurrent();

@@ -5434,7 +5434,7 @@ describe("CodexBackendAdapter", () => {
       .not.toHaveProperty("sandboxPolicy");
   });
 
-  it("keeps an on-demand Codex thread persistent with only pinned tools until checkout", async () => {
+  it.each(["task", "external_read"])("keeps an on-demand Codex thread persistent with only pinned tools until checkout (%s)", async purpose => {
     const localMcpBridge = vi.fn(async (): Promise<never> => { throw new Error("Unrelated MCP connection"); });
     const setup = await createSetup(7, { localMcpBridge });
     const { target, adapter, fake } = setup;
@@ -5449,8 +5449,12 @@ describe("CodexBackendAdapter", () => {
     expect(start.params).toMatchObject({
       ephemeral: false, developerInstructions: expect.stringContaining(commit), cwd: target.workspaceRoot,
       permissions: "joko-review-readonly", approvalPolicy: "never", environments: [],
-      dynamicTools: [{ name: "joko_project_query" }, { name: "joko_request_worktree" }]
+      dynamicTools: [{ name: "joko_project_query" }, { name: "joko_request_worktree",
+        description: expect.stringContaining("user confirmation"),
+        inputSchema: { properties: { purpose: { enum: ["task", "external_read"] } }, additionalProperties: false, required: [] }
+      }]
     });
+    expect(start.params).toMatchObject({ developerInstructions: expect.stringContaining("desktop actions") });
     const invoke = vi.fn(async () => "pinned result");
     const active: AdapterContext = { ...isolated, projectSnapshot: { commit, invoke }, binding, operationId: "read-pin" };
     await expect(adapter.inspectSession(binding, { ...active, projectSnapshot: { commit: "a".repeat(40) } })).rejects.toThrow();
@@ -5458,7 +5462,10 @@ describe("CodexBackendAdapter", () => {
     const turnId = String(fake.threads.get(threadId)!.turns.at(-1)!["id"]);
     const query = { operation: "snapshot_read", arguments_json: '{"path":"readme.md"}' };
     await expect(fake.requestDynamicTool(threadId, turnId, "joko_read", { path: "readme.md" })).resolves.toMatchObject({ success: false });
-    await expect(fake.requestDynamicTool(threadId, turnId, "joko_request_worktree", { path: ".." })).resolves.toMatchObject({ success: false });
+    const badInputs: JsonObject[] = [{ path: ".." }, { purpose: "wrong" }, { purpose: "task", path: "." }];
+    for (const invalid of badInputs) {
+      await expect(fake.requestDynamicTool(threadId, turnId, "joko_request_worktree", invalid)).resolves.toMatchObject({ success: false });
+    }
     await expect(fake.transport!.requestFromServer("item/tool/call", {
       threadId, turnId, callId: "foreign", namespace: "plugin", tool: "joko_project_query", arguments: query
     })).resolves.toMatchObject({ success: false });
@@ -5478,9 +5485,10 @@ describe("CodexBackendAdapter", () => {
     expect(localMcpBridge).not.toHaveBeenCalled();
     await adapter.send(prompt("make the change"), { ...active, operationId: "needs-checkout" });
     const next = String(fake.threads.get(threadId)!.turns.at(-1)!["id"]);
-    await expect(fake.requestDynamicTool(threadId, next, "joko_request_worktree", {})).resolves.toMatchObject({ success: true });
+    const checkout: JsonObject = purpose === "task" ? {} : { purpose };
+    await expect(fake.requestDynamicTool(threadId, next, "joko_request_worktree", checkout)).resolves.toMatchObject({ success: true });
     expect(invoke).toHaveBeenCalledTimes(2);
-    expect(invoke).toHaveBeenLastCalledWith({ kind: "checkout", callId: "call-" + next + "-joko_request_worktree" }, active.signal);
+    expect(invoke).toHaveBeenLastCalledWith({ kind: "checkout", confirmation: purpose, callId: "call-" + next + "-joko_request_worktree" }, active.signal);
     await fake.completeTurn(threadId);
   });
 

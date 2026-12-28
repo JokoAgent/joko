@@ -718,7 +718,11 @@ describe("PiBackendAdapter", () => {
       const spec = specs[0]!;
       expect(spec.args).toEqual(expect.arrayContaining(["--no-context-files", "--no-builtin-tools", "--no-extensions", "--no-skills"]));
       expect(argument(spec.args, "--tools")).toBe("joko_project_query,joko_request_worktree");
-      expect(await readFile(argument(spec.args, "--append-system-prompt"), "utf8")).toContain(commit);
+      const instructions = await readFile(argument(spec.args, "--append-system-prompt"), "utf8");
+      expect(instructions).toContain(commit);
+      expect(instructions).toContain("desktop actions");
+      expect(instructions).toContain("local commands");
+      expect(instructions).not.toContain("external_read");
       expect(spec.env.JOKO_PI_PROJECT_SNAPSHOT).toBe("1");
       expect(spec.env.JOKO_PI_CHECKOUT_TOOLS).toBeUndefined();
       expect(spec.env.JOKO_PI_MCP_DESCRIPTOR_FILE).toBeUndefined();
@@ -739,10 +743,11 @@ describe("PiBackendAdapter", () => {
       request("shell", "bash", {});
       request("write", "joko_project_query", { operation: "write", arguments_json: "{}" });
       request("redirect", "joko_request_worktree", { path: "/tmp" });
+      request("purpose", "joko_request_worktree", { purpose: "task" });
       request("unknown", "joko_project_query", { operation: "snapshot_list", arguments_json: "{}", extra: true });
       request("array", "joko_project_query", { operation: "snapshot_list", arguments_json: "[]" });
       request("oversize", "joko_project_query", { operation: "snapshot_list", arguments_json: "{}" + " ".repeat(16383) });
-      await vi.waitFor(() => expect(replies().filter(response => response.cancelled === true)).toHaveLength(7));
+      await vi.waitFor(() => expect(replies().filter(response => response.cancelled === true)).toHaveLength(8));
       request("activate", "joko_request_worktree", {});
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith({ kind: "checkout", callId: "activate" }, active.signal));
       child.settle();
