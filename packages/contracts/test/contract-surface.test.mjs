@@ -1817,6 +1817,19 @@ test("group assistant reply sources preserve the exact reply and question IDs on
   }
 });
 
+test("plugin settings retain every explicit scalar override, including falsy values, on the wire", () => {
+  const schema = contract.ExtensionHostSettingPatchSchema;
+  assert.equal(schema.fields.find(field => field.name === "fields")?.number, 1);
+  const patch = create(schema, { fields: {
+    enabled: { value: { case: "flag", value: false } },
+    prefix: { value: { case: "text", value: "" } },
+    weight: { value: { case: "number", value: 0 } }
+  } });
+  const values = fromBinary(schema, toBinary(schema, patch)).fields;
+  assert.deepEqual(values, patch.fields);
+  assert.equal(Object.hasOwn(values, "absent"), false);
+});
+
 test("public messages allow only the explicit typed maps and reject Struct or Any", () => {
   const maps = new Map([
     ["joko.v1.PartnerNetworkSnapshot.assistant_reply_sources", { kind: "scalar", value: ScalarType.STRING }],
@@ -1825,7 +1838,8 @@ test("public messages allow only the explicit typed maps and reject Struct or An
     ["joko.v1.ServerAccessEntry.fields", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.SaveServerAccessEntryRequest.fields", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ExtensionLibrarySqlStatement.named_parameters", { kind: "message", value: "joko.v1.ExtensionLibrarySqlValue" }],
-    ["joko.v1.ExtensionFormValues.entries", { kind: "message", value: "joko.v1.ExtensionFormValue" }]
+    ["joko.v1.ExtensionFormValues.entries", { kind: "message", value: "joko.v1.ExtensionFormValue" }],
+    ["joko.v1.ExtensionHostSettingPatch.fields", { kind: "message", value: "joko.v1.ExtensionHostSettingValue" }]
   ]);
   const observedMaps = new Set();
   for (const [exportName, descriptor] of Object.entries(contract)) {
