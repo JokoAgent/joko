@@ -1,14 +1,17 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { CSSProperties, JSX, KeyboardEvent } from "react";
 import { ImagePlus, RotateCcw } from "lucide-react";
 import type { MessageKey, translate } from "../i18n.js";
-import { useWallpaperSettings } from "../wallpaper-settings.js";
+import { useWallpaperSettings, wallpaperVeil } from "../wallpaper-settings.js";
 import { Button, Spinner } from "./ui.js";
 
 export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string }): JSX.Element {
-  const { state, reload, setMode, setMaskOpacity, importImage, removeImage, reset } = useWallpaperSettings();
+  const { state, reload, setMode, setMaskOpacity, setVisibility, setBlur, importImage, removeImage, reset } = useWallpaperSettings();
   const settings = state.settings;
   const disabled = !state.available || state.loading || state.busy || settings === undefined;
+  const slidersDisabled = !settings || state.loading || state.busy && state.operation !== "set";
+  const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
+  const visible = Math.round(settings?.visibility == null ? 100 - wallpaperVeil(settings?.maskOpacity ?? 0.2, dark) : settings.visibility * 100);
   const image = settings?.customImage;
   const optionsRef = useRef<HTMLDivElement>(null);
   const restoreSelectionFocus = useRef(false);
@@ -57,11 +60,39 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
     </div>
     <label className="wallpaper-settings__mask">
       <span>{t("settings.wallpaper.mask")}</span>
-      <input type="range" min={0} max={0.6} step={0.05} value={settings?.maskOpacity ?? 0.2}
-        disabled={!state.available || state.loading || settings === undefined || (state.busy && state.operation !== "set")}
+      <input type="range" min={0} max={1} step={0.05} value={settings?.maskOpacity ?? 0.2}
+        disabled={slidersDisabled}
         onChange={(event) => void setMaskOpacity(Number(event.currentTarget.value))} />
       <output>{Math.round((settings?.maskOpacity ?? 0.2) * 100)}%</output>
     </label>
+    <label className="wallpaper-settings__mask">
+      <span>{t("settings.wallpaper.visibility")}</span>
+      <input type="range" min={0} max={100} step={1} value={visible} disabled={slidersDisabled}
+        onChange={event => void setVisibility(event.currentTarget.valueAsNumber / 100)} />
+      <output>{visible}%</output>
+    </label>
+    {settings?.visibility != null && <div className="wallpaper-settings__actions">
+      <Button tone="ghost" disabled={disabled} onClick={() => void setVisibility(null)}>{t("settings.wallpaper.followVeil")}</Button>
+    </div>}
+    <label className="wallpaper-settings__mask">
+      <span>{t("settings.wallpaper.blur")}</span>
+      <input type="range" min={0} max={20} step={1} value={settings?.blur ?? 0} disabled={slidersDisabled}
+        onChange={event => void setBlur(event.currentTarget.valueAsNumber)} />
+      <output>{settings?.blur ?? 0}px</output>
+    </label>
     {state.error !== undefined && <div className="wallpaper-settings__error" role="alert"><p>{t(state.error === "load" ? "settings.wallpaper.loadFailed" : "settings.wallpaper.saveFailed")}</p><Button disabled={state.busy} onClick={() => void reload()}>{t("common.retry")}</Button></div>}
   </section>;
+}
+
+function isDark() {
+  const theme = document.documentElement.dataset.theme;
+  return theme === "dark" || theme === "system" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true;
+}
+
+function subscribeTheme(update: () => void) {
+  const observer = new MutationObserver(update);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+  media?.addEventListener?.("change", update);
+  return () => { observer.disconnect(); media?.removeEventListener?.("change", update); };
 }

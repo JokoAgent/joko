@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, lstatSync, realpathSync, renameSync } from "node:fs";
 import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { DesktopWallpaperSettings, DesktopWallpaperSettingsChange } from "./channels.js";
+import { parseDesktopWallpaperSettingsChange, wallpaperEffects, type DesktopWallpaperSettings, type DesktopWallpaperSettingsChange } from "./channels.js";
 import { ensurePrivateDirectory, readPrivateFile, readRegularFileSnapshot } from "@joko/device-peer/private-files";
 import { DesktopWallpaperError, WALLPAPER_MAXIMUM_BYTES, assertStoredWallpaperImage, desktopWallpaperImageUrl, prepareWallpaperImage, validDimension, validWallpaperImageId } from "./wallpaper-image.js";
 
 type Image = NonNullable<DesktopWallpaperSettings["customImage"]>;
 interface PersistedSettings { readonly version: 1; readonly revision: number; readonly mode: "none" | "custom";
+  readonly visibility?: number | null; readonly blur?: number | null;
   readonly maskOpacity: number; readonly customImage: Omit<Image, "url"> | null }
 export interface DesktopWallpaperStoreOptions {
   readonly directory: string;
@@ -40,12 +41,12 @@ export class DesktopWallpaperStore {
   set(change: DesktopWallpaperSettingsChange, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
     return this.#enqueue(async () => {
       await this.#admit(change.expectedRevision, assertCurrent);
-      if (!exactKeys(change, ["expectedRevision"], ["mode", "maskOpacity"])
-        || change.mode !== undefined && change.mode !== "none" && change.mode !== "custom"
-        || change.maskOpacity !== undefined && !validOpacity(change.maskOpacity)
-        || change.mode === "custom" && this.#value.customImage === null) throw new DesktopWallpaperError("UNAVAILABLE");
-      return this.#commit({ ...persisted(this.#value), mode: change.mode ?? this.#value.mode,
-        maskOpacity: change.maskOpacity ?? this.#value.maskOpacity }, assertCurrent);
+      let parsed: DesktopWallpaperSettingsChange;
+      try { parsed = parseDesktopWallpaperSettingsChange(change); }
+      catch { throw new DesktopWallpaperError("UNAVAILABLE"); }
+      if (parsed.mode === "custom" && this.#value.customImage === null) throw new DesktopWallpaperError("UNAVAILABLE");
+      const { expectedRevision: _, ...patch } = parsed;
+      return this.#commit({ ...persisted(this.#value), ...patch }, assertCurrent);
     });
   }
   importFromSelectedFile(path: string, expectedRevision: number, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
@@ -73,7 +74,7 @@ export class DesktopWallpaperStore {
   }
   reset(expectedRevision: number, assertCurrent: () => void = () => undefined): Promise<DesktopWallpaperSettings> {
     return this.#enqueue(async () => { await this.#admit(expectedRevision, assertCurrent);
-      return this.#commit({ ...persisted(this.#value), mode: "none", maskOpacity: 0.2 }, assertCurrent); });
+      return this.#commit({ ...persisted(this.#value), mode: "none", maskOpacity: 0.2, visibility: null, blur: null }, assertCurrent); });
   }
   async readImage(id: string): Promise<Uint8Array> {
     if (!this.#initialized || !validWallpaperImageId(id) || this.#value.customImage?.id !== id) throw new DesktopWallpaperError("UNAVAILABLE");
@@ -186,7 +187,7 @@ export async function writeWallpaperSettings(path: string, bytes: Uint8Array, be
   } finally { await handle?.close(); await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
 }
 function parseSettings(value: unknown): PersistedSettings {
-  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"])) throw new DesktopWallpaperError("UNAVAILABLE");
+  if (!exactKeys(value, ["version", "revision", "mode", "maskOpacity", "customImage"], ["visibility", "blur"])) throw new DesktopWallpaperError("UNAVAILABLE");
   const record = value as Record<string, unknown>;
   if (record["version"] !== 1 || !Number.isSafeInteger(record["revision"]) || (record["revision"] as number) < 1
     || record["mode"] !== "none" && record["mode"] !== "custom" || !validOpacity(record["maskOpacity"])) throw new DesktopWallpaperError("UNAVAILABLE");
@@ -194,7 +195,7 @@ function parseSettings(value: unknown): PersistedSettings {
   if (image !== null && (!exactKeys(image, ["id", "width", "height"]) || !validWallpaperImageId((image as Record<string, unknown>)["id"])
     || !validDimension((image as Record<string, unknown>)["width"]) || !validDimension((image as Record<string, unknown>)["height"]))) throw new DesktopWallpaperError("UNAVAILABLE");
   if (record["mode"] === "custom" && image === null) throw new DesktopWallpaperError("UNAVAILABLE");
-  return { version: 1, revision: record["revision"] as number, mode: record["mode"] as "none" | "custom",
+  return { version: 1, revision: record["revision"] as number, mode: record["mode"] as "none" | "custom", ...wallpaperEffects(record),
     maskOpacity: record["maskOpacity"] as number, customImage: image === null ? null : {
       id: (image as Image).id, width: (image as Image).width, height: (image as Image).height
     } };
@@ -208,7 +209,7 @@ function persisted(settings: DesktopWallpaperSettings): PersistedSettings {
     : { id: settings.customImage.id, width: settings.customImage.width, height: settings.customImage.height } };
 }
 function validOpacity(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 0.6 && Math.abs(value * 20 - Math.round(value * 20)) < 1e-8;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1 && Math.abs(value * 20 - Math.round(value * 20)) <= 1e-7;
 }
 function exactKeys(value: unknown, required: readonly string[], optional: readonly string[] = []): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value) && required.every(key => Object.hasOwn(value, key))

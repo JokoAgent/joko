@@ -119,7 +119,7 @@ class WallpaperSettingsStore {
     for (const operation of this.#pending) {
       if (settings === undefined) break;
       if (operation.kind === "set") settings = { ...settings, ...operation.patch };
-      else if (operation.kind === "reset") settings = { ...settings, mode: "none", maskOpacity: 0.2 };
+      else if (operation.kind === "reset") settings = { ...settings, mode: "none", maskOpacity: 0.2, visibility: null, blur: null };
     }
     this.#publish({
       available: true, loading: settings === undefined, busy: this.#pending.length > 0,
@@ -194,9 +194,11 @@ class WallpaperSettingsStore {
   };
   setMaskOpacity = (value: number): Promise<void> => {
     if (!Number.isFinite(value)) return Promise.resolve();
-    const maskOpacity = Math.round(Math.min(0.6, Math.max(0, value)) * 20) / 20;
-    return this.#enqueue({ kind: "set", patch: { maskOpacity } });
+    const maskOpacity = Math.round(Math.min(1, Math.max(0, value)) * 20) / 20;
+    return this.#enqueue({ kind: "set", patch: { maskOpacity, ...(this.#state.settings?.visibility != null && { visibility: null }) } });
   };
+  setVisibility = (visibility: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { visibility } });
+  setBlur = (blur: number | null): Promise<void> => this.#enqueue({ kind: "set", patch: { blur } });
   importImage = (): Promise<void> => this.#enqueue({ kind: "import" });
   removeImage = (): Promise<void> => this.#enqueue({ kind: "remove" });
   reset = (): Promise<void> => this.#enqueue({ kind: "reset" });
@@ -208,13 +210,28 @@ function isImportResult(value: unknown): value is JokoDesktopWallpaperImportResu
     : value["cancelled"] === false && keys(value) === "cancelled,settings";
 }
 
-function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
-  if (!record(value) || keys(value) !== "customImage,maskOpacity,mode,revision,version"
+function wallpaperEffects(entry: Record<string, unknown>) {
+  const { visibility, blur } = entry;
+  if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
+    || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
+    throw new TypeError("Wallpaper visibility is invalid.");
+  }
+  if (Object.hasOwn(entry, "blur") && blur !== null && (typeof blur !== "number" || !Number.isInteger(blur) || blur < 0 || blur > 20)) {
+    throw new TypeError("Wallpaper blur is invalid.");
+  }
+  return {
+    ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
+    ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
+  };
+}
+
+export function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSettings {
+  if (!record(value) || Object.keys(value).filter(key => key !== "visibility" && key !== "blur").sort().join(",") !== "customImage,maskOpacity,mode,revision,version"
     || value["version"] !== 1 || !Number.isSafeInteger(value["revision"]) || (value["revision"] as number) < 1
     || (value["mode"] !== "none" && value["mode"] !== "custom")
     || typeof value["maskOpacity"] !== "number" || !Number.isFinite(value["maskOpacity"])
-    || value["maskOpacity"] < 0 || value["maskOpacity"] > 0.6
-    || Math.abs(value["maskOpacity"] * 20 - Math.round(value["maskOpacity"] * 20)) > 0.000001) {
+    || value["maskOpacity"] < 0 || value["maskOpacity"] > 1
+    || Math.abs(value["maskOpacity"] * 20 - Math.round(value["maskOpacity"] * 20)) > 1e-7) {
     throw new TypeError("Invalid wallpaper settings.");
   }
   const image = value["customImage"];
@@ -229,6 +246,7 @@ function normalizeWallpaperSettings(value: unknown): JokoDesktopWallpaperSetting
   if (value["mode"] === "custom" && image === null) throw new TypeError("Missing wallpaper image.");
   return {
     version: 1, revision: value["revision"] as number, mode: value["mode"], maskOpacity: value["maskOpacity"],
+    ...wallpaperEffects(value),
     customImage: image === null ? null : {
       id: image["id"] as string, url: image["url"] as string,
       width: image["width"] as number, height: image["height"] as number
@@ -256,6 +274,23 @@ export function useWallpaperSettings() {
   return {
     state, reload: store?.reload ?? noOperation, setMode: store?.setMode ?? noOperation,
     setMaskOpacity: store?.setMaskOpacity ?? noOperation, importImage: store?.importImage ?? noOperation,
+    setVisibility: store?.setVisibility ?? noOperation, setBlur: store?.setBlur ?? noOperation,
     removeImage: store?.removeImage ?? noOperation, reset: store?.reset ?? noOperation
+  };
+}
+
+// Keep the original veil curve through 60%. Above that point the remaining
+// range reaches a fully opaque background in both themes.
+export function wallpaperVeil(mask: number, dark: boolean): number {
+  const base = dark ? 65 : 55;
+  return mask <= 0.6 ? base + mask * 40 : base + 24 + (mask - 0.6) * (76 - base) / 0.4;
+}
+
+export function wallpaperStyle(settings: JokoDesktopWallpaperSettings) {
+  return {
+    "--app-wallpaper-mask-veil": `${wallpaperVeil(settings.maskOpacity, false) - 55}%`,
+    "--app-wallpaper-dark-veil": `${wallpaperVeil(settings.maskOpacity, true)}%`,
+    ...(settings.visibility != null && { "--app-wallpaper-veil": `${100 - Math.round(settings.visibility * 100)}%` }),
+    ...(settings.blur && { "--app-wallpaper-filter": `blur(${settings.blur}px)` })
   };
 }

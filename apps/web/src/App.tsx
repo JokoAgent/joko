@@ -7,7 +7,7 @@ import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoi
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
-import { useWallpaperSettings } from "./wallpaper-settings.js";
+import { useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
@@ -3564,7 +3564,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       style={{
         ...(wallpaperActive ? {
           "--app-wallpaper-image": `url("${wallpaper.customImage!.url}")`,
-          "--app-wallpaper-mask-veil": `${wallpaper.maskOpacity * 40}%`
+          ...wallpaperStyle(wallpaper)
         } : {}),
         "--sidebar-width": `${navigationWidth}px`,
         "--sidebar-expanded-width": `${state.preferences.navigationWidth}px`

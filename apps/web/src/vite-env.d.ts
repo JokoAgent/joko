@@ -147,6 +147,8 @@ interface JokoDesktopWallpaperSettings {
   readonly revision: number;
   readonly mode: "none" | "custom";
   readonly maskOpacity: number;
+  readonly visibility?: number | null;
+  readonly blur?: number | null;
   readonly customImage: {
     readonly id: string;
     readonly url: string;
@@ -159,6 +161,8 @@ interface JokoDesktopWallpaperSettingsChange {
   readonly expectedRevision: number;
   readonly mode?: JokoDesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
+  readonly visibility?: number | null;
+  readonly blur?: number | null;
 }
 
 type JokoDesktopWallpaperImportResult =

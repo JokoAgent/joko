@@ -61,12 +61,14 @@ describe("actual Desktop wallpaper preload bridge", () => {
     expect(read).toEqual(settings); expect(read).not.toBe(settings);
     expect(Object.isFrozen(read)).toBe(true); expect(Object.isFrozen(read.customImage)).toBe(true);
     await expect(f.api.set({ expectedRevision: 3, mode: "none", maskOpacity: 0.3 })).resolves.toEqual(settings);
+    await expect(f.api.set({ expectedRevision: 3, visibility: 0, blur: null, maskOpacity: 0.65 })).resolves.toEqual(settings);
     await expect(f.api.import(3)).resolves.toEqual({ cancelled: true });
     await expect(f.api.remove(3)).resolves.toEqual(settings);
     await expect(f.api.reset(3)).resolves.toEqual(settings);
     expect(f.invoke.mock.calls).toEqual([
       [DESKTOP_CHANNELS.wallpaperGet],
       [DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 3, mode: "none", maskOpacity: 0.3 }],
+      [DESKTOP_CHANNELS.wallpaperSet, { expectedRevision: 3, visibility: 0, blur: null, maskOpacity: 0.65 }],
       [DESKTOP_CHANNELS.wallpaperImport, 3], [DESKTOP_CHANNELS.wallpaperRemove, 3], [DESKTOP_CHANNELS.wallpaperReset, 3]
     ]);
   });
@@ -76,7 +78,8 @@ describe("actual Desktop wallpaper preload bridge", () => {
     for (const change of [
       { expectedRevision: 3, path: "D:\\private-photo\\selected.png" }, { expectedRevision: 3, customImage: image },
       { expectedRevision: 3, maskOpacity: 0.21 }, { expectedRevision: 3, maskOpacity: Number.NaN },
-      { expectedRevision: 3, maskOpacity: 0.65 }, { expectedRevision: 3, mode: "video" },
+      { expectedRevision: 3, maskOpacity: 1.05 }, { expectedRevision: 3, mode: "video" },
+      { expectedRevision: 3, visibility: 0.005 }, { expectedRevision: 3, blur: 1.1 }, { expectedRevision: 3, blur: 21 },
       { expectedRevision: "3", mode: "none" }, { mode: "none" }
     ]) expect(() => f.api.set(change)).toThrow();
     for (const revision of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "3", "D:\\private-photo\\selected.png", { expectedRevision: 3 }]) {

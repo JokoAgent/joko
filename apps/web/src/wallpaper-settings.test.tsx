@@ -10,6 +10,7 @@ import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot } from "./model.js";
 import { AppearanceSettings } from "./components/SettingsPage.js";
 import { WallpaperSection } from "./components/WallpaperSection.js";
+import { wallpaperVeil } from "./wallpaper-settings.js";
 
 type Api = NonNullable<JokoDesktopApi["wallpaper"]>;
 const roots: Root[] = [];
@@ -87,6 +88,27 @@ it("imports, replaces and removes using only the current native revision and res
   expect(radio(section, "None").getAttribute("aria-checked")).toBe("true");
   expect(button(section, "Choose image")).toBeDefined();
   expect([...section.querySelectorAll<HTMLElement>(".wallpaper-settings__preview")].every((preview) => preview.style.backgroundImage === "")).toBe(true);
+});
+
+it("preserves the original veil curve and keeps explicit device visibility independent of blur", async () => {
+  expect([0, 0.2, 0.6, 0.8, 1].map(level => wallpaperVeil(level, false))).toEqual([55, 63, 79, 89.5, 100]);
+  expect([0, 0.2, 0.6, 0.8, 1].map(level => wallpaperVeil(level, true))).toEqual([65, 73, 89, 94.5, 100]);
+  const native = installNative(settings(1));
+  const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
+  const section = wallpaper(view.host);
+  const app = required(view.host.querySelector<HTMLElement>(".app"));
+  const controls = section.querySelectorAll<HTMLElement>(".wallpaper-settings__mask");
+  await act(async () => { setRange(controls[1]!, "0"); setRange(controls[2]!, "18"); });
+  expect(native.api.set.mock.calls).toEqual([[{ expectedRevision: 1, visibility: 0 }], [{ expectedRevision: 2, blur: 18 }]]);
+  expect(app.style.getPropertyValue("--app-wallpaper-veil")).toBe("100%");
+  expect(app.style.getPropertyValue("--app-wallpaper-filter")).toBe("blur(18px)");
+  await act(async () => setRange(controls[1]!, "90"));
+  expect(app.style.getPropertyValue("--app-wallpaper-veil")).toBe("10%");
+  await act(async () => setRange(controls[0]!, "1"));
+  expect(native.api.set).toHaveBeenLastCalledWith({ expectedRevision: 4, maskOpacity: 1, visibility: null });
+  expect(app.style.getPropertyValue("--app-wallpaper-veil")).toBe("");
+  expect(app.style.getPropertyValue("--app-wallpaper-dark-veil")).toBe("100%");
+  expect(native.current().customImage).toEqual(image);
 });
 
 it("serializes optimistic veil edits against the latest confirmed revision and rolls failed edits back", async () => {
@@ -201,7 +223,7 @@ function installNative(initial: JokoDesktopWallpaperSettings) {
   const order: string[] = [];
   const api = {
     get: vi.fn<Api["get"]>(async () => { order.push("get"); return current; }),
-    set: vi.fn<Api["set"]>(async ({ mode, maskOpacity }) => { current = { ...current, ...(mode === undefined ? {} : { mode }), ...(maskOpacity === undefined ? {} : { maskOpacity }), revision: current.revision + 1 }; return current; }),
+    set: vi.fn<Api["set"]>(async ({ expectedRevision: _, ...patch }) => { current = { ...current, ...patch, revision: current.revision + 1 }; return current; }),
     import: vi.fn<Api["import"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "custom", customImage: image }; return { cancelled: false, settings: current }; }),
     remove: vi.fn<Api["remove"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "none", customImage: null }; return current; }),
     reset: vi.fn<Api["reset"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "none", maskOpacity: 0.2 }; return current; }),

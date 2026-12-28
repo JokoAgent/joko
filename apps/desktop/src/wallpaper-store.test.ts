@@ -26,11 +26,24 @@ async function secondImage(root: string): Promise<string> {
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
 describe("Desktop wallpaper store", () => {
+  it("persists explicit zero visibility across theme changes, rejects invalid effects and resets without dropping media", async () => {
+    const { store, selected, directory } = await fixture();
+    const { customImage } = await store.importFromSelectedFile(selected, 1);
+    await store.set({ expectedRevision: 2, visibility: 0, blur: 20, maskOpacity: 0.65 });
+    const restored = new DesktopWallpaperStore({ directory });
+    expect(await restored.initialize()).toMatchObject({ revision: 3, visibility: 0, blur: 20, maskOpacity: 0.65, customImage });
+    for (const patch of [{ visibility: 0.105 }, { visibility: -1 }, { blur: 20.1 }, { blur: 21 }, { visibility: 1.01 }]) {
+      await expect(restored.set({ expectedRevision: 3, ...patch })).rejects.toThrow();
+    }
+    await expect(restored.set({ expectedRevision: 3, visibility: 1, blur: null, maskOpacity: 1 })).resolves.toMatchObject({ revision: 4, visibility: 1 });
+    await expect(store.set({ expectedRevision: 3, blur: 0 })).rejects.toThrow();
+    expect(await restored.reset(4)).toMatchObject({ revision: 5, visibility: null, blur: null, customImage, mode: "none" });
+  });
   it("starts at revision one and rejects invalid mode, mask, fields and stale CAS", async () => {
     const { store } = await fixture();
     expect(store.get()).toEqual({ version: 1, revision: 1, mode: "none", maskOpacity: 0.2, customImage: null });
     for (const change of [{ expectedRevision: 1, mode: "custom" }, { expectedRevision: 1, maskOpacity: 0.12 },
-      { expectedRevision: 1, maskOpacity: 0.65 }, { expectedRevision: 1, maskOpacity: NaN }, { expectedRevision: 1, url: "file:///private" }]) {
+      { expectedRevision: 1, maskOpacity: 1.05 }, { expectedRevision: 1, maskOpacity: NaN }, { expectedRevision: 1, url: "file:///private" }]) {
       await expect(store.set(change as Parameters<typeof store.set>[0])).rejects.toMatchObject({ code: "UNAVAILABLE" });
     }
     const confirmed = await store.set({ expectedRevision: 1, maskOpacity: 0.6 });

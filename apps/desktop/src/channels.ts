@@ -1098,6 +1098,8 @@ export interface DesktopWallpaperSettings {
   readonly revision: number;
   readonly mode: "none" | "custom";
   readonly maskOpacity: number;
+  readonly visibility?: number | null;
+  readonly blur?: number | null;
   readonly customImage: {
     readonly id: string;
     readonly url: string;
@@ -1110,6 +1112,8 @@ export interface DesktopWallpaperSettingsChange {
   readonly expectedRevision: number;
   readonly mode?: DesktopWallpaperSettings["mode"];
   readonly maskOpacity?: number;
+  readonly visibility?: number | null;
+  readonly blur?: number | null;
 }
 
 export type DesktopWallpaperImportResult =
@@ -1121,22 +1125,38 @@ export function requireDesktopWallpaperRevision(value: unknown): number {
   return value as number;
 }
 
+export function wallpaperEffects(entry: Record<string, unknown>) {
+  const { visibility, blur } = entry;
+  if (Object.hasOwn(entry, "visibility") && visibility !== null && (typeof visibility !== "number" || !Number.isFinite(visibility)
+    || visibility < 0 || visibility > 1 || Math.abs(visibility * 100 - Math.round(visibility * 100)) > 1e-7)) {
+    throw new TypeError("Wallpaper visibility is invalid.");
+  }
+  if (Object.hasOwn(entry, "blur") && blur !== null && (typeof blur !== "number" || !Number.isInteger(blur) || blur < 0 || blur > 20)) {
+    throw new TypeError("Wallpaper blur is invalid.");
+  }
+  return {
+    ...(Object.hasOwn(entry, "visibility") && { visibility: visibility as number | null }),
+    ...(Object.hasOwn(entry, "blur") && { blur: blur as number | null })
+  };
+}
+
 export function parseDesktopWallpaperSettingsChange(value: unknown): DesktopWallpaperSettingsChange {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("Wallpaper change is invalid.");
   const entry = value as Record<string, unknown>;
   if (!Object.hasOwn(entry, "expectedRevision") || Object.keys(entry).some(key =>
-    key !== "expectedRevision" && key !== "mode" && key !== "maskOpacity")) throw new TypeError("Wallpaper change is invalid.");
+    !["expectedRevision", "mode", "maskOpacity", "visibility", "blur"].includes(key))) throw new TypeError("Wallpaper change is invalid.");
   const expectedRevision = requireDesktopWallpaperRevision(entry["expectedRevision"]);
   if (Object.hasOwn(entry, "mode") && entry["mode"] !== "none" && entry["mode"] !== "custom") throw new TypeError("Wallpaper mode is invalid.");
   const maskOpacity = entry["maskOpacity"];
   if (Object.hasOwn(entry, "maskOpacity") && (typeof maskOpacity !== "number" || !Number.isFinite(maskOpacity)
-    || maskOpacity < 0 || maskOpacity > 0.6 || Math.abs(maskOpacity * 20 - Math.round(maskOpacity * 20)) > 1e-7)) {
+    || maskOpacity < 0 || maskOpacity > 1 || Math.abs(maskOpacity * 20 - Math.round(maskOpacity * 20)) > 1e-7)) {
     throw new TypeError("Wallpaper mask opacity is invalid.");
   }
   return {
     expectedRevision,
     ...(Object.hasOwn(entry, "mode") ? { mode: entry["mode"] as DesktopWallpaperSettings["mode"] } : {}),
-    ...(Object.hasOwn(entry, "maskOpacity") ? { maskOpacity: maskOpacity as number } : {})
+    ...(Object.hasOwn(entry, "maskOpacity") ? { maskOpacity: maskOpacity as number } : {}),
+    ...wallpaperEffects(entry)
   };
 }
 
