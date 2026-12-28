@@ -317,7 +317,12 @@ mountedSshIt("reviews and retires Pi project grants through the owned OpenSSH wo
     await rename(docs, original);
     await symlink(original, docs, "dir");
     await expect(verify()).rejects.toThrow();
+    const reviewed = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/GetProjectDirectoryReview")
+      && response.request().method() === "POST");
     await edit.click();
+    const reply = await reviewed;
+    expect(reply.status(), "Reopening after saving must use the current project revision").toBe(200);
+    await modal.locator(".project-creation__directory").getByText(docs, { exact: true }).waitFor();
     await button("Remove").click();
     await modal.getByRole("checkbox", { name: "Remove access to all additional project directories." }).click();
     await button("Save").click();

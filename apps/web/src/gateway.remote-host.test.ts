@@ -78,6 +78,59 @@ describe("Remote Host gateway", () => {
     expect(list).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps an SSH directory save pending through a stale snapshot until reopening uses its committed revision", async () => {
+    const targetId = "target-one", reviewKey = "sha256:" + "e".repeat(64);
+    const sshLocation = { hostId: "builder", hostTargetId: "source", workspaceRootDisplay: "/project" };
+    const next = [{ serverPath: "/notes", access: Access.READ_WRITE as const }];
+    let revision = 6n, reads = 0, snapshot: AppSnapshot | undefined;
+    const stale = Promise.withResolvers<void>(), fresh = Promise.withResolvers<void>();
+    const submitted = vi.fn();
+    const transport = remoteTransport((method, request) => {
+      if (method === "getProjectDirectoryReview") {
+        if (request.expectedRevision.value !== revision) throw new Error("The project changed. Refresh its settings.");
+        return create(GetProjectDirectoryReviewResponseSchema, { targetId, targetRevision: { value: revision },
+          reviewKey, canAdd: true, sshLocation, directories: revision === 6n ? [] : next });
+      }
+      if (method !== "submitOperation") throw new Error(method);
+      submitted();
+      revision++;
+      return create(SubmitOperationResponseSchema, { operation: { operationId: request.operationId, connectionId: request.connectionId,
+        mutation: { preconditions: request.mutation.preconditions, payload: { case: "updateTarget", value: { targetId } } },
+        result: { payload: { case: "target", value: { targetId, version: { revision: { value: revision } } } } },
+        state: OperationState.SUCCEEDED } });
+    }, async () => {
+      const observed = revision, index = ++reads;
+      if (index === 2) await stale.promise;
+      if (index === 3) await fresh.promise;
+      return { targets: [{ targetId, backendId: "pi", displayName: "Project", workspaceId: "workspace-one",
+        sshProjectDirectoryReviewAvailable: true, version: { revision: { value: observed } },
+        location: { kind: { case: "sshHost", value: sshLocation } } }] };
+    });
+    const paired = createOrchestratorGateway(
+      { id: "paired", deviceId: "controller", name: "Desktop", origin: "http://127.0.0.1:4318", serverId: "paired-server" },
+      "test-pairing", { onSnapshot: value => { snapshot = value; } }, () => transport
+    );
+    try {
+      await paired.connect();
+      const open = () => paired.getProjectDirectoryReview(targetId, snapshot!.targets[0]!.revision, new AbortController().signal);
+      const review = await open(), earlier = paired.refresh();
+      await vi.waitFor(() => expect(reads).toBe(2));
+      const close = vi.fn();
+      const save = paired.updateTarget(targetId, { directoryChange: { review, next } }, 6n, vi.fn()).then(close);
+      await vi.waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+      stale.resolve();
+      await earlier;
+      await vi.waitFor(() => expect(reads).toBe(3));
+      expect(snapshot!.targets[0]!.revision).toBe(6n);
+      expect(close).not.toHaveBeenCalled();
+      fresh.resolve();
+      await save;
+      expect(close).toHaveBeenCalledOnce();
+      expect(snapshot!.targets[0]).toMatchObject({ revision: 7n, projectDirectoryReviewAvailable: true });
+      expect((await open()).directories).toEqual(next);
+    } finally { stale.resolve(); fresh.resolve(); paired.disconnect(); }
+  });
+
   it("binds a reviewed directory replacement to the original connection, target, revision and terminal receipt", async () => {
     let revision = 6n;
     const reviewKey = "sha256:" + "f".repeat(64), calls: unknown[] = [];
@@ -829,7 +882,9 @@ describe("Remote Host gateway", () => {
   });
 });
 
-function remoteTransport(handler: (method: string, input: any) => unknown, snapshotFields: { readonly interactions?: MessageInitShape<typeof SnapshotSchema>["interactions"] } = {}): Transport {
+type RemoteSnapshotFields = Pick<MessageInitShape<typeof SnapshotSchema>, "interactions" | "targets">;
+function remoteTransport(handler: (method: string, input: any) => unknown,
+  snapshotFields: RemoteSnapshotFields | (() => Promise<RemoteSnapshotFields>) = {}): Transport {
   return {
     unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
       if (method.localName === "getSnapshot") {
@@ -847,7 +902,7 @@ function remoteTransport(handler: (method: string, input: any) => unknown, snaps
                 hostTargetId: "target-one", hostId: "build-box", workspaceRootDisplay: "/srv/project"
               } } }
             }],
-            ...snapshotFields
+            ...typeof snapshotFields === "function" ? await snapshotFields() : snapshotFields
           })
         }));
       }
