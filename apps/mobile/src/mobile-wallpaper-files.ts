@@ -7,40 +7,58 @@ import type { CustomWallpaper, CustomWallpaperFile } from './mobile-wallpaper';
 
 // Only generated directory IDs are persisted. The iOS container URL can change on upgrade.
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
-function directory(id: string) {
-  if (!fs.documentDirectory || !uuid.test(id)) throw new Error('Invalid wallpaper directory');
-  return fs.documentDirectory + 'wallpapers/' + id + '/';
+function rootDirectory(scope?: string) {
+  if (!fs.documentDirectory) throw new Error('Wallpaper storage unavailable');
+  if (scope === undefined) return fs.documentDirectory + 'wallpapers/';
+  if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(scope)) throw new Error('Invalid partner wallpaper scope');
+  return fs.documentDirectory + 'partner-wallpapers/' + scope + '/';
 }
 
-function resolveFiles(file: CustomWallpaperFile): CustomWallpaper {
-  const dir = directory(file.id);
+function directory(id: string, scope?: string) {
+  if (!fs.documentDirectory || !uuid.test(id)) throw new Error('Invalid wallpaper directory');
+  return rootDirectory(scope) + id + '/';
+}
+
+function resolveFiles(file: CustomWallpaperFile, scope?: string): CustomWallpaper {
+  const dir = directory(file.id, scope);
   return { ...file, imageUri: dir + 'poster.jpg', videoUri: file.video ? dir + 'loop.' + file.video : null };
 }
 
-export async function restoreCustomWallpaper(value: Partial<CustomWallpaperFile> | null): Promise<CustomWallpaper | null> {
+export async function restoreCustomWallpaper(value: Partial<CustomWallpaperFile> | null, scope?: string): Promise<CustomWallpaper | null> {
   if (!value || typeof value.id !== 'string' || !uuid.test(value.id)
     || typeof value.width !== 'number' || !(value.width > 0 && value.width <= 3840)
     || typeof value.height !== 'number' || !(value.height > 0 && value.height <= 3840)
     || !(value.video === null || value.video === 'mov' || value.video === 'mp4' || value.video === 'm4v')) return null;
-  const file = resolveFiles({ id: value.id, width: value.width, height: value.height, video: value.video });
+  const file = resolveFiles({ id: value.id, width: value.width, height: value.height, video: value.video }, scope);
   if (!(await fs.getInfoAsync(file.imageUri)).exists) return null;
   if (file.videoUri && !(await fs.getInfoAsync(file.videoUri)).exists) return { ...file, video: null, videoUri: null };
   return file;
 }
 
-export function discardCustomWallpaper(id: string) {
-  return fs.deleteAsync(directory(id), { idempotent: true });
+export function discardCustomWallpaper(id: string, scope?: string) {
+  return fs.deleteAsync(directory(id, scope), { idempotent: true });
 }
 
 // An interrupted import can leave a staged directory behind. The provider
 // serializes imports, so only the committed ID needs to survive the next one.
-export async function cleanUnusedCustomWallpapers(keep?: string) {
+export async function cleanUnusedCustomWallpapers(keep?: string, scope?: string) {
   if (!fs.documentDirectory) return;
-  const root = fs.documentDirectory + 'wallpapers/';
+  const root = rootDirectory(scope);
   if (!(await fs.getInfoAsync(root)).exists) return;
   for (const id of await fs.readDirectoryAsync(root)) {
-    if (id !== keep && uuid.test(id)) await discardCustomWallpaper(id);
+    if (id !== keep && uuid.test(id)) await discardCustomWallpaper(id, scope);
   }
+}
+
+export function partnerWallpaperFiles(scope: string) {
+  const root = rootDirectory(scope);
+  return {
+    prepareCustomWallpaper: (asset: ImagePickerAsset) => prepareCustomWallpaper(asset, scope),
+    restoreCustomWallpaper: (file: Partial<CustomWallpaperFile> | null) => restoreCustomWallpaper(file, scope),
+    discardCustomWallpaper: (id: string) => discardCustomWallpaper(id, scope),
+    cleanUnusedCustomWallpapers: (keep?: string) => cleanUnusedCustomWallpapers(keep, scope),
+    clear: () => fs.deleteAsync(root, { idempotent: true }),
+  };
 }
 
 async function savePoster(source: string | VideoThumbnail, destination: string) {
@@ -80,9 +98,9 @@ async function saveVideoPoster(videoUri: string, destination: string) {
   } finally { player.release(); }
 }
 
-export async function prepareCustomWallpaper(asset: ImagePickerAsset): Promise<CustomWallpaper> {
+export async function prepareCustomWallpaper(asset: ImagePickerAsset, scope?: string): Promise<CustomWallpaper> {
   const id = randomUUID();
-  const dir = directory(id);
+  const dir = directory(id, scope);
   try {
     if (asset.type !== 'video' && asset.type !== 'image') throw new Error('Unsupported wallpaper');
     const video = asset.type === 'video';
@@ -101,9 +119,9 @@ export async function prepareCustomWallpaper(asset: ImagePickerAsset): Promise<C
     } else {
       size = await savePoster(asset.uri, poster);
     }
-    return resolveFiles({ id, video: format, ...size });
+    return resolveFiles({ id, video: format, ...size }, scope);
   } catch (error) {
-    await discardCustomWallpaper(id).catch(() => undefined);
+    await discardCustomWallpaper(id, scope).catch(() => undefined);
     throw error;
   } finally {
     // PHPicker exports a private temporary file. Never remove a Photos asset or a caller's original.

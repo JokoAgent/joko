@@ -25,6 +25,8 @@ const mobileTaskMessageRows = [
   ["settings.wallpaperSaving", "Updating wallpaper…", "正在更新壁纸…", "正在更新桌布…", "壁紙を更新中…", "배경 화면 업데이트 중…"],
   ["settings.wallpaperGallery", "Built-in wallpapers", "内置壁纸", "內建桌布", "内蔵の壁紙", "기본 배경 화면"],
   ["settings.wallpaperCustom", "Use my photo or video", "使用我的照片或视频", "使用我的照片或影片", "自分の写真や動画を使う", "내 사진 또는 동영상 사용"],
+  ["settings.wallpaperPartner", "Partner wallpaper", "伙伴壁纸", "夥伴桌布", "パートナーの壁紙", "파트너 배경 화면"],
+  ["settings.wallpaperFollow", "Follow app", "跟随应用", "跟隨應用程式", "アプリに合わせる", "앱 설정 따르기"],
   ["settings.wallpaper.ember", "Ember", "余烬", "餘燼", "残り火", "불씨"],
   ["settings.wallpaper.aurora", "Aurora", "极光", "極光", "オーロラ", "오로라"],
   ["settings.wallpaper.tide", "Tide", "潮汐", "潮汐", "潮汐", "밀물"],

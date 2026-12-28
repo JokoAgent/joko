@@ -739,6 +739,26 @@ describe("MobileSettingsScreen", () => {
     expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
   });
 
+  it("offers a partner an explicit blank background, motion and a return to the shared app wallpaper", async () => {
+    let saved: string | null = null;
+    const wallpaper = new MobileWallpaperStore({
+      getItem: async () => saved,
+      setItem: async (_, value) => { saved = value; }, removeItem: async () => { saved = null; },
+    }, true, undefined, true);
+    const { container } = mount({ wallpaper });
+    expect(button(container, "Follow app").disabled).toBe(true);
+    await act(async () => button(container, "Off").click());
+    expect(wallpaper.snapshot).toMatchObject({ mode: "off" });
+    expect(wallpaper.snapshot.followApp).toBeUndefined();
+    await act(async () => button(container, "Tide").click());
+    await act(async () => button(container, "Animated").click());
+    expect(wallpaper.snapshot).toMatchObject({ mode: "dynamic", preset: "tide" });
+    expect(container.querySelector('[data-testid="settings.wallpaper.visibility"]')).toBeNull();
+    await act(async () => button(container, "Follow app").click());
+    expect(wallpaper.snapshot.followApp).toBe(true);
+    expect(saved).toBeNull();
+  });
+
   it("selects the five offline backgrounds and restores animation after relaunch without opening Photos", async () => {
     let saved: string | null = null;
     const storage = { getItem: async () => saved, setItem: async (_key: string, value: string) => { saved = value; },

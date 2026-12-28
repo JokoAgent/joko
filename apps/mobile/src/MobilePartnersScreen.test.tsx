@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { privateThreadWallpaperPartner } from "./mobile-partner-wallpaper";
 import type { MobilePartnerPrivateState } from "./mobile-partner-private";
 import { MobilePartnersScreen, type MobilePartnersScreenProps } from "./MobilePartnersScreen";
 
@@ -143,6 +144,16 @@ afterEach(() => {
 });
 
 describe("MobilePartnersScreen", () => {
+  it("uses only the selected partner's original private conversation and drops the background on exit or owner loss", () => {
+    const view = state({ selectedPartnerId: "alpha", selectedThreadId: thread.threadId, threads: [thread],
+      detailStatus: "ready", detail: { thread, messages: [] } });
+    expect(privateThreadWallpaperPartner(view)).toBe("alpha");
+    expect(privateThreadWallpaperPartner({ ...view, status: "offline" })).toBeUndefined();
+    expect(privateThreadWallpaperPartner({ ...view, open: false })).toBeUndefined();
+    expect(privateThreadWallpaperPartner({ ...view, selectedThreadId: "other" })).toBeUndefined();
+    expect(privateThreadWallpaperPartner({ ...view, partners: [] })).toBeUndefined();
+    expect(privateThreadWallpaperPartner({ ...view, selectedPartnerId: "beta" })).toBeUndefined();
+  });
   it("navigates directory, threads and detail; only reports messages confirmed visible", () => {
     render(state({ partners: [...partners, { ...partners[0]!, partnerId: "paused", displayName: "Cai", lifecycle: "paused" }] }));
     expect(container.textContent).toContain("Partner chats");

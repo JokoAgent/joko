@@ -70,6 +70,7 @@ import * as workspaceHtml from "./mobile-file-html-snapshot";
 import { MobileClient, type MobileStorage, type PendingOperation } from "./mobile-client";
 import { mobileSessionAttention } from "./mobile-session-attention";
 import { MobilePartnerCreationReceipts } from "./mobile-partner-creation-receipts";
+import { MobilePartnerWallpapers } from "./mobile-partner-wallpaper";
 import { MobilePartnerDeletionReceipts } from "./mobile-partner-deletion";
 import { MobilePartnerRestartReceipts } from "./mobile-partner-restart";
 import { mobilePartnerCreationDraft, MobilePartnerCreationRejected, type MobilePartnerCreationResult } from "./mobile-partner-creation";
@@ -2896,11 +2897,13 @@ function client(
   deviceNameSource: MobileDeviceNameSourceProvider = () => mobileDeviceNameSource(undefined, "android"),
   creationReceipts?: MobilePartnerCreationReceipts,
   deletionReceipts?: MobilePartnerDeletionReceipts,
-  restartReceipts?: MobilePartnerRestartReceipts
+  restartReceipts?: MobilePartnerRestartReceipts,
+  partnerWallpapers?: MobilePartnerWallpapers
 ) {
   const instance = new MobileClient(network, storage, discovery ?? { scan: vi.fn(async () => []) }, newId, "android", now,
     clearInteractionDraft, drafts.newTask, drafts.composer, attachmentFiles, mediaPreviewFiles, pdfPreviewFiles,
-    modelPreviewFiles, fileShare, offlineCache, readOnlyDictionaryCache, undefined, deviceNameSource, creationReceipts, deletionReceipts, restartReceipts);
+    modelPreviewFiles, fileShare, offlineCache, readOnlyDictionaryCache, undefined, deviceNameSource, creationReceipts, deletionReceipts, restartReceipts,
+    undefined, partnerWallpapers);
   clients.push(instance);
   return instance;
 }
@@ -5549,9 +5552,36 @@ describe("mobile Partner deletion authority", () => {
     const storage = memoryStorage(credential).storage;
     const makeClient = () => client(network, storage, undefined, undefined, () => requestId,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      new MobilePartnerDeletionReceipts(driver));
-    return { network, data, driver, receipts, requestId, completed, makeClient };
+      new MobilePartnerDeletionReceipts(driver), undefined, backgrounds);
+    const records = new Map<string, string>();
+    const backgrounds = new MobilePartnerWallpapers({
+      getItem: async key => records.get(key) ?? null, setItem: async (key, value) => { records.set(key, value); },
+      removeItem: async key => { records.delete(key); }, getAllKeys: async () => [...records.keys()],
+    }, true, async () => ({
+      restoreCustomWallpaper: async () => null, prepareCustomWallpaper: async () => { throw new Error("unexpected import"); },
+      discardCustomWallpaper: vi.fn(), cleanUnusedCustomWallpapers: vi.fn(), clear: vi.fn(),
+    }));
+    return { network, data, driver, receipts, requestId, completed, makeClient, records };
   }
+  it("exposes a paired wallpaper only to its live owner and clears it on a completed deletion", async () => {
+    const f = fixture();
+    const app = f.makeClient();
+    expect(app.partnerWallpaper(profilePartner.partnerId)).toBeUndefined();
+    await app.start();
+    const wallpaper = app.partnerWallpaper(profilePartner.partnerId)!;
+    await wallpaper.selectPreset("prism");
+    expect(f.records.size).toBe(1);
+    const signal = new AbortController().signal;
+    const active = app.partnerDeletionTransport()!;
+    f.network.getPartnerDeletion = vi.fn(async () => ({ deletion: { ...f.completed, phase: "closing" as const }, retired: false }));
+    await active.read(f.requestId, signal);
+    expect(wallpaper.snapshot.preset).toBe("prism");
+    await active.delete(f.requestId, profilePartner, profilePartner.displayName, signal);
+    expect(f.records.size).toBe(0);
+    expect(wallpaper.snapshot.followApp).toBe(true);
+    app.dispose();
+    expect(app.partnerWallpaper(profilePartner.partnerId)).toBeUndefined();
+  });
   it("persists only the owned request before dispatch and clears it only on confirmed completion", async () => {
     const f = fixture(); const app = f.makeClient(); await app.start(); const active = app.partnerDeletionTransport()!;
     const signal = new AbortController().signal;

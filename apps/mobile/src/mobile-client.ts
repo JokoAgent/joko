@@ -1359,7 +1359,8 @@ export class MobileClient {
     private readonly partnerCreationReceipts?: MobilePartnerCreationReceipts,
     private readonly partnerDeletionReceipts?: MobilePartnerDeletionReceipts,
     private readonly partnerRestartReceipts?: MobilePartnerRestartReceipts,
-    private readonly clearInteractionDraftsForProfile?: (profileId: string) => Promise<void>
+    private readonly clearInteractionDraftsForProfile?: (profileId: string) => Promise<void>,
+    private readonly partnerWallpapers?: import("./mobile-partner-wallpaper").MobilePartnerWallpapers
   ) {
     this.#filesThumbnails = new MobileFilesThumbnailReader(filesThumbnailDisk);
     this.#taskOutbox = storage.taskOutbox ?? (composerDrafts ? new MobileTaskOutboxStore(composerDrafts.driver) : undefined);
@@ -2275,6 +2276,12 @@ export class MobileClient {
     }
   }
 
+  partnerWallpaper(partnerId: string) {
+    const current = this.#partnerPrivateContext();
+    if (!current || this.#joinedTask || !this.partnerWallpapers?.supported) return;
+    return this.partnerWallpapers.get(current.credential, partnerId);
+  }
+
   partnerConversationTransport(): MobilePartnerConversationTransport | undefined {
     if (this.#joinedTask) return undefined;
     const directory = this.partnerDirectoryTransport();
@@ -2638,6 +2645,10 @@ export class MobileClient {
     const settle = async (result: import("@joko/contracts").PartnerDeletionResult, requestId: string, signal: AbortSignal) => {
       requireCurrent(signal);
       if (result.deletion && (result.deletion.requestId !== requestId || result.retired)) throw new Error("The Partner deletion receipt changed.");
+      if (result.deletion?.phase === "completed") {
+        await this.partnerWallpapers?.clearPartner(context.credential, result.deletion.partnerId);
+        requireCurrent(signal);
+      }
       if (result.retired || result.deletion?.phase === "completed") await receipts.resolve(context.credential, requestId, signal);
       requireCurrent(signal); return result;
     };
@@ -7291,6 +7302,7 @@ export class MobileClient {
 
   async #clearConnectionDrafts(profileId: string): Promise<string[]> {
     const cleanup: [string, () => Promise<unknown> | undefined][] = [];
+    if (this.partnerWallpapers?.supported) cleanup.push(["partner wallpapers", () => this.partnerWallpapers?.clearProfile(profileId)]);
     if (!this.storage.taskOutbox) cleanup.push(["task outbox", () => this.#taskOutbox?.clearProfile(profileId)]);
     if (!this.storage.profileDrafts) cleanup.push(
       ["task drafts", () => this.composerDrafts?.clearProfile(profileId)],

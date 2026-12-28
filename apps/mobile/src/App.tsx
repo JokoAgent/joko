@@ -420,7 +420,7 @@ import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
 import type { MobileFilesClipboardLease, MobileFilesClipboardResult } from "./mobile-files-clipboard";
 import { filesClipboard } from "./mobile-files-native-clipboard";
 import type { MobileFilesPreferences } from "./mobile-files-presentation";
-import { MobileSettingsScreen, PiReleaseForComputer } from "./MobileSettingsScreen";
+import { MobileSettingsScreen, MobileWallpaperSettings, PiReleaseForComputer } from "./MobileSettingsScreen";
 import { MobileDeviceTerminalScreen } from "./MobileDeviceTerminalScreen";
 import { MobileAndroidUpdateSheet } from "./MobileAndroidUpdateSheet";
 import { MobileTaskSharingScreen, mobileTaskSharingCopy, MobileSharedTaskEntries } from "./MobileTaskSharingScreen";
@@ -465,6 +465,7 @@ import {
   mobileIncomingShareTaskDestinations
 } from "./mobile-incoming-share-destinations";
 import { lazyWallpaperFiles, MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill, wallpaperSurfaces, type MobileWallpaperSurfaces } from "./mobile-wallpaper";
+import { MobilePartnerWallpapers, effectiveWallpaper, privateThreadWallpaperPartner } from "./mobile-partner-wallpaper";
 import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
@@ -472,6 +473,11 @@ import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 // restoring a saved file or opening Photos, without another download on return.
 const mobileWallpaper = new MobileWallpaperStore(mobilePlainStorage, supportsAppWallpaper(Platform.OS),
   lazyWallpaperFiles(async () => require("./mobile-wallpaper-files") as typeof import("./mobile-wallpaper-files")));
+
+const partnerWallpapers = new MobilePartnerWallpapers(mobilePlainStorage, Platform.OS === "ios",
+  async scope => (require("./mobile-wallpaper-files") as typeof import("./mobile-wallpaper-files")).partnerWallpaperFiles(scope));
+const noWallpaperSubscription = () => () => {};
+type WallpaperFocus = { readonly ownerKey: string; readonly partnerId: string };
 
 const client = new MobileClient(
   mobileNetwork,
@@ -495,7 +501,8 @@ const client = new MobileClient(
   mobilePartnerCreationReceipts,
   mobilePartnerDeletionReceipts,
   mobilePartnerRestartReceipts,
-  (profileId) => mobileInteractionDrafts.clearProfile(profileId)
+  (profileId) => mobileInteractionDrafts.clearProfile(profileId),
+  partnerWallpapers
 );
 client.connectionEntrySupported = mobileEntrySupported;
 client.connectionEntryIrohMode = mobileEntryIrohMode();
@@ -888,7 +895,17 @@ export function App() {
   }, [offerNativeUrl]);
   const scheme = useColorScheme();
   const dark = resolveMobileDarkTheme(theme.preference, scheme);
-  const wallpaper = useSyncExternalStore(mobileWallpaper.subscribe, () => mobileWallpaper.snapshot);
+  const appWallpaper = useSyncExternalStore(mobileWallpaper.subscribe, () => mobileWallpaper.snapshot);
+  const [partnerFocus, setPartnerFocus] = useState<WallpaperFocus>();
+  const focusedPartnerId = partnerWallpapers.supported && foreground && !deviceReview && !updates.forced
+    ? page === "task" && partnerFocus && partnerFocus.ownerKey === client.partnerConversationTransport()?.ownerKey
+      ? partnerFocus.partnerId
+      : page === "partners" ? privateThreadWallpaperPartner(state.partnerPrivate) : undefined
+    : undefined;
+  const focusedWallpaper = focusedPartnerId ? client.partnerWallpaper(focusedPartnerId) : undefined;
+  const partnerChoice = useSyncExternalStore(focusedWallpaper?.subscribe ?? noWallpaperSubscription, () => focusedWallpaper?.snapshot);
+  useEffect(() => { void focusedWallpaper?.hydrate().catch(() => undefined); }, [focusedWallpaper]);
+  const wallpaper = effectiveWallpaper(appWallpaper, partnerChoice);
   const activeWallpaper = !updates.forced && !deviceReview && page !== "remote-desktop"
     && !mobileConnectionStageRequired(state.activeProfileId, page) ? visibleAppWallpaper(wallpaper) : undefined;
   useLayoutEffect(() => {
@@ -1343,6 +1360,7 @@ export function App() {
                     },
                     onMenu: () => { pendingHomeMenuActionRef.current = undefined; setMenuOpen(true); },
                     onOpenShare: () => setPage("new"), onPartners: entry => { setHomePartnerEntry(entry); setPage("partner-directory"); }, registerNavigation: registerTaskHomeNavigation }}
+                  onWallpaperFocus={partnerWallpapers.supported ? setPartnerFocus : undefined}
                   partnerSettingsEntry={partnerSettingsEntry} onPartnerSettingsEntryConsumed={() => setPartnerSettingsEntry(undefined)}
                   onBack={() => { setNativeIntentMessageFocus(undefined); setPage("home"); }}
                   onHome={() => { setNativeIntentMessageFocus(undefined); setPage("home"); }}
@@ -5276,7 +5294,7 @@ interface MobileTaskTimelineFollow {
 }
 
 export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFiles, onOpenPartnerThread, onRemoteDesktop, focusComposer, onComposerFocused, onTaskSharing,
-  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation,
+  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation, onWallpaperFocus,
   voiceSurfaceActive = true, allowScreenPresentation = false }: ScreenProps & {
   onBack: () => void; onHome: () => void; onNew: () => void; onFiles: (source?: MobileFilesComposerSource) => void;
   onOpenPartnerThread: (preview: NonNullable<TimelineRow["partnerPrivatePreview"]>) => void;
@@ -5288,6 +5306,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   readingPosition?: MobileTaskReadingPosition;
   onReadingPositionHandled?: (position: MobileTaskReadingPosition) => void;
   onOpenDerivationOrigin: (authorityKey: string, signal: AbortSignal) => Promise<boolean>;
+  onWallpaperFocus?: (focus?: WallpaperFocus) => void;
   partnerSettingsEntry?: { readonly profileId: string; readonly sessionId: string; readonly partnerId: string };
   onPartnerSettingsEntryConsumed?: () => void;
   homeNavigation?: TaskHomeNavigationProps;
@@ -5436,6 +5455,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const queueViewportRef = useRef<View>(null);
   const partnerConversationTransport = client.partnerConversationTransport();
   const partnerIdentity = useMobilePartnerIdentity(partnerConversationTransport);
+  const wallpaperPartnerId = partnerIdentity.partner?.partnerId;
+  useLayoutEffect(() => {
+    if (!onWallpaperFocus || !partnerConversationTransport || !wallpaperPartnerId) return;
+    onWallpaperFocus({ ownerKey: partnerConversationTransport.ownerKey, partnerId: wallpaperPartnerId });
+    return () => onWallpaperFocus(undefined);
+  }, [onWallpaperFocus, partnerConversationTransport?.ownerKey, wallpaperPartnerId]);
   const partnerCall = useMobilePartnerVoice();
   const partnerGlanceApi = useMemo(() => partnerConversationTransport ? client.partnerAutonomyApi?.(partnerConversationTransport.ownerKey) : undefined,
     [client, partnerConversationTransport?.ownerKey, state.status]);
@@ -10014,6 +10039,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       onOpenTask={sessionId => { if (client.partnerConversationTransport()?.ownerKey === partnerGlanceApi.ownerKey) void client.select(sessionId).catch(failure => setLocalError(errorText(failure))); }}
     />}
     <MobilePartnerProfileSheet visible={partnerSettingsVisible} partner={offlineOutputsShell?.partner ?? partnerRead.partner ?? client.partnerProfileContinuationPartner()}
+      wallpaper={partnerSettingsVisible && partnerWallpapers.supported && !offlineOutputsShell
+        && wallpaperPartnerId && partnerRead.partner?.partnerId === wallpaperPartnerId && <MobileWallpaperSettings
+          key={JSON.stringify([partnerConversationTransport?.ownerKey, wallpaperPartnerId])}
+          wallpaper={client.partnerWallpaper(wallpaperPartnerId)} colors={colors} locale={locale} foreground={voiceSurfaceActive} />}
       initialLearningDestination={partnerLearningEntry && partnerLearningEntry.owner === partnerSettingsOwner ? partnerLearningEntry.destination : undefined}
       transport={offlineOutputsShell?.transport ?? partnerProfileTransport} online={state.status === "connected"}
       memoryFactory={(partner, ownerKey) => client.partnerMemoryEditor(partner, ownerKey)}

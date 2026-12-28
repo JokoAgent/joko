@@ -14,6 +14,7 @@ import {
   wallpaperVisibility,
   type CustomWallpaper,
 } from "./mobile-wallpaper";
+import { MobilePartnerWallpapers, effectiveWallpaper } from "./mobile-partner-wallpaper";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 
 vi.mock("react-native-svg", () => ({
@@ -124,6 +125,7 @@ function compositeFill(fill: string, background: string): string {
 function memoryStorage(): MobilePlainStorageDriver {
   const map = new Map<string, string>();
   return {
+    getAllKeys: async () => [...map.keys()],
     getItem: async k => map.get(k) ?? null,
     setItem: async (k, v) => { map.set(k, v); },
     removeItem: async k => { map.delete(k); },
@@ -138,6 +140,111 @@ const sampleWallpaper: CustomWallpaper = {
   imageUri: "file:///wallpapers/1/poster.jpg",
   videoUri: "file:///wallpapers/1/loop.mp4",
 };
+
+describe("Paired partner backgrounds", () => {
+  const owner = { serverId: "desktop-1", profileId: "paired-1", deviceId: "phone-1" };
+  const id = "shared-id";
+  const asset = { uri: "file:///picker.mov", width: 800, height: 600, type: "video" } as const;
+  const files = () => ({
+    restoreCustomWallpaper: vi.fn(async () => sampleWallpaper),
+    prepareCustomWallpaper: vi.fn(async () => sampleWallpaper),
+    discardCustomWallpaper: vi.fn(async () => undefined),
+    cleanUnusedCustomWallpapers: vi.fn(async () => undefined),
+    clear: vi.fn(async () => undefined),
+  });
+
+  it("distinguishes follow, explicit off, local still and motion across owner changes and cold starts", async () => {
+    const storage = memoryStorage();
+    const media = files();
+    const load = vi.fn(async () => media);
+    const app = new MobileWallpaperStore(storage, true, load);
+    await app.selectPreset("prism");
+    const partners = new MobilePartnerWallpapers(storage, true, load);
+    expect(new MobilePartnerWallpapers(storage, false, load).get(owner, id)).toBeUndefined();
+    const first = partners.get(owner, id)!;
+    expect(effectiveWallpaper(app.snapshot, first.snapshot)).toBe(app.snapshot);
+    await first.select("off");
+    const reopened = new MobilePartnerWallpapers(storage, true, load).get(owner, id)!;
+    await reopened.hydrate();
+    expect(visibleAppWallpaper(effectiveWallpaper(app.snapshot, reopened.snapshot))).toBeUndefined();
+    await reopened.selectPreset("ember");
+    await reopened.select("dynamic");
+    expect(effectiveWallpaper(app.snapshot, reopened.snapshot)).toMatchObject({ mode: "dynamic", preset: "ember" });
+    for (const other of [{ ...owner, profileId: "other" }, { ...owner, deviceId: "other" }, { ...owner, serverId: "other" }]) {
+      const separate = partners.get(other, id)!;
+      await separate.hydrate();
+      expect(effectiveWallpaper(app.snapshot, separate.snapshot)).toBe(app.snapshot);
+    }
+    await reopened.followApp();
+    expect(effectiveWallpaper(app.snapshot, reopened.snapshot)).toBe(app.snapshot);
+    expect(effectiveWallpaper(app.snapshot)).toBe(app.snapshot);
+    expect(await storage.getAllKeys!()).toEqual(["joko.mobile.wallpaper.v1"]);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("keeps retained custom media private during follow and cleans only matching files after deletion or revocation", async () => {
+    const storage = memoryStorage();
+    const media = new Map<string, ReturnType<typeof files>>();
+    const load = async (scope: string) => {
+      if (!media.has(scope)) media.set(scope, files());
+      return media.get(scope)!;
+    };
+    const partners = new MobilePartnerWallpapers(storage, true, load);
+    const first = partners.get(owner, id)!;
+    const second = partners.get(owner, "other")!;
+    const third = partners.get({ ...owner, profileId: "second-profile" }, id)!;
+    for (const store of [first, second, third]) await store.importAsset(asset);
+    expect(media.size).toBe(3);
+    const [one, two, three] = Array.from(media.values());
+    await first.followApp();
+    const afterRestart = new MobilePartnerWallpapers(storage, true, load);
+    const again = afterRestart.get(owner, id)!;
+    await again.hydrate();
+    expect(again.snapshot).toMatchObject({ followApp: true, file: sampleWallpaper });
+    await again.selectCustom();
+    await again.select("dynamic");
+    expect(visibleAppWallpaper(again.snapshot)).toEqual(sampleWallpaper);
+    expect(one!.discardCustomWallpaper).not.toHaveBeenCalled();
+    await afterRestart.clearPartner(owner, id);
+    expect(one!.clear).toHaveBeenCalledOnce();
+    expect(two!.clear).not.toHaveBeenCalled();
+    await again.importAsset(asset);
+    expect(await storage.getAllKeys!()).toHaveLength(2);
+    await afterRestart.clearProfile(owner.profileId);
+    expect(two!.clear).toHaveBeenCalledOnce();
+    expect(three!.clear).not.toHaveBeenCalled();
+    expect(await storage.getAllKeys!()).toHaveLength(1);
+  });
+
+  it("drains the pending import before clearing, and never revives a retired owner", async () => {
+    const storage = memoryStorage();
+    const service = files();
+    let finish!: (file: CustomWallpaper) => void;
+    service.prepareCustomWallpaper.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const partners = new MobilePartnerWallpapers(storage, true, async () => service);
+    const partner = partners.get(owner, id)!;
+    const change = partner.importAsset(asset);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const retire = partners.clearProfile(owner.profileId);
+    finish(sampleWallpaper);
+    await Promise.all([change, retire]);
+    await partner.selectPreset("ember");
+    expect(partner.snapshot.followApp).toBe(true);
+    expect(service.clear).toHaveBeenCalledOnce();
+    expect(await storage.getAllKeys!()).toEqual([]);
+  });
+
+  it("serializes the 256-entry boundary without losing previous settings or leaving staged media", async () => {
+    const storage = memoryStorage();
+    const service = files();
+    const partners = new MobilePartnerWallpapers(storage, true, async () => service);
+    await Promise.all(Array.from({ length: 255 }, (_, index) => partners.get(owner, String(index))!.select("off")));
+    const changes = await Promise.allSettled(["last", "over"].map(name => partners.get(owner, name)!.importAsset(asset)));
+    expect(changes.map(item => item.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await storage.getAllKeys!()).toHaveLength(256);
+    expect(service.discardCustomWallpaper).toHaveBeenCalledExactlyOnceWith(sampleWallpaper.id);
+  });
+});
 
 describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () => {
   it("enables global app wallpaper on both iOS and Android", () => {

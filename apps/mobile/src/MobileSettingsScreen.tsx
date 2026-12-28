@@ -159,51 +159,6 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const resolvedAppVersion = appVersion || Constants.expoConfig?.version || t("common.unknown");
   const [editor, setEditor] = useState<{ readonly ownerKey: string; readonly original: string; readonly draft: string }>();
   const [savingName, setSavingName] = useState(false);
-  const [editingWallpaper, setEditingWallpaper] = useState(false);
-  const [wallpaperDraft, setWallpaperDraft] = useState<Partial<WallpaperAppearance> | null>(null);
-  const wallpaperInFlight = useRef(false);
-  // Warm the native module only. Entering Settings never opens Photos,
-  // asks for access or touches the wallpaper directory.
-  const wallpaperPicker = useMemo(lazyWallpaperPicker, []);
-  useEffect(() => {
-    if (foreground && props.wallpaper?.supported) wallpaperPicker.preload();
-  }, [foreground, props.wallpaper, wallpaperPicker]);
-  const subscribeWallpaper = props.wallpaper?.subscribe ?? (() => () => {});
-  const wallpaperSnapshot = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.snapshot);
-  const writingWallpaper = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.saving ?? false);
-  const savingWallpaper = editingWallpaper || writingWallpaper;
-  // The system picker may return after another Settings page replaced the
-  // original file. Even an off → on → off transition retires its old controls.
-  const wallpaperOwner = useMemo(() => Symbol(), [props.wallpaper, wallpaperSnapshot]);
-  const activeWallpaperOwner = useRef<symbol | undefined>(undefined);
-  useLayoutEffect(() => {
-    activeWallpaperOwner.current = wallpaperOwner;
-    setWallpaperDraft(null);
-    return () => { activeWallpaperOwner.current = undefined; };
-  }, [wallpaperOwner]);
-  const ownsWallpaper = () => activeWallpaperOwner.current === wallpaperOwner
-    && props.wallpaper?.snapshot === wallpaperSnapshot && !props.wallpaper?.saving;
-  const wallpaperDark = colors.dark === true;
-  const committedVisibility = wallpaperVisibility(
-    wallpaperSnapshot?.appearance.visibility ?? null,
-    wallpaperDark,
-  );
-  const committedBlur = wallpaperSnapshot?.appearance.blur ?? defaultWallpaperAppearance.blur;
-  const effectiveVisibility = wallpaperDraft?.visibility ?? committedVisibility;
-  const effectiveBlur = wallpaperDraft?.blur ?? committedBlur;
-  const appearanceCustomized = (wallpaperSnapshot?.appearance.visibility ?? null) !== null
-    || committedBlur !== defaultWallpaperAppearance.blur;
-  const changeWallpaper = async (operation: () => Promise<void>) => {
-    if (wallpaperInFlight.current || savingWallpaper || !ownsWallpaper()) return;
-    wallpaperInFlight.current = true;
-    setWallpaperDraft(null);
-    setEditingWallpaper(true);
-    setLocalError("");
-    try { await operation(); }
-    catch (error) { if (ownsWallpaper()) setLocalError(t(error instanceof Error && error.message === "WALLPAPER_TOO_LARGE"
-      ? "settings.wallpaperSize" : "settings.wallpaperError")); }
-    finally { wallpaperInFlight.current = false; setEditingWallpaper(false); }
-  };
   const [renameUnknown, setRenameUnknown] = useState<"rename" | "reset">();
   const [localError, setLocalError] = useState("");
   const [notice, setNotice] = useState("");
@@ -515,98 +470,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     </View>
     {theme.error && <ErrorNotice colors={colors} text={t("settings.theme.error")} />}
     <MobileAppIconSettings foreground={foreground} colors={colors} language={locale.effectiveLocale} />
-    {props.wallpaper?.supported && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-      <Text style={[styles.section, { color: colors.muted }]}>{t("settings.wallpaper")}</Text>
-      <View style={styles.actionRow}>
-        <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {
-          const picker = await wallpaperPicker();
-          if (!ownsWallpaper()) return;
-          const selection = picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
-          props.wallpaper!.preloadForPicker();
-          const result = await selection;
-          if (ownsWallpaper() && !result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
-        })} />
-        {savingWallpaper && <ActivityIndicator testID="settings.wallpaper.saving" accessibilityRole="progressbar"
-          accessibilityLabel={t("settings.wallpaperSaving")} color={colors.accent} />}
-        {(wallpaperSnapshot?.file || wallpaperSnapshot?.preset) && <>
-          {(["off", "static", "dynamic"] as const).filter(mode =>
-            mode !== "dynamic" || wallpaperSnapshot.preset || wallpaperSnapshot.file?.videoUri).map(mode =>
-            <Button key={mode} testID={`settings.wallpaper.mode.${mode}`} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
-              label={t(mode === "off" ? "common.off" : mode === "static" ? "settings.wallpaperStatic" : "settings.wallpaperDynamic")}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.select(mode))} />)}
-          {wallpaperSnapshot.preset && wallpaperSnapshot.file && <Button label={t("settings.wallpaperCustom")}
-            colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.selectCustom())} />}
-          {wallpaperSnapshot.file && !wallpaperSnapshot.preset &&
-            <Button testID="settings.wallpaper.remove" label={t("common.remove")} colors={colors} disabled={savingWallpaper}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />}
-        </>}
-      </View>
-      <View style={styles.actionRow} accessibilityRole="radiogroup" accessibilityLabel={t("settings.wallpaperGallery")}>
-        {animatedWallpaperPresets.map(preset => {
-          const selected = wallpaperSnapshot?.preset === preset && wallpaperSnapshot.mode !== "off";
-          const label = t(`settings.wallpaper.${preset}`);
-          return <Pressable key={preset} testID={`settings.wallpaper.${preset}`} accessibilityRole="radio"
-            accessibilityState={{ checked: selected, disabled: savingWallpaper }} accessibilityLabel={label}
-            disabled={savingWallpaper} style={styles.wallpaperTile}
-            onPress={() => void changeWallpaper(() => props.wallpaper!.selectPreset(preset))}>
-            <View pointerEvents="none" style={[styles.wallpaperArt, { borderColor: selected ? colors.accent : colors.border }]}>
-              <WallpaperScene preset={preset} />
-            </View>
-            <Text style={[styles.caption, { color: selected ? colors.ink : colors.muted }]}>{label}</Text>
-          </Pressable>;
-        })}
-      </View>
-      {(wallpaperSnapshot?.file || wallpaperSnapshot?.preset) && wallpaperSnapshot.mode !== "off"
-        && <Fragment key={wallpaperSnapshot.preset ?? wallpaperSnapshot.file?.id}>
-        <WallpaperSlider
-          id="visibility"
-          label={t("settings.wallpaperVisibility")}
-          value={effectiveVisibility}
-          max={100}
-          valueText={`${effectiveVisibility}%`}
-          colors={colors}
-          disabled={savingWallpaper}
-          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
-            ? (prev?.blur !== undefined ? { blur: prev.blur } : null)
-            : { ...prev, visibility: next })}
-          onCommit={next => {
-            if (!ownsWallpaper()) return;
-            setWallpaperDraft(prev => prev?.blur !== undefined ? { blur: prev.blur } : null);
-            void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: next }));
-          }}
-        />
-        <WallpaperSlider
-          id="blur"
-          label={t("settings.wallpaperBlur")}
-          value={effectiveBlur}
-          max={20}
-          valueText={String(effectiveBlur)}
-          colors={colors}
-          disabled={savingWallpaper || effectiveVisibility === 0}
-          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
-            ? (prev?.visibility !== undefined ? { visibility: prev.visibility } : null)
-            : { ...prev, blur: next })}
-          onCommit={next => {
-            if (!ownsWallpaper()) return;
-            setWallpaperDraft(prev => prev?.visibility !== undefined ? { visibility: prev.visibility } : null);
-            void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: next }));
-          }}
-        />
-        <View style={styles.actionRow}>
-          <Button
-            label={t("settings.wallpaperReset")}
-            accessibilityLabel={t("settings.wallpaperResetLabel")}
-            colors={colors}
-            disabled={savingWallpaper || !appearanceCustomized}
-            onPress={() => {
-              if (!ownsWallpaper()) return;
-              setWallpaperDraft(null);
-              void changeWallpaper(() => props.wallpaper!.resetAppearance());
-            }}
-          />
-        </View>
-      </Fragment>}
-    </View>}
+    <MobileWallpaperSettings wallpaper={props.wallpaper} colors={colors} foreground={foreground} locale={locale.effectiveLocale} />
 
     <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.language")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -1338,6 +1202,162 @@ function BackButton({ label, language, disabled, onPress, colors }: {
     style={[styles.back, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }, disabled && styles.disabled]}>
     <Text style={[styles.backText, { color: colors.accent }]}>‹  {label}</Text>
   </Pressable>;
+}
+
+export function MobileWallpaperSettings(props: {
+  readonly wallpaper?: MobileWallpaperStore;
+  readonly colors: MobileSettingsColors;
+  readonly locale: MobileSupportedLocale;
+  readonly foreground: boolean;
+}) {
+  const { colors, foreground, locale } = props;
+  const [localError, setLocalError] = useState("");
+  const t = (key: MobileMessageKey) => mobileMessage(locale, key);
+  const partner = props.wallpaper?.partner;
+  const [editingWallpaper, setEditingWallpaper] = useState(false);
+  const [wallpaperDraft, setWallpaperDraft] = useState<Partial<WallpaperAppearance> | null>(null);
+  const wallpaperInFlight = useRef(false);
+  // Warm the native module only. Entering Settings never opens Photos,
+  // asks for access or touches the wallpaper directory.
+  const wallpaperPicker = useMemo(lazyWallpaperPicker, []);
+  useEffect(() => {
+    if (foreground && props.wallpaper?.supported) wallpaperPicker.preload();
+  }, [foreground, props.wallpaper, wallpaperPicker]);
+  const subscribeWallpaper = props.wallpaper?.subscribe ?? (() => () => {});
+  const wallpaperSnapshot = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.snapshot);
+  const writingWallpaper = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.saving ?? false);
+  const savingWallpaper = editingWallpaper || writingWallpaper;
+  // The system picker may return after another Settings page replaced the
+  // original file. Even an off → on → off transition retires its old controls.
+  const wallpaperOwner = useMemo(() => Symbol(), [props.wallpaper, wallpaperSnapshot]);
+  const activeWallpaperOwner = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeWallpaperOwner.current = wallpaperOwner;
+    setWallpaperDraft(null);
+    return () => { activeWallpaperOwner.current = undefined; };
+  }, [wallpaperOwner]);
+  const ownsWallpaper = () => activeWallpaperOwner.current === wallpaperOwner
+    && props.wallpaper?.snapshot === wallpaperSnapshot && !props.wallpaper?.saving;
+  const wallpaperDark = colors.dark === true;
+  const committedVisibility = wallpaperVisibility(
+    wallpaperSnapshot?.appearance.visibility ?? null,
+    wallpaperDark,
+  );
+  const committedBlur = wallpaperSnapshot?.appearance.blur ?? defaultWallpaperAppearance.blur;
+  const effectiveVisibility = wallpaperDraft?.visibility ?? committedVisibility;
+  const effectiveBlur = wallpaperDraft?.blur ?? committedBlur;
+  const appearanceCustomized = (wallpaperSnapshot?.appearance.visibility ?? null) !== null
+    || committedBlur !== defaultWallpaperAppearance.blur;
+  const changeWallpaper = async (operation: () => Promise<void>) => {
+    if (wallpaperInFlight.current || savingWallpaper || !ownsWallpaper()) return;
+    wallpaperInFlight.current = true;
+    setWallpaperDraft(null);
+    setEditingWallpaper(true);
+    setLocalError("");
+    try { await operation(); }
+    catch (error) { if (ownsWallpaper()) setLocalError(t(error instanceof Error && error.message === "WALLPAPER_TOO_LARGE"
+      ? "settings.wallpaperSize" : "settings.wallpaperError")); }
+    finally { wallpaperInFlight.current = false; setEditingWallpaper(false); }
+  };
+  if (!props.wallpaper?.supported || !wallpaperSnapshot) return null;
+  return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text style={[styles.section, { color: colors.muted }]}>{t(partner ? "settings.wallpaperPartner" : "settings.wallpaper")}</Text>
+      {localError && <ErrorNotice colors={colors} text={localError} />}
+      <View style={styles.actionRow}>
+        {partner && <Button testID="settings.wallpaper.follow" colors={colors} label={t("settings.wallpaperFollow")}
+          disabled={savingWallpaper || wallpaperSnapshot.followApp}
+          onPress={() => void changeWallpaper(() => props.wallpaper!.followApp())} />}
+        <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {
+          const picker = await wallpaperPicker();
+          if (!ownsWallpaper()) return;
+          const selection = picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
+          props.wallpaper!.preloadForPicker();
+          const result = await selection;
+          if (ownsWallpaper() && !result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
+        })} />
+        {savingWallpaper && <ActivityIndicator testID="settings.wallpaper.saving" accessibilityRole="progressbar"
+          accessibilityLabel={t("settings.wallpaperSaving")} color={colors.accent} />}
+        {(partner || wallpaperSnapshot.file || wallpaperSnapshot.preset) && <>
+          {(["off", "static", "dynamic"] as const).filter(mode =>
+            mode === "off" || (!wallpaperSnapshot.followApp && (wallpaperSnapshot.preset || wallpaperSnapshot.file)
+              && (mode === "static" || wallpaperSnapshot.preset || wallpaperSnapshot.file?.videoUri))).map(mode =>
+            <Button key={mode} testID={`settings.wallpaper.mode.${mode}`} colors={colors} disabled={savingWallpaper || (!wallpaperSnapshot.followApp && wallpaperSnapshot.mode === mode)}
+              label={t(mode === "off" ? "common.off" : mode === "static" ? "settings.wallpaperStatic" : "settings.wallpaperDynamic")}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.select(mode))} />)}
+          {(wallpaperSnapshot.preset || wallpaperSnapshot.followApp || (partner && wallpaperSnapshot.mode === "off")) && wallpaperSnapshot.file
+            && <Button testID="settings.wallpaper.custom" label={t("settings.wallpaperCustom")}
+            colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.selectCustom())} />}
+          {wallpaperSnapshot.file &&
+            <Button testID="settings.wallpaper.remove" label={t("common.remove")} colors={colors} disabled={savingWallpaper}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />}
+        </>}
+      </View>
+      <View style={styles.actionRow} accessibilityRole="radiogroup" accessibilityLabel={t("settings.wallpaperGallery")}>
+        {animatedWallpaperPresets.map(preset => {
+          const selected = wallpaperSnapshot?.preset === preset && wallpaperSnapshot.mode !== "off";
+          const label = t(`settings.wallpaper.${preset}`);
+          return <Pressable key={preset} testID={`settings.wallpaper.${preset}`} accessibilityRole="radio"
+            accessibilityState={{ checked: selected, disabled: savingWallpaper }} accessibilityLabel={label}
+            disabled={savingWallpaper} style={styles.wallpaperTile}
+            onPress={() => void changeWallpaper(() => props.wallpaper!.selectPreset(preset))}>
+            <View pointerEvents="none" style={[styles.wallpaperArt, { borderColor: selected ? colors.accent : colors.border }]}>
+              <WallpaperScene preset={preset} />
+            </View>
+            <Text style={[styles.caption, { color: selected ? colors.ink : colors.muted }]}>{label}</Text>
+          </Pressable>;
+        })}
+      </View>
+      {!partner && (wallpaperSnapshot.file || wallpaperSnapshot.preset) && wallpaperSnapshot.mode !== "off"
+        && <Fragment key={wallpaperSnapshot.preset ?? wallpaperSnapshot.file?.id}>
+        <WallpaperSlider
+          id="visibility"
+          label={t("settings.wallpaperVisibility")}
+          value={effectiveVisibility}
+          max={100}
+          valueText={`${effectiveVisibility}%`}
+          colors={colors}
+          disabled={savingWallpaper}
+          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
+            ? (prev?.blur !== undefined ? { blur: prev.blur } : null)
+            : { ...prev, visibility: next })}
+          onCommit={next => {
+            if (!ownsWallpaper()) return;
+            setWallpaperDraft(prev => prev?.blur !== undefined ? { blur: prev.blur } : null);
+            void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: next }));
+          }}
+        />
+        <WallpaperSlider
+          id="blur"
+          label={t("settings.wallpaperBlur")}
+          value={effectiveBlur}
+          max={20}
+          valueText={String(effectiveBlur)}
+          colors={colors}
+          disabled={savingWallpaper || effectiveVisibility === 0}
+          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
+            ? (prev?.visibility !== undefined ? { visibility: prev.visibility } : null)
+            : { ...prev, blur: next })}
+          onCommit={next => {
+            if (!ownsWallpaper()) return;
+            setWallpaperDraft(prev => prev?.visibility !== undefined ? { visibility: prev.visibility } : null);
+            void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: next }));
+          }}
+        />
+        <View style={styles.actionRow}>
+          <Button
+            label={t("settings.wallpaperReset")}
+            accessibilityLabel={t("settings.wallpaperResetLabel")}
+            colors={colors}
+            disabled={savingWallpaper || !appearanceCustomized}
+            onPress={() => {
+              if (!ownsWallpaper()) return;
+              setWallpaperDraft(null);
+              void changeWallpaper(() => props.wallpaper!.resetAppearance());
+            }}
+          />
+        </View>
+      </Fragment>}
+  </View>;
 }
 
 function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = false, onPreview, onCommit }: {

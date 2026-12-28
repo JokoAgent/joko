@@ -34,6 +34,16 @@ describe("iOS custom wallpaper", () => {
       expect(JSON.parse(storage.setItem.mock.calls[0]![1]).file).toEqual({ id, width: 1920, height: 3840, video: null });
       for (const resource of [original, scaled, context]) expect(resource.release).toHaveBeenCalledOnce();
       expect(remove).toHaveBeenCalledWith(uri, { idempotent: true });
+      const { partnerWallpaperFiles } = await import("./mobile-wallpaper-files");
+      expect(() => partnerWallpaperFiles("../wallpapers")).toThrow("Invalid partner wallpaper scope");
+      const scope = "a".repeat(64) + "." + "b".repeat(64);
+      const privateRoot = "file:///documents/partner-wallpapers/" + scope + "/";
+      const partnerFiles = partnerWallpaperFiles(scope);
+      await partnerFiles.discardCustomWallpaper(id);
+      expect(remove).toHaveBeenCalledWith(privateRoot + id + "/", { idempotent: true });
+      await partnerFiles.clear();
+      expect(remove).toHaveBeenCalledWith(privateRoot, { idempotent: true });
+      expect(remove).not.toHaveBeenCalledWith("file:///documents/wallpapers/" + id + "/", expect.anything());
     } finally {
       vi.doUnmock("expo-image-manipulator"); vi.doUnmock("expo-crypto"); vi.doUnmock("expo-file-system/legacy");
     }

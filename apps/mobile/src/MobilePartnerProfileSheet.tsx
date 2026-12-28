@@ -38,7 +38,7 @@ interface OutputHandoff {
   readonly row: MobilePartnerTaskOutput;
 }
 
-export function MobilePartnerProfileSheet({ visible, partner, transport, deletionTransport, restartTransport, resumeFactory, memoryFactory, connectionsFactory, skillsFactory, nightlyFactory, colors, locale, onClose, onSaved, onSearch, online = true, onOutputsPageChange, onOpenOutputError, initialLearningDestination, onOpenHome }: {
+export function MobilePartnerProfileSheet({ visible, partner, transport, deletionTransport, restartTransport, resumeFactory, memoryFactory, connectionsFactory, skillsFactory, nightlyFactory, colors, locale, onClose, onSaved, onSearch, online = true, onOutputsPageChange, onOpenOutputError, initialLearningDestination, onOpenHome, wallpaper }: {
   readonly visible: boolean;
   readonly partner?: MobilePartnerDirectoryProfile;
   readonly transport?: MobilePartnerProfileTransport;
@@ -54,6 +54,7 @@ export function MobilePartnerProfileSheet({ visible, partner, transport, deletio
   readonly onClose: () => void;
   readonly onSaved: (partner: MobilePartnerDirectoryProfile) => void;
   readonly onSearch?: () => void;
+  readonly wallpaper?: import("react").ReactNode;
   readonly online?: boolean;
   readonly onOutputsPageChange?: (open: boolean) => void;
   readonly onOpenOutputError?: (message: string) => void;
@@ -322,6 +323,7 @@ export function MobilePartnerProfileSheet({ visible, partner, transport, deletio
         </View>}
         {skillsFactory && snapshot?.partner.initializationState === "ready" && snapshot.partner.canonicalSessionId && action(partnerSkillsMessages(locale).title,
           () => { if (transport) setSkills(skillsFactory(snapshot.partner, transport.ownerKey)); }, !editable || dirty || deletionBusy || avatarPreparing)}
+        {binding && visible && online && snapshot?.partner.lifecycle === "active" && !subpageOpen && wallpaper}
         {onOpenHome && snapshot?.partner.lifecycle === "active" && snapshot.partner.initializationState === "ready" && snapshot.partner.canonicalSessionId && action(partnerHomeMessages(locale).title,
           () => { onOpenHome(snapshot.partner); onClose(); }, !editable || dirty || deletionBusy || avatarPreparing || restartBusy || !online || !foreground)}
         {connectionsFactory && snapshot?.partner.initializationState === "ready" && snapshot.partner.canonicalSessionId && action(partnerConnectionsMessages(locale).title,
