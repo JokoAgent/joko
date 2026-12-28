@@ -244,6 +244,7 @@ import { MobileTaskHeader, type MobileTaskHeaderAction } from "./MobileTaskHeade
 import { MobileTaskTagDots, MobileTaskTagsSheet, MobileTaskTagQuickChoices, mobileTaskTagColor, mobileTaskTagName } from "./MobileTaskTags";
 import { MobileProjectArtwork } from "./MobileProjectIcon";
 import { MobileProjectSettingsButton, MobileProjectSettingsSheet } from "./MobileProjectSettingsSheet";
+import { useMobileProjectCreation } from "./MobileProjectCreationSheet";
 import { MobileComposerAtomSheet } from "./MobileComposerAtomSheet";
 import {
   MobileComposerRichInput,
@@ -1671,6 +1672,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   homeScopeRef.current = homeScopeKey;
   const [displaySource, setDisplaySource] = useState<string>();
   const [projectSettings, setProjectSettings] = useState<{ id: string; key: string }>();
+  const projectCreation = useMobileProjectCreation(client, state.owner, { colors, locale });
   const currentSettings = projectSettings && client.projectPresentationKey(projectSettings.id) === projectSettings.key
     ? projectSettings : undefined;
   useEffect(() => {
@@ -2351,6 +2353,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       onScrollBeginDrag={() => { listScroll.pendingOffset = 0; swipeRegistry.closeOpenRow(); }}
       contentContainerStyle={styles.list} />
     {taskPages.modal}
+    {projectCreation.sheet}
     {currentSettings && <MobileProjectSettingsSheet key={currentSettings.key} colors={colors} locale={locale}
       api={client.projectApi(currentSettings.id)} onClose={() => setProjectSettings(undefined)}
       onRefresh={async pending => {
@@ -2368,6 +2371,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     {displaySource === displayScope && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet pagePlugins={taskPages.plugins}
       state={state} display={display} colors={colors} locale={locale}
       onEditProject={openProjectSettings}
+      onCreateProject={projectCreation.open ? () => { setDisplaySource(undefined); projectCreation.open?.(); } : undefined}
       onClose={() => setDisplaySource(undefined)}
       onChange={next => {
         if (next.projectOrder === "manual" && display.projectOrder !== "manual" && next.manualProjectOrder.length === 0) {
@@ -2519,7 +2523,8 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   </View>;
 }
 
-function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose, pagePlugins, onEditProject }: ScreenProps & {
+function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose, pagePlugins, onEditProject, onCreateProject }: ScreenProps & {
+  readonly onCreateProject?: () => void;
   readonly onEditProject?: (id: string) => void;
   readonly pagePlugins: readonly (readonly [string, string])[];
   readonly display: MobileHomeDisplayPreferences;
@@ -2579,6 +2584,7 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
         <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{title}</Text>
         <ScrollView style={{ maxHeight: Math.floor(height * 0.62) }}>
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.projects")}</Text>
+          {onCreateProject && <Action label={mobileMessage(locale, "newTask.createProject")} onPress={onCreateProject} colors={colors} compact />}
           {option("all-projects", mobileMessage(locale, "home.display.allProjects"), display.projectFilter === "all",
             () => onChange({ ...display, projectFilter: "all" }), "checkbox")}
           {projectChoices.map(project => {
@@ -4643,10 +4649,22 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }).catch((failure) => { if (mountedRef.current && !decision.controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (uploadLeaveDecisionRef.current === decision) uploadLeaveDecisionRef.current = undefined; });
   };
+  const projectCreation = useMobileProjectCreation(client, state.owner, { colors, locale }, targetId => {
+    const owner = client.state.owner;
+    const created = owner?.targets.find(target => target.targetId === targetId && target.state === TargetState.ACTIVE);
+    if (!mountedRef.current || profileIdRef.current !== profileId || !ownerReady || retained || attachmentBusy || voice.busy
+      || !created || !owner?.backends.some(backend => backend.backendId === created.backendId && backend.capabilities?.capabilities
+        .some(capability => capability.name === capabilityNames.inputText && capability.support === CapabilitySupport.SUPPORTED))) return;
+    setSessionMentionsVisible(false);
+    setWorkspaceMentionsVisible(false);
+    setSessionMentionError("");
+    patchDraft({ targetId });
+  });
   if (identity && retained && retainedDraft?.conversation) return <MobilePendingNewTaskConversation
     key={`${identity.profileId}:${retained.createOperationId}`} client={client} store={mobileNewTaskDrafts} identity={identity}
     draft={retainedDraft} colors={colors} locale={locale} onBack={requestLeave} error={error || state.error} />;
   return <ScrollView testID="newTask.form" contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+    {projectCreation.sheet}
     <Back label={mobileMessage(locale, "common.tasks")}
       accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
       onPress={requestLeave} colors={colors} />
@@ -4944,7 +4962,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     </View>}
     {!(incomingShareBatch?.status === "ready" && incomingDestinationKind !== "new_task") && <>
     <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "newTask.project")}</Text>
-    {targets.length === 0 && <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "newTask.noProject")}</Text>}
+    {projectCreation.open && <Action label={mobileMessage(locale, "newTask.createProject")} onPress={projectCreation.open}
+      colors={colors} disabled={!ownerReady || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate} />}
+    {targets.length === 0 && <Text style={[styles.description, { color: colors.muted }]}>
+      {mobileMessage(locale, projectCreation.open ? "newTask.noTextProject" : "newTask.noProject")}</Text>}
     {targets.map((target) => <Pressable key={target.targetId} accessibilityRole="radio" accessibilityState={{ selected: draft.targetId === target.targetId }}
       accessibilityLabel={mobileMessage(locale, "newTask.projectAccessibility", { name: target.displayName })} disabled={!ownerReady || state.busy || attachmentBusy || voice.busy || retained !== undefined}
       onPress={() => {

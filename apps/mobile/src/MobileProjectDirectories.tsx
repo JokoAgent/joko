@@ -50,7 +50,8 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
   </View>;
 }
 
-export function MobileProjectDirectories({ colors, locale, review, rows, onChange, onBrowse, onCopy, disabled }: ProjectControls & {
+export function MobileProjectDirectories({ colors, locale, review, rows, onChange, onBrowse, onCopy, disabled, modes }: ProjectControls & {
+  readonly modes?: readonly MobileProjectDirectory["access"][];
   readonly review: MobileProjectReview;
   readonly rows: readonly MobileProjectDirectory[];
   readonly onChange: (rows: readonly MobileProjectDirectory[]) => void;
@@ -67,11 +68,18 @@ export function MobileProjectDirectories({ colors, locale, review, rows, onChang
   const removed = review.directories.filter(row => !rows.some(item => item.serverPath === row.serverPath));
   return <View style={s.section}>
     <Text style={[s.heading, { color: colors.ink }]}>{t("Additional directories", "附加目录")} · {rows.length}/10</Text>
-    <Text style={[s.detail, muted]}>{t("Tasks in this project can use these directories. New directories allow reading and writing.",
+    <Text style={[s.detail, muted]}>{modes ? t("Choose what tasks in this project can do in each directory.", "请为项目内的任务选择各目录的访问权限。")
+      : t("Tasks in this project can use these directories. New directories allow reading and writing.",
       "项目内的任务可使用这些目录。新添加的目录会授权读写。")}</Text>
     {rows.map(({ serverPath, access }, index) => <View key={serverPath} style={[s.panel, { borderColor: colors.border }]}>
       <Text selectable style={{ color: colors.ink }}>{serverPath}</Text>
-      <Text style={[s.detail, muted]}>{access === ExtraDirectoryAccess.READ_ONLY ? t("Read only", "只读") : t("Read and write", "读写")}</Text>
+      {modes ? <View style={s.row}>
+        {modes.map(mode => <ProjectButton key={mode} colors={colors} disabled={disabled} selected={access === mode}
+          label={mode === ExtraDirectoryAccess.READ_ONLY ? t("Read only", "只读") : t("Read and write", "读写")}
+          onPress={() => onChange(rows.map((item, i) => i === index ? { ...item, access: mode } : item))} />)}
+        {!modes.includes(access) && <Text accessibilityRole="alert" style={{ color: colors.negative }}>
+          {t("Select supported access or remove this directory.", "请选择支持的权限或移除此目录。")}</Text>}
+      </View> : <Text style={[s.detail, muted]}>{access === ExtraDirectoryAccess.READ_ONLY ? t("Read only", "只读") : t("Read and write", "读写")}</Text>}
       <View style={s.row}>
         <ProjectButton colors={colors} label={t("Copy path", "复制路径")} disabled={disabled} onPress={() => onCopy(serverPath)} />
         {index > 0 && <ProjectButton colors={colors} label={t("Move up", "上移")} disabled={disabled} onPress={() => move(index, -1)} />}

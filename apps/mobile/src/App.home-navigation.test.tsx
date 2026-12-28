@@ -3,7 +3,9 @@ import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayo
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { ExtraDirectoryAccess, ListProjectDirectoriesResponseSchema, projectSymbols } from "@joko/contracts";
-import type { MobileProjectApi } from "./mobile-projects";
+import { GetProjectCreationReviewResponseSchema, ProjectClonePhase, ProjectCreationDraftSchema, ProjectImportFailure,
+  ProjectImportJobSchema, ProjectImportState } from "@joko/contracts";
+import type { MobileProjectApi, MobileProjectCreationApi } from "./mobile-projects";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { PartnerNetworkRoomSchema, SessionInboxCompletionSchema, SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
@@ -186,10 +188,12 @@ const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(asy
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const projectApi = vi.fn<MobileClient["projectApi"]>();
+const projectCreationApi = vi.fn<MobileClient["projectCreationApi"]>();
+const partnerNetworkPresentationKey = vi.fn<MobileClient["partnerNetworkPresentationKey"]>();
 const projectPresentationKey = vi.fn<MobileClient["projectPresentationKey"]>();
 const projectPhoto = vi.fn<typeof import("./mobile-partner-avatar").pickMobilePartnerPhoto>();
 const client = new Proxy({
-  projectApi, projectPresentationKey,
+  projectApi, projectPresentationKey, projectCreationApi, partnerNetworkPresentationKey,
   get state() { return state; }, select, connectSaved, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty, partnerNetworkApi: vi.fn<() => import("./mobile-partner-network").MobilePartnerNetworkApi | undefined>(),
@@ -477,6 +481,8 @@ beforeEach(async () => {
   homeHeaderBounds.clear();
   markSessionUnread.mockClear();
   projectApi.mockReset();
+  projectCreationApi.mockReset();
+  partnerNetworkPresentationKey.mockReset();
   projectPresentationKey.mockReset();
   projectPhoto.mockReset();
   acknowledgeSessionAttention.mockClear();
@@ -533,6 +539,163 @@ async function option(label: string): Promise<void> {
     vi.advanceTimersToNextFrame();
   });
 }
+
+async function renderProjectCreation(where: "home" | "new" = "home", pendingIds: string[] = []) {
+  const backend = create(BackendDescriptorSchema, { backendId: "backend", displayName: "Pi", capabilities: { capabilities: [
+    create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED }),
+    create(CapabilitySchema, { name: capabilityNames.workspaceExtraDirs, support: CapabilitySupport.SUPPORTED })
+  ] } });
+  const owner = create(SnapshotSchema, { ...state.owner!, backends: [backend] });
+  const submit = vi.fn<MobileProjectCreationApi["submit"]>().mockResolvedValue({ operationId: "create", receipt: { state: "pending" } });
+  const review = vi.fn<MobileProjectCreationApi["review"]>(async draft => create(GetProjectCreationReviewResponseSchema, {
+    serverPath: draft.serverPath || "/host/Field-2", requestedPath: draft.serverPath || "/host/Field",
+    displayName: draft.displayName || "work", projectsRoot: "/host", reviewKey: "sha256:" + "1".repeat(64),
+    existingDirectory: !!draft.serverPath, requestedPathIsDirectory: true, repositoryUrl: draft.repositoryUrl
+  }));
+  const list = vi.fn<MobileProjectCreationApi["list"]>().mockResolvedValue([]);
+  const read = vi.fn<MobileProjectCreationApi["read"]>().mockResolvedValue({ state: "uncertain" });
+  const cancel = vi.fn<MobileProjectCreationApi["cancel"]>();
+  const dismiss = vi.fn<MobileProjectCreationApi["dismiss"]>().mockResolvedValue(undefined);
+  const api: MobileProjectCreationApi = { ownerKey: "original", pendingIds, review, submit, read, list, cancel, dismiss,
+    browse: async path => create(ListProjectDirectoriesResponseSchema, { path: path || "/host", parentPath: path ? "/host" : "/",
+      directories: path ? [] : [{ name: "work", path: "/host/work" }] }) };
+  projectCreationApi.mockReturnValue(api);
+  partnerNetworkPresentationKey.mockReturnValue("original");
+  state = { ...state, owner, detail: owner };
+  if (where === "home") {
+    await render({ state, host: "home" });
+    await press(message("home.display"));
+  } else {
+    await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack,
+      onCreated: vi.fn(), onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+  }
+  await press("New project or imports");
+  return { review, submit, read, list, cancel, dismiss, api };
+}
+
+it("reviews a mobile project clone in Home, checks directory access and polls the original import through cancel and retry", async () => {
+  const { review, submit, read, list, cancel, dismiss } = await renderProjectCreation();
+  await press("Git repository");
+  await type("Repository URL", "https://user:secret@example.org/org/public.git");
+  expect(button("Review project").disabled).toBe(true);
+  await type("Repository URL", "https://example.org/org/public.git");
+  await type("Project name", " Field ");
+  await press("Clone latest revision only");
+  await press("Mute completion notifications");
+  await press("Project icon");
+  await press("Rocket");
+  await press("Use icon");
+  await press("Add directory");
+  await press("work");
+  await press("Choose this directory");
+  await press("Read and write");
+  await press("Review project");
+  expect(review).toHaveBeenCalledOnce();
+  const draft = review.mock.calls[0]![0];
+  expect(draft).toMatchObject({ backendId: "backend", displayName: "Field", projectNotificationsMuted: true,
+    repositoryUrl: "https://example.org/org/public.git", shallow: true, projectIcon: expect.stringContaining("Rocket"),
+    directories: [{ serverPath: "/host/work", access: ExtraDirectoryAccess.READ_WRITE }] });
+  expect(host.textContent).toContain("/host/Field-2");
+  expect(host.textContent).toContain("/host/work");
+  expect(button("Clone and create project").disabled).toBe(true);
+  await press("Back");
+  await press("Review project");
+  await press("Allow the listed directory access");
+  expect(submit).not.toHaveBeenCalled();
+  const job = create(ProjectImportJobSchema, { operationId: "create", draft, serverPath: "/host/Field-2", state: ProjectImportState.CLONING,
+    progress: { phase: ProjectClonePhase.RECEIVING, percent: 30, done: 3n, total: 10n, bytesPerSecond: 8192n } });
+  list.mockResolvedValue([job]);
+  await press("Clone and create project");
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]).toMatchObject([draft, { serverPath: "/host/Field-2", reviewKey: "sha256:" + "1".repeat(64) }, expect.any(AbortSignal)]);
+  expect(host.textContent).toContain("30% · 3 / 10 · 8.0 KiB/s");
+  expect(read).not.toHaveBeenCalled();
+  cancel.mockResolvedValue({ ...job, state: ProjectImportState.CANCELLING });
+  list.mockResolvedValue([{ ...job, state: ProjectImportState.FAILED, failure: ProjectImportFailure.CANCELLED }]);
+  read.mockResolvedValue({ state: "cancelled" });
+  await press("Cancel import");
+  expect(cancel.mock.calls[0]?.[0]).toBe("create");
+  expect(read.mock.calls[0]?.[0]).toBe("create");
+  await press("Review and retry");
+  await press("Review project");
+  expect(review.mock.calls.at(-1)?.[0]).toMatchObject({ ...draft, replaceImportOperationId: "create" });
+  expect(button("Clone and create project").disabled).toBe(true);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(dismiss).not.toHaveBeenCalled();
+});
+
+it("opens mobile project registration from New task and keeps an unknown operation on the original connection", async () => {
+  const { submit, read, review } = await renderProjectCreation("new");
+  await press("Existing folder");
+  expect(button("Review project").disabled).toBe(true);
+  await press("Browse"); await press("work"); await press("Choose this directory");
+  await press("Review project");
+  expect(review.mock.calls[0]?.[0]).toMatchObject({ serverPath: "/host/work", parentPath: "", repositoryUrl: "" });
+  submit.mockResolvedValue({ operationId: "original", receipt: { state: "uncertain" } });
+  await press("Create project");
+  expect(host.textContent).toContain("Waiting for the original receipt");
+  expect(read.mock.calls[0]?.[0]).toBe("original");
+  read.mockResolvedValue({ state: "created", targetId: "project" });
+  await press("Check status");
+  expect(read.mock.calls.at(-1)?.[0]).toBe("original");
+  expect(submit).toHaveBeenCalledOnce();
+  await press("Done");
+  expect(host.textContent).not.toContain("Check status");
+});
+
+it("fences an old mobile project review after a pairing switch and never submits it", async () => {
+  const { submit, review } = await renderProjectCreation();
+  const response = Promise.withResolvers<Awaited<ReturnType<MobileProjectCreationApi["review"]>>>();
+  review.mockReturnValueOnce(response.promise);
+  await press("Review project");
+  partnerNetworkPresentationKey.mockReturnValue("different-pairing");
+  await render();
+  expect(review.mock.calls[0]?.[1]?.aborted).toBe(true);
+  await act(async () => response.resolve(create(GetProjectCreationReviewResponseSchema, { displayName: "Do not show" })));
+  expect(host.textContent).not.toContain("Do not show");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("clears a submitted mobile project draft and confirms replacing a different draft with a failed job", async () => {
+  const { submit, list, read } = await renderProjectCreation();
+  await type("Project name", "Original");
+  await press("Review project");
+  await press("Create project");
+  await press("New project");
+  const name = () => host.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!.value;
+  expect(name()).toBe("");
+  await type("Project name", "Unfinished");
+  const draft = create(ProjectCreationDraftSchema, { backendId: "backend", repositoryUrl: "https://example.org/org/source.git", displayName: "Retry" });
+  list.mockResolvedValue([create(ProjectImportJobSchema, { operationId: "previous", draft, serverPath: "/host/Retry",
+    state: ProjectImportState.FAILED, failure: ProjectImportFailure.NETWORK_ERROR })]);
+  read.mockResolvedValue({ state: "failed", code: "NETWORK_ERROR" });
+  await press("Project imports");
+  await press("Review and retry");
+  await press("Keep editing");
+  expect(name()).toBe("Unfinished");
+  await press("Project imports");
+  await press("Review and retry");
+  await press("Discard changes");
+  expect(name()).toBe("Retry");
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("resumes a mobile project import from Home, blocks retry while Git exit is uncertain and clears only a terminal record", async () => {
+  const { submit, read, list, dismiss } = await renderProjectCreation("home", ["old"]);
+  expect(read.mock.calls[0]?.[0]).toBe("old");
+  const draft = create(ProjectCreationDraftSchema, { backendId: "backend", repositoryUrl: "https://example.org/org/repo" });
+  const job = create(ProjectImportJobSchema, { operationId: "old", state: ProjectImportState.FAILED, failure: ProjectImportFailure.TIMEOUT,
+    draft, serverPath: "/host/repo", exitUnconfirmed: true });
+  list.mockResolvedValueOnce([job]);
+  read.mockResolvedValue({ state: "failed", code: "TIMEOUT" });
+  await press("Check status");
+  expect(host.textContent).toContain("Check that Git stopped");
+  expect(host.textContent).not.toContain("Review and retry");
+  await press("Clear record");
+  expect(dismiss.mock.calls[0]?.[0]).toBe("old");
+  expect(host.textContent).toContain("No recent imports");
+  expect(submit).not.toHaveBeenCalled();
+});
 
 async function renderProjectSettings(empty = false) {
   const target = create(TargetSchema, { targetId: "project", backendId: "backend", workspaceId: "work", state: TargetState.ACTIVE,

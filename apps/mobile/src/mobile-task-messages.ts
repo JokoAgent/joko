@@ -232,6 +232,8 @@ const mobileTaskMessageRows = [
   ["newTask.title", "New task", "新建任务", "新增任務", "新しいタスク", "새 작업"],
   ["newTask.description", "Choose an active project and enter the first message. Joko retains this draft on this device until the first message is durably accepted.", "选择一个活跃项目并输入第一条消息。在第一条消息被持久接受前，Joko 会把此草稿保留在本设备上。", "選擇一個使用中的專案並輸入第一則訊息。在第一則訊息被持久接受前，Joko 會將此草稿保留在本裝置上。", "有効なプロジェクトを選び、最初のメッセージを入力してください。最初のメッセージが永続的に受理されるまで、Joko はこの下書きをこのデバイスに保持します。", "활성 프로젝트를 선택하고 첫 메시지를 입력하세요. 첫 메시지가 영구적으로 수락될 때까지 Joko가 이 기기에 초안을 보관합니다."],
   ["newTask.project", "Project", "项目", "專案", "プロジェクト", "프로젝트"],
+  ["newTask.createProject", "New project or imports", "新建项目或查看导入", "新增專案或查看匯入", "プロジェクト作成・インポート状況", "프로젝트 생성 또는 가져오기 확인"],
+  ["newTask.noTextProject", "Create a project with a backend that supports text tasks.", "请使用支持文本任务的后端创建项目。", "請使用支援文字任務的後端新增專案。", "テキストタスクをサポートするバックエンドでプロジェクトを作成してください。", "텍스트 작업을 지원하는 백엔드로 프로젝트를 만드세요."],
   ["newTask.noProject", "No project currently supports text tasks. Create one on a connected Joko client, then refresh.", "当前没有支持文本任务的项目。请在已连接的 Joko 客户端上创建一个项目，然后刷新。", "目前沒有支援文字任務的專案。請在已連線的 Joko 用戶端建立專案，然後重新整理。", "現在、テキストタスクに対応するプロジェクトがありません。接続済みの Joko クライアントで作成してから更新してください。", "현재 텍스트 작업을 지원하는 프로젝트가 없습니다. 연결된 Joko 클라이언트에서 만든 다음 새로 고치세요."],
   ["newTask.projectAccessibility", "Project {name}", "项目 {name}", "專案 {name}", "プロジェクト {name}", "프로젝트 {name}"],
   ["newTask.retainedProject", "The retained project is no longer an active text target. Choose a current project; your name and first message were kept.", "保留的项目已不再是活跃文本目标。请选择当前项目；任务名称和第一条消息已保留。", "保留的專案已不再是使用中的文字目標。請選擇目前專案；任務名稱與第一則訊息已保留。", "保持していたプロジェクトは有効なテキスト対象ではなくなりました。現在のプロジェクトを選んでください。名前と最初のメッセージは保持されています。", "보관된 프로젝트가 더 이상 활성 텍스트 대상이 아닙니다. 현재 프로젝트를 선택하세요. 이름과 첫 메시지는 유지되었습니다."],
