@@ -162,6 +162,7 @@ export interface UiPreferences extends AppearancePreferences {
   readonly messageNavRailEnabled: boolean;
   /** null inherits the existing Files toggle until this client saves its own choice. */
   readonly showIgnoredDirectories: boolean | null;
+  readonly worktreeModelNaming: boolean;
   readonly homeUsageDashboardByOwner: Readonly<Record<string, boolean>>;
   /** Owner-scoped custom instructions snapshotted into newly-created tasks. */
   readonly personalizationPrompts: PersonalizationPrompts;
@@ -231,6 +232,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   messageSearchSort: "relevance",
   messageNavRailEnabled: true,
   showIgnoredDirectories: null,
+  worktreeModelNaming: false,
   homeUsageDashboardByOwner: {},
   personalizationPrompts: {},
   webLinkOpenPreference: LINK_OPEN_DEFAULTS.web,
@@ -265,6 +267,7 @@ const UI_PREFERENCE_KEYS = [
   "machineSelection",
   "messageNavRailEnabled",
   "showIgnoredDirectories",
+  "worktreeModelNaming",
   "homeUsageDashboardByOwner",
   "messageSearchSort",
   "navigationMode",
@@ -349,6 +352,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || (record["messageSearchSort"] !== "relevance" && record["messageSearchSort"] !== "activityDesc" && record["messageSearchSort"] !== "activityAsc")
     || typeof record["messageNavRailEnabled"] !== "boolean"
     || record["showIgnoredDirectories"] !== null && typeof record["showIgnoredDirectories"] !== "boolean"
+    || typeof record["worktreeModelNaming"] !== "boolean"
     || !validDashboardOverrides(homeUsageDashboardByOwner)
     || !samePersistedValue(personalizationPrompts, record["personalizationPrompts"])
     || (record["webLinkOpenPreference"] !== "sidebar" && record["webLinkOpenPreference"] !== "external")
@@ -384,6 +388,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     messageSearchSort: record["messageSearchSort"],
     messageNavRailEnabled: record["messageNavRailEnabled"],
     showIgnoredDirectories: record["showIgnoredDirectories"],
+    worktreeModelNaming: record["worktreeModelNaming"],
     homeUsageDashboardByOwner,
     personalizationPrompts,
     webLinkOpenPreference: record["webLinkOpenPreference"],
@@ -529,6 +534,7 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.composerSendShortcut === DEFAULT_UI_PREFERENCES.composerSendShortcut) delete persisted.composerSendShortcut;
   if (value.composerFollowUpBehavior === DEFAULT_UI_PREFERENCES.composerFollowUpBehavior) delete persisted.composerFollowUpBehavior;
   if (value.messageNavRailEnabled) delete persisted.messageNavRailEnabled;
+  if (!value.worktreeModelNaming) delete persisted.worktreeModelNaming;
   if (value.showIgnoredDirectories === null) delete persisted.showIgnoredDirectories;
   if (!Object.keys(value.homeUsageDashboardByOwner).length) delete persisted.homeUsageDashboardByOwner;
   if (value.webLinkOpenPreference === LINK_OPEN_DEFAULTS.web) delete persisted.webLinkOpenPreference;
@@ -603,6 +609,7 @@ function rendererSelection(section: RendererSection, prefs: UiPreferences, owner
       sendShortcut: prefs.composerSendShortcut, followUpBehavior: prefs.composerFollowUpBehavior,
       webLinks: prefs.webLinkOpenPreference, localLinks: prefs.localLinkOpenPreference,
       streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled,
+      ...((!supported || "worktreeModelNaming" in supported) && { worktreeModelNaming: prefs.worktreeModelNaming }),
       ...((!supported || "showIgnoredDirectories" in supported)
         && { showIgnoredDirectories: !defaults && showIgnoredDirectories(prefs.showIgnoredDirectories) }),
       ...(validDashboardOwner(ownerId) && (!supported || "homeUsageDashboard" in supported)
@@ -2162,6 +2169,8 @@ export class LocalState {
       && linked.worktreeKey === record.linkedWorktree.worktreeKey && linked.branch === record.linkedWorktree.branch;
     if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
       || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
+      || record.draft.worktree?.name !== undefined || record.worktreeNaming && (record.worktreeNaming.phase !== "requested"
+        || !record.draft.worktree || !source.worktree?.enabled || linked || !source.text.trim())
       || !selectionMatches || !linkedMatches || !scopeMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
       || record.mutation || record.cancelRequested || record.failure || record.destination || record.destinationStarted) throw new Error("This new-task draft cannot be queued offline.");
     const prefix = taskCreationProfilePrefix(profile), key = prefix + record.operationId;
@@ -2204,7 +2213,7 @@ export class LocalState {
   }
 
   async updateQueuedTaskCreation(profile: ConnectionProfile, record: QueuedTaskCreation | string,
-    patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted">> | "cancel"
+    patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted" | "worktreeNaming">> | "cancel"
   ): Promise<QueuedTaskCreation | undefined> {
     const key = taskCreationProfilePrefix(profile) + (typeof record === "string" ? record : record.operationId);
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
@@ -2438,6 +2447,7 @@ export class LocalState {
     return this.mutatePreferences(current => {
       const next = { ...current, ...changes };
       if ("theme" in value && "theme" in before) {
+        if (value.worktreeModelNaming !== undefined) next.worktreeModelNaming = value.worktreeModelNaming;
         if (value.showIgnoredDirectories !== undefined && before.showIgnoredDirectories !== value.showIgnoredDirectories) {
           next.showIgnoredDirectories = value.showIgnoredDirectories;
         }
@@ -2500,6 +2510,7 @@ export class LocalState {
     try {
       if (changed.length || review?.section === "appearance") store.put(randomUuid(), rendererRevisionKey("appearance"));
       if (rendererEdits.length || next.localLinkOpenPreference !== current.localLinkOpenPreference || review?.section === "preferences"
+        || next.worktreeModelNaming !== current.worktreeModelNaming
         || next.showIgnoredDirectories !== current.showIgnoredDirectories
         || !samePersistedValue(next.homeUsageDashboardByOwner, current.homeUsageDashboardByOwner)) {
         store.put(randomUuid(), rendererRevisionKey("preferences"));

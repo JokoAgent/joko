@@ -42,6 +42,7 @@ export function sameConversationPreferences(left: UiPreferences, right: UiPrefer
   return left.composerSendShortcut === right.composerSendShortcut
     && left.composerFollowUpBehavior === right.composerFollowUpBehavior
     && left.messageNavRailEnabled === right.messageNavRailEnabled
+    && left.worktreeModelNaming === right.worktreeModelNaming
     && left.showIgnoredDirectories === right.showIgnoredDirectories
     && sameOrderedPreferenceEntries(left.homeUsageDashboardByOwner, right.homeUsageDashboardByOwner)
     && left.streamFadeEnabled === right.streamFadeEnabled
@@ -61,6 +62,7 @@ export function withConversationPreferences(current: UiPreferences, source: UiPr
     composerSendShortcut: source.composerSendShortcut,
     composerFollowUpBehavior: source.composerFollowUpBehavior,
     messageNavRailEnabled: source.messageNavRailEnabled,
+    worktreeModelNaming: source.worktreeModelNaming,
     showIgnoredDirectories: source.showIgnoredDirectories,
     homeUsageDashboardByOwner: source.homeUsageDashboardByOwner,
     streamFadeEnabled: source.streamFadeEnabled,

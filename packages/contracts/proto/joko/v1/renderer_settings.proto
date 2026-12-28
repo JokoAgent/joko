@@ -38,6 +38,7 @@ message RendererPreferenceSettings {
   // belongs to the paired server selected in the original document.
   optional bool show_ignored_directories = 10;
   optional bool home_usage_dashboard = 11;
+  optional bool worktree_model_naming = 12;
 }
 
 message RendererAppearanceSettings {

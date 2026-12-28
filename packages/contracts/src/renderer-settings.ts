@@ -16,6 +16,7 @@ export interface RendererPreferences {
   messageNavigation: boolean;
   showIgnoredDirectories?: boolean;
   homeUsageDashboard?: boolean;
+  worktreeModelNaming?: boolean;
 }
 export interface RendererAppearance {
   uiFamily: string;
@@ -38,11 +39,11 @@ const preferences = {
   theme: ["system", "light", "dark"], language: ["system", "en", "zh-CN"], notifications: [true, false],
   sendShortcut: ["enter", "smart", "modifier-enter"], followUpBehavior: ["queue", "steer"], webLinks: ["external", "sidebar"],
   localLinks: ["external", "sidebar"], streamFade: ["on", "off"], messageNavigation: [true, false],
-  showIgnoredDirectories: [true, false], homeUsageDashboard: [true, false]
+  showIgnoredDirectories: [true, false], homeUsageDashboard: [true, false], worktreeModelNaming: [true, false]
 } satisfies Record<keyof RendererPreferences, readonly unknown[]>;
 
 function preferenceFields(raw: Record<string, unknown>, wire = false) {
-  return Object.keys(preferences).filter(key => key !== "showIgnoredDirectories" && key !== "homeUsageDashboard"
+  return Object.keys(preferences).filter(key => !["showIgnoredDirectories", "homeUsageDashboard", "worktreeModelNaming"].includes(key)
     || (wire ? raw[key] !== undefined : Object.hasOwn(raw, key)));
 }
 
@@ -110,6 +111,10 @@ export function rendererSettingsReview(section: RendererSection, current: Render
     : reset ? "Restore this window’s appearance defaults?" : "Change settings in this window?";
   const subject = section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
   const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
+    ...("worktreeModelNaming" in requested && requested.worktreeModelNaming
+      && !("worktreeModelNaming" in current && current.worktreeModelNaming)
+      ? [zh ? "新建工作树时，辅助文本模型将收到首条消息的前 2,000 个字符。生成的分支名会显示在 Git 中。"
+        : "For new worktrees the auxiliary text model will receive up to 2,000 characters from the first message. The branch name is visible in Git."] : []),
     (zh ? "当前值 " : "Current ") + JSON.stringify(rendererValue(section, current)),
     (zh ? "新值 " : "Proposed ") + JSON.stringify(rendererValue(section, requested))].join("\n");
   return { title, summary };

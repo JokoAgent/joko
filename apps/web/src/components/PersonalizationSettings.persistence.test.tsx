@@ -65,6 +65,7 @@ describe("PersonalizationSettings persistence", () => {
     const updateVisionBridgeSettings = vi.fn(async () => undefined);
     const resetMessageSearchSettings = vi.fn(async () => undefined);
     const resetMessageNavRailEnabled = vi.fn(async () => undefined);
+    const setWorktreeModelNaming = vi.fn(async () => undefined);
     const setShowIgnoredDirectories = vi.fn(async () => undefined);
     const setHomeUsageDashboard = vi.fn(async () => undefined);
     const controller = {
@@ -77,6 +78,7 @@ describe("PersonalizationSettings persistence", () => {
       updateVisionBridgeSettings,
       resetMessageSearchSettings,
       resetMessageNavRailEnabled,
+      setWorktreeModelNaming,
       setShowIgnoredDirectories,
       setHomeUsageDashboard,
       state: {
@@ -86,6 +88,7 @@ describe("PersonalizationSettings persistence", () => {
           webLinkOpenPreference: "sidebar",
           localLinkOpenPreference: "external",
           streamFadeEnabled: false,
+          worktreeModelNaming: true,
           showIgnoredDirectories: true,
           homeUsageDashboardByOwner: { "orchestrator-one": false },
           messageNavRailEnabled: false
@@ -127,6 +130,8 @@ describe("PersonalizationSettings persistence", () => {
     await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Toggle question navigation rail"]')).closest(".personalization-tip-row"));
     await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Show ignored directories"]')).closest(".personalization-tip-row"));
     await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Show usage on Home"]')).closest(".personalization-tip-row"));
+    await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Name worktree branches with a model"]')).closest(".personalization-tip-row"));
+    expect(setWorktreeModelNaming).toHaveBeenCalledExactlyOnceWith(false);
     expect(setShowIgnoredDirectories).toHaveBeenCalledExactlyOnceWith(false);
     expect(setHomeUsageDashboard).toHaveBeenCalledExactlyOnceWith(true);
 
@@ -150,7 +155,8 @@ describe("PersonalizationSettings persistence", () => {
       "message-search-semantic-index:reset",
       "message-nav-rail:reset",
       "display:showIgnoredDirectories:false",
-      "display:homeUsageDashboard:true"
+      "display:homeUsageDashboard:true",
+      "display:worktreeModelNaming:false"
     ]);
   });
 

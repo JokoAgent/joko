@@ -6228,6 +6228,7 @@ export interface NewSessionDraft {
   readonly permissionMode: PermissionMode;
   readonly planMode: boolean;
   readonly worktree?: {
+    readonly name?: string;
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
     readonly onDemand?: true;
@@ -7215,6 +7216,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView>;
   checkoutTargetBranch(targetId: string, branch: string, strategy: TargetBranchCheckoutStrategyView, signal?: AbortSignal): Promise<CheckoutTargetBranchResultView>;
   undoTargetBranchCheckout(targetId: string, previousBranch: string, stashCommit: string, signal?: AbortSignal): Promise<UndoTargetBranchCheckoutResultView>;
+  suggestWorktreeName?(targetId: string, revision: bigint, taskText: string, signal: AbortSignal): Promise<string | undefined>;
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
   getTargetWorktreeBranchStatus(targetId: string, sourceRef: string, signal?: AbortSignal): Promise<WorktreeBranchStatusView>;

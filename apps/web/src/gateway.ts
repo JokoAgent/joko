@@ -1116,7 +1116,8 @@ import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-r
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
 import type { WorktreeSparseProfileSelection } from "./model.js";
 import { mapSparseProfiles, sameSparseProfile, sparseProfileUnavailable, validSparseProfile } from "@joko/contracts";
-import { offlineCreationTargetKey, offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
+import { matchesWorktreeName, validWorktreeName } from "./worktree-naming.js";
+import { offlineCreationTargetKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
@@ -4107,7 +4108,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (payload?.case !== "session" || payload.value.sessionId.length === 0) {
       throw new GatewayError("Orchestrator completed task creation without a typed task result.");
     }
-    if ((draft.worktree?.onDemand === true) !== (payload.value.worktree?.checkoutPending === true)
+    if (!matchesWorktreeName(draft.worktree?.name, payload.value.worktree?.branch)
+      || (draft.worktree?.onDemand === true) !== (payload.value.worktree?.checkoutPending === true)
       || draft.worktree?.sparseProfile && !sameSparseProfile(draft.worktree.sparseProfile, payload.value.worktree?.sparseProfile)) {
       throw new GatewayError("The created task did not confirm the requested checkout scope.");
     }
@@ -4132,6 +4134,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     if ((draft.appendSystemPrompt?.length ?? 0) > 8_000) {
       throw new GatewayError("Personalization instructions cannot exceed 8,000 characters.");
+    }
+    if (draft.worktree?.name !== undefined && (!validWorktreeName(draft.worktree.name)
+      || draft.provisionalDraftId || draft.reuseProvisionalSessionId || draft.initialPlacement === "dialogue")) {
+      throw new GatewayError("The branch name requires a new project worktree.");
     }
     if (draft.worktree !== undefined && draft.nativeStart.kind !== "fresh") {
       throw new GatewayError("An isolated workspace requires a fresh task.");
@@ -4180,6 +4186,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           }
         }),
         useWorktree: draft.worktree !== undefined,
+        ...(draft.worktree?.name && { worktreeName: draft.worktree.name }),
         ...(draft.worktree?.onDemand && { worktreeOnDemand: true }),
         ...(draft.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: draft.worktree.sourceRef }),
         ...(draft.worktree?.sparseProfile && { worktreeSparseProfile: draft.worktree.sparseProfile }),
@@ -4264,7 +4271,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (!this.#profile || this.#taskSharing || mutation?.payload.case !== "createSession") throw new GatewayError("The queued task mutation is unavailable.");
     const connectionId = this.#profile.id;
     const profile = row.draft.worktree?.sparseProfile;
-    if ((row.draft.worktree?.onDemand === true) !== (mutation.payload.value.worktreeOnDemand === true)
+    if (queuedCreationDraft(row)?.worktree?.name !== mutation.payload.value.worktreeName
+      || (row.draft.worktree?.onDemand === true) !== (mutation.payload.value.worktreeOnDemand === true)
       || !sameSparseProfile(profile, mutation.payload.value.worktreeSparseProfile)) {
       throw new GatewayError("The queued task has a different checkout scope.");
     }
@@ -4303,7 +4311,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const result = operation.result?.payload;
       if (result?.case !== "session" || !result.value.sessionId || !result.value.nativeBinding?.runtimeGeneration) throw new GatewayError("The prepared task receipt has no exact Session result.");
       const profile = operation.mutation!.payload;
-      if (profile.case === "createSession" && ((profile.value.worktreeOnDemand === true) !== (result.value.worktree?.checkoutPending === true)
+      if (profile.case === "createSession" && (!matchesWorktreeName(profile.value.worktreeName, result.value.worktree?.branch)
+        || (profile.value.worktreeOnDemand === true) !== (result.value.worktree?.checkoutPending === true)
         || profile.value.worktreeSparseProfile && !sameSparseProfile(profile.value.worktreeSparseProfile, result.value.worktree?.sparseProfile))) {
         throw new GatewayError("The prepared task has a different checkout scope.");
       }
@@ -4851,6 +4860,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (profile && (probe.eligibility !== "eligible" || !validSparseProfile(profile) || sparseProfileUnavailable(probe.sparseProfiles, profile))) {
       throw new GatewayError("The selected checkout profile changed or is unavailable on this computer.");
     }
+  }
+
+  async suggestWorktreeName(targetId: string, revision: bigint, taskText: string, signal: AbortSignal): Promise<string | undefined> {
+    if (this.#taskSharing || !this.#profile || !taskText.trim() || taskText.length > 2_000) return;
+    const target = this.#rawSnapshot?.targets.find(candidate => candidate.targetId === targetId);
+    if (!target || target.version?.revision?.value !== revision) return;
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(WorktreeService, scope.transport).suggestWorktreeName({
+      targetId, expectedTargetRevision: { value: revision }, taskText
+    }, { signal: scope.signal, timeoutMs: 8_000 });
+    scope.signal.throwIfAborted();
+    if (this.#transport !== scope.transport || result.targetId !== targetId || result.targetRevision?.value !== revision
+      || !validWorktreeName(result.name)) return;
+    return result.name;
   }
 
   async probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView> {

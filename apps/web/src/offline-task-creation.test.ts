@@ -19,7 +19,7 @@ const form = (text: string): NewSessionLocalDraft => ({ ...options, selection: {
   editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, mentions: [], attachments: [] });
 const mutation = (draft: NewSessionDraft) => create(OperationMutationSchema, {
   payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name, taskModelGroup: draft.taskModelGroup,
-    useWorktree: !!draft.worktree, worktreeOnDemand: draft.worktree?.onDemand, worktreeSparseProfile: draft.worktree?.sparseProfile } },
+    useWorktree: !!draft.worktree, worktreeName: draft.worktree?.name, worktreeOnDemand: draft.worktree?.onDemand, worktreeSparseProfile: draft.worktree?.sparseProfile } },
   preconditions: [{ entity: { kind: EntityKind.TARGET, id: draft.targetId }, expectedRevision: { value: draft.expectedTargetRevision } }]
 });
 
@@ -107,6 +107,73 @@ it.each([false, true])("retains the queued sparse profile after reopening and ch
   expect(receipt(sparseProfile, draft, !onDemand)).toEqual({ state: "bindingChanged" });
   expect(receipt(sparseProfile, { ...draft, worktree: { ...worktree, onDemand: onDemand ? undefined : true } })).toEqual({ state: "bindingChanged" });
   expect(receipt(sparseProfile)).toEqual({ state: "created", sessionId: "created", backendId: "backend", generation: 7n });
+});
+
+it("names an offline worktree once across windows, verifies the Git receipt and keeps the original message", async () => {
+  const local = await LocalState.open(), other = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const row = makeRow(1), worktree = { refreshRemote: false, onDemand: true as const };
+  const draft = { ...row.draft, worktree };
+  const input = { ...form("x".repeat(1999) + "🇨🇦" + "private tail"), worktree: { ...worktree, enabled: true } };
+  const record = { ...row, draft, worktreeNaming: { phase: "requested" as const } };
+  await expect(local.queueTaskCreation(profile, { ...record, worktreeNaming: { phase: "done", name: "unreviewed" } }, input))
+    .rejects.toThrow("cannot be queued");
+  await local.queueTaskCreation(profile, record, input);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const suggestWorktreeName = vi.fn(async () => { await wait; return "repair-sync"; });
+  const prepare = vi.fn(async (value: NewSessionDraft) => mutation(value));
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "input",
+    preparationApi: { createSession: vi.fn() }, prepare, suggestWorktreeName, worktreeNamingEnabled: async () => true,
+    read: async (): Promise<TaskCreationObservation> => ({ state: "missing" }),
+    submit: vi.fn(async (): Promise<TaskCreationObservation> => { throw new Error("reply lost"); }), cancel: vi.fn() };
+  const run = (store: LocalState) => replayQueuedTaskCreations(store, profile, new AbortController().signal, access);
+  const first = run(local);
+  await vi.waitFor(() => expect(suggestWorktreeName).toHaveBeenCalledOnce());
+  expect(await run(other)).toBe(true);
+  expect(prepare).not.toHaveBeenCalled();
+  release();
+  expect(await first).toBe(true);
+  expect(await run(other)).toBe(true);
+  expect(suggestWorktreeName).toHaveBeenCalledExactlyOnceWith("project", 5n, "x".repeat(1999), expect.anything());
+  expect(prepare.mock.calls.map(([value]) => value.worktree)).toEqual([{ ...worktree, name: "repair-sync" }]);
+  const { record: issued, form: saved } = (await other.listQueuedTaskCreations(profile))[0]!;
+  expect(saved.text).toBe(input.text);
+  expect(issued.mutation?.payload.value).toMatchObject({ worktreeName: "repair-sync", worktreeOnDemand: true });
+  const observe = (branch: string) => queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, {
+    operationId: row.operationId, connectionId: profile.id, state: OperationState.SUCCEEDED, mutation: issued.mutation,
+    result: { payload: { case: "session", value: { targetId: "project", backendId: "backend", sessionId: "child",
+      nativeBinding: { runtimeGeneration: 1n }, worktree: { checkoutPending: true, branch } } } }
+  }));
+  expect(observe("joko/ephemeral/repair-sync-stale-a123456789ab-12345678")).toEqual({ state: "bindingChanged" });
+  expect(observe("joko/ephemeral/repair-sync-a123456789ab-12345678")).toMatchObject({ state: "created" });
+});
+
+it.each(["timed out", "opted out", "cancelled", "lost reply", "old node"])("does not repeat worktree naming after %s", async kind => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const row = makeRow(1), worktree = { refreshRemote: false };
+  const input = { ...form("original first message"), worktree: { ...worktree, enabled: true } };
+  const record = { ...row, draft: { ...row.draft, worktree }, worktreeNaming: { phase: "requested" as const } };
+  await local.queueTaskCreation(profile, record, input);
+  if (kind === "timed out") await local.updateQueuedTaskCreation(profile, record, {
+    worktreeNaming: { phase: "started", at: Date.now() - 11_000 }
+  });
+  const prepare = vi.fn(async (value: NewSessionDraft) => mutation(value));
+  const suggest = vi.fn(async () => {
+    if (kind === "cancelled") await local.updateQueuedTaskCreation(profile, row.operationId, "cancel");
+    if (kind === "lost reply") throw new Error("lost model response");
+    return "bad/name";
+  });
+  const access = { current: () => true, targetCurrent: () => true, firstInputKey: () => "first",
+    preparationApi: { createSession: vi.fn() }, prepare, suggestWorktreeName: kind === "old node" ? undefined : suggest,
+    worktreeNamingEnabled: async () => kind !== "opted out",
+    read: async (): Promise<TaskCreationObservation> => ({ state: "missing" }),
+    submit: vi.fn(async (): Promise<TaskCreationObservation> => ({ state: "rejected" })), cancel: vi.fn() };
+  for (const store of [local, await LocalState.open()]) await replayQueuedTaskCreations(store, profile, new AbortController().signal, access);
+  expect(suggest).toHaveBeenCalledTimes(["cancelled", "lost reply"].includes(kind) ? 1 : 0);
+  expect(prepare.mock.calls.map(([value]) => value.worktree)).toEqual(kind === "cancelled" ? [] : [worktree]);
+  expect(access.submit).toHaveBeenCalledTimes(kind === "cancelled" ? 0 : 1);
 });
 
 it("requires the original creation mutation, paired connection and typed nonprovisional Session", () => {

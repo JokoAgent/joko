@@ -62,11 +62,28 @@ it("rejects a stale dashboard approval after a change and restore and preserves 
   await expect(other.commitRendererSettings({ section, ownerId, check, expected: stale }, stale.defaults)).rejects.toThrow("changed");
   const state = await other.readRendererSettings(section, check, ownerId);
   const legacy = (value: object) => rendererValue(section, Object.fromEntries(Object.entries(value).filter(
-    ([field]) => !["homeUsageDashboard", "showIgnoredDirectories"].includes(field))));
+    ([field]) => !["homeUsageDashboard", "showIgnoredDirectories", "worktreeModelNaming"].includes(field))));
   const expected = { ...state, value: legacy(state.value), defaults: legacy(state.defaults) };
   await expect(other.commitRendererSettings({ section, ownerId, check, expected }, state.defaults)).rejects.toThrow("changed");
   await other.commitRendererSettings({ section, ownerId, check, expected }, rendererValue(section, { ...expected.value, theme: "light" }));
   expect((await local.readRendererSettings(section, check, ownerId)).value).toMatchObject({ theme: "light", homeUsageDashboard: false });
+});
+
+it("defaults worktree naming off, invalidates a reviewed change after a toggle and restores it across windows", async () => {
+  const local = await LocalState.open(), other = await LocalState.open();
+  const section = "preferences";
+  const initial = await local.readRendererSettings(section, check);
+  expect(initial.value).toMatchObject({ worktreeModelNaming: false });
+  expect(initial.defaults).toMatchObject({ worktreeModelNaming: false });
+  const enable = rendererValue(section, { ...initial.value, worktreeModelNaming: true });
+  await other.mutatePreferences(current => ({ ...current, worktreeModelNaming: true }));
+  await other.mutatePreferences(current => ({ ...current, worktreeModelNaming: false }));
+  await expect(local.commitRendererSettings({ section, expected: initial, check }, enable)).rejects.toThrow("changed");
+  await local.commitRendererSettings({ section, expected: await local.readRendererSettings(section, check), check }, enable);
+  const updated = await other.readRendererSettings(section, check);
+  expect(updated.value).toMatchObject({ worktreeModelNaming: true });
+  await other.commitRendererSettings({ section, expected: updated, check }, updated.defaults);
+  expect((await local.readPreferences())?.worktreeModelNaming).toBe(false);
 });
 
 it("updates just the approved window fields and rejects a prior revision after an ordinary change and restore", async () => {

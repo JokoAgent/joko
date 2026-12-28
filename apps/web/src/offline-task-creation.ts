@@ -3,7 +3,8 @@ import { sameSparseProfile } from "@joko/contracts";
 import { toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { LocalState } from "./local-state.js";
-import type { AppSnapshot, ConnectionProfile, NewSessionDraft, NewSessionLocalDraft, ProvisionalTaskReceipt, TargetView } from "./model.js";
+import { resolveTaskWorktreeName, matchesWorktreeName, validWorktreeName } from "./worktree-naming.js";
+import type { AppSnapshot, ConnectionProfile, NewSessionDraft, NewSessionLocalDraft, OperationApi, ProvisionalTaskReceipt, TargetView } from "./model.js";
 import type { PairedNewDraftClear } from "./paired-draft-outbox.js";
 import { ProvisionalDraftTask, type PreparationApi } from "./provisional-draft-task.js";
 import type { PendingTaskInput } from "./task-input-admission.js";
@@ -19,6 +20,11 @@ export interface QueuedTaskCreation {
   readonly revision: number;
   readonly dialogueTargetOperationId?: string;
   readonly linkedWorktree?: { readonly worktreeKey: string; readonly branch: string };
+  /** Only the first window to commit "started" may send a naming request.
+   * A lost result falls back to the regular branch without a second inference. */
+  readonly worktreeNaming?: { readonly phase: "requested" }
+    | { readonly phase: "started"; readonly at: number }
+    | { readonly phase: "done"; readonly name?: string };
   readonly destinationStarted?: boolean;
   readonly destination?: QueuedTaskDestination;
   readonly preparation?: ProvisionalTaskReceipt;
@@ -78,7 +84,13 @@ export function offlineDialogueDestination(snapshot: AppSnapshot, id: string, ba
 }
 
 export function queuedCreationDraft(row: QueuedTaskCreation): NewSessionDraft | undefined {
-  if (!row.dialogueTargetOperationId && !row.linkedWorktree) return row.draft;
+  if (!row.dialogueTargetOperationId && !row.linkedWorktree) {
+    const naming = row.worktreeNaming;
+    if (row.draft.worktree && naming?.phase === "done" && validWorktreeName(naming.name)) {
+      return { ...row.draft, worktree: { ...row.draft.worktree, name: naming.name } };
+    }
+    return row.draft;
+  }
   return row.destination ? { ...row.draft, targetId: row.destination.id, expectedTargetRevision: row.destination.revision } : undefined;
 }
 
@@ -93,7 +105,7 @@ export function queuedTaskCreationView(row: QueuedTaskCreation, form: NewSession
   return {
     operationId: row.operationId,
     preview: form.text.replace(/\s+/gu, " ").trim().slice(0, 120) || form.attachments[0]?.file.name || row.draft.name,
-    state: row.failure ?? (row.cancelRequested ? "cancelling" : row.mutation || row.destinationStarted ? "creating" : "queued"),
+    state: row.failure ?? (row.cancelRequested ? "cancelling" : row.mutation || row.destinationStarted || row.worktreeNaming?.phase === "started" ? "creating" : "queued"),
     canCancel: canCancelQueuedTaskCreation(row)
   };
 }
@@ -116,6 +128,7 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
         && session.nativeBinding?.backendId === session.backendId;
       if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER) || generation !== observed || !backendMatches
         || session.targetId !== draft.targetId || request.reuseProvisionalSessionId && session.sessionId !== request.reuseProvisionalSessionId
+        || draft.worktree?.name !== request.worktreeName || !matchesWorktreeName(request.worktreeName, session.worktree?.branch)
         || (draft.worktree?.onDemand === true) !== (request.worktreeOnDemand === true)
         || (request.worktreeOnDemand === true) !== (session.worktree?.checkoutPending === true)
         || !sameSparseProfile(draft.worktree?.sparseProfile, request.worktreeSparseProfile)
@@ -132,7 +145,8 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
   return { state: "unconfirmed" };
 }
 
-interface QueuedTaskCreationAccess {
+interface QueuedTaskCreationAccess extends Pick<OperationApi, "suggestWorktreeName"> {
+  worktreeNamingEnabled?(): Promise<boolean>;
   readonly preparationApi: PreparationApi;
   current(): boolean;
   targetCurrent(row: QueuedTaskCreation): boolean;
@@ -154,7 +168,7 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
     if (record.failure) { access.settled?.(record); continue; }
     let row = record;
     const assertCurrent = () => { if (signal.aborted || !access.current()) throw new Error("The original task creation connection changed."); };
-    const update = async (patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted">>) => {
+    const update = async (patch: Partial<Pick<QueuedTaskCreation, "preparation" | "mutation" | "failure" | "destination" | "destinationStarted" | "worktreeNaming">>) => {
       assertCurrent();
       const saved = await local.updateQueuedTaskCreation(profile, row, patch);
       if (!saved) throw new Error("The queued task changed in another window.");
@@ -192,6 +206,25 @@ export async function replayQueuedTaskCreations(local: Pick<LocalState, "listQue
           }
         }
         if (!row.mutation) {
+          const naming = row.worktreeNaming;
+          if (naming && naming.phase !== "done") {
+            if (naming.phase === "started" && Date.now() >= naming.at && Date.now() - naming.at < 10_000) {
+              retry = true;
+              continue;
+            }
+            const { draft } = row;
+            let name: string | undefined;
+            if (naming.phase === "requested" && draft.worktree && draft.expectedTargetRevision
+              && !row.dialogueTargetOperationId && !row.linkedWorktree && !row.preparation?.adoptOperationId
+              && access.suggestWorktreeName && await access.worktreeNamingEnabled?.()) {
+              await update({ worktreeNaming: { phase: "started", at: Date.now() } });
+              if (!access.targetCurrent(row)) { await update({ failure: "projectChanged" }); continue; }
+              name = await resolveTaskWorktreeName(access, draft.targetId, draft.expectedTargetRevision, form.text, signal);
+              assertCurrent();
+              if (name && !await access.worktreeNamingEnabled?.()) name = undefined;
+            }
+            await update({ worktreeNaming: { phase: "done", ...(name && { name }) } });
+          }
           const submissionDraft = queuedCreationDraft(row);
           if (!submissionDraft || !access.targetCurrent(row)) { await update({ failure: "projectChanged" }); continue; }
           const preparation = new ProvisionalDraftTask({ api: access.preparationApi, read: () => row.preparation,

@@ -27,6 +27,7 @@ import {
   resolveProjectWorktreeEnabled
 } from "../local-state.js";
 import { ProvisionalDraftTask } from "../provisional-draft-task.js";
+import { resolveTaskWorktreeName } from "../worktree-naming.js";
 import { previewProvisionalTask } from "../provisional-draft-preview.js";
 import { builtinSkillIntentForText } from "../builtin-skill-intent.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1897,6 +1898,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   ]);
   const configurationPlanner: ProjectConversionPlanner | undefined = projectConversionApi && projectConversionProfile
     ? (backend, files, scripts) => projectConversionApi(projectConversionProfile, backend, files, scripts) : undefined;
+  const worktreeModelNaming = controller.state.preferences.worktreeModelNaming === true;
   const prewarmWorktree = effectiveWorktreeEnabled
     ? {
         ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
@@ -1909,7 +1911,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && selectedGroupId === undefined
     && selected.remoteWorkspace === undefined && targetWorkspaceReady && startKind === "fresh"
     && backend?.capabilities.get("session.prewarm")?.supported === true && modelRouteReady && selectedModel !== undefined
-    && worktreeDecisionReady && worktreeMode !== "existing"
+    && worktreeDecisionReady && worktreeMode !== "existing" && !(prewarmWorktree && worktreeModelNaming)
     && extraDirectoryIds.length === 0 && !personalDraft
     ? { targetId: selected.id, expectedTargetRevision: selected.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
       providerId: selectedModel.providerId, modelId: selectedModel.modelId,
@@ -1976,6 +1978,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     permissionMode,
     planMode,
     effectiveWorktreeEnabled,
+    worktreeModelNaming,
     onDemand,
     worktreeMode,
     wtExistingWorktree?.worktreeKey,
@@ -2771,7 +2774,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     };
     const allowedPermissions = execution.permissionModes;
     const resolvedPermission = allowedPermissions.includes(permissionMode) ? permissionMode : allowedPermissions[0] ?? "ask";
-    const worktree = (queueOffline ? worktreeRequested && !worktreeConfirmedIneligible : effectiveWorktreeEnabled)
+    let worktree: NewSessionDraft["worktree"] = (queueOffline ? worktreeRequested && !worktreeConfirmedIneligible : effectiveWorktreeEnabled)
       ? {
           ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
           ...(sparseProfile && { sparseProfile }),
@@ -3011,6 +3014,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           effectiveSelection = { kind: "target", targetId: branchCheck.resolved.target.id };
           effectiveExpectedRevision = branchCheck.resolved.target.revision;
         }
+      }
+      if (worktreeModelNaming && worktree && selected?.trusted && selected.remoteWorkspace === undefined && startKind === "fresh"
+        && worktreeMode !== "existing" && !capture && !contactsDialogue && !preparationRef.current?.adoptOperationId) {
+        const description = firstInputDisposition?.kind === "objective" && firstInputDisposition.action === "set"
+          ? firstInputDisposition.text : sourceText;
+        const name = await resolveTaskWorktreeName(controller, selected.id, selected.revision, description, owner.signal);
+        if (!owner.isCurrent()) return;
+        if (name) worktree = { ...worktree, name };
       }
       const prepared = capture || contactsDialogue !== undefined || taskModelGroup !== undefined || worktreeMode === "existing" ? {} : await provisionalTask.take({ targetId: selected?.id ?? "", expectedTargetRevision: selected?.revision,
         name: t("session.newName"), nativeStart: selected !== undefined && startKind === "attach" && nativeSelectionReady

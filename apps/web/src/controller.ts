@@ -468,6 +468,7 @@ export interface AppController extends OperationApi {
   setMessageSearchSort(sort: MessageSearchSortPreference): Promise<void>;
   setMessageNavRailEnabled(enabled: boolean): Promise<void>;
   setShowIgnoredDirectories(enabled: boolean): Promise<void>;
+  setWorktreeModelNaming(enabled: boolean): Promise<void>;
   setHomeUsageDashboard(enabled: boolean): Promise<void>;
   resetMessageNavRailEnabled(): Promise<void>;
   getPersonalizationPrompt(): string;
@@ -4581,6 +4582,8 @@ export function useAppController(): AppController {
               return draftStore.queueTaskCreation(profile, { revision: 1, operationId, firstInputOperationId,
                 ...(selection.kind === "dialogue" ? { dialogueTargetOperationId: randomUuid() } : {}),
                 ...(linkedWorktree === undefined ? {} : { linkedWorktree }),
+                ...(ownedDraft.worktree && preferencesRef.current.worktreeModelNaming && source.text.trim()
+                  && { worktreeNaming: { phase: "requested" as const } }),
                 draft: ownedDraft, targetKey: key, backendId, enqueuedAt: Date.now(),
                 preparation: source.preparation, ...(pairedNewDraftClear === undefined ? {} : { pairedNewDraftClear }) }, source, lastSaved);
             });
@@ -5116,6 +5119,9 @@ export function useAppController(): AppController {
         firstInputKey: (row, binding) => snapshotRef.current.sessions.some(item => item.id === binding.sessionId && item.generation === binding.generation
           && item.backendId === binding.backendId && item.targetId === queuedCreationDraft(row)?.targetId)
           ? offlineOrdinaryInputKey(snapshotRef.current, binding.sessionId, binding.generation) : undefined,
+        worktreeNamingEnabled: async () => preferencesRef.current.worktreeModelNaming === true
+          && (await draftStore.readPreferences())?.worktreeModelNaming === true,
+        ...(client.suggestWorktreeName && { suggestWorktreeName: client.suggestWorktreeName.bind(client) }),
         prepare: (draft, signal) => client.prepareQueuedTaskCreation!(draft, signal),
         ...(client.resolveQueuedDialogue ? { resolveDialogue: (row, signal) => client.resolveQueuedDialogue!(row, signal) } : {}),
         ...(client.resolveQueuedLinkedWorktree ? { resolveLinkedWorktree: (row, signal) => client.resolveQueuedLinkedWorktree!(row, signal) } : {}),
@@ -5732,6 +5738,7 @@ export function useAppController(): AppController {
     setComposerFollowUpBehavior: (composerFollowUpBehavior) => updatePreferences({ composerFollowUpBehavior }),
     setMessageSearchSort: (messageSearchSort) => updatePreferences({ messageSearchSort }),
     setMessageNavRailEnabled: (messageNavRailEnabled) => updatePreferences({ messageNavRailEnabled }),
+    setWorktreeModelNaming: worktreeModelNaming => updatePreferences({ worktreeModelNaming }),
     setShowIgnoredDirectories: showIgnoredDirectories => updatePreferences({ showIgnoredDirectories }),
     setHomeUsageDashboard: enabled => {
       const profile = state.activeProfile;
@@ -5955,6 +5962,8 @@ export function useAppController(): AppController {
     resolveTargetLinkedWorktree: (targetId, worktreeKey, signal) => gateway().resolveTargetLinkedWorktree(targetId, worktreeKey, signal),
     checkoutTargetBranch: (targetId, branch, strategy, signal) => gateway().checkoutTargetBranch(targetId, branch, strategy, signal),
     undoTargetBranchCheckout: (targetId, previousBranch, stashCommit, signal) => gateway().undoTargetBranchCheckout(targetId, previousBranch, stashCommit, signal),
+    suggestWorktreeName: async (targetId, revision, text, signal) => preferencesRef.current.worktreeModelNaming
+      ? gateway().suggestWorktreeName?.(targetId, revision, text, signal) : undefined,
     probeTargetWorktree: (targetId, signal) => gateway().probeTargetWorktree(targetId, signal),
     listTargetWorktreeSources: (targetId, signal) => gateway().listTargetWorktreeSources(targetId, signal),
     getTargetWorktreeBranchStatus: (targetId, sourceRef, signal) => gateway().getTargetWorktreeBranchStatus(targetId, sourceRef, signal),

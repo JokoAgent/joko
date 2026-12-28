@@ -10,8 +10,8 @@ const settings = (section: string) => ({ section, names: ["get_app_settings", "u
 
 export const INDEPENDENT_CONTROLS: readonly Control[] = [
   surface("application.preferences", "application", "Language, theme and notifications",
-    "Choose language, theme, notifications, smart sending, ignored directories and Home usage on the original client.",
-    "语言 主题 通知 发送快捷键 发送方式 智能发送 忽略目录 首页用量 language theme notifications smart enter", "Settings > General and Personalization",
+    "Choose language, theme, notifications, smart sending, ignored directories, worktree branch naming and Home usage on the original client.",
+    "语言 主题 通知 发送快捷键 发送方式 智能发送 忽略目录 首页用量 工作树命名 分支命名 language theme notifications smart enter worktree branch naming worktreeModelNaming", "Settings > General and Personalization",
     { section: "preferences", names: ["get_app_settings", "update_app_settings"] }),
   surface("application.prompt-recommendations", "application", "Next prompt recommendations",
     "Review suggestions from recent task messages. The preference affects all clients of this computer.",

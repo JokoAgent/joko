@@ -2,6 +2,8 @@ import { create, fromBinary } from "@bufbuild/protobuf";
 import { CompletePairingResponseSchema, EntityKind, OperationMutationSchema, OperationState, PermissionMode, PromptRecommendationSettingsPatchSchema, QueueDeliveryMode, RunState, SnapshotScopeSchema,
   SubmitOperationRequestSchema, UpdatePromptRecommendationSettingsMutationSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -25,7 +27,7 @@ mountedIt("applies real Pi preferences only after each approval in the original 
       switch (replies.length) {
         case 0: case 3: return tool("get_app_settings", { section: "preferences" });
         case 1: case 2: return tool("update_app_settings", { section: "preferences", patch: { theme: "light", messageNavigation: false,
-          showIgnoredDirectories: true, homeUsageDashboard: false },
+          showIgnoredDirectories: true, homeUsageDashboard: false, worktreeModelNaming: true },
           expectedRevision: replies[0]?.data?.revision });
         case 4: case 6: return tool("get_app_settings", { section: "appearance" });
         case 5: return tool("update_app_settings", { section: "appearance", patch: { uiSize: 16 },
@@ -75,10 +77,10 @@ mountedIt("applies real Pi preferences only after each approval in the original 
     expect(replies, JSON.stringify([bridge, replies.map(r => r.errorCode ?? r.ok),
       fixture.application.rendererSettings?.available(original)])).toMatchObject([
       { ok: true, data: { scope: "original_client", canReset: false,
-        value: { theme: "dark", showIgnoredDirectories: false, homeUsageDashboard: true } } },
+        value: { theme: "dark", showIgnoredDirectories: false, homeUsageDashboard: true, worktreeModelNaming: false } } },
       { ok: false, errorCode: "PERMISSION_DENIED" },
       { ok: true, data: { approved: true, revision: replies[3]?.data?.revision } },
-      { ok: true, data: { value: { theme: "light", messageNavigation: false, showIgnoredDirectories: true, homeUsageDashboard: false } } },
+      { ok: true, data: { value: { theme: "light", messageNavigation: false, showIgnoredDirectories: true, homeUsageDashboard: false, worktreeModelNaming: true } } },
       { ok: true, data: { value: { uiSize: 14 } } },
       { ok: true, data: { approved: true, revision: replies[6]?.data?.revision } },
       { ok: true, data: { value: { uiSize: 16 } } }
@@ -95,9 +97,76 @@ mountedIt("applies real Pi preferences only after each approval in the original 
     const controls = page.locator(".personalization-settings");
     const files = controls.getByRole("switch", { name: "Show ignored directories", exact: true });
     const usage = controls.getByRole("switch", { name: "Show usage on Home", exact: true });
+    const naming = controls.getByRole("switch", { name: "Name worktree branches with a model", exact: true });
     await files.waitFor();
+    expect(await naming.getAttribute("aria-checked")).toBe("true");
     expect(await files.getAttribute("aria-checked")).toBe("true");
     expect(await usage.getAttribute("aria-checked")).toBe("false");
+  } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
+});
+
+mountedIt("names the new Git worktree once on submit and sends the untouched first message through Pi", { timeout: 145_000 }, async () => {
+  const targetId = "workspace-real-pi", text = "Repair sync when the network reconnects.";
+  const answer = "I will check sync on reconnect.";
+  const names: Readonly<Record<string, unknown>>[] = [];
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, providerResponder: ({ request }) => {
+      if (request.body["stream"] === false && JSON.stringify(request.body["messages"]).includes("<task>")) {
+        names.push(request.body);
+        return { kind: "text", text: "Repair Sync" };
+      }
+      return { kind: "text", text: answer };
+    } });
+  let browser: Browser | undefined;
+  try {
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", args, { cwd, windowsHide: true })).stdout.trim();
+    const repo = fixture.workspaceDirectory, { store } = fixture.application;
+    await git(repo, "init", "-b", "main");
+    await writeFile(join(repo, "notes.txt"), "Keep this source checkout.\n");
+    await git(repo, "add", "notes.txt");
+    await git(repo, "-c", "user.name=Task owner", "-c", "user.email=owner@example.test", "commit", "-m", "starting point");
+    const manager = await fixture.pair("Worktree naming setup");
+    const route = (await manager.clients.settings.getSettings({})).settings!.auxiliaryText!;
+    expect((await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updateAuxiliaryTextSettings", value: { expectedRevision: route.revision,
+        models: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }] } }
+    }))).state).toBe(OperationState.SUCCEEDED);
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage(), errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const newTask = "/tasks/new?target=" + targetId;
+    await page.goto(fixture.baseUrl + "/#" + newTask);
+    await pairMountedNode(page, fixture, "Worktree naming Web");
+    await page.evaluate(() => { location.hash = "/settings/personalization"; });
+    const useNames = page.getByRole("switch", { name: "Name worktree branches with a model", exact: true });
+    await useNames.waitFor();
+    expect(await useNames.getAttribute("aria-checked")).toBe("false");
+    await useNames.click();
+    await expect.poll(() => useNames.getAttribute("aria-checked")).toBe("true");
+    await page.evaluate(hash => { location.hash = hash; }, newTask);
+    const pane = page.locator(".new-task-page"), picker = pane.locator(".new-task-worktree-capsule__trigger");
+    await picker.click();
+    const toggle = page.getByRole("checkbox", { name: "Isolate in new worktree", exact: true });
+    if (!await toggle.isChecked()) await toggle.click();
+    await pane.locator('[data-worktree-mode="new"]').waitFor();
+    if (await picker.getAttribute("aria-expanded") === "true") await page.keyboard.press("Escape");
+    await pane.locator(".composer-rich-editor__content[contenteditable=true]").fill(text);
+    await expect.poll(() => pane.locator(".send-button").isEnabled()).toBe(true);
+    expect(names).toHaveLength(0);
+    await pane.locator(".send-button").click();
+    await page.getByText(answer, { exact: true }).first().waitFor({ timeout: 45_000 });
+    expect(names).toMatchObject([{ model: REAL_PI_MODEL_ID, max_tokens: 64, stream: false,
+      messages: [{ role: "system" }, { role: "user", content: "<task>\n" + text + "\n</task>" }] }]);
+    const sent = store.listSessions({ targetId }).filter(({ descriptor }) =>
+      store.listQueueItems({ sessionId: descriptor.id }).some(item => item.body.text === text));
+    expect(sent).toHaveLength(1);
+    const lease = store.findSessionWorktree(sent[0]!.descriptor.id)!;
+    expect(lease.branch).toMatch(/^joko\/ephemeral\/repair-sync-[a-f0-9]{12}-[a-f0-9]{8}$/u);
+    expect(await git(lease.path, "branch", "--show-current")).toBe(lease.branch);
+    expect(await git(repo, "branch", "--show-current")).toBe("main");
+    expect(errors).toEqual([]);
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });
 

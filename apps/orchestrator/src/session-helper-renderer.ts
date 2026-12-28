@@ -16,7 +16,7 @@ export const rendererPatches = {
     theme: z.enum(["system", "light", "dark"]), language: z.enum(["system", "en", "zh-CN"]), notifications: z.boolean(),
     sendShortcut: z.enum(["enter", "smart", "modifier-enter"]), followUpBehavior: z.enum(["queue", "steer"]),
     webLinks: links, localLinks: links, streamFade: z.enum(["on", "off"]), messageNavigation: z.boolean(),
-    showIgnoredDirectories: z.boolean(), homeUsageDashboard: z.boolean(), promptRecommendations: z.boolean()
+    showIgnoredDirectories: z.boolean(), homeUsageDashboard: z.boolean(), worktreeModelNaming: z.boolean(), promptRecommendations: z.boolean()
   }).partial(),
   appearance: z.strictObject({
     uiFamily: family, codeFamily: family, terminalFamily: family, uiSize: z.int().min(12).max(24),

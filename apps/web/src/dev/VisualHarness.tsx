@@ -1285,6 +1285,9 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         record(`message-nav-rail:${messageNavRailEnabled ? "on" : "off"}`);
         setState((current) => ({ ...current, preferences: { ...current.preferences, messageNavRailEnabled } }));
       },
+      setWorktreeModelNaming: async (worktreeModelNaming: boolean): Promise<void> => {
+        setState(current => ({ ...current, preferences: { ...current.preferences, worktreeModelNaming } }));
+      },
       setShowIgnoredDirectories: async (showIgnoredDirectories: boolean): Promise<void> => {
         setState(current => ({ ...current, preferences: { ...current.preferences, showIgnoredDirectories } }));
       },

@@ -1272,6 +1272,45 @@ describe("new-task worktree authority", () => {
     expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/main", refreshRemote: false, sparseProfile: code });
   });
 
+  it.each(["on", "off", "failed", "invalid"])("requests a worktree name only for the first submitted task text (%s)", async mode => {
+    const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
+      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: profileProbe, listSources: listBranches });
+    Object.assign(api.state.preferences, { worktreeModelNaming: mode !== "off" });
+    const suggestWorktreeName = vi.fn(async () => {
+      if (mode === "failed") throw new Error("name unavailable");
+      return mode === "invalid" ? "untrusted/path" : "fix-screen";
+    });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage({ ...api, suggestWorktreeName }, submit);
+    await flush();
+    expect(suggestWorktreeName).not.toHaveBeenCalled();
+    await act(async () => sendButton(container).click());
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    if (mode !== "off") expect(suggestWorktreeName).toHaveBeenCalledExactlyOnceWith("target-1", 1n, "Continue this task", expect.anything());
+    else expect(suggestWorktreeName).not.toHaveBeenCalled();
+    expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/main", refreshRemote: false,
+      sparseProfile: code, ...(mode === "on" && { name: "fix-screen" }) });
+    expect(submit.mock.calls[0]?.[1].text).toBe("Continue this task");
+  });
+
+  it("retires a pending worktree name with the original project and connection", async () => {
+    const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
+      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: profileProbe, listSources: listBranches });
+    Object.assign(api.state.preferences, { worktreeModelNaming: true });
+    let finish!: (name: string) => void;
+    const suggestWorktreeName = vi.fn<NonNullable<AppController["suggestWorktreeName"]>>(() => new Promise(resolve => { finish = resolve; }));
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container, root } = await renderPage({ ...api, suggestWorktreeName }, submit);
+    await flush();
+    await act(async () => sendButton(container).click());
+    await vi.waitFor(() => expect(suggestWorktreeName).toHaveBeenCalledOnce());
+    await unmountPage(root);
+    expect(suggestWorktreeName.mock.calls[0]?.[3].aborted).toBe(true);
+    finish("other-project");
+    await flush();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("uses the project default sparse profile and retains the chosen scope through branch changes and submission", async () => {
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
     const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),

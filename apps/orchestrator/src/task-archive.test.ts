@@ -216,7 +216,7 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
   const section = "preferences";
   const base = { theme: "system", language: "en", notifications: true, sendShortcut: "smart", followUpBehavior: "queue",
     webLinks: "external", localLinks: "sidebar", streamFade: "on", messageNavigation: true } as const;
-  const defaults = { ...base, showIgnoredDirectories: false, homeUsageDashboard: true };
+  const defaults = { ...base, showIgnoredDirectories: false, homeUsageDashboard: true, worktreeModelNaming: false };
   let state: RendererSnapshot = { revision: "initial", defaults: base, value: base };
   const reply = async (writing = false) => {
     const requestId = (await stream.next()).value!.requestId;
@@ -234,7 +234,7 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
     await reply();
     return (await request)?.data as { revision: string };
   };
-  const patch = { showIgnoredDirectories: true, homeUsageDashboard: false };
+  const patch = { showIgnoredDirectories: true, homeUsageDashboard: false, worktreeModelNaming: true };
   try {
     const legacy = await read();
     const unsupported = f.call("update_app_settings", { section, patch, expectedRevision: legacy.revision }, f.owner(31));
@@ -250,6 +250,7 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
     expect(await allowed).toMatchObject({ data: { approved: true, overrides: patch, value: { ...base, ...patch }, replayed: false } });
     expect(await f.call("update_app_settings", change, f.owner(32))).toMatchObject({ data: { replayed: true } });
     expect(f.approve).toHaveBeenCalledOnce();
+    expect(f.approve.mock.calls[0]?.[0].summary).toContain("2,000");
     expect(await read()).toMatchObject({ value: { ...base, ...patch } });
     expect(await f.call("list_app_settings", { query: "promptRecommendations" })).toMatchObject({ data: { sections: [] } });
     f.prediction.current = { state: () => ({ enabled: true, available: true, unavailableReason: "" }) };

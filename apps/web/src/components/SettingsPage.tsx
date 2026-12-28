@@ -27,6 +27,7 @@ import {
   CirclePlus,
   Database,
   ChartColumn,
+  GitBranch,
   FolderOpen,
   Eye,
   EyeOff,
@@ -4033,6 +4034,7 @@ export function PersonalizationSettings({ controller, snapshot, runAction, onSuc
         </div>
         <div className="personalization-card personalization-tips-card">
           <PromptRecommendationCell controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
+          <DisplayPreferenceRow field="worktreeModelNaming" controller={controller} runAction={runAction} t={t} />
           <DisplayPreferenceRow field="homeUsageDashboard" controller={controller} runAction={runAction} t={t} />
           <DisplayPreferenceRow field="showIgnoredDirectories" controller={controller} runAction={runAction} t={t} />
           <SilentEncryptedRetryCell controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
@@ -4071,7 +4073,7 @@ export function PersonalizationSettings({ controller, snapshot, runAction, onSuc
 }
 
 function DisplayPreferenceRow({ field, controller, runAction, t }: {
-  readonly field: "showIgnoredDirectories" | "homeUsageDashboard";
+  readonly field: "showIgnoredDirectories" | "homeUsageDashboard" | "worktreeModelNaming";
   readonly controller: AppController;
   readonly runAction: RunAction;
   readonly t: Translator;
@@ -4081,7 +4083,7 @@ function DisplayPreferenceRow({ field, controller, runAction, t }: {
   const dashboard = field === "homeUsageDashboard";
   const ownerId = modelPreferenceOwnerId(activeProfile?.serverId);
   const enabled = dashboard ? homeUsageDashboardEnabled(preferences.homeUsageDashboardByOwner, ownerId)
-    : showIgnoredDirectories(preferences.showIgnoredDirectories);
+    : field === "worktreeModelNaming" ? preferences.worktreeModelNaming === true : showIgnoredDirectories(preferences.showIgnoredDirectories);
   const disabled = pending || dashboard && !ownerId;
   const save = (next: boolean) => {
     if (disabled) return;
@@ -4089,11 +4091,12 @@ function DisplayPreferenceRow({ field, controller, runAction, t }: {
     runAction(`display:${field}:${next}`, async () => {
       try {
         if (dashboard) await controller.setHomeUsageDashboard(next);
+        else if (field === "worktreeModelNaming") await controller.setWorktreeModelNaming(next);
         else await controller.setShowIgnoredDirectories(next);
       } finally { setPending(false); }
     });
   };
-  const Icon = dashboard ? ChartColumn : FolderOpen;
+  const Icon = dashboard ? ChartColumn : field === "worktreeModelNaming" ? GitBranch : FolderOpen;
   const label = t(`settings.${field}.label`);
   return <div className="personalization-tip-row" aria-busy={pending}>
     <div className="personalization-tip-row__content">

@@ -891,6 +891,7 @@ it.each([
       await controller.setComposerSendShortcut("modifier-enter");
       await controller.setMessageNavRailEnabled(false);
       await controller.setShowIgnoredDirectories(true);
+      await controller.setWorktreeModelNaming(true);
       await controller.setStreamFadeEnabled(false);
       await controller.setLinkOpenPreference("web", "sidebar");
       await controller.setLinkOpenPreference("local", "external");
@@ -900,6 +901,7 @@ it.each([
       await controller.setComposerSendShortcut("enter");
       await controller.resetMessageNavRailEnabled();
       await controller.setShowIgnoredDirectories(false);
+      await controller.setWorktreeModelNaming(false);
       await controller.resetStreamFadeEnabled();
       await controller.resetLinkOpenPreference("web");
       await controller.resetLinkOpenPreference("local");
@@ -909,13 +911,13 @@ it.each([
     externalSecond: { homeUsageDashboardByOwner: { "owner-a": true }, personalizationPrompts: { "owner-b": "Explain tradeoffs." } },
     firstProjection: {
       composerSendShortcut: "modifier-enter", messageNavRailEnabled: false, streamFadeEnabled: false,
-      showIgnoredDirectories: true, homeUsageDashboardByOwner: { "owner-a": false },
+      worktreeModelNaming: true, showIgnoredDirectories: true, homeUsageDashboardByOwner: { "owner-a": false },
       webLinkOpenPreference: "sidebar", localLinkOpenPreference: "external", newSessionWorktreeEnabled: true,
       personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." }
     },
     secondProjection: {
       composerSendShortcut: "enter", messageNavRailEnabled: true, streamFadeEnabled: true,
-      showIgnoredDirectories: false, homeUsageDashboardByOwner: { "owner-a": true },
+      worktreeModelNaming: false, showIgnoredDirectories: false, homeUsageDashboardByOwner: { "owner-a": true },
       webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", newSessionWorktreeEnabled: false,
       personalizationPrompts: { "owner-b": "Explain tradeoffs." }
     }
