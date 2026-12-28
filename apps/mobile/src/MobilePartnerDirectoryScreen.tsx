@@ -395,8 +395,8 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   const groupCreateTargets = groupShards.filter(shard => groupRoster?.transport(shard.source.key) !== undefined);
   const localGroupSelection = (groupId?: string): MobilePartnerGroupSelection | undefined => groupApi && groupReceiptScope
     ? { sourceKey: groupIdentity, receiptScope: groupReceiptScope, ownerKey: groupApi.ownerKey, profileId: "current", groupId } : undefined;
-  const openGroupSource = (source: MobilePartnerRosterSource, groupId?: string): void => {
-    if (!onOpenGroupSource || sourceOpening || !rosterActive || !groupRoster?.transport(source.key)) return;
+  const requestGroupSource = (source: MobilePartnerRosterSource, groupId?: string): void => {
+    if (!onOpenGroupSource || sourceOpening || !rosterActive) return;
     const abort = new AbortController(); sourceOpenRef.current = abort;
     setSourceOpening(JSON.stringify([source.key, groupId ?? "create"])); setActionError(undefined);
     void onOpenGroupSource(source, groupId, abort.signal).then(selection => {
@@ -404,6 +404,9 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       setGroupEntry({ selection, groupId });
     }).catch((error: unknown) => { if (!abort.signal.aborted) setActionError(error instanceof Error ? error.message : String(error)); })
       .finally(() => { if (!abort.signal.aborted) setSourceOpening(undefined); });
+  };
+  const openGroupSource = (source: MobilePartnerRosterSource, groupId?: string): void => {
+    if (groupRoster?.transport(source.key)) requestGroupSource(source, groupId);
   };
   const openSource = (source: MobilePartnerRosterSource, partner: MobilePartnerTaskOwner, mode: "conversation" | "settings",
     task?: PartnerGlanceRow): void => {
@@ -448,15 +451,18 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       return;
     }
     const shard = roster?.snapshot.find(item => item.source.key === entry.sourceKey);
-    const groupShard = groupRoster?.snapshot.find(item => item.source.key === entry.sourceKey);
-    if (shard && !roster?.transport(entry.sourceKey) && (shard.refreshing || shard.status === "loading")) return;
-    if (entry.kind === "group" && groupShard && !groupRoster?.transport(entry.sourceKey)
-      && (groupShard.refreshing || groupShard.status === "loading")) return;
-    consumedHomeEntry.current = entry; onHomeEntryConsumed?.();
-    if (shard && entry.kind === "group" && groupRoster?.transport(entry.sourceKey)
-      && groupShard?.catalog?.groups.some(group => group.id === entry.id && !group.deleting)) {
-      openGroupSource(shard.source, entry.id); return;
+    if (entry.kind === "group") {
+      // Home dispatches only live groups. Leaving it retires the polling transports.
+      // Revalidate the exact source, group and membership through MobileClient before
+      // and after adoption, independently of the replacement directory's first poll.
+      const source = groupRoster?.snapshot.find(item => item.source.key === entry.sourceKey)?.source;
+      consumedHomeEntry.current = entry; onHomeEntryConsumed?.();
+      if (shard && source && onOpenGroupSource) requestGroupSource(source, entry.id);
+      else setActionError(groupCopy.unavailable);
+      return;
     }
+    if (shard && !roster?.transport(entry.sourceKey) && (shard.refreshing || shard.status === "loading")) return;
+    consumedHomeEntry.current = entry; onHomeEntryConsumed?.();
     if (entry.kind === "assistant-task") {
       const groups = shard?.catalog?.taskGroups?.filter(group => group.assistant && samePartnerTaskGroup(group, entry.group));
       if (shard && groups?.length === 1 && samePartnerTaskGroup(entry.task.group, entry.group)

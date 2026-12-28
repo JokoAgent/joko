@@ -569,6 +569,31 @@ it("draws the correct member portraits by profile and ID, using initials for mis
   expect(container.querySelector('[data-testid="partner.avatar.initial"]')?.textContent).toBe("P");
 });
 
+it("revalidates a live Home group directly when the restarted directory poll has not settled", async () => {
+  const f = pairedGroupsFixture();
+  const entry: MobileHomePartnerEntry = { kind: "group", sourceKey: f.sources()[1]!.key, id: "shared-group" };
+  f.roster.setActive(true);
+  f.groupRoster.setActive(true);
+  await vi.waitFor(() => expect(f.groupRoster.transport(entry.sourceKey)).toBeDefined());
+  f.roster.setActive(false);
+  f.groupRoster.setActive(false);
+  const poll = vi.mocked(f.apis[1]!.list);
+  let release!: () => void;
+  const refresh = new Promise<void>(resolve => { release = resolve; });
+  const result = await poll(new AbortController().signal);
+  poll.mockImplementationOnce(async () => { await refresh; return result; });
+  const consumed = vi.fn();
+  try {
+    await render(transport("directory-0"), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { ...f.props(), initialHomeEntry: entry, onHomeEntryConsumed: consumed });
+    await vi.waitFor(async () => { await act(async () => {}); expect(f.open).toHaveBeenCalledOnce(); });
+    expect(f.open).toHaveBeenCalledWith(expect.objectContaining({ key: entry.sourceKey }), entry.id, expect.any(AbortSignal));
+    expect(consumed).toHaveBeenCalledOnce();
+    expect(f.apis[0]!.get).not.toHaveBeenCalled();
+  } finally { await act(async () => release()); }
+  expect(f.open).toHaveBeenCalledOnce();
+});
+
 it("opens a home group selection once after refreshing its source and rejects a forgotten source", async () => {
   const f = pairedGroupsFixture(), consumed = vi.fn();
   const entry: MobileHomePartnerEntry = { kind: "group", sourceKey: f.sources()[1]!.key, id: "shared-group" };

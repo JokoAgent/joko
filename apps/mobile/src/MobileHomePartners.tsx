@@ -111,7 +111,15 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const refreshing = shards.some(shard => shard.refreshing) || groupShards.some(shard => shard.refreshing);
   const live = useRef(active); live.current = active;
   useEffect(() => () => { live.current = false; }, []);
-  const open = (entry: MobileHomePartnerEntry) => { if (live.current) onOpen(entry); };
+  const open = (entry: MobileHomePartnerEntry) => {
+    if (!live.current || !visible) return;
+    if (entry.kind === "group") {
+      const current = groups.snapshot.find(shard => shard.source.key === entry.sourceKey);
+      if (!groups.transport(entry.sourceKey)
+        || current?.catalog?.groups.filter(group => group.id === entry.id && !group.deleting).length !== 1) return;
+    }
+    onOpen(entry);
+  };
   const disabled = (entry: HomeEntry) => !active || (entry.kind === "group" ? !entry.online
     : !entry.online && !entry.source.display.some(row => row.partnerId === entry.id && row.conversation));
   const groupButtonId = (entry: HomeEntry) => entry.kind === "group"
