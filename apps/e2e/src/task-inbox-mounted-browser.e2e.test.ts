@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
-import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
+import { capabilityNames, OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
 import { JokoError } from "@joko/core";
 import { CODEX_LIKE_PROFILE, MINIMAL_PROFILE, PI_LIKE_PROFILE, serveProjectGit } from "@joko/testkit";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
@@ -509,6 +509,63 @@ mountedIt("restores two selected Agents on the original connection without admit
     await browser?.close();
     await fixture.close();
   }
+});
+
+mountedIt("reviews current project grants and saves their order with the profile after a concurrent directory change", { timeout: 90_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+    { key: capabilityNames.workspaceExtraDirs, supported: true as const, options: ["read_only", "read_write"] }] };
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile] });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const { store, sessionHost } = fixture.application;
+    const targetId = fixture.targetId(), project = store.getTarget(targetId);
+    await sessionHost.registerTarget({ ...project.descriptor, managed: false }, project.metadata);
+    const root = await realpath(fixture.rootDirectory);
+    const archive = join(root, "Archive"), companion = join(root, "Other window"), fresh = join(root, "Approved documents");
+    for (const dir of [archive, companion, fresh]) await mkdir(dir);
+    const grants = sessionHost.extraDirectories;
+    await grants.add({ workspaceId: "workspace-main", serverPath: archive, access: "read_only" });
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Project editor");
+    await page.goto(new URL("/#/projects", fixture.baseUrl).href);
+    await page.locator(".project-card").getByRole("button", { name: "Edit", exact: true }).click();
+    const modal = page.getByRole("dialog");
+    const button = (name: string) => modal.getByRole("button", { name, exact: true });
+    const save = button("Save");
+    const approve = modal.getByRole("checkbox", { name: "Save this directory order and the listed access levels." });
+    await modal.getByText(archive, { exact: true }).waitFor();
+    await modal.getByLabel("Project name", { exact: true }).fill("Edited project");
+    await modal.getByRole("checkbox", { name: /Mute completion notifications/u }).click();
+    await button("Add extra directory").click();
+    await modal.getByLabel("Service-node path 2").fill(fresh);
+    expect(await save.isDisabled()).toBe(true);
+    await approve.click();
+    await grants.add({ workspaceId: "workspace-main", serverPath: companion, access: "read_only" });
+    await save.click();
+    await modal.getByText(/Directory access changed/u).waitFor();
+    await modal.getByText(companion, { exact: true }).waitFor();
+    expect(store.getTarget(targetId).descriptor.displayName).toBe(project.descriptor.displayName);
+    expect(store.projectNotificationsMuted(targetId)).toBe(false);
+    expect(grants.projectSnapshot(targetId).records.map(row => row.path)).toEqual([archive, companion]);
+    await button("Add extra directory").click();
+    await modal.getByLabel("Service-node path 3").fill(fresh);
+    await modal.locator(".project-creation__directory").last().getByRole("button", { name: "Move up" }).click();
+    expect(await save.isDisabled()).toBe(true);
+    await approve.click();
+    await save.click();
+    await modal.waitFor({ state: "hidden" });
+    expect(store.getTarget(targetId).descriptor.displayName).toBe("Edited project");
+    expect(store.projectNotificationsMuted(targetId)).toBe(true);
+    expect(grants.projectSnapshot(targetId).records.map(({ path, access }) => [path, access]))
+      .toEqual([[archive, "read_only"], [fresh, "read_write"], [companion, "read_only"]]);
+    const saved = store.listOperations({ kind: "updateTarget" }).filter(row => row.status === "completed");
+    expect(saved).toHaveLength(1);
+    expect(JSON.stringify(saved[0]!.body)).not.toContain("Approved documents");
+  } finally { await browser?.close(); await fixture.close(); }
 });
 
 mountedIt("reviews a repository in Projects, cancels and retries a shallow clone on the same connection", { timeout: 120_000 }, async () => {

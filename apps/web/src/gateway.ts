@@ -113,6 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
+import { readProjectDirectoryReview, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -1206,9 +1207,9 @@ export interface PiReleaseApi {
 }
 
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-  "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
+  "getProjectDirectoryReview" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+    "getProjectDirectoryReview" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
   piReleaseApi?(): PiReleaseApi;
   rendererSettingsClient?(): Client<typeof RendererSettingsService> | undefined;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
@@ -1466,6 +1467,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #sharedTaskHistoryEpoch = 0;
   #transport: Transport | undefined;
   readonly #projectArchiveReviews = new WeakMap<GetProjectArchivePreviewResponse, Transport>();
+  readonly #projectDirectoryReviews = new WeakMap<ProjectDirectoryReview, {
+    transport: Transport; signal: AbortSignal; targetId: string; revision: bigint
+  }>();
   #abort: AbortController | undefined;
   #snapshot: AppSnapshot | undefined;
   #rawSnapshot: Snapshot | undefined;
@@ -3922,6 +3926,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async updateTarget(
     targetId: string,
     patch: {
+      readonly directoryChange?: ProjectDirectoryChange;
       readonly projectIcon?: string;
       readonly projectNotificationsMuted?: boolean;
       readonly name?: string;
@@ -3930,10 +3935,23 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         | { readonly kind: "remote"; readonly hostId: string; readonly workspaceRoot: string }
         | { readonly kind: "serviceNode" };
     },
-    expectedRevision: bigint
+    expectedRevision: bigint,
+    reportDirectorySync?: (pending: boolean) => void
   ): Promise<void> {
     if (typeof expectedRevision !== "bigint" || expectedRevision < 1n) {
       throw new GatewayError("A current Target revision is required.");
+    }
+    let projectDirectories;
+    let reviewLifetime: AbortSignal | undefined;
+    if (patch.directoryChange) {
+      const { review, next } = patch.directoryChange;
+      const owner = this.#projectDirectoryReviews.get(review);
+      if (!owner || owner.signal.aborted || this.#taskSharing || patch.workspaceLocation || patch.pinned !== undefined
+        || this.requireTransport() !== owner.transport || targetId !== owner.targetId || expectedRevision !== owner.revision) {
+        throw new GatewayError("Review this project's directories on the current connection.");
+      }
+      projectDirectories = reviewedProjectDirectories(review, next);
+      reviewLifetime = owner.signal;
     }
     const root = patch.workspaceLocation?.kind === "remote" ? patch.workspaceLocation.workspaceRoot : undefined;
     // Older text callers pad the whole input. A canonical absolute path is
@@ -3956,17 +3974,34 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
               }
             }
           };
-    await this.submit({
+    const operationId = projectDirectories && randomUuid();
+    const result = await this.submit({
       case: "updateTarget",
       value: {
         targetId,
+        ...(projectDirectories && { projectDirectories }),
         ...(patch.projectIcon === undefined ? {} : { projectIcon: patch.projectIcon }),
         ...(patch.projectNotificationsMuted === undefined ? {} : { projectNotificationsMuted: patch.projectNotificationsMuted }),
         ...(patch.name === undefined ? {} : { displayName: patch.name.trim() }),
         ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
         ...(location === undefined ? {} : { location })
       }
-    }, true, [{ entity: { kind: EntityKind.TARGET, id: targetId }, expectedRevision: { value: expectedRevision } }]);
+    }, true, [{ entity: { kind: EntityKind.TARGET, id: targetId }, expectedRevision: { value: expectedRevision } }],
+    reviewLifetime, undefined, operationId, !!operationId);
+    if (operationId && reviewLifetime) {
+      const request = result.mutation?.payload, guard = result.mutation?.preconditions[0], saved = result.result?.payload;
+      if (result.operationId !== operationId || result.connectionId !== this.#profile?.id
+        || request?.case !== "updateTarget" || request.value.targetId !== targetId || request.value.location || request.value.pinned !== undefined
+        || result.mutation?.preconditions.length !== 1 || guard?.entity?.kind !== EntityKind.TARGET || guard.entity.id !== targetId
+        || guard.expectedRevision?.value !== expectedRevision || result.state !== OperationState.SUCCEEDED
+        || saved?.case !== "target" || saved.value.targetId !== targetId || !saved.value.version?.revision?.value) {
+        throw new GatewayError("Refresh the project before making further changes.", { code: "RESULT_UNKNOWN" });
+      }
+      if (reportDirectorySync) {
+        const latest = await this.getProjectDirectoryReview(targetId, saved.value.version.revision.value, reviewLifetime).catch(() => undefined);
+        if (!reviewLifetime.aborted) reportDirectorySync(!latest || latest.runtimeRefreshPending);
+      }
+    }
   }
 
   async archiveTarget(targetId: string, archived: boolean): Promise<TargetView | undefined> {
@@ -3976,6 +4011,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     // the in-flight refresh also covers an event-stream update that won the race.
     await this.refresh();
     return this.#snapshot?.targets.find((target) => target.id === targetId);
+  }
+
+  async getProjectDirectoryReview(targetId: string, revision: bigint, signal: AbortSignal) {
+    if (this.#taskSharing) throw new GatewayError("Open the project on its original connection.");
+    const scope = this.captureActionScope(signal);
+    const reply = await createClient(TargetService, scope.transport).getProjectDirectoryReview({
+      targetId, expectedRevision: { value: revision }
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const review = readProjectDirectoryReview(targetId, revision, reply);
+    this.#projectDirectoryReviews.set(review, { transport: scope.transport, signal: this.#abort!.signal, targetId, revision });
+    return review;
   }
 
   async getProjectArtwork(targetId: string, revision: bigint, online: boolean, signal: AbortSignal) {
@@ -4716,6 +4763,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       archived: protoTarget.state === 2,
       projectArchivePreservesFiles: protoTarget.projectArchivePreservesFiles,
       ...(protoTarget.projectArtworkAvailable && { projectArtworkAvailable: true }),
+      ...(protoTarget.projectDirectoryReviewAvailable && { projectDirectoryReviewAvailable: true }),
       ...(protoTarget.projectIcon && { projectIcon: protoTarget.projectIcon }),
       ...(protoTarget.projectNotificationsMuted !== undefined && { projectNotificationsMuted: protoTarget.projectNotificationsMuted }),
       ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
@@ -15962,6 +16010,7 @@ function mapTargetView(target: Snapshot["targets"][number], workspaces: readonly
     projectArchivePreservesFiles: target.projectArchivePreservesFiles,
     ...(target.projectIcon && { projectIcon: target.projectIcon }),
     ...(target.projectArtworkAvailable && { projectArtworkAvailable: true }),
+    ...(target.projectDirectoryReviewAvailable && { projectDirectoryReviewAvailable: true }),
     ...(target.projectNotificationsMuted !== undefined && { projectNotificationsMuted: target.projectNotificationsMuted }),
     ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
     ...(target.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: target.sshWorktreeDerivationAllowed }),

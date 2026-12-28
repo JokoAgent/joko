@@ -14,7 +14,7 @@ import { Button, CheckboxControl, SelectControl } from "./ui.js";
 import type { Translator } from "./types.js";
 
 export type BrowseProjectFolder = (path: string, onPick: (path: string) => void) => void;
-export function ProjectDirectoryFields({ directories, modes, disabled, browse, onChange, t, localPicker = false, originalPaths }: {
+export function ProjectDirectoryFields({ directories, modes, disabled, browse, onChange, t, localPicker = false, originals }: {
   directories: readonly ProjectDirectorySpec[];
   modes: readonly Access[];
   disabled: boolean;
@@ -22,7 +22,7 @@ export function ProjectDirectoryFields({ directories, modes, disabled, browse, o
   onChange(next: ProjectDirectorySpec[]): void;
   t: Translator;
   localPicker?: boolean;
-  originalPaths?: ReadonlySet<string>;
+  originals?: ReadonlySet<ProjectDirectorySpec>;
 }) {
   const change = (index: number, patch: Partial<ProjectDirectorySpec>) => {
     onChange(directories.map((item, i) => index === i ? { ...item, ...patch } : item));
@@ -36,7 +36,7 @@ export function ProjectDirectoryFields({ directories, modes, disabled, browse, o
   return <section className="settings-form__wide project-creation__directories" aria-label={t("projects.extraDirectories")}>
     <strong>{t("projects.extraDirectories")}</strong>
     {directories.map(({ serverPath, access }, index) => {
-      const locked = originalPaths?.has(serverPath) === true;
+      const locked = originals?.has(directories[index]!) === true;
       return <div key={index} className="project-creation__directory">
         <div className="project-editor__path">
           {locked ? <bdi dir="ltr">{serverPath}</bdi> : <>
@@ -46,7 +46,7 @@ export function ProjectDirectoryFields({ directories, modes, disabled, browse, o
               {t(localPicker ? "projects.browseLocal" : "projects.browseService")}</Button></>}
         </div>
         <div className="project-creation__tools">
-          {modes.length <= 1 || originalPaths ? <span>{t(access === Access.READ_ONLY ? "projects.readOnly" : "projects.readWrite")}</span>
+          {modes.length <= 1 || originals ? <span>{t(access === Access.READ_ONLY ? "projects.readOnly" : "projects.readWrite")}</span>
             : <SelectControl aria-label={t("projects.access") + " " + (index + 1)} value={String(access)} disabled={disabled}
               onChange={event => change(index, { access: Number(event.target.value) })}>
               {modes.map(mode => <option key={mode} value={String(mode)}>{t(mode === Access.READ_ONLY ? "projects.readOnly" : "projects.readWrite")}</option>)}

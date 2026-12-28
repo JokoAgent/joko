@@ -6,6 +6,7 @@ import { ProjectCreationForm, type BrowseProjectFolder } from "./ProjectCreation
 import { projectCreationOwner } from "../project-creation-receipts.js";
 import { ProjectIconField } from "./ProjectIconField.js";
 import { projectArtworkSource } from "./ProjectArtwork.js";
+import { useProjectDirectoryEditor } from "./ProjectDirectoryEditor.js";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ProjectDirectoryListingView, TargetDraft, TargetView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -19,7 +20,7 @@ interface DirectoryBrowserState {
   readonly error?: string;
 }
 
-export function ProjectEditor({ open, target, initialDirectory, initialCreation, onCreated, controller, snapshot, t, saving = false, saveUnavailable = false, error, onRefresh, onClose, onSave }: {
+export function ProjectEditor({ open, target, initialDirectory, initialCreation, onCreated, controller, snapshot, t, saving = false, directoryCycle = 0, saveUnavailable = false, error, onRefresh, onClose, onSave }: {
   readonly open: boolean;
   readonly target?: TargetView;
   readonly initialDirectory?: string;
@@ -30,6 +31,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
   readonly t: Translator;
   readonly saving?: boolean;
   readonly saveUnavailable?: boolean;
+  readonly directoryCycle?: number;
   readonly error?: string;
   readonly onRefresh?: () => void;
   readonly onClose: () => void;
@@ -152,7 +154,9 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
   const editing = target !== undefined;
   const visibleBrowser = browser?.owner === browserOwner ? browser : undefined;
   const disconnected = controller.state.connectionState !== "connected";
-  const valid = !iconBusy && (!draft.projectIcon || parseProjectIcon(draft.projectIcon) !== undefined)
+  const directories = useProjectDirectoryEditor({ target: open ? target : undefined, owner: browserOwner, browse, t, controller,
+    disabled: saving || picking || !!visibleBrowser || saveUnavailable, cycle: directoryCycle, localPicker: !!pickerOwner });
+  const valid = !iconBusy && !picking && directories.valid && (!draft.projectIcon || parseProjectIcon(draft.projectIcon) !== undefined)
     && draft.name.trim().length > 0 && draft.backendId.length > 0
     && (editing || draft.workspaceKind === "managedDialogue" || draft.serverPath.trim().length > 0);
   return <Modal open={open} title={editing ? t("projects.edit") : t("projects.new")}
@@ -191,7 +195,12 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
       {creation && !editing ? <ProjectCreationForm controller={controller} t={t} initial={creation} snapshot={snapshot}
         picking={picking || !!visibleBrowser} pickerError={pickerError} localPicker={!!pickerOwner} browse={browse}
         onClose={onClose} onCreated={onCreated ?? onClose} onBack={() => { setPickerError(undefined); setCreation(undefined); }} /> :
-      <form className="settings-form" onSubmit={(event) => { event.preventDefault(); if (valid && !saving && !saveUnavailable && visibleBrowser === undefined) onSave(draft); }}>
+      <form className="settings-form" onSubmit={event => {
+        event.preventDefault();
+        if (valid && !saving && !saveUnavailable && visibleBrowser === undefined) {
+          onSave(directories.directoryChange ? { ...draft, directoryChange: directories.directoryChange } : draft);
+        }
+      }}>
       {!editing && projectCreationOwner(controller) && <Button disabled={picking || saving} onClick={() => {
         setPickerError(undefined);
         setCreation(create(ProjectCreationDraftSchema, { backendId: draft.backendId, displayName: draft.name.slice(0, 80),
@@ -210,6 +219,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
               setDraft(current => ({ ...current, projectNotificationsMuted }));
             }} /><span><strong>{t("projects.mute")}</strong><small>{t("projects.muteBody")}</small></span></label>
         </>}
+        {directories.fields}
         {!editing && <>
           <label className="field"><span>{t("projects.workspaceType")}</span><SelectControl value={draft.workspaceKind} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, workspaceKind: event.target.value as TargetDraft["workspaceKind"] }))}><option value="userProject">{t("projects.userProject")}</option><option value="managedDialogue">{t("projects.managed")}</option></SelectControl></label>
           {draft.workspaceKind === "userProject" && <div className="field settings-form__wide"><label htmlFor="project-editor-path">{t("projects.serverPath")}</label><div className="project-editor__path"><input id="project-editor-path" required value={draft.serverPath} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, serverPath: event.target.value }))} placeholder={t("projects.serverPathPlaceholder")} />{pickerOwner !== undefined ? <Button disabled={saving || picking} onClick={() => { void pickDirectory(); }}>{picking ? t("common.working") : t("projects.browseLocal")}</Button> : <Button disabled={saving || picking || disconnected} onClick={() => browseServicePath(draft.serverPath.trim())}>{t("projects.browseService")}</Button>}</div><small>{pickerOwner === undefined ? t("projects.serverPathBrowseHelp") : t("projects.localPathHelp")}</small></div>}

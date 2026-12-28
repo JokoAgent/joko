@@ -32,6 +32,9 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string>();
   const [editorConflict, setEditorConflict] = useState(false);
+  const [directoryConflict, setDirectoryConflict] = useState(false);
+  const [directoryCycle, setDirectoryCycle] = useState(0);
+  const [pendingSync, setPendingSync] = useState<string>();
   const editorAttempt = useRef<object | undefined>(undefined);
   const [trustWorkspace, setTrustWorkspace] = useState<WorkspaceView>();
   const [deleteTarget, setDeleteTarget] = useState<TargetView>();
@@ -59,9 +62,11 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
     setEditorSaving(false);
     setEditorError(undefined);
     setEditorConflict(false);
+    setDirectoryConflict(false);
   }, []);
   useLayoutEffect(() => {
     openEditor(undefined);
+    setPendingSync(undefined);
     setExtraWorkspace(undefined);
     return () => { editorAttempt.current = undefined; };
   }, [openEditor, profile?.id, profile?.serverId, profile?.deviceId, profile?.origin,
@@ -170,9 +175,10 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
   const targets = snapshot.targets.filter((target) => target.archived === showArchived);
   const editing = editor === "new" ? undefined : editor;
   const currentEditTarget = !editorConflict || editing === undefined ? undefined : snapshot.targets.find(target =>
-    target.id === editing.id && target.revision > editing.revision);
+    target.id === editing.id && (target.revision > editing.revision || directoryConflict && target.revision === editing.revision));
   const conflictError = editorConflict ? currentEditTarget === undefined
-    ? t("projects.editConflictRefresh") : t("projects.editConflict", { name: currentEditTarget.name }) : undefined;
+    ? t("projects.editConflictRefresh") : [currentEditTarget.revision !== editing?.revision && t("projects.editConflict", { name: currentEditTarget.name }),
+      directoryConflict && t("projectCreation.reviewChanged")].filter(Boolean).join(" ") : undefined;
   const withEditorAttempt = (action: (isCurrent: () => boolean) => Promise<void>): void => {
     if (editorAttempt.current !== undefined || controller.state.connectionState !== "connected") return;
     const attempt = {};
@@ -199,16 +205,27 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
     withEditorAttempt(async isCurrent => {
       setEditor(target);
       setEditorConflict(false);
+      setDirectoryConflict(false);
       try {
-        await controller.updateTarget(target.id, {
+        const patch = {
           name: draft.name,
+          ...(draft.directoryChange && { directoryChange: draft.directoryChange }),
           ...(draft.projectIcon !== undefined && { projectIcon: draft.projectIcon }),
           ...(draft.projectNotificationsMuted !== undefined && { projectNotificationsMuted: draft.projectNotificationsMuted })
-        }, target.revision);
+        };
+        if (draft.directoryChange) {
+          await controller.updateTarget(target.id, patch, target.revision, pending => {
+            if (isCurrent()) setPendingSync(current => pending ? target.id : current === target.id ? undefined : current);
+          });
+        } else await controller.updateTarget(target.id, patch, target.revision);
       } catch (error) {
         if (!isCurrent()) return;
         if (ConnectError.from(error).code !== Code.Aborted) throw error;
         setEditorConflict(true);
+        if (draft.directoryChange) {
+          setDirectoryConflict(true);
+          setDirectoryCycle(current => current + 1);
+        }
         await controller.refresh();
         return;
       }
@@ -256,7 +273,9 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
           <Button data-project-archive-action="" disabled={archivePendingIds.has(archiveOperationKey(target.id))} onClick={(event) => toggleArchived(target, event.currentTarget)}><Archive aria-hidden="true" />{archivePendingIds.has(archiveOperationKey(target.id)) ? t("common.working") : target.archived ? t("projects.restore") : t("session.archive")}</Button><Button tone="ghost" className="project-card__delete" onClick={() => setDeleteTarget(target)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></footer>
       </article>;
     })}{targets.length === 0 && <div className="project-empty"><FolderKanban aria-hidden="true" /><h2>{showArchived ? t("projects.noArchived") : t("projects.empty")}</h2><p>{t("projects.emptyBody")}</p>{!showArchived && <Button tone="primary" onClick={() => openEditor("new")}>{t("projects.new")}</Button>}</div>}</section>
-    <ProjectEditor open={editor !== undefined} initialCreation={initialCreation} target={editing} controller={controller} snapshot={snapshot} t={t} saving={editorSaving}
+    {pendingSync && <p role="status">{snapshot.targets.find(item => item.id === pendingSync)?.name} · {t("projectCreation.refreshPending")}</p>}
+    <ProjectEditor open={editor !== undefined} initialCreation={initialCreation} directoryCycle={directoryCycle}
+      target={currentEditTarget ?? editing} controller={controller} snapshot={snapshot} t={t} saving={editorSaving}
       error={editorError ?? conflictError}
       saveUnavailable={editing !== undefined && (controller.state.connectionState !== "connected" || editorConflict && currentEditTarget === undefined)}
       onRefresh={editorConflict && currentEditTarget === undefined ? () => withEditorAttempt(() => controller.refresh()) : undefined}

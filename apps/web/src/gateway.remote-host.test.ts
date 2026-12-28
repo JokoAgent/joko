@@ -4,6 +4,7 @@ import {
   CapabilitySupport,
   DeviceSshService,
   ProjectArtworkKind, GetProjectArtworkResponseSchema,
+  ExtraDirectoryAccess as Access, GetProjectDirectoryReviewResponseSchema,
   BeginCredentialUploadResponseSchema,
   CreateRemoteHostResponseSchema,
   EntityKind,
@@ -40,6 +41,61 @@ import type { AppSnapshot } from "./model.js";
 
 describe("Remote Host gateway", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("binds a reviewed directory replacement to the original connection, target, revision and terminal receipt", async () => {
+    let revision = 6n;
+    const reviewKey = "sha256:" + "f".repeat(64), calls: unknown[] = [];
+    const original = { serverPath: "/archive", access: Access.READ_ONLY } as const;
+    const added = { serverPath: "/latest", access: Access.READ_WRITE } as const;
+    let mismatch = false;
+    const transport = remoteTransport((method, request) => {
+      if (method === "getProjectDirectoryReview") {
+        expect(request).toMatchObject({ targetId: "source", expectedRevision: { value: revision } });
+        return create(GetProjectDirectoryReviewResponseSchema, { targetId: request.targetId, targetRevision: { value: revision },
+          reviewKey, canAdd: true, directories: revision === 6n ? [original] : [added, original], runtimeRefreshPending: revision > 6n });
+      }
+      if (method !== "submitOperation") throw new Error(method);
+      calls.push(request);
+      revision++;
+      return create(SubmitOperationResponseSchema, { operation: { operationId: request.operationId, connectionId: request.connectionId,
+        mutation: { preconditions: request.mutation.preconditions, payload: { case: "updateTarget", value: { targetId: "source" } } },
+        result: { payload: { case: "target", value: { targetId: mismatch ? "foreign" : "source", version: { revision: { value: revision } } } } },
+        state: OperationState.SUCCEEDED } });
+    });
+    const paired = createOrchestratorGateway(
+      { id: "paired", deviceId: "controller", name: "Desktop", origin: "http://127.0.0.1:4318", serverId: "paired-server" },
+      "test-pairing", {}, () => transport
+    );
+    const signal = new AbortController().signal;
+    await paired.connect();
+    const review = await paired.getProjectDirectoryReview("source", 6n, signal);
+    const next = [added, original];
+    const patch = { name: "Saved", projectIcon: "text:S", projectNotificationsMuted: true, directoryChange: { review, next } };
+    await expect(paired.updateTarget("foreign", patch, 6n)).rejects.toThrow("current connection");
+    await expect(paired.updateTarget("source", patch, 7n)).rejects.toThrow("current connection");
+    await expect(paired.updateTarget("source", { ...patch, directoryChange: { review: { ...review }, next } }, 6n)).rejects.toThrow("current connection");
+    await expect(paired.updateTarget("source", { ...patch, directoryChange: {
+      review, next: [{ ...original, access: Access.READ_WRITE }] } }, 6n)).rejects.toThrow("Review directory access");
+    expect(calls).toEqual([]);
+    const report = vi.fn();
+    await paired.updateTarget("source", patch, 6n, report);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ connectionId: "paired", mutation: {
+      preconditions: [{ entity: { kind: EntityKind.TARGET, id: "source" }, expectedRevision: { value: 6n } }],
+      payload: { case: "updateTarget", value: { targetId: "source", displayName: "Saved", projectIcon: "text:S",
+        projectNotificationsMuted: true, projectDirectories: { reviewKey, directories: next } } } } });
+    expect(report).toHaveBeenCalledExactlyOnceWith(true);
+    const after = await paired.getProjectDirectoryReview("source", 7n, signal);
+    mismatch = true;
+    await expect(paired.updateTarget("source", { directoryChange: { review: after, next: [] } }, 7n, report))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(report).toHaveBeenCalledOnce();
+    paired.disconnect();
+    await paired.connect();
+    await expect(paired.updateTarget("source", patch, 6n)).rejects.toThrow("current connection");
+    expect(calls).toHaveLength(2);
+    paired.disconnect();
+  });
 
   it("binds automatic artwork to the requested target and revision, with no public sources on a passive read", async () => {
     let revision = 6n;

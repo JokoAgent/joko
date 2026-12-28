@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { ExtraDirectoryAccess as Access } from "@joko/contracts";
+import type { ProjectDirectoryReview } from "@joko/connection-transport";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -320,9 +322,92 @@ it("drops a stale automatic image, and never starts passive reads for manually c
   expect(artwork).not.toHaveBeenCalled();
 });
 
+const projectReview: ProjectDirectoryReview = { reviewKey: "sha256:" + "f".repeat(64), canAdd: true, runtimeRefreshPending: false,
+  directories: [{ serverPath: "/archive", access: Access.READ_ONLY }, { serverPath: "/work", access: Access.READ_WRITE }] };
+
+it("saves ordered project grants, profile and mute in one reviewed operation and reports a pending runtime refresh", async () => {
+  const load = vi.fn(async () => projectReview);
+  const update = vi.fn<AppController["updateTarget"]>(async (_id, _patch, _revision, report) => report?.(true));
+  const view = await mountProjectEditor(update, { projectDirectoryReviewAvailable: true, projectNotificationsMuted: false }, undefined, load);
+  await view.edit("Together");
+  expect(load).toHaveBeenCalledExactlyOnceWith("project", 1n, expect.any(AbortSignal));
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  const directories = required(dialog.querySelector<HTMLElement>(".project-creation__directories"));
+  expect(directories.textContent).toContain("/archiveRead only");
+  await act(async () => required(dialog.querySelector<HTMLButtonElement>('[role="checkbox"]')).click());
+  await act(async () => button(directories, "Move down").click());
+  expect(button(dialog, "Save").disabled).toBe(true);
+  const approve = () => act(async () => [...dialog.querySelectorAll<HTMLButtonElement>('[role=checkbox]')].at(-1)!.click());
+  await approve();
+  expect(button(dialog, "Save").disabled).toBe(false);
+  await act(async () => button(directories, "Add extra directory").click());
+  expect(button(dialog, "Save").disabled).toBe(true);
+  const path = required(directories.querySelector<HTMLInputElement>("input"));
+  await act(async () => { setNativeValue(path, "/outside"); path.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(button(dialog, "Save").disabled).toBe(true);
+  await approve();
+  await view.save();
+  expect(update).toHaveBeenCalledExactlyOnceWith("project", { name: "Together", projectNotificationsMuted: true,
+    directoryChange: { review: projectReview, next: [...projectReview.directories].reverse().concat({ serverPath: "/outside", access: Access.READ_WRITE }) }
+  }, 1n, expect.any(Function));
+  expect(view.host.textContent).toContain("Project saved.");
+});
+
+it("re-reads a conflicting grant list at the same target revision, retaining the name and requiring fresh approval to clear it", async () => {
+  const latest = { ...projectReview, reviewKey: "sha256:" + "1".repeat(64), canAdd: false,
+    directories: [{ serverPath: "/other", access: Access.READ_ONLY }] } as const;
+  const load = vi.fn<NonNullable<AppController["getProjectDirectoryReview"]>>().mockResolvedValueOnce(projectReview).mockResolvedValue(latest);
+  const update = vi.fn<AppController["updateTarget"]>().mockRejectedValueOnce(new ConnectError("Review again", Code.Aborted))
+    .mockResolvedValue(undefined);
+  const view = await mountProjectEditor(update, { projectDirectoryReviewAvailable: true }, undefined, load);
+  const name = await view.edit("Mine");
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  const remove = () => act(async () => button(dialog, "Remove").click());
+  const approve = () => act(async () => required(dialog.querySelector<HTMLButtonElement>('[role=checkbox]')).click());
+  await remove();
+  await remove();
+  expect(dialog.textContent).toContain("Remove access to all");
+  await approve();
+  await view.save();
+  expect(update).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(name.value).toBe("Mine");
+  expect(dialog.textContent).toContain("Directory access changed.");
+  expect(dialog.textContent).toContain("/other");
+  expect(dialog.textContent).not.toContain("/archive");
+  expect(dialog.textContent).not.toContain("Add extra directory");
+  await remove();
+  expect(button(dialog, "Save").disabled).toBe(true);
+  await act(async () => button(dialog, "Restore").click());
+  expect(dialog.textContent).toContain("/otherRead only");
+  await remove(); await approve(); await view.save();
+  expect(update.mock.calls[1]).toEqual(["project", { name: "Mine", directoryChange: { review: latest, next: [] } }, 1n, expect.any(Function)]);
+});
+
+it("discards a late directory review on cancel, keeps profile-only edits available and can recheck existing runtime access", async () => {
+  const result = Promise.withResolvers<ProjectDirectoryReview>();
+  const load = vi.fn<NonNullable<AppController["getProjectDirectoryReview"]>>().mockReturnValueOnce(result.promise)
+    .mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ ...projectReview, runtimeRefreshPending: true });
+  const update = vi.fn<AppController["updateTarget"]>().mockResolvedValue(undefined);
+  const view = await mountProjectEditor(update, { projectDirectoryReviewAvailable: true }, undefined, load);
+  await view.edit("First");
+  await act(async () => button(view.host, "Cancel").click());
+  expect(load.mock.calls[0]?.[2].aborted).toBe(true);
+  await view.edit("Second");
+  await act(async () => result.resolve(projectReview));
+  expect(view.host.textContent).not.toContain("/archive");
+  expect(view.host.textContent).toContain("Could not load directory access");
+  expect(button(view.host, "Save").disabled).toBe(false);
+  await act(async () => button(view.host, "Retry").click());
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  await act(async () => required(dialog.querySelector<HTMLButtonElement>('[role=checkbox]')).click());
+  await view.save();
+  expect(update.mock.calls[0]?.[1].directoryChange?.next).toEqual(projectReview.directories);
+});
+
 async function mountProjectEditor(updateTarget: AppController["updateTarget"],
-  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted" | "projectArtworkAvailable"> = {},
-  getProjectArtwork?: AppController["getProjectArtwork"]) {
+  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted" | "projectArtworkAvailable" | "projectDirectoryReviewAvailable"> = {},
+  getProjectArtwork?: AppController["getProjectArtwork"], getProjectDirectoryReview?: AppController["getProjectDirectoryReview"]) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -332,7 +417,7 @@ async function mountProjectEditor(updateTarget: AppController["updateTarget"],
   let snapshot = { ...emptySnapshot(), targets: [target] };
   const refresh = vi.fn(async () => undefined);
   const controller = { state: { connectionState: "connected", activeProfile: { id: "profile", serverId: "node" },
-    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh, getProjectArtwork } as unknown as AppController;
+    preferences: DEFAULT_UI_PREFERENCES }, updateTarget, refresh, getProjectArtwork, getProjectDirectoryReview } as unknown as AppController;
   const render = () => act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
     t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }}
     onOpenNavigation={() => undefined} prepareSessionRemoval={async () => undefined} />));
