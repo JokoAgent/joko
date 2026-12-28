@@ -274,7 +274,7 @@ export class ExtensionTasks {
       assertTarget: (id, targetId) => {
         if (options.projects?.enabledForTarget(id, targetId) === false) failure("PERMISSION_DENIED", "Plugin is disabled for this project.");
       },
-      route: raw => this.#route(raw), redact: options.redact
+      route: raw => this.#route(raw, true), models: this.modelDirectory, redact: options.redact
     });
   }
 
@@ -513,8 +513,8 @@ export class ExtensionTasks {
   }
   #resolve(owner: ExtensionTaskOwner, requested?: unknown): ExtensionTaskRoute {
     const preferences = this.preferences(owner.extensionId).config;
-    if (requested !== undefined) return this.#route(requested);
-    if (preferences.model) return this.#route(preferences.model);
+    if (requested !== undefined) return this.#route(requested, true);
+    if (preferences.model) return this.#route(preferences.model, true);
     if (owner.sourceSessionId) {
       const source = this.options.store.getSession(owner.sourceSessionId).descriptor;
       if (!source.modelId || !source.providerId || source.deletedAt || source.archived) failure("ROUTE_UNAVAILABLE", "The source task is no longer available.");
@@ -898,10 +898,23 @@ export class ExtensionTasks {
     if (task.targetId !== selected.binding.id || task.backendId !== selected.route.backendId)
       return failure("PERMISSION_DENIED", "Start a new task in the selected IM project.");
     const receipt = this.#receipt(id)!;
+    const previous = this.options.host.getSessionRuntimeControl(id);
+    const retained = selected.route.modelGroup && selected.route.modelGroup === receipt.modelBinding?.modelGroup
+      && !receipt.modelBinding.controllerDeviceId && previous.effective && !previous.pending ? previous.effective : undefined;
+    const selection = retained ? undefined : await this.modelDirectory.prepare(selected.route, "", owner.signal, task.backendId);
+    const effective = retained ?? selection!.route;
+    const check = () => {
+      selected.current();
+      selection?.check();
+      if (retained) this.#assertModel(receipt, id);
+    };
+    check();
+    if (this.#view(this.#own(owner, id)).revision !== request.expectedRevision || hash(this.#receipt(id)) !== hash(receipt))
+      return failure("STALE_REVISION", "The IM task changed while selecting its model.");
     let expectedRevision = request.expectedRevision;
     if (task.archived) {
       const restored = await this.options.host.setExtensionTaskArchived(initial, false, () => {
-        selected.current();
+        check();
         if (this.#view(this.#own(owner, id)).revision !== expectedRevision || hash(this.#receipt(id)) !== hash(receipt))
           failure("STALE_REVISION", "The archived IM task changed.");
       });
@@ -909,7 +922,7 @@ export class ExtensionTasks {
       expectedRevision = this.#view(this.#own(owner, id)).revision;
     }
     const assertProject = () => {
-      selected.current();
+      check();
       const current = this.#own(owner, id).descriptor;
       if (current.targetId !== task.targetId || current.createdAt !== task.createdAt || current.worktree || current.planMode
         || current.archived || current.deletedAt !== undefined || current.backendId !== task.backendId
@@ -919,15 +932,16 @@ export class ExtensionTasks {
     // Runtime selection is an overlay. A successful native change keeps the
     // stored baseline intact, and an omitted effort follows the active model.
     const sameRoute = (current: Pick<StoredSession["descriptor"], "backendId" | "providerId" | "modelId" | "effort" | "fastMode">) =>
-      current.backendId === selected.route.backendId && current.providerId === selected.route.providerId && current.modelId === selected.route.modelId
-      && (selected.route.effort === undefined || current.effort === selected.route.effort) && current.fastMode === selected.route.fastMode;
+      current.backendId === effective.backendId && current.providerId === effective.providerId && current.modelId === effective.modelId
+      && (effective.effort === undefined || current.effort === effective.effort) && current.fastMode === effective.fastMode;
     this.options.host.assertSessionLifecycleIdle(id);
     const runtime = this.options.host.getSessionRuntimeControl(id);
     if (runtime.pending) return failure("TASK_BUSY", "Wait for the current model switch to finish.");
+    if (this.#view(this.#own(owner, id)).revision !== expectedRevision) return failure("STALE_REVISION", "The original IM task changed.");
     const changed = !sameRoute(runtime.effective ?? task);
     if (changed) {
       const result = await this.options.host.setSessionRuntimeControl({ sessionId: id, expectedGeneration: runtime.generation,
-        patch: selected.route, source: "agent", assertAuthority: () => {
+        patch: effective, source: "agent", ...(selection?.binding && { routeActor: "model-group" as const }), assertAuthority: () => {
           assertProject();
           if (this.#view(this.#own(owner, id)).revision !== expectedRevision)
             failure("STALE_REVISION", "The original plugin task changed.");
@@ -948,12 +962,13 @@ export class ExtensionTasks {
     const commit = (store: OperationalStore, binding: NativeSessionBinding) => {
       assertCurrent(binding);
       selected.commit(store, id);
+      selection?.bind(id);
       if (task.permissionMode !== selected.binding.permissionMode) store.updateSession(id, { permissionMode: selected.binding.permissionMode });
-      store.setSetting("service", TASKS, id, { ...receipt, imProject: selected.binding });
+      store.setSetting("service", TASKS, id, { ...receipt, imProject: selected.binding, modelBinding: retained ? receipt.modelBinding : selection?.binding });
     };
     if (task.permissionMode === selected.binding.permissionMode) this.options.store.transaction(store => commit(store, original.descriptor.binding));
     else await this.options.host.applyApprovedExtensionTaskWrite(id, selected.binding.permissionMode, assertCurrent, commit);
-    return { status: changed || task.permissionMode !== selected.binding.permissionMode ? "applied" : "unchanged",
+    return { status: changed || !retained && (selection?.binding || receipt.modelBinding) || task.permissionMode !== selected.binding.permissionMode ? "applied" : "unchanged",
       task: this.#view(this.#own(owner, id)) };
   }
   async drain(): Promise<void> {
@@ -1030,9 +1045,10 @@ export class ExtensionTasks {
         }
         const shared = request.imProject === undefined ? undefined : this.imProjects.select(owner, request.imProject, request.imOverride);
         const preferences = this.preferences(owner.extensionId), stamp = hash(preferences.config);
-        const selection = shared ? undefined : await this.prepareModel(owner, request.route);
-        const route = shared?.route ?? selection!.route, binding = selection?.binding;
-        const targetBackend = binding ? undefined : route.backendId;
+        const selection = shared ? await this.modelDirectory.prepare(shared.route, "", owner.signal, shared.route.backendId)
+          : await this.prepareModel(owner, request.route);
+        const { route, binding } = selection;
+        const targetBackend = binding && !shared ? undefined : route.backendId;
         const permissionMode: ExtensionTaskPermissionMode = shared?.binding.permissionMode ?? requestedPermissionMode ?? preferences.config.permissionMode;
         if (!permissionAllowed(permissionMode, preferences.config.permissionMode)) {
           failure("PERMISSION_DENIED", "The requested task permission exceeds the plugin's approved permission policy.");
@@ -1069,7 +1085,7 @@ export class ExtensionTasks {
         const approvedTarget = this.#target(targetId, targetBackend);
         const current = () => { target?.assertCurrent(); this.#assert(owner, hidden); const registered = this.#target(targetId!, targetBackend);
           if (registered.revision !== approvedTarget.revision) failure("STALE_REVISION", "The plugin task directory changed.");
-          selection?.check();
+          selection.check();
           shared?.current(admittedSessionId);
           if (directoryIdentity !== undefined) {
             let sameDirectory = false;
@@ -1096,7 +1112,7 @@ export class ExtensionTasks {
           onExtensionAdmitted: (store, session) => {
             current(); const adopted = { ...receipt, sessionId: session.descriptor.id };
             admittedSessionId = session.descriptor.id;
-            if (binding) selection!.bind(admittedSessionId);
+            if (binding) selection.bind(admittedSessionId);
             shared?.commit(store, admittedSessionId);
             store.setSetting("service", TASKS, operationId, adopted); store.setSetting("service", TASKS, session.descriptor.id, adopted);
             if (owner.sourceSessionId && owner.sourceInput) this.#noteOpenedTask(store, owner.sourceInput, owner.sourceSessionId, session.descriptor.id, owner);
@@ -1360,7 +1376,8 @@ export class ExtensionTasks {
         const selection = await this.prepareModel(owner, request.route === "plugin-default" ? undefined : request.route);
         const { route, binding } = selection;
         const receipt = this.#receipt(task.descriptor.id)!;
-        if (receipt.imProject && binding?.controllerDeviceId) failure("ROUTE_UNAVAILABLE", "Shared IM projects require a local task model.");
+        if (receipt.imProject && (binding?.controllerDeviceId || route.backendId !== task.descriptor.backendId))
+          failure("ROUTE_UNAVAILABLE", "Shared IM projects require a local task model on the original Backend.");
         const verify = () => {
           selection.check();
           const current = this.#own(owner, task.descriptor.id);

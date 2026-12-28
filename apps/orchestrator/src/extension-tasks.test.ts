@@ -76,8 +76,8 @@ async function fixture(options: { readonly hosted?: boolean; readonly im?: boole
     changePackage: () => { discoveredRevision = "replacement"; },
     disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
 }
-async function pluginModelFixture(hosted = false) {
-  const f = await fixture({ hosted }), backendId = f.adapter.id;
+async function pluginModelFixture(hosted = false, existing?: Awaited<ReturnType<typeof fixture>>) {
+  const f = existing ?? await fixture({ hosted }), backendId = f.adapter.id;
   const model = f.store.getBackend(backendId).descriptor.models[0]!, groupId = "reviewers";
   const source = { controllerDeviceId: "controller", targetDeviceId: "office-pc", backendId: "pi" };
   let granted = true, revision = 2n;
@@ -172,6 +172,24 @@ async function imProjectFixture() {
   const createTask = { kind: "create", requestKey: "create-im", title: "IM review", imProject };
   return { ...f, imProject, project, preferences, confirm, createTask };
 }
+it("follows the same approved IM project's group once and detaches only on explicit concrete selection", async () => {
+  const f = await imProjectFixture();
+  const { groups, groupId } = await pluginModelFixture(false, f);
+  const route = { ...f.route, modelGroup: groupId }, imOverride = { route };
+  await expect(f.request({ ...f.createTask, imOverride: { route: { ...route, agentDeviceId: "other-pc" } } })).rejects.toMatchObject({ code: "ROUTE_UNAVAILABLE" });
+  const task = await f.request({ ...f.createTask, imOverride }) as { taskId: string; revision: string };
+  expect(task).toMatchObject({ resolvedConfig: { modelGroup: groupId } });
+  expect(groups.binding(task.taskId)).toMatchObject({ groupId, rotationCommitted: true });
+  const follow = { kind: "followImProject", imProject: f.imProject, taskId: task.taskId, expectedRevision: task.revision };
+  expect(await f.request({ ...follow, imOverride })).toMatchObject({ status: "unchanged", task: { revision: task.revision } });
+  expect(await f.request({ ...follow, imOverride: { route: f.route } })).toMatchObject({ status: "applied" });
+  expect(groups.binding(task.taskId)).toBeUndefined();
+  const preferences = f.tasks.preferences(f.extensionId);
+  const model = preferences.models.find(item => item.route.modelGroup === groupId)!.route;
+  f.tasks.updatePreferences(f.extensionId, preferences.revision, { permissionMode: "auto", model }, () => {});
+  const next = await f.request({ ...f.createTask, requestKey: "group-default" }) as { taskId: string };
+  expect(groups.binding(next.taskId)).toMatchObject({ groupId, rotationCommitted: true });
+});
 it("lists only approved local projects and requires both original plugin permissions and a separate review for a looser IM mode", async () => {
   const denied = await fixture();
   await expect(denied.request({ kind: "imProjects" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
@@ -347,6 +365,31 @@ async function imFixture() {
       enabled, bindingRevision, ownerCandidateId }, () => {});
   return { ...f, profiles, profile, botId, configure, settings };
 }
+it("keeps local model groups on the original IM channel and rejects its queued input after group retirement", async () => {
+  const f = await imFixture(), { request, botId } = f;
+  const { groups, groupId, config } = await pluginModelFixture(false, f);
+  f.configure(true);
+  const lane = { botId, routeKey: "workroom" };
+  const createRequest = { kind: "ensureLane", ...lane, chatType: "group" };
+  const route = { ...f.route, modelGroup: groupId };
+  await expect(request({ ...createRequest, routeOverride: { route: { ...route, agentDeviceId: "office" } } }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const channel = await request({ ...createRequest, routeOverride: { route } }) as { sessionId: string };
+  expect(channel).toMatchObject({ revision: 1, routeOverride: route });
+  expect(channel).not.toHaveProperty("modelBinding");
+  expect(groups.binding(channel.sessionId)).toMatchObject({ groupId, rotationCommitted: true });
+  await request({ kind: "setLaneModel", ...lane, expectedRevision: 1, route: "plugin-default" });
+  expect(groups.binding(channel.sessionId)).toBeUndefined();
+  await request({ kind: "setLaneModel", ...lane, expectedRevision: 2, route });
+  expect(groups.binding(channel.sessionId)).toMatchObject({ groupId, rotationCommitted: true });
+  f.store.setQueuePaused({ sessionId: channel.sessionId, paused: true, reason: "Hold IM group", traceId: "test" });
+  const run = await request({ kind: "send", taskId: channel.sessionId, lane, requestKey: "group-input", expectedRevision: 3,
+    text: "Review", relay: { sender: { isOwner: false, id: "guest" } } }) as { runId: string };
+  const queued = f.store.findQueueItemByRunId(channel.sessionId, run.runId)!;
+  f.tasks.assertQueueCurrent(queued);
+  groups.save(config.revision, []);
+  expect(() => f.tasks.assertQueueCurrent(queued)).toThrow();
+});
 it("fences plugin IM changes to an authenticated owner, exact revisions and original approved package over Connect", async () => {
   const f = await imFixture(), { extensionId, botId } = f;
   const connections = { authenticate: (header?: string) => {

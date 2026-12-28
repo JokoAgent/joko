@@ -7,6 +7,7 @@ import type { OperationalStore, PartnerProfileRecord, PartnerStore, StoredSessio
 import type { PartnerManager } from "./partner-manager.js";
 import type { SessionHost } from "./session-host.js";
 import { ExtensionTaskFailure, type ExtensionTaskOwner, type ExtensionTaskRoute } from "./extension-tasks.js";
+import { sameTaskModel, type ExtensionModelAssignment, type ExtensionModelBinding, type ExtensionTaskModels } from "./extension-task-models.js";
 
 const BINDINGS = "extension-im-bindings.v1", CHANNELS = "extension-im-channels.v1", RESTARTS = "extension-im-restarts.v1";
 const hash = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -35,6 +36,7 @@ type Reference = z.infer<typeof reference>;
 type Ensure = Extract<z.infer<typeof requests>, { kind: "ensureLane" }>;
 interface Lane extends Reference {
   readonly sessionId: string; readonly chatType: "direct" | "group"; readonly target: "canonical" | "channel";
+  readonly modelBinding?: ExtensionModelBinding;
   readonly title: string; readonly isOwnerLane: boolean; readonly revision: number; readonly routeOverride?: ExtensionTaskRoute;
   readonly archivedAt?: string;
 }
@@ -76,6 +78,7 @@ export class ExtensionImLanes {
     readonly assertOwner: (owner: ExtensionTaskOwner) => void; readonly assertProject: (extensionId: string, sessionId: string) => void;
     readonly approval: (id: string) => string; readonly assertTarget: (extensionId: string, targetId: string) => void;
     readonly redact: (text: string) => string; readonly route: (input: unknown) => ExtensionTaskRoute;
+    readonly models: ExtensionTaskModels;
   }) {}
 
   #get(owner: ExtensionTaskOwner, botId: string) {
@@ -162,7 +165,13 @@ export class ExtensionImLanes {
       || lane.sessionId !== taskId || lane.target !== admission.target || lane.isOwnerLane !== admission.isOwnerLane
       || admission.chatType !== undefined && lane.chatType !== admission.chatType
       || dispatch && (this.restarting(taskId) || lane.revision !== admission.revision)) return stale();
-    return this.#task(binding, lane);
+    const task = this.#task(binding, lane);
+    if (dispatch && lane.target === "channel") {
+      const current = this.options.host.getSessionRuntimeControl(taskId);
+      if (!current.effective || current.pending) return stale();
+      if (lane.modelBinding || lane.routeOverride) this.options.models.assertBound(taskId, current.effective, lane.modelBinding);
+    }
+    return task;
   }
   assertSender(owner: ExtensionTaskOwner, admission: ExtensionImAdmission, relay: unknown): void {
     const binding = this.#binding(owner, admission.botId);
@@ -173,7 +182,7 @@ export class ExtensionImLanes {
   }
   restarting(sessionId: string): boolean { return !!this.options.store.findSetting("service", RESTARTS, sessionId); }
   #public(lane: Lane) {
-    const { archivedAt, ...fields } = lane;
+    const { archivedAt, modelBinding: _binding, ...fields } = lane;
     const archived = archivedAt !== undefined && archivedAt === this.#lastMessage(lane.sessionId);
     return { ...fields, archived };
   }
@@ -194,16 +203,18 @@ export class ExtensionImLanes {
   }
   #local(route: unknown): ExtensionTaskRoute {
     const selected = this.options.route(route);
-    if (this.options.store.getBackend(selected.backendId).descriptor.adapterKind === "hosted") return denied("Plugin IM requires a local model.");
+    if (selected.agentDeviceId || this.options.store.getBackend(selected.backendId).descriptor.adapterKind === "hosted")
+      return denied("Plugin IM requires a local model.");
     return selected;
   }
   #default(profile: PartnerProfileRecord) {
     const route = profile.capabilities.modelChain[0];
     if (!route) return stale();
     return this.#local({ backendId: route.backendId, providerId: route.providerId, modelId: route.modelId,
-      effort: route.effort, fastMode: route.fastMode });
+      effort: route.effort, fastMode: route.fastMode, ...(route.taskModelGroupId && { modelGroup: route.taskModelGroupId }) });
   }
-  async #guest(binding: Binding, profile: PartnerProfileRecord, request: Ensure, route: ExtensionTaskRoute, guard: () => void, adopt: (sessionId: string) => void) {
+  async #guest(binding: Binding, profile: PartnerProfileRecord, request: Ensure, selection: ExtensionModelAssignment, guard: () => void, adopt: (sessionId: string) => void) {
+    const route = selection.route;
     const key = hash([binding.generation, request.routeKey]), operationId = "extension-im-" + key, targetId = "extension-im-target-" + key;
     const existing = this.options.store.findOperation(operationId);
     if (existing) throw new ExtensionTaskFailure("RECONCILING", "Check the original channel creation before retrying.");
@@ -216,14 +227,16 @@ export class ExtensionImLanes {
     guard();
     await this.options.host.registerTarget({ id: targetId, backendId: route.backendId, displayName: profile.displayName,
       workspaceRoot: root, managed: true, trusted: true });
-    const current = () => { guard(); this.#assertDirectory(targetId, directory); this.options.assertTarget(binding.extensionId, targetId); this.#local(route); };
+    const current = () => { guard(); selection.check(); this.#assertDirectory(targetId, directory); this.options.assertTarget(binding.extensionId, targetId); this.#local(route); };
     current();
     const result = await this.options.host.createServiceSession({ operationId, serviceKind: "extension", targetId, ...route,
       title: (request.title ?? request.routeKey).slice(0, 200), permissionMode: "ask", planMode: false, hidden: true,
       appendSystemPrompt: profile.identitySource, assertServiceScope: current,
+      ...(selection.binding && { runtimeBackendId: route.backendId, explicitModelSourceKey: selection.binding.selectionKey }),
       onExtensionAdmitted: (store, task) => {
         current();
         store.setSetting("service", CHANNELS, task.descriptor.id, { generation: binding.generation, targetId, directory, routeKey: request.routeKey });
+        selection.bind(task.descriptor.id);
         adopt(task.descriptor.id);
       } });
     current();
@@ -280,8 +293,11 @@ export class ExtensionImLanes {
       }
       if (binding.lanes.length >= 512) return invalid();
       const routeOverride = request.routeOverride && this.#local(request.routeOverride.route);
+      const selection = target === "canonical" || isOwnerLane && !routeOverride ? undefined
+        : await this.options.models.prepare(routeOverride ?? this.#default(profile), "", owner.signal);
+      guard();
       const lane = (sessionId: string): Lane => ({ sessionId, botId: request.botId, routeKey: request.routeKey, chatType: request.chatType, target,
-        title: request.title ?? request.routeKey, revision: 1, isOwnerLane, routeOverride });
+        title: request.title ?? request.routeKey, revision: 1, isOwnerLane, routeOverride, modelBinding: selection?.binding });
       if (target === "canonical") {
         if (!profile.canonicalSessionId) return stale();
         return save(lane(profile.canonicalSessionId));
@@ -298,10 +314,10 @@ export class ExtensionImLanes {
           } });
         current();
         if (!routeOverride) return this.#public(lane(task.id));
-        await this.#applyModel(task.id, routeOverride, current);
-        return save(lane(task.id));
+        await this.#applyModel(task.id, selection!, current);
+        return this.options.store.transaction(() => { selection!.bind(task.id); return save(lane(task.id)); });
       }
-      const sessionId = await this.#guest(binding, profile, request, routeOverride ?? this.#default(profile), guard, id => save(lane(id)));
+      const sessionId = await this.#guest(binding, profile, request, selection!, guard, id => save(lane(id)));
       return this.#public(lane(sessionId));
     }
     if (!previous || previous.revision !== request.expectedRevision) return stale();
@@ -321,13 +337,24 @@ export class ExtensionImLanes {
       });
     }
     const routeOverride = request.route === "plugin-default" ? undefined : this.#local(request.route);
-    await this.#applyModel(sessionId, routeOverride ?? this.#default(profile), () => { guard(); this.#task(binding, previous); });
-    return save({ ...previous, revision, routeOverride });
+    const originalRuntime = this.options.host.getSessionRuntimeControl(sessionId);
+    const selection = await this.options.models.prepare(routeOverride ?? this.#default(profile), "", owner.signal);
+    if (this.options.host.getSessionRuntimeControl(sessionId).generation !== originalRuntime.generation
+      || this.options.store.listRuns({ sessionId, activeOnly: true, limit: 1 }).length) return stale();
+    await this.#applyModel(sessionId, selection, () => { guard(); this.#task(binding, previous); });
+    return this.options.store.transaction(() => {
+      selection.bind(sessionId);
+      return save({ ...previous, revision, routeOverride, modelBinding: selection.binding });
+    });
   }
-  async #applyModel(sessionId: string, route: ExtensionTaskRoute, guard: () => void) {
-    guard();
+  async #applyModel(sessionId: string, selection: ExtensionModelAssignment, guard: () => void) {
+    const route = selection.route;
+    const current = () => { guard(); selection.check(); this.#local(route); };
+    current();
     await this.options.host.setSessionRuntimeControl({ sessionId, expectedGeneration: this.options.host.getSessionRuntimeControl(sessionId).generation,
-      patch: route, source: "agent", assertAuthority: () => { guard(); this.#local(route); } });
-    guard();
+      patch: route, source: "agent", ...(selection.binding?.modelGroup && { routeActor: "model-group" as const }), assertAuthority: current });
+    current();
+    const active = this.options.host.getSessionRuntimeControl(sessionId);
+    if (active.pending || !active.effective || !sameTaskModel(active.effective, route)) return stale();
   }
 }

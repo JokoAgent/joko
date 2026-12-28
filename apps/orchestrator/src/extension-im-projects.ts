@@ -88,7 +88,8 @@ export class ExtensionImProjects {
   }
   #route(owner: ExtensionTaskOwner, project: ReturnType<ExtensionImProjects["read"]>, selected?: unknown) {
     const route = this.options.resolve(owner, selected ?? project.route);
-    if (route.backendId !== project.backendId) fail("ROUTE_UNAVAILABLE", "The selected model belongs to another Backend.");
+    if (route.agentDeviceId || route.backendId !== project.backendId || this.options.store.getBackend(route.backendId).descriptor.adapterKind === "hosted")
+      fail("ROUTE_UNAVAILABLE", "The selected model must run on the original local project Backend.");
     return route;
   }
   config(owner: ExtensionTaskOwner, id: unknown) {
