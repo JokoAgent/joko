@@ -352,12 +352,6 @@ export class PartnerImportManager {
     const context: PartnerImportEffectContext = { snapshot, selection, creationJson, publicationRedactions: masks, assertOwner };
     const redact = () => createEnvironmentRedactor(masks);
     const pass = async (reconcile: boolean) => this.options.runPass(partnerId, async () => {
-    if (snapshot.source.kind === "openclaw" && this.options.storage.readReceipt(selection.requestId)?.checkpointSaved) {
-      // Older checkpoints may lack the source's Discord masks. Re-read the
-      // same source when available before publishing any remaining copies.
-      try { extendRedactions(masks, await createImportSourceReader(this.#readers(assertOwner)).readRedactions(snapshot.source)); }
-      catch { assertOwner(); }
-    }
     assertOwner(); const effects = await this.options.effects(context); assertOwner();
     const deps: TransferDeps = {
       ...effects, assertOwner,

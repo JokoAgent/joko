@@ -489,17 +489,16 @@ describe("native import service and owning effects", () => {
       typeof value === "bigint" ? value.toString() : value);
     for (const token of [direct, override, referenced]) expect(publication).not.toContain(token);
 
-    // Simulate a retained checkpoint created before source credential masking.
-    await f.storage.environment.update(partner.id, () => {}, (environment) => {
-      const pending = environment.pendingImport!;
-      const snapshot = JSON.parse(pending.snapshotJson) as Record<string, unknown>;
-      delete snapshot.publicationRedactions;
-      pending.snapshotJson = JSON.stringify(snapshot);
-      environment.contentRedactions = {};
-    });
+    const reopened = await f.reopenImports();
+    const environment = await reopened.storage.environment.read(partner.id, () => {});
+    const snapshot = JSON.parse(environment!.pendingImport!.snapshotJson) as { publicationRedactions: Record<string, string> };
+    expect(Object.values(snapshot.publicationRedactions)).toEqual(expect.arrayContaining([direct, override, referenced]));
+    expect(Object.values(snapshot.publicationRedactions)).not.toContain(publicNote);
+    await writeFile(join(root, "openclaw.json"), "{}");
+    await writeFile(join(root, ".env"), "");
     failMemory = false;
-    await f.api.retry(selection.requestId, false, signal);
-    expect((await f.imports.waitForRequest(selection.requestId)).status).toBe("complete");
+    await reopened.api.retry(selection.requestId, false, signal);
+    expect((await reopened.manager.waitForRequest(selection.requestId)).status).toBe("complete");
     const body = f.memory.list(partner.homeTargetId).find((entry) => entry.body.includes("Retained records."))!.body;
     expect(body).toContain(publicNote);
     expect(body).not.toContain(override);
