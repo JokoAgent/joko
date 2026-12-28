@@ -1698,6 +1698,20 @@ export function createConnectServices(application: OrchestratorApplication, proj
   }
   application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
+    ...(dependencies.remoteHosts && { ssh: {
+      hostRevision: (targetId, hostId) => dependencies.remoteHosts!.get(targetId, hostId).revision,
+      publish: (previous, current, nameOnly) => {
+        const { id } = targetWorkspaceRegistration(current);
+        const ready = dependencies.workspaceService.listRegistrations().find(item => item.id === id);
+        const expected = current.descriptor.remoteWorkspace, actual = ready?.remote?.binding;
+        if (expected?.kind !== "ssh" || actual?.kind !== "ssh" || ready?.remote?.targetId !== current.descriptor.id
+          || expected.hostTargetId !== actual.hostTargetId || expected.hostId !== actual.hostId || expected.workspaceRoot !== actual.workspaceRoot) return;
+        dependencies.workspaceService.changeRemoteDisplayName(id, current.descriptor.displayName);
+        if (nameOnly && dependencies.store.getBackend(current.descriptor.backendId).descriptor.adapterKind === "codex") {
+          dependencies.sessionHost.adoptTargetDisplayNameChange(previous, current);
+        }
+      }
+    } }),
     workspaces: dependencies.workspaceService,
     directories: {
       manager: dependencies.sessionHost.extraDirectories,

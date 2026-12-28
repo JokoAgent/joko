@@ -1977,6 +1977,74 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await read(roots.b))).toMatchObject({ errorCode: "UNTRUSTED_TARGET" });
   });
 
+  it("binds an SSH project profile and its automatic artwork to the encoded Host, remote path and original task", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "ssh-owner", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const path = "/srv/Docs: v2", hostId = "build:team/02", key = "remote:" + encodeURIComponent(hostId) + ":" + path;
+    const binding = { kind: "ssh", hostTargetId: "target-a", hostId, workspaceRoot: path } as const;
+    const target = { ...store.getTarget("target-b").descriptor, id: "ssh-target", displayName: "Docs: v2", remoteWorkspace: binding,
+      workspaceRoot: join(roots.base, "private-fallback") };
+    const original = store.upsertTarget(target, { projectIcon: "symbol:Rocket", workspaceId: "ssh-workspace" });
+    const preview = vi.fn(async (file: string) => {
+      if (file !== "favicon.svg") throw new Error("Missing");
+      return { entry: { path: file }, text: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>' };
+    });
+    const workspaces = { listRegistrations: () => [{ id: "ssh-workspace", trusted: true, remote: { binding } }],
+      capturePreviewAuthority: vi.fn(async () => ({ identity: "ssh-original", assertCurrent: vi.fn(), preview })) } as unknown as WorkspaceService;
+    let revision = 2n;
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const publish = vi.fn(), ssh = { publish: vi.fn(), hostRevision: vi.fn(() => revision) };
+    const manager = new ExtraDirectoryManager(store);
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(), revoke: () => () => {},
+      directories: { manager, refresh: vi.fn() }, ssh, publish, workspaces, redact: text => text });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "ssh-input", runId: "current", attemptId: "attempt" }, effectIdentity: "a".repeat(64) };
+    const read = (project_key = key) => callNested(provider, "get_project_info", { project_key }, input);
+    const write = (request: string, value: unknown, field = "profile") =>
+      callNested(provider, "update_project_info", { project_key: key, field, value }, { ...input, requestIdentity: request.repeat(64) });
+    const icon = () => callNested(provider, "get_project_icon", { project_key: key }, input);
+    const info = resultData(await read());
+    expect(info).toMatchObject({ project: { project_key: key, device: "local", main_directory: path, name: null,
+      directories: [], directories_supported: false, icon: "symbol:Rocket", notifications_muted: false } });
+    expect(JSON.stringify(info)).not.toContain("private-fallback");
+    expect(ssh.hostRevision).toHaveBeenLastCalledWith("target-a", hostId);
+    expect(errorData(await callNested(provider, "update_project_info", { project_key: key, field: "name", value: "No" },
+      { ...input, ...context(), requestIdentity: "0".repeat(64) }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    for (const bad of ["remote:bad%:/", "remote:build:team:/srv", "remote:build%3Ateam%2F02:/srv/../srv/Docs: v2",
+      "remote:another:" + path, "local:" + target.workspaceRoot]) expect(errorData(await read(bad))).toBeDefined();
+    expect(errorData(await write("1", { name: "No", directories: [{ path: roots.b, access: "write" }] })))
+      .toMatchObject({ errorCode: "UNSUPPORTED_CAPABILITY" });
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await icon())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(preview).not.toHaveBeenCalled();
+    expect(resultData(await icon())).toMatchObject({ icon: { kind: "local", source: "favicon.svg", image: expect.stringMatching(/^data:image\/png/u) } });
+    expect(workspaces.capturePreviewAuthority).toHaveBeenCalledWith("ssh-workspace", expect.any(AbortSignal));
+    approve.mockImplementationOnce(async () => { revision++; return true; });
+    expect(errorData(await write("2", { name: "Stale" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.getTarget(target.id)).toEqual(original);
+    const profile = { name: "Imported", icon: "text:IM" };
+    expect(resultData(await write("3", profile))).toMatchObject({ saved: true, replayed: false });
+    expect(resultData(await write("3", profile))).toMatchObject({ replayed: true });
+    expect(ssh.publish).toHaveBeenCalledOnce();
+    expect(ssh.publish).toHaveBeenCalledWith(original, store.getTarget(target.id), false);
+    expect(publish).not.toHaveBeenCalled();
+    expect(resultData(await write("4", true, "notificationsMuted"))).toMatchObject({ saved: true });
+    expect(resultData(await read())).toMatchObject({ project: { ...profile, notifications_muted: true } });
+    expect(resultData(await write("5", "", "name"))).toMatchObject({ saved: true });
+    expect(store.getTarget(target.id).descriptor).toEqual(target);
+    for (const [request] of approve.mock.calls) {
+      expect(request).toMatchObject({ connectionId: connection.id, queueId: "ssh-input", summary: expect.stringContaining(path) });
+      expect(request.summary).toContain(hostId);
+      expect(request.summary).not.toContain("private-fallback");
+    }
+    store.upsertTarget({ ...target, id: "duplicate", remoteWorkspace: { ...binding, hostTargetId: "target-b" } });
+    expect(errorData(await read())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(errorData(await write("6", "Wrong", "name"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  });
+
   it("reads and edits a reviewed local profile atomically and preserves existing roots, task choices and workbench grants", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "profile", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });

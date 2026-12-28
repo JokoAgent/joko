@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
+import { basename, posix } from "node:path";
 import { capabilityNames, supportedExtraDirectoryAccessModes } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord, type StoredTarget } from "@joko/store";
@@ -12,7 +12,8 @@ import { prepareProjectIcon, projectProfileMetadata, type ProjectProfilePatch } 
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperProjectServices } from "./session-helper-project-changes.js";
-import { captureLocalProject, hiddenWithProject, localProjectKey, projectIdentity, projectVisibilityMetadata } from "./session-helper-projects.js";
+import { captureLocalProject, captureSshProject, hiddenWithProject, localProjectKey, projectAddress,
+  projectIdentity, projectVisibilityMetadata } from "./session-helper-projects.js";
 
 export type ProjectInfoAction = "get_project_info" | "get_project_icon" | "update_project_info";
 type Fields = Readonly<Record<string, unknown>>;
@@ -50,7 +51,8 @@ function parseDirectories(value: unknown, root: string, redact: (text: string) =
   return parsed;
 }
 
-export async function parseProjectChange(field: unknown, value: unknown, path: string, redact: (text: string) => string, create = false) {
+export async function parseProjectChange(field: unknown, value: unknown, path: string, redact: (text: string) => string,
+  create = false, ssh = false) {
   let profile: Fields;
   if (field === "profile" && record(value) && Object.keys(value).length
     && Object.keys(value).every(key => ["name", "icon", "directories"].includes(key))) profile = value;
@@ -63,7 +65,7 @@ export async function parseProjectChange(field: unknown, value: unknown, path: s
     if (typeof profile.name !== "string" || profile.name.length > 80 || !ordinaryText(profile.name, redact)) {
       throw invalid("Use a public name of up to 80 characters.");
     }
-    name = profile.name.trim() || basename(path) || path;
+    name = profile.name.trim() || (ssh ? posix.basename(path) : basename(path)) || path;
   }
   if (Object.hasOwn(profile, "icon")) {
     if (profile.icon === null) icon = "";
@@ -109,9 +111,12 @@ export async function projectInfoAction(services: HelperProjectServices, pending
   const { connection, assertCurrent } = owner;
   assertCurrent();
   const projectKey = args.project_key;
-  const path = typeof projectKey === "string" && projectKey.startsWith("local:") ? projectKey.slice(6) : "";
-  if (path.length > 4096 || !isAbsolute(path) || !ordinaryText(path, redact)) throw invalid("Use local: followed by the exact registered project path.");
-  const before = captureLocalProject(store, path);
+  const { hostId, path } = projectAddress(projectKey, redact);
+  if (!ordinaryText(path, redact) || hostId && !ordinaryText(hostId, redact)) throw invalid("Use a public project key.");
+  if (hostId && (!services.ssh || action === "create_project")) throw unsupported();
+  const capture = () => hostId ? captureSshProject(store, hostId, path, services.ssh!.hostRevision) : captureLocalProject(store, path);
+  const before = capture();
+  const location = hostId ? "SSH   " + hostId + "\n" + path : path;
   const target = before.root.descriptor;
   if (action === "get_project_icon") {
     const input = context.inputQueueItem;
@@ -123,7 +128,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     const check = () => {
       active.throwIfAborted();
       assertCurrent();
-      if (captureLocalProject(store, path).stamp !== before.stamp) throw changed();
+      if (capture().stamp !== before.stamp) throw changed();
     };
     const zh = persistedLocale(store) === "zh-CN";
     const ask = async (origin?: string) => {
@@ -133,7 +138,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
         tool: action, assertCurrent: check,
         title: origin ? zh ? "联网查找项目图标？" : "Look online for a project icon?"
           : zh ? "允许读取其他项目的自动图标？" : "Read another project's automatic icon?",
-        summary: [redact(path), ...(origin ? [redact(origin)] : []),
+        summary: [redact(location), ...(origin ? [redact(origin)] : []),
           zh ? "将向当前任务返回来源和缩略图，保留原设置。" : "Return the source and thumbnail to this task. Keep the current settings."].join("\n")
       }, active);
       check();
@@ -148,16 +153,16 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       return { icon: { ...icon, source: redact(icon.source) } };
     } finally { detach(); }
   }
-  const snapshot = directories?.manager.projectSnapshot(target.id);
+  const snapshot = hostId ? undefined : directories?.manager.projectSnapshot(target.id);
   const rows = snapshot?.records ?? [];
   if (action === "get_project_info") {
     const metadata = record(before.root.metadata) ? before.root.metadata : {};
     const modes = supportedExtraDirectoryAccessModes(store.getBackend(target.backendId).descriptor.capabilities.get(capabilityNames.workspaceExtraDirs));
     return { project: { project_key: projectKey, device: "local", main_directory: path, settings_version: 9,
-      name: target.displayName === (basename(path) || path) ? null : redact(target.displayName),
+      name: target.displayName === ((hostId ? posix.basename(path) : basename(path)) || path) ? null : redact(target.displayName),
       icon: typeof metadata.projectIcon === "string" ? metadata.projectIcon : null,
       directories: rows.map(row => ({ path: redact(row.path), access: row.access === "read_write" ? "write" : "read" })),
-      directories_supported: !!directories && (modes.length > 0 || rows.length > 0),
+      directories_supported: !!snapshot && (modes.length > 0 || rows.length > 0),
       notifications_muted: metadata.projectNotificationsMuted === true } };
   }
   const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
@@ -191,7 +196,8 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     };
     check();
     if (store.findOperation(id)) return await present(execute(() => { throw changed(); }));
-    const change = await parseProjectChange(args.field, args.value, path, redact, restore);
+    if (hostId && record(args.value) && Object.hasOwn(args.value, "directories")) throw unsupported();
+    const change = await parseProjectChange(args.field, args.value, path, redact, restore, !!hostId);
     const { name, patch, directories: next } = change;
     check();
     const additions: string[] = [];
@@ -207,7 +213,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
     }
     const checkReviewed = () => {
       check();
-      if (captureLocalProject(store, path).stamp !== before.stamp
+      if (capture().stamp !== before.stamp
         || next && directories?.manager.projectSnapshot(target.id).stamp !== snapshot?.stamp) throw changed();
       checkNewRoots(services, before.root, additions);
     };
@@ -217,7 +223,7 @@ export async function projectInfoAction(services: HelperProjectServices, pending
       id: "helper-project-profile-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation: context.generation,
       tool: action, assertCurrent: checkReviewed, ...(next && { risk: "high" as const }),
       title: restore ? zh ? "恢复并更新项目？" : "Restore and update the project?" : zh ? "保存项目设置？" : "Save project settings?",
-      summary: describeProjectChange(zh, path, change, rows, redact)
+      summary: describeProjectChange(zh, location, change, rows, redact)
     }, active);
     check();
     if (!approved) return await present(execute(() => ({ approved: false })));
@@ -248,7 +254,11 @@ export async function projectInfoAction(services: HelperProjectServices, pending
         return { approved: true, saved: true, ...(refresh && { refresh: target.id }) };
       });
       if (committed !== undefined) {
-        if (displayName !== target.displayName) publish(projectIdentity(before.root), path, displayName);
+        if (displayName !== target.displayName) {
+          if (hostId) services.ssh!.publish(before.root, store.getTarget(target.id),
+            patch.projectIcon === undefined && patch.projectNotificationsMuted === undefined);
+          else publish(projectIdentity(before.root), path, displayName);
+        }
         if (target.id === context.targetId) context.acceptProjectProfile?.(committed, displayName, patch);
       }
       return await present(result);

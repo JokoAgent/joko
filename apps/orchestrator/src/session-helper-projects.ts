@@ -43,6 +43,46 @@ export function captureLocalProject(store: OperationalStore, path: string) {
   return { root, rows, stamp };
 }
 
+// SSH workspaces have a separate service-node fallback directory. It must
+// never participate in a key, a lookup, a permission summary or a reply.
+export function captureSshProject(store: OperationalStore, hostId: string, path: string,
+  hostRevision: (targetId: string, hostId: string) => bigint) {
+  const unavailable = () => new SessionHelperError("PRECONDITION_FAILED", "Review the registered SSH project and Host.");
+  const rows = store.listTargets().filter(row => {
+    const binding = row.descriptor.remoteWorkspace;
+    return visibleProject(row, true, true) && binding?.kind === "ssh" && binding.hostId === hostId && binding.workspaceRoot === path;
+  });
+  const root = rows.length === 1 ? rows[0] : rows.find(row => row.descriptor.id === projectIdentity(row));
+  const binding = root?.descriptor.remoteWorkspace;
+  if (!root || binding?.kind !== "ssh" || rows.some(row => {
+    const item = row.descriptor.remoteWorkspace;
+    return projectIdentity(row) !== projectIdentity(root) || item?.kind !== "ssh" || item.hostTargetId !== binding.hostTargetId;
+  })) throw unavailable();
+  const source = store.findTarget(binding.hostTargetId);
+  if (!source || isTargetDeleted(source)) throw unavailable();
+  let revision: bigint;
+  try { revision = hostRevision(binding.hostTargetId, hostId); } catch { throw unavailable(); }
+  if (revision < 1n) throw unavailable();
+  const stamp = JSON.stringify([binding.hostTargetId, source.revision.toString(), revision.toString(),
+    rows.map(row => [row.descriptor.id, row.revision.toString()]).sort()]);
+  return { root, rows, stamp };
+}
+
+export function projectAddress(key: unknown, redact: (text: string) => string) {
+  const invalid = () => new SessionHelperError("INVALID_ARGS", "Use local:<absolute path> or remote:<encoded SSH Host ID>:<absolute path>.");
+  if (typeof key !== "string" || !text(key) || key !== redact(key)) throw invalid();
+  if (key.startsWith("local:") && isAbsolute(key.slice(6))) return { path: key.slice(6) };
+  if (!key.startsWith("remote:")) throw invalid();
+  const separator = key.indexOf(":", 7);
+  if (separator <= 7) throw invalid();
+  const encoded = key.slice(7, separator), path = key.slice(separator + 1);
+  let hostId: string;
+  try { hostId = decodeURIComponent(encoded); } catch { throw invalid(); }
+  if (!text(hostId) || hostId !== redact(hostId) || encodeURIComponent(hostId) !== encoded
+    || !posix.isAbsolute(path) || path !== posix.normalize(path) || path.length > 1 && path.endsWith("/")) throw invalid();
+  return { hostId, path };
+}
+
 // Hiding a project changes navigation only. Keep the Backend variants together,
 // without bringing back a variant that had already been independently archived.
 export function projectVisibilityMetadata(row: StoredTarget, archivedAt: number | undefined) {

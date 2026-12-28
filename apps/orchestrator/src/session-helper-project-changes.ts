@@ -16,6 +16,10 @@ import type { WorkspaceService } from "./workspace-service.js";
 
 export interface HelperProjectServices {
   store: OperationalStore;
+  ssh?: {
+    hostRevision(targetId: string, hostId: string): bigint;
+    publish(previous: import("@joko/store").StoredTarget, current: import("@joko/store").StoredTarget, nameOnly: boolean): void;
+  };
   workspaces?: WorkspaceService;
   directories?: { manager: ExtraDirectoryManager; refresh: (targetId: string) => Promise<void> };
   registration?: ProjectRegistration;
