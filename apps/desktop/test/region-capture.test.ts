@@ -35,7 +35,21 @@ const capture = vi.hoisted(() => {
 });
 vi.mock("electron", () => capture.electron);
 
-import { DesktopRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+
+it("offers desktop capture on local X11 only and rejects Wayland, forwarded addresses and malformed screens", () => {
+  for (const display of [":0", ":9.0", ":12345.99"]) {
+    expect(supportsRegionCapture("linux", { DISPLAY: display, XDG_SESSION_TYPE: "x11" })).toBe(true);
+    for (const mixed of [{ XDG_SESSION_TYPE: "Wayland " }, { WAYLAND_DISPLAY: "wayland-0" }, { WAYLAND_SOCKET: "0" }, { XWAYLAND_DISPLAY: ":2" }]) {
+      expect(supportsRegionCapture("linux", { DISPLAY: display, ...mixed })).toBe(false);
+    }
+  }
+  for (const display of [undefined, "", "localhost:10.0", "127.0.0.1:0", "unix:0", ":0\n", ":123456", ":7.100", " :10", ":0."]) {
+    expect(supportsRegionCapture("linux", { DISPLAY: display })).toBe(false);
+  }
+  for (const platform of ["darwin", "win32"]) expect(supportsRegionCapture(platform, {})).toBe(true);
+  expect(supportsRegionCapture("freebsd", { DISPLAY: ":0" })).toBe(false);
+});
 
 it("keeps translation in the focused capture and resolves its target from the Desktop owner at export", async () => {
   const home = await mkdtemp(join(tmpdir(), "joko-capture-"));

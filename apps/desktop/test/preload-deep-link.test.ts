@@ -228,6 +228,16 @@ function delivery(documentOccurrence: string, deliveryOccurrence = 1): unknown {
 
 const NATIVE_TASK_PROJECTION_REVISION = 7;
 
+it("exposes X11 capture only to the primary document with the native session capability", async () => {
+  const linux = (owner: string, ...args: string[]) => loadPreload(owner, undefined, "en", "linux", undefined, undefined, undefined, null, args);
+  expect(linux("primary").exposed["regionCapture"]).toBeUndefined();
+  expect(linux("primary", "--joko-linux-away-guard").exposed["regionCapture"]).toBeUndefined();
+  expect(linux("", "--joko-x11-region-capture").exposed["regionCapture"]).toBeUndefined();
+  const attached = linux("primary", "--joko-x11-region-capture");
+  await (attached.exposed["regionCapture"] as { start(): Promise<void> }).start();
+  expect(attached.invoke).toHaveBeenCalledWith("joko:region-capture:start", "primary");
+});
+
 function loadPreload(
   documentOccurrence: string,
   crypto: {
@@ -239,7 +249,8 @@ function loadPreload(
   nativeGamepadOccurrence: unknown = "native-gamepad-document",
   openWithOccurrence: unknown = "00000000-0000-4000-8000-000000000010",
   linkspanCapture: unknown = false,
-  formDocument: unknown = null
+  formDocument: unknown = null,
+  argv: readonly string[] = []
 ): {
   readonly exposed: Readonly<Record<string, unknown>>;
   readonly deepLinks: DeepLinkApi;
@@ -312,7 +323,7 @@ function loadPreload(
       if (specifier !== "electron") throw new Error(`Unexpected preload dependency: ${specifier}`);
       return electron;
     },
-    process: { platform, argv: [] },
+    process: { platform, argv },
     crypto,
     console,
     Object,

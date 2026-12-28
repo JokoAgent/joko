@@ -323,6 +323,55 @@ async function gamepadChildProcesses(parent: number, executable: string): Promis
   return children.filter((_, index) => paths[index] === executable);
 }
 
+// Only the workflow's private Xvfb screen and clipboard may be sampled.
+const x11PackagedIt = process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"
+  && process.env.JOKO_DESKTOP_CI_XVFB === "1" ? packagedIt : it.skip;
+x11PackagedIt("captures the owned X11 display through Settings and reopens its saved translation target", { timeout: 150_000 }, async () => {
+  expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
+  expect(process.env.XDG_SESSION_TYPE).toBe("x11");
+  fixture = await OrchestratorE2eFixture.start();
+  const { application } = await launchSettingsDesktop();
+  const main = await application.firstWindow();
+  expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+  await pairSettingsDesktop(main, fixture);
+  await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
+  const row = main.locator('[data-shortcut-id="capture-region"]');
+  const open = async () => {
+    await row.getByRole("button", { name: /^(Capture now|开始截图)$/u }).click();
+    const capture = await waitFor(async () => application.windows().find(page => !page.isClosed()
+      && URL.canParse(page.url()) && new URL(page.url()).pathname === "/region-capture.html"),
+    page => page !== undefined, "the native selection on the private X11 display", 20_000);
+    if (!capture) throw new Error("Missing packaged capture window");
+    await capture.locator("#full").click();
+    await capture.locator("#capture-task-actions summary").click();
+    await capture.locator("#translation-language").waitFor({ state: "visible" });
+    return capture;
+  };
+  await application.evaluate(({ clipboard }) => clipboard.clear());
+  const first = await open(), language = first.locator("#translation-language");
+  expect(await language.inputValue()).toBe("ui");
+  await language.selectOption("pt-PT");
+  await expect.poll(async () => [await language.isEnabled(), await language.inputValue(), await first.locator("#status").textContent()])
+    .toEqual([true, "pt-PT", ""]);
+  await first.locator("#capture-task-actions summary").click();
+  await first.locator("#copy").click({ noWaitAfter: true });
+  await expect.poll(() => first.isClosed(), { timeout: 10_000 }).toBe(true);
+  const copied = await application.evaluate(({ clipboard }) => {
+    const image = clipboard.readImage();
+    const bitmap = image.toBitmap();
+    const colors = new Set<number>();
+    for (let i = 0; i + 3 < bitmap.length && colors.size < 10; i += 4) colors.add(bitmap.readUInt32LE(i) & 0x00ffffff);
+    return { ...image.getSize(), distinct: colors.size };
+  });
+  expect(copied).toEqual({ width: 1280, height: 1024, distinct: 10 });
+  const reopened = await open();
+  expect(await reopened.locator("#translation-language").inputValue()).toBe("pt-PT");
+  await reopened.keyboard.press("Escape");
+  await expect.poll(() => reopened.isClosed()).toBe(true);
+  expect(await row.isVisible()).toBe(true);
+  expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
+});
+
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
   const owner = await fixture.pair("Packaged Vim observer");

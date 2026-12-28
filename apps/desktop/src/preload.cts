@@ -475,7 +475,8 @@ const desktopApi = Object.freeze({
       return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.sessionHistoryNavigate, receive); };
     }
   }) } : {}),
-  ...(mainDocumentOccurrence !== undefined && (process.platform === "darwin" || process.platform === "win32") ? { regionCapture: Object.freeze({
+  ...(mainDocumentOccurrence !== undefined && (process.platform === "darwin" || process.platform === "win32"
+    || process.platform === "linux" && process.argv.includes("--joko-x11-region-capture")) ? { regionCapture: Object.freeze({
     configure: (owner: string | null, accelerator: string | null): Promise<boolean> =>
       ipcRenderer.invoke("joko:region-capture:configure", mainDocumentOccurrence, owner, accelerator).then(parseDesktopBoolean),
     start: (): Promise<void> => ipcRenderer.invoke("joko:region-capture:start", mainDocumentOccurrence).then(() => undefined),

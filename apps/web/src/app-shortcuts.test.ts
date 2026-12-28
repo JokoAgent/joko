@@ -133,6 +133,28 @@ describe("application shortcut registry", () => {
     expect(findAppShortcutConflict("toggle-right-sidebar", chord, prior, "win32")).toBe("new-maker");
   });
 
+  it("enables X11 capture only in its owning Desktop and yields both defaults and saved conflicts to user actions", () => {
+    const platform = "linux";
+    const desktop: { platform: string; regionCapture?: object } = { platform };
+    vi.stubGlobal("window", { jokoDesktop: desktop });
+    try {
+      expect(isAppShortcutAvailableOnPlatform("capture-region", platform)).toBe(false);
+      desktop.regionCapture = {};
+      const defaults = effectiveAppShortcutCombos("capture-region", {}, platform);
+      expect(defaults).toEqual([{ code: "KeyA", ctrl: false, alt: true, shift: true, meta: false }]);
+      const value = defaults[0]!, custom = { ...value, code: "KeyD" };
+      expect(findAppShortcutConflict("focus-composer", value, {}, platform)).toBeNull();
+      expect(effectiveAppShortcutCombos("capture-region", { "focus-composer": value }, platform)).toEqual([]);
+      expect(effectiveAppShortcutCombos("capture-region", { "capture-region": custom }, platform)).toEqual([custom]);
+      expect(effectiveAppShortcutCombos("capture-region", { "capture-region": custom, "focus-composer": custom }, platform)).toEqual([]);
+      expect(effectiveAppShortcutCombos("capture-region", { [partnerShortcutId("helper")]: value }, platform)).toEqual([]);
+      expect(effectiveAppShortcutCombos("capture-region", { "capture-region": null }, platform)).toEqual([]);
+      expect(visibleAppShortcutDefinitions(platform).some(row => row.id === "capture-region")).toBe(true);
+      desktop.platform = "win32";
+      expect(isAppShortcutAvailableOnPlatform("capture-region", platform)).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("keeps platform defaults and exact physical-key matching", () => {
     expect(effectiveAppShortcutCombos("open-terminal", {}, "darwin")).toEqual([
       { code: "Backquote", meta: false, ctrl: true, alt: false, shift: false }

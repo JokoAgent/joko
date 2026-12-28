@@ -2740,7 +2740,7 @@ jobs:
           fi
           if [[ "$RUNNER_OS" == 'Linux' ]]; then
             export XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY='' JOKO_DESKTOP_SMOKE_NO_SANDBOX=1
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh dbus-run-session -- bash scripts/ci/run-linux-keyring.sh pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh dbus-run-session -- bash scripts/ci/run-linux-keyring.sh env JOKO_DESKTOP_CI_XVFB=1 pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
           else
             pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
           fi 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/packaged-desktop-regressions.log"

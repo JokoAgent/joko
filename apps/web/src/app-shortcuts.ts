@@ -194,7 +194,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   definition("open-task-new-window", "app", () => []),
   definition("focus-composer", "app", platform => [modCombo("KeyJ", platform)], { yieldsToUserBindings: true }),
   definition("capture-region", "app", (platform) => [combo("KeyA", platform === "darwin"
-    ? { ctrl: true, shift: true } : { alt: true, shift: true })], { menuBacked: true, platforms: ["darwin", "win32"] }),
+    ? { ctrl: true, shift: true } : { alt: true, shift: true })], { menuBacked: true, platforms: ["darwin", "win32", "linux"] }),
   definition("away-guard", "app", () => [combo("KeyL", { ctrl: true, shift: true })], {
     platforms: ["darwin"],
     yieldsToUserBindings: true
@@ -263,6 +263,9 @@ export function isAppShortcutId(value: unknown): value is AppShortcutId {
 
 export function isAppShortcutAvailableOnPlatform(id: AppShortcutId, platform: AppShortcutPlatform): boolean {
   if (isPartnerShortcutId(id)) return true;
+  if (platform === "linux" && id === "capture-region") {
+    return typeof window !== "undefined" && window.jokoDesktop?.platform === "linux" && window.jokoDesktop.regionCapture !== undefined;
+  }
   const platforms = APP_SHORTCUT_DEFINITIONS[id].platforms;
   return platforms === undefined || platforms.includes(platform);
 }
@@ -354,14 +357,16 @@ export function effectiveAppShortcutCombos(
   if (!isAppShortcutAvailableOnPlatform(id, platform)) return [];
   const override = overrides?.[id];
   if (override === null) return [];
-  if (override !== undefined) return [override];
+  const x11Capture = id === "capture-region" && platform === "linux";
+  if (override !== undefined && !x11Capture) return [override];
   if (isPartnerShortcutId(id)) return [];
   const definitionValue = APP_SHORTCUT_DEFINITIONS[id];
-  const defaults = definitionValue.defaultCombos(platform);
-  if (definitionValue.yieldsToUserBindings !== true) return defaults;
+  const defaults = override ? [override] : definitionValue.defaultCombos(platform);
+  if (!x11Capture && definitionValue.yieldsToUserBindings !== true) return defaults;
   return defaults.filter((defaultCombo) => {
     for (const otherDefinition of APP_SHORTCUT_DEFINITION_LIST) {
-      if (otherDefinition.id === id || !appShortcutScopesOverlap(definitionValue.scope, otherDefinition.scope)) continue;
+      if (otherDefinition.id === id || !appShortcutScopesOverlap(definitionValue.scope, otherDefinition.scope)
+        || !isAppShortcutAvailableOnPlatform(otherDefinition.id, platform)) continue;
       const otherOverride = overrides?.[otherDefinition.id];
       if (otherOverride !== undefined && otherOverride !== null && appShortcutCombosEqual(defaultCombo, otherOverride)) return false;
     }
@@ -686,7 +691,8 @@ export function findAppShortcutConflict(
   for (const otherDefinition of APP_SHORTCUT_DEFINITION_LIST) {
     if (otherDefinition.id === id || !isAppShortcutAvailableOnPlatform(otherDefinition.id, platform)) continue;
     if (!appShortcutScopesOverlap(selfScope, otherDefinition.scope)) continue;
-    if (otherDefinition.yieldsToUserBindings === true && overrides[otherDefinition.id] === undefined) continue;
+    if ((otherDefinition.yieldsToUserBindings === true || platform === "linux" && otherDefinition.id === "capture-region")
+      && overrides[otherDefinition.id] === undefined) continue;
     if (effectiveAppShortcutCombos(otherDefinition.id, overrides, platform).some((candidate) => appShortcutCombosEqual(candidate, comboValue))) {
       return otherDefinition.id;
     }

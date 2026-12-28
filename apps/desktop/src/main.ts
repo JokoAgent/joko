@@ -271,7 +271,7 @@ import {
 import { DesktopWallpaperStore } from "./wallpaper-store.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
 import { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
-import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.js";
+import { DesktopRegionCapture, supportsRegionCapture, type RegionCaptureNode } from "./region-capture.js";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
@@ -1484,7 +1484,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     await desktopRemoteDesktopViewerPreferences.initialize();
     registerIpc();
-    if (process.platform === "darwin" || process.platform === "win32") {
+    if (supportsRegionCapture(process.platform, process.env)) {
       initializeRegionCapture();
     }
     installMicrophoneLifecycle();
@@ -1596,6 +1596,7 @@ function createWindow(): void {
     workArea: bounds => screen.getDisplayMatching(bounds).workArea
   });
   const appearance = ordinaryWindowStartupAppearance();
+  if (process.platform === "linux" && desktopRegionCapture) appearance.additionalArguments?.push("--joko-x11-region-capture");
   const window = new BrowserWindow({
     ...startup.bounds,
     backgroundColor: appearance.backgroundColor,
@@ -9437,6 +9438,7 @@ function configureRegionCaptureShortcut(): boolean {
   const accelerator = selectedRegionCaptureShortcut === undefined
     ? process.platform === "darwin" ? "Control+Shift+A" : "Alt+Shift+A" : selectedRegionCaptureShortcut;
   if (desktopRegionCapture === undefined || accelerator === null || applicationMenuConfigurationState.snapshot().configuration.shortcutRecording
+    || process.platform === "linux" && selectedRegionCaptureShortcut === undefined
     || packagedSmoke || externalPackagedE2e || quitting) {
     unregisterRegionCaptureShortcut();
     return accelerator === null;

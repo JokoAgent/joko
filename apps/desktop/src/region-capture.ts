@@ -4,6 +4,12 @@ import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isScreenshotLanguage, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
+import { waylandSession } from "./wayland-voice-shortcut.js";
+
+export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) {
+  return platform === "win32" || platform === "darwin" || (platform === "linux" && !waylandSession(platform, env)
+    && /^:\d{1,5}(?:\.\d{1,2})?$/u.test(env.DISPLAY ?? ""));
+}
 
 const MAX_IMAGE_PIXELS = 36_000_000;
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
