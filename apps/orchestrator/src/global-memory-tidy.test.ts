@@ -1,12 +1,94 @@
-import { MemoryTidyFailureReason, MemoryTidyOutcome, MemoryTidyTrigger } from "@joko/contracts";
+import { randomUUID } from "node:crypto";
+import { appDefaultModelRouteId, MemoryTidyFailureReason, MemoryTidyOutcome, MemoryTidyTrigger } from "@joko/contracts";
+import { JokoError, type NativeTextInferenceInput, type ProviderAccountUsageSnapshot } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { GlobalMemoryTidy, TidyInferenceError, type TidyHome } from "./global-memory-tidy.js";
 import { tidyStatus } from "./global-memory-tidy-contract.js";
+import { createTidyInference } from "./global-memory-tidy-routes.js";
+import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
+import { InferenceFailure } from "./personalization-inference.js";
 
 const stores: OperationalStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 const day = 86_400_000;
+function routes() {
+  const choice = (backendId: string, modelId: string) => {
+    const ref = { backendId, providerId: "provider", modelId };
+    return { ...ref, id: appDefaultModelRouteId(ref), effort: "", fastMode: false, efforts: [], supportsFastMode: false, instanceGeneration: 7 };
+  };
+  const first = choice("first", "standard"), preferred = choice("second", "preferred"), third = choice("second", "small");
+  const picker = { generation: randomUUID(), current: preferred, choices: [first, preferred, preferred, third] };
+  const source = (backendId: string, agentKind: string): ProviderGroupDirectorySource => ({
+    key: backendId, backendId, nativeBackendId: backendId, nativeBackendInstanceGeneration: 7, providerId: "provider",
+    kind: "local", nodeId: "local", displayName: "Local", providerName: "Provider", agentKind, available: true, remotelyEnabled: false,
+    accessKind: "subscription", assertCurrent: vi.fn(),
+    models: picker.choices.filter(row => row.backendId === backendId).map(row => ({ providerId: row.providerId, modelId: row.modelId,
+      displayName: row.modelId, api: "text", contextWindow: 8192, maxOutputTokens: 4096, supportsImages: false, thinkingLevels: [], cost: {} }))
+  });
+  const sources = [source("first", "pi"), source("second", "codex")];
+  const readLocal = vi.fn<ProviderGroupQuotaReader["options"]["readLocal"]>(async () => undefined);
+  const readRemote = vi.fn(), modelEnabled = vi.fn(() => true);
+  const directory = new ProviderGroupDirectory({ sources: () => sources, modelEnabled, ownerGeneration: () => "owner",
+    quotas: new ProviderGroupQuotaReader({ readLocal, readRemote, now: () => 10_000 }), running: () => 0 });
+  const infer = vi.fn(async (_id: string, _input: NativeTextInferenceInput) => "NO_CHANGES"), ready = vi.fn(() => true);
+  const run = createTidyInference({ directory, defaults: { reviewPartnerDefaults: () => picker }, infer, ready, system: "Review" });
+  const controller = new AbortController();
+  return { picker, sources, infer, ready, readLocal, readRemote, modelEnabled, controller,
+    execute: () => run("Private home", controller.signal, () => {}, 360_000) };
+}
+it("uses the current local tidy route unless the exact model window is exhausted and coalesces account reads", async () => {
+  const f = routes();
+  const usage: ProviderAccountUsageSnapshot = { providerId: "provider", observedAt: 10_000,
+    modelWindows: [{ modelId: "preferred", displayName: "Selected", window: { usedPercent: 100, resetAt: 20_000 } }] };
+  f.readLocal.mockImplementation(async member => member.backendId === "second" ? usage : undefined);
+  await f.execute();
+  expect(f.readLocal).toHaveBeenCalledTimes(2);
+  expect(f.infer).toHaveBeenCalledExactlyOnceWith("first", expect.objectContaining({ modelId: "standard", purpose: "memory_tidy" }));
+  f.readLocal.mockRejectedValue(new Error("quota offline"));
+  await f.execute();
+  expect(f.infer).toHaveBeenLastCalledWith("second", expect.objectContaining({ modelId: "preferred" }));
+  expect(f.readRemote).not.toHaveBeenCalled();
+});
+it.each(["device", "share", "plugin-acp", "hosted", "disabled"] as const)("never releases tidy input to a %s route", async kind => {
+  const f = routes();
+  if (kind === "disabled") f.modelEnabled.mockReturnValue(false);
+  else f.sources.splice(0, 2, ...f.sources.map(source => kind === "device" || kind === "share" ? { ...source, kind } : { ...source, agentKind: kind }));
+  await expect(f.execute()).rejects.toMatchObject({ reason: "no-model" });
+  expect(f.infer).not.toHaveBeenCalled(); expect(f.readLocal).not.toHaveBeenCalled(); expect(f.readRemote).not.toHaveBeenCalled();
+});
+it("distinguishes an unready local service from an empty model list and skips quota for a single route", async () => {
+  const f = routes(); f.ready.mockReturnValue(false);
+  await expect(f.execute()).rejects.toMatchObject({ reason: "not-ready" });
+  f.ready.mockReturnValue(true); f.picker.choices.splice(1); await f.execute();
+  expect(f.infer).toHaveBeenCalledExactlyOnceWith("first", expect.objectContaining({ modelId: "standard" }));
+  expect(f.readLocal).not.toHaveBeenCalled();
+});
+it.each(["picker", "revoked", "replaced", "aborted"] as const)("stops before dispatch when quota inspection ends with the original route %s", async change => {
+  const f = routes();
+  f.readLocal.mockImplementationOnce(async () => {
+    if (change === "picker") f.picker.generation = randomUUID();
+    if (change === "revoked") f.modelEnabled.mockReturnValue(false);
+    if (change === "replaced") f.sources[1] = { ...f.sources[1]!, nativeBackendInstanceGeneration: 8 };
+    if (change === "aborted") f.controller.abort();
+    throw new Error("quota unavailable");
+  });
+  await expect(f.execute()).rejects.toThrow(); expect(f.infer).not.toHaveBeenCalled();
+});
+const limited = (phase: string, stateMayHaveChanged: boolean) => new JokoError({ code: "USAGE_LIMIT", message: "Limit", phase,
+  stateMayHaveChanged, retryable: false, recovery: "Wait" });
+it("tries each distinct local model once only after a definite pre-start limit and preserves the limited outcome", async () => {
+  const f = routes();
+  f.infer.mockRejectedValue(limited("session_start", false));
+  await expect(f.execute()).rejects.toMatchObject({ reason: "usage-limited" });
+  expect(f.infer.mock.calls.map(([id, input]) => [id, input.modelId])).toEqual([["second", "preferred"], ["first", "standard"], ["second", "small"]]);
+});
+it.each([limited("turn", false), limited("session_start", true), new InferenceFailure("HTTP_429"), new InferenceFailure("TIMEOUT"),
+  new Error("USAGE_LIMIT")])("does not resend tidy input after an uncertain or terminal failure %#", async error => {
+  const f = routes(); f.infer.mockRejectedValueOnce(error);
+  await expect(f.execute()).rejects.toThrow(); expect(f.infer).toHaveBeenCalledOnce();
+});
 function setup() {
   const store = new OperationalStore(":memory:"); stores.push(store);
   const owner = store.createConnection({ id: "desktop", name: "Desktop", authKeyDigest: "private-digest" });

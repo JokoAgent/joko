@@ -3961,7 +3961,7 @@ export async function createOrchestratorApplication(
   appDefaultModels = new AppDefaultModelCoordinator(store, () => sessionHost.appDefaultModelChoices(), () => partners.followAppDefaultModel());
   helperPartners = partners;
   globalMemoryTidy = createGlobalMemoryTidy({ store, partners, memory: makerMemory, skills: partnerSkills, learning: partnerLearning, nightly,
-    appDefaults: appDefaultModels, registry: backendInstances, routes: modelRoutes });
+    appDefaults: appDefaultModels, directory: providerGroups.directory, registry: backendInstances, routes: modelRoutes });
   const unregisterAppDefaultModelTools = mcpRouter.registerBridgeToolProvider(new AppDefaultModelTools(appDefaultModels, partnerProfileTools));
   const partnerWorkingStatus = new PartnerWorkingStatusManager({ store, directory: partnerStore, partners, auxiliary: auxiliaryText });
   partnerGroupWorkspaces = new PartnerGroupWorkspaces(store, config.dataDirectory);
