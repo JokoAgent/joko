@@ -92,7 +92,7 @@ export class CollaborationGoalManagerError extends Error {
 export interface CollaborationGoalManagerOptions {
   readonly partners?: CollaborationPartners;
   readonly assertWorkerAdmission?: (leadSessionId: string) => void;
-  readonly pluginFollowUps?: () => Pick<ExtensionTasks, "noteWorkerFollowUp" | "workerFollowUp" | "admitWorkerFollowUp">;
+  readonly pluginFollowUps?: () => Pick<ExtensionTasks, "noteWorkerFollowUp" | "workerFollowUp" | "admitWorkerFollowUp" | "modelDirectory" | "prepareWorkerModel">;
   readonly store: OperationalStore;
   readonly sessionHost: Pick<
     SessionHost,
@@ -324,6 +324,11 @@ export class CollaborationGoalManager {
     if (item.backendAcceptedAt !== undefined || item.state === "completed" || item.state === "backend_accepted") return { state: "delivered" };
     if (item.state === "dispatching" || item.state === "dispatch_unknown") return { state: "unknown" };
     return { state: "not_delivered" };
+  }
+
+  #assertPluginWorkerPlan(store: OperationalStore, leadId: string, input: Parameters<typeof assertExtensionWorkerPlan>[2]) {
+    if (!isExtensionTaskControlled(store, leadId)) return false;
+    return assertExtensionWorkerPlan(store, leadId, input, this.#pluginFollowUps?.().modelDirectory);
   }
 
   ownsRuntimeRoute(session: SessionDescriptor): boolean {
@@ -579,7 +584,7 @@ export class CollaborationGoalManager {
       assertWorkerPermission();
       const resolvedRoute = { ...input.route, permissionMode: resolvedPermissionMode };
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
+      this.#assertPluginWorkerPlan(this.#store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
       if (input.taskModelGroupId !== undefined) {
         const id = input.taskModelGroupId;
         if (!id || id !== id.trim() || id.length > 96 || /[\p{Cc}\u2028\u2029]/u.test(id)) {
@@ -643,7 +648,7 @@ export class CollaborationGoalManager {
             assertWorkerPermission();
             assertWorkerHost();
             this.#assertWorkerReview(lead.targetId, workspace, input.expectedProjectFingerprint);
-            const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
+            const goalLimitCountsRuntimes = this.#assertPluginWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
             const currentPartner = capturePartner();
             if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));
             const paired = pairedWorkers(store);
@@ -725,7 +730,7 @@ export class CollaborationGoalManager {
       (store) => {
         const current = store.getCollaborationWorker(input.workerId);
         this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-        assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...current, existingWorkerId: current.id,
+        this.#assertPluginWorkerPlan(store, input.callerLeadSessionId, { ...current, existingWorkerId: current.id,
           label: input.label ?? current.label, assignment: input.assignment ?? current.assignment, route: current });
         if (input.label !== undefined && store.getCollaborationGoal(current.goalId).leadSessionId === input.callerLeadSessionId) {
           assertPairedWorkerLabelAvailable(current.goalId, input.label, pairedWorkers(store, current.goalId));
@@ -803,7 +808,7 @@ export class CollaborationGoalManager {
       const current = this.#store.getCollaborationWorker(input.workerId);
       const assertCurrent = () => { assertCaller?.(); const worker = this.#store.getCollaborationWorker(input.workerId); this.#assertWorkerAdmission?.(input.callerLeadSessionId);
         if (worker.sessionId) this.#sessionHost.assertGroupWorkerCurrent?.(worker.sessionId);
-        assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: worker }); };
+        this.#assertPluginWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: worker }); };
       assertCurrent();
       const currentGoal = this.#store.getCollaborationGoal(current.goalId);
       if (currentGoal.leadSessionId !== input.callerLeadSessionId) {
@@ -1072,7 +1077,7 @@ export class CollaborationGoalManager {
       this.#sessionHost.assertGroupWorkerCurrent?.(sessionId);
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
       const session = this.#store.getSession(sessionId).descriptor;
-      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: session });
+      this.#assertPluginWorkerPlan(this.#store, input.callerLeadSessionId, { ...worker, existingWorkerId: worker.id, route: session });
       if (imageSelection && (session.remoteWorkspace || this.#store.getTarget(session.targetId).descriptor.remoteWorkspace)) {
         throw new AuthorizationError("Images require an original local Worker project.");
       }
@@ -1095,7 +1100,7 @@ export class CollaborationGoalManager {
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             const currentWorker = store.getCollaborationWorker(worker.id);
             if (imageSelection) this.#activeWorkerLead(currentWorker, sessionId);
-            assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...currentWorker, existingWorkerId: worker.id, route: store.getSession(sessionId).descriptor });
+            this.#assertPluginWorkerPlan(store, input.callerLeadSessionId, { ...currentWorker, existingWorkerId: worker.id, route: store.getSession(sessionId).descriptor });
             if (initialImages) store.adoptCollaborationInitialImages(worker.id, sessionId, result.runId);
             else for (const { blob } of prompt.images) store.adoptSessionArtifact({ blob, sessionId, runId: result.runId });
             const dispatch = store.createCollaborationDispatch({
@@ -1193,7 +1198,7 @@ export class CollaborationGoalManager {
       }
       this.#sessionHost.assertGroupWorkerCurrent?.(worker.sessionId);
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
-      assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, {
+      this.#assertPluginWorkerPlan(this.#store, input.callerLeadSessionId, {
         ...worker,
         existingWorkerId: worker.id,
         route: this.#store.getSession(worker.sessionId).descriptor
@@ -1224,7 +1229,7 @@ export class CollaborationGoalManager {
           assertCaller?.();
           this.#assertWorkerAdmission?.(input.callerLeadSessionId);
           const currentWorker = store.getCollaborationWorker(admittedWorker.id);
-          assertExtensionWorkerPlan(store, input.callerLeadSessionId, {
+          this.#assertPluginWorkerPlan(store, input.callerLeadSessionId, {
             ...currentWorker,
             existingWorkerId: admittedWorker.id,
             route: store.getSession(admittedWorker.sessionId!).descriptor
@@ -1707,8 +1712,13 @@ export class CollaborationGoalManager {
       const inheritedGroup = worker.providerId === undefined ? partner?.capabilities.modelChain[0]?.taskModelGroupId : undefined;
       const taskModelGroupId = isRecord(operation.body) && typeof operation.body["taskModelGroupId"] === "string"
         ? operation.body["taskModelGroupId"] : inheritedGroup;
+      const plugin = isExtensionTaskControlled(this.#store, goal.leadSessionId);
+      const pluginModel = plugin && sessionOperation?.status !== "completed"
+        ? await this.#pluginFollowUps?.().prepareWorkerModel(goal.leadSessionId, worker.label, this.#store.readCollaborationInitialImages(workerId) !== undefined)
+        : undefined;
       const assertScope = () => {
         assertCaller?.();
+        pluginModel?.check();
         this.#assertWorkerAdmission?.(goal.leadSessionId);
         const owner = this.#store.getCollaborationGoal(goal.id), lead = this.#store.getSession(goal.leadSessionId).descriptor;
         const current = this.#store.getCollaborationWorker(workerId), project = this.#store.getTarget(current.targetId);
@@ -1722,7 +1732,7 @@ export class CollaborationGoalManager {
         if (taskModelGroupId !== undefined && (project.descriptor.remoteWorkspace || project.descriptor.backendId !== current.backendId)) {
           throw new AuthorizationError("The Worker model group requires its original local project Backend.");
         }
-        assertExtensionWorkerPlan(this.#store, goal.leadSessionId, { ...current, existingWorkerId: current.id, route: current,
+        this.#assertPluginWorkerPlan(this.#store, goal.leadSessionId, { ...current, existingWorkerId: current.id, route: current,
           ...(taskModelGroupId === undefined ? {} : { taskModelGroupId }) });
       };
       const adopt = (store: OperationalStore, session: StoredSession, routed: boolean, originalGroup?: ProviderGroupStore) => {
@@ -1750,10 +1760,18 @@ export class CollaborationGoalManager {
         operationId: sessionOperationId,
         serviceKind: "collaboration",
         ...(partner && { workerPartnerIdentity: partner.identitySource }),
-        ...(taskModelGroupId === undefined ? {} : { workerModelGroup: {
+        ...(taskModelGroupId === undefined || pluginModel ? {} : { workerModelGroup: {
           groupId: taskModelGroupId, hasImages: this.#store.readCollaborationInitialImages(workerId) !== undefined
         } }),
-        ...(!isExtensionTaskControlled(this.#store, goal.leadSessionId) ? {
+        ...(pluginModel ? {
+          runtimeBackendId: worker.backendId, explicitModelSourceKey: pluginModel.key,
+          providerId: pluginModel.route.providerId, modelId: pluginModel.route.modelId,
+          onGroupWorkerAdmitted: (store, session) => {
+            assertScope();
+            pluginModel.bind(session.descriptor.id);
+            adopt(store, session, false);
+          }
+        } : !plugin ? {
           onGroupWorkerAdmitted: (store, session) => { adopt(store, session, taskModelGroupId === undefined); }
         } : {}),
         ...(isExtensionTaskControlled(this.#store, goal.leadSessionId) && this.#store.getSession(goal.leadSessionId).descriptor.hidden ? { hidden: true } : {}),

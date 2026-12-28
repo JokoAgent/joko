@@ -91,11 +91,12 @@ export class ExtensionTaskModels {
       ...((group ? group.modelSourceKey : source) && { controllerDeviceId }) };
   }
 
-  async prepare(route: ExtensionTaskRoute, controllerDeviceId: string, signal: AbortSignal, localBackendId?: string): Promise<ExtensionModelAssignment> {
+  async prepare(route: ExtensionTaskRoute, controllerDeviceId: string, signal: AbortSignal, localBackendId?: string,
+    worker?: { readonly hasImages: boolean }): Promise<ExtensionModelAssignment> {
     if (localBackendId && (route.backendId !== localBackendId || route.agentDeviceId || controllerDeviceId)) return this.unavailable();
     // A caller can supply a concrete fallback along with a group name. The
     // fallback must be authorized on its own. Never drop a reviewed device key.
-    if (route.modelGroup && !this.#catalog(controllerDeviceId).modelGroups.some(item => item.groupId === route.modelGroup)
+    if (!worker && route.modelGroup && !this.#catalog(controllerDeviceId).modelGroups.some(item => item.groupId === route.modelGroup)
         && (!route.selectionKey || !route.agentDeviceId && route.selectionKey === localGroupKey(route.modelGroup))) {
       const { modelGroup: _group, selectionKey: _key, ...concrete } = route;
       return this.prepare(concrete, controllerDeviceId, signal, localBackendId);
@@ -105,8 +106,8 @@ export class ExtensionTaskModels {
     const { modelGroup, selectionKey } = binding;
     if (modelGroup) {
       const offered = this.#offered().filter(item => !localBackendId || item.route.backendId === localBackendId);
-      const assignment = await resolveCompanionGroup(this.routing, offered, modelGroup, false, signal,
-        binding.controllerDeviceId ? { store: this.store, controllerDeviceId, key: selectionKey } : undefined);
+      const assignment = await resolveCompanionGroup(this.routing, offered, modelGroup, worker?.hasImages ?? false, signal,
+        binding.controllerDeviceId ? { store: this.store, controllerDeviceId, key: selectionKey } : undefined, worker ? route : undefined);
       const check = () => {
         assignment.check();
         if (binding.controllerDeviceId && this.#catalog(controllerDeviceId).modelGroups

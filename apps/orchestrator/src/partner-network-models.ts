@@ -45,7 +45,7 @@ export function captureCompanionModel(store: OperationalStore, routing: Companio
   return active?.check;
 }
 
-const matches = (route: PartnerModelRouteRecord, backendId: string, providerId: string, modelId: string) =>
+const matches = (route: Pick<PartnerModelRouteRecord, "backendId" | "providerId" | "modelId">, backendId: string, providerId: string, modelId: string) =>
   route.backendId === backendId && route.providerId === providerId && route.modelId === modelId;
 
 export function companionCatalog(store: OperationalStore, routing: CompanionRouting | undefined, controllerDeviceId: string,
@@ -84,7 +84,8 @@ export function companionCatalog(store: OperationalStore, routing: CompanionRout
 /** Saved Home-only groups never acquire another computer automatically.
  * A separately confirmed group must still have its exact approved sources. */
 export async function resolveCompanionGroup(routing: CompanionRouting | undefined, models: Models, id: string, hasImages: boolean,
-  signal: AbortSignal, remote?: { store: OperationalStore; controllerDeviceId: string; key: string }) {
+  signal: AbortSignal, remote?: { store: OperationalStore; controllerDeviceId: string; key: string },
+  reservation?: Pick<PartnerModelRouteRecord, "backendId" | "providerId" | "modelId">) {
   const groups = routing?.groups, selection = groups?.savedSelection(id);
   if (!groups || !selection) throw unavailable();
   const catalog = remote && companionCatalog(remote.store, routing, remote.controllerDeviceId, models, true);
@@ -93,6 +94,7 @@ export async function resolveCompanionGroup(routing: CompanionRouting | undefine
   const offered = catalog?.models ?? models;
   const assignment = await groups.resolve({ ...selection, hasImages }, { signal, requireReady: true,
     accepts: (source, model) => (source.kind === "local" || group?.sourceBackendIds.includes(source.backendId) === true)
+      && (!reservation || matches(reservation, source.backendId, source.providerId, model.modelId))
       && (!hasImages || model.supportsImages) && offered.some(({ route }) => matches(route, source.backendId, source.providerId, model.modelId)) });
   if (!assignment) throw unavailable();
   assignment.assertCurrent();

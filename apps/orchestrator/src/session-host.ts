@@ -2832,8 +2832,11 @@ export class SessionHost {
     this.#assertOpen();
     input.assertServiceScope?.();
     if (input.explicitModelSourceKey !== undefined && (
-      !["messaging", "partner", "session_handoff", "extension"].includes(input.serviceKind) || !input.assertServiceScope
+      !["messaging", "partner", "session_handoff", "extension", "collaboration"].includes(input.serviceKind) || !input.assertServiceScope
       || input.serviceKind === "extension" && !input.onExtensionAdmitted
+      || input.serviceKind === "collaboration" && (!input.onGroupWorkerAdmitted || input.onPairedWorkerAdmitted
+        || input.workerModelGroup || input.workerWorkspace || input.nativeStart || input.worktree || input.workerPartnerIdentity
+        || input.runtimeBackendId !== this.#store.getTarget(input.targetId).descriptor.backendId)
       || !/^[a-f0-9]{64}$/u.test(input.explicitModelSourceKey) || !input.runtimeBackendId || !input.providerId || !input.modelId
       || input.savedModelGroupId !== undefined || input.catalogImport !== undefined
       || input.nativeStart && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference !== undefined)
@@ -17468,7 +17471,7 @@ export class SessionHost {
             if (workerWorkspace) store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
             groupAssignment?.commit();
             taskModelAssignment?.bind(sessionId);
-            if ((workerGroup || routedWorker()) && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
+            if ((workerGroup || routedWorker() || explicitSource) && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
             if (savedGroupId && taskModelAssignment && !creationCancelled) this.#providerGroups!.taskModels.commitBoundRotation(sessionId);
             this.#runtimeHandoffs.finishCreation(claim.operation.id);
             if ("onAdmitted" in input && input.onAdmitted !== undefined) input.onAdmitted(store, created);

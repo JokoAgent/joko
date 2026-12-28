@@ -1214,6 +1214,32 @@ it("reviews safe native reads against the registered task and revalidates approv
   release(); await expect(result).resolves.toMatchObject({ verdict: "block" });
   expect(() => authority.assertCurrent(revision)).toThrow();
 });
+it.each(["local-group", "device", "device-group"])("binds the plugin Worker's exact registered route and rejects a replaced source (%s)", async mode => {
+  const f = await pluginModelFixture(mode !== "local-group"), grouped = mode !== "device";
+  const model = f.tasks.preferences(f.extensionId, "controller").models.find(row => row.route.modelId === f.route.modelId
+    && (grouped ? row.route.modelGroup === f.groupId : !row.route.modelGroup))!.route;
+  f.tasks.updatePreferences(f.extensionId, 0n, { model, targetId: "workspace", permissionMode: "auto" }, () => {}, "controller");
+  const task = await f.request({ kind: "create", requestKey: "team", title: "Review team", hidden: true }) as { taskId: string };
+  const plan = { concurrency: 1, task: "Review README", items: [{ label: "review", workingDir: f.root, route: model, task: "Review README" }] };
+  await f.request({ kind: "setTeamPlan", taskId: task.taskId, plan });
+  const team = await f.request({ kind: "startTeam", taskId: task.taskId }) as ReturnType<CollaborationGoalManager["getTree"]>;
+  const target = f.store.listTargets().find(row => row.descriptor.id.startsWith("extension-team-target-"))!.descriptor;
+  const input = { operationId: "selected-worker", goalId: team.goal.id, callerLeadSessionId: task.taskId, expectedGoalRevision: team.goal.revision,
+    label: "review", role: "Review", assignment: "Review README", ...(grouped && { taskModelGroupId: f.groupId }),
+    route: { targetId: target.id, fastMode: model.fastMode, effort: model.effort, permissionMode: "auto" as const, planMode: false,
+      ...(!grouped && { providerId: model.providerId, modelId: model.modelId }) } };
+  await expect(f.teams.createWorker({ ...input, operationId: "other-worker", taskModelGroupId: "other" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const { worker } = await f.teams.createWorker(input);
+  expect(worker).toMatchObject({ backendId: model.backendId, providerId: model.providerId, modelId: model.modelId, targetId: target.id });
+  expect(f.groups.binding(worker.sessionId!)?.groupId).toBe(grouped ? f.groupId : undefined);
+  const queued = f.store.listQueueItems({ sessionId: worker.sessionId! })[0]!;
+  expect(queued.body.text).toContain("Review README");
+  f.tasks.assertQueueCurrent(queued);
+  expect((await f.teams.createWorker(input)).worker.id).toBe(worker.id);
+  if (mode === "local-group") f.groups.save(f.config.revision, []);
+  else f.regrant();
+  expect(() => f.tasks.assertQueueCurrent(queued)).toThrow();
+});
 it("creates real hidden team workers only in the approved immutable plan and reveals them on uninstall", async () => {
   const f = await fixture();
   f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, targetId: "workspace", permissionMode: "auto" }, () => {});

@@ -92,7 +92,8 @@ interface DirectoryApproval { readonly targetId: string; readonly revision: stri
 interface TeamPlan { readonly concurrency: number; readonly task?: string; readonly scope: string; readonly preferences: string;
   readonly coordinatorRoute: ExtensionTaskRoute;
   readonly directories: readonly DirectoryApproval[];
-  readonly items: readonly { readonly label: string; readonly targetId: string; readonly targetRevision: string; readonly route: ExtensionTaskRoute; readonly task?: string }[] }
+  readonly items: readonly { readonly label: string; readonly targetId: string; readonly targetRevision: string; readonly route: ExtensionTaskRoute;
+    readonly modelBinding?: ExtensionModelBinding; readonly task?: string }[] }
 const OPERATIONS = ["capabilities", "models", "open", "archive", "createPage", "updatePage", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex");
@@ -322,9 +323,9 @@ export class ExtensionTasks {
       if (task.descriptor.archived || task.descriptor.deletedAt || lead.descriptor.archived || lead.descriptor.deletedAt
         || !permissionAllowed(task.descriptor.permissionMode, preferences.permissionMode)) failure("PERMISSION_DENIED", "The native task exceeds its current plugin permission policy.");
       const sourceBound = !worker && !!receipt.modelBinding;
-      const route = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode }, sourceBound);
       const planReceipt = this.options.store.findSetting<{ readonly plan: TeamPlan; readonly settledLabels?: readonly string[] }>("service", PLANS, leadId), plan = planReceipt?.value.plan;
       const item = worker ? plan?.items.find(item => item.label === worker.label) : undefined;
+      const route = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode }, sourceBound || !!item?.modelBinding);
       const currentTarget = this.#target(task.descriptor.targetId, sourceBound ? undefined : route.backendId);
       const workspace = this.options.host.captureToolWorkspace({ sessionId, targetId: task.descriptor.targetId, generation: task.descriptor.binding.generation });
       workspace.assertCurrent(); if (workspace.remote) failure("PERMISSION_DENIED", "Plugin task native authority requires its approved local workspace.");
@@ -368,7 +369,7 @@ export class ExtensionTasks {
           || this.options.store.getCollaborationGoal(worker.goalId).status !== "active") {
           failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
         }
-        assertExtensionWorkerPlan(this.options.store, leadId, { ...worker, existingWorkerId: worker.id, route: task.descriptor });
+        assertExtensionWorkerPlan(this.options.store, leadId, { ...worker, existingWorkerId: worker.id, route: task.descriptor }, this.modelDirectory);
       }
       if (task.descriptor.permissionMode !== "auto") return { revision, policy };
       if (!plan) return failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing.");
@@ -530,7 +531,7 @@ export class ExtensionTasks {
       return this.options.host.captureOwnerInputConnection(owner.sourceSessionId, owner.sourceInput);
     } catch { return; }
   }
-  async prepareModel(owner: ExtensionTaskOwner, requested?: unknown, signal = owner.signal): Promise<ExtensionModelAssignment> {
+  #modelRequest(owner: ExtensionTaskOwner, requested?: unknown) {
     const saved = this.preferences(owner.extensionId).config;
     const origin = this.#origin(owner);
     let route: ExtensionTaskRoute;
@@ -547,11 +548,15 @@ export class ExtensionTasks {
       && (route.selectionKey === undefined || route.selectionKey === saved.model.selectionKey));
     if (followSaved && saved.model?.selectionKey) route = { ...route, selectionKey: saved.model.selectionKey };
     const controller = followSaved ? saved.modelControllerId : origin?.connection.deviceId;
+    return { route, controller, origin: followSaved ? undefined : origin };
+  }
+  async prepareModel(owner: ExtensionTaskOwner, requested?: unknown, signal = owner.signal): Promise<ExtensionModelAssignment> {
+    const { route, controller, origin } = this.#modelRequest(owner, requested);
     try {
       const assignment = await this.modelDirectory.prepare(route, controller ?? "", signal);
       const check = () => {
         signal.throwIfAborted(); owner.assertCurrent();
-        if (!followSaved && assignment.binding?.controllerDeviceId) origin?.assertCurrent();
+        if (assignment.binding?.controllerDeviceId) origin?.assertCurrent();
         try { assignment.check(); }
         catch { failure("ROUTE_UNAVAILABLE", "The chosen plugin model source changed."); }
       };
@@ -743,7 +748,7 @@ export class ExtensionTasks {
       if (worker && this.options.store.getRun(item.runId).descriptor.source !== "user") {
         const lead = this.options.store.getCollaborationGoal(worker.goalId).leadSessionId;
         this.assertTeamWorkerCurrent(lead);
-        assertExtensionWorkerPlan(this.options.store, lead, { ...worker, existingWorkerId: worker.id, route: this.options.store.getSession(item.sessionId).descriptor });
+        assertExtensionWorkerPlan(this.options.store, lead, { ...worker, existingWorkerId: worker.id, route: this.options.store.getSession(item.sessionId).descriptor }, this.modelDirectory);
       } else if (this.#receipt(item.sessionId) && this.options.store.getRun(item.runId).descriptor.source !== "user") {
         this.assertTeamWorkerCurrent(item.sessionId);
       }
@@ -759,6 +764,23 @@ export class ExtensionTasks {
     this.#assertModel(owner!, item.sessionId, true);
     this.options.projects?.assertEnabledForSession(receipt.extensionId, item.sessionId);
     if (task.planMode || !permissionAllowed(task.permissionMode, preferences.permissionMode)) failure("PERMISSION_DENIED", "The task exceeds the plugin permission policy.");
+  }
+  async prepareWorkerModel(leadSessionId: string, label: string, hasImages: boolean) {
+    const registered = this.options.store.findSetting<{ readonly plan: TeamPlan }>("service", PLANS, leadSessionId);
+    const item = registered?.value.plan.items.find(entry => entry.label === label);
+    if (!item?.modelBinding) return;
+    this.assertTeamWorkerCurrent(leadSessionId);
+    const selected = await this.modelDirectory.prepare(item.route, item.modelBinding.controllerDeviceId ?? "",
+      AbortSignal.timeout(30_000), undefined, { hasImages });
+    const check = () => {
+      this.assertTeamWorkerCurrent(leadSessionId);
+      if (this.options.store.findSetting("service", PLANS, leadSessionId)?.revision !== registered!.revision
+        || hash([selected.binding]) !== hash([item.modelBinding]) || !sameTaskModel(selected.route, item.route))
+        failure("STALE_REVISION", "The registered Worker model changed.");
+      selected.check();
+    };
+    check();
+    return { ...selected, check, key: item.modelBinding.selectionKey };
   }
   assertTeamWorkerCurrent(leadSessionId: string): void {
     const receipt = this.#receipt(leadSessionId);
@@ -1187,7 +1209,7 @@ export class ExtensionTasks {
         const goal = this.options.store.findActiveCollaborationGoalByLeadSession(task.descriptor.id);
         if (kind === "setTeamPlan") {
           const value = record(request.plan); exact(value, ["concurrency", "task", "items"]);
-          if (Buffer.byteLength(JSON.stringify(value)) > 1_048_576 || !Array.isArray(value.items) || value.items.length < 1 || value.items.length > 1000
+          if (JSON.stringify(value).length > 1_048_576 || !Array.isArray(value.items) || value.items.length < 1 || value.items.length > 1000
             || value.concurrency !== null && (!Number.isSafeInteger(value.concurrency) || Number(value.concurrency) < 1)) failure("INVALID_REQUEST", "Task team plan exceeds its supported budget.");
           const prior = this.options.store.findSetting<{ readonly fingerprint: string; readonly plan: TeamPlan }>("service", PLANS, task.descriptor.id)?.value;
           const fingerprint = hash(value);
@@ -1206,6 +1228,7 @@ export class ExtensionTasks {
             ...(approved && extra ? [{ targetId: approved.descriptor.id, revision: approved.revision.toString(), root: extra }] : [])];
           const current = () => {
             this.#assert(owner);
+            this.#assertModel(this.#receipt(task.descriptor.id)!, task.descriptor.id);
             const latest = this.preferences(owner.extensionId).config;
             if (taskScope(this.#own(owner, task.descriptor.id)) !== taskAuthority
               || allowedExtensionWorkerPermissionCeiling(task.descriptor.permissionMode, latest) === undefined
@@ -1224,7 +1247,17 @@ export class ExtensionTasks {
               && !(extra && relative(extra, requested) === ""))) {
               failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
             }
-            return { requested, route: this.#route(item.route), label: text(item.label, 64), ...(item.task !== undefined ? { task: text(item.task, 8000) } : {}) };
+            if (item.route === undefined) return failure("INVALID_REQUEST", "Each Worker needs a model route.");
+            const { route, controller, origin } = this.#modelRequest(owner, item.route);
+            const modelBinding = this.modelDirectory.select(route, controller ?? "", false);
+            const approvedRoute = modelBinding ? { ...route, selectionKey: modelBinding.selectionKey } : route;
+            const check = () => {
+              if (!modelBinding) return;
+              if (modelBinding.controllerDeviceId) origin?.assertCurrent();
+              if (hash([this.modelDirectory.select(approvedRoute, controller ?? "", true)]) !== hash([modelBinding]))
+                failure("STALE_REVISION", "The proposed Worker model changed.");
+            };
+            return { requested, route: approvedRoute, modelBinding, check, label: text(item.label, 64), ...(item.task !== undefined ? { task: text(item.task, 8000) } : {}) };
           });
           if (new Set(candidates.map(item => item.label)).size !== candidates.length) failure("INVALID_REQUEST", "Worker labels must be unique.");
           const staged: Array<{ readonly candidate: typeof candidates[number]; readonly target: TargetDescriptor;
@@ -1239,7 +1272,7 @@ export class ExtensionTasks {
             const targetId = `extension-team-target-${hash([owner.installation, directory, route.backendId])}`;
             const target = { id: targetId, backendId: route.backendId, workspaceRoot: directory, displayName: task.descriptor.title, managed: false, trusted: true };
             const generation = this.options.store.getBackend(route.backendId).descriptor.instanceGeneration;
-            await this.options.host.validateTarget(target, current);
+            await this.options.host.validateTarget(target, () => { current(); candidate.check(); });
             staged.push({ candidate, target, generation, dev: identity.dev, ino: identity.ino });
           }
           return this.options.store.transaction(store => {
@@ -1252,14 +1285,16 @@ export class ExtensionTasks {
               if (!identity.isDirectory() || identity.dev !== dev || identity.ino !== ino
                 || realpathSync(candidate.requested) !== target.workspaceRoot || realpathSync(target.workspaceRoot) !== target.workspaceRoot
                 || store.getBackend(target.backendId).descriptor.instanceGeneration !== generation) failure("STALE_REVISION", "The worker target directory changed.");
-              const route = this.#route(candidate.route);
+              candidate.check();
+              const route = this.#route(candidate.route, true);
               const existing = registered.get(target.id);
               const adopted = existing ? this.#target(target.id, target.backendId) : store.upsertTarget(target);
               if (adopted.descriptor.workspaceRoot !== target.workspaceRoot) failure("PERMISSION_DENIED", "The worker target directory changed.");
               registered.set(target.id, adopted);
-              return { label: candidate.label, targetId: target.id, targetRevision: adopted.revision.toString(), route, ...(candidate.task !== undefined ? { task: candidate.task } : {}) };
+              return { label: candidate.label, targetId: target.id, targetRevision: adopted.revision.toString(), route,
+                ...(candidate.modelBinding && { modelBinding: candidate.modelBinding }), ...(candidate.task !== undefined ? { task: candidate.task } : {}) };
             });
-            const coordinatorRoute = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode });
+            const coordinatorRoute = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode }, !!this.#receipt(task.descriptor.id)?.modelBinding);
             // A plugin can opt out of its own concurrency limit, never the host's maximum.
             const plan: TeamPlan = { concurrency: Math.min(Number(value.concurrency ?? 128), 128),
               ...(value.task !== undefined ? { task: text(value.task, 8000) } : {}), items, scope, preferences: preferenceStamp, directories, coordinatorRoute };
@@ -1506,18 +1541,29 @@ export function assertExtensionWorkerPlan(store: OperationalStore, leadSessionId
   readonly existingWorkerId?: string; readonly goalId?: string;
   readonly taskModelGroupId?: string;
   readonly route: { readonly targetId: string; readonly providerId?: string; readonly modelId?: string; readonly effort?: string; readonly fastMode: boolean | "ultrafast"; readonly permissionMode: string; readonly planMode: boolean };
-}): boolean {
+}, models?: ExtensionTaskModels): boolean {
   if (!isExtensionTaskControlled(store, leadSessionId)) return false;
-  if (input.taskModelGroupId !== undefined) failure("PERMISSION_DENIED", "The plugin Worker requires its approved concrete model route.");
   const receipt = store.findSetting<TaskReceipt>("service", TASKS, leadSessionId)?.value;
   const config = receipt ? store.findSetting<ExtensionTaskPreferences>("service", PREFS, receipt.extensionId)?.value : undefined;
   const registered = store.findSetting<{ readonly plan: TeamPlan; readonly settledLabels?: readonly string[] }>("service", PLANS, leadSessionId)?.value, plan = registered?.plan;
   const item = plan?.items.find(value => value.label === input.label), target = store.getTarget(input.route.targetId);
+  if (input.taskModelGroupId !== undefined && input.taskModelGroupId !== item?.modelBinding?.modelGroup)
+    failure("PERMISSION_DENIED", "The plugin Worker requires its approved concrete model route.");
+  const groupedRequest = input.taskModelGroupId !== undefined && input.route.providerId === undefined && input.route.modelId === undefined;
+  const concrete = groupedRequest && item ? item.route : input.route;
   const lead = store.getSession(leadSessionId);
   const root = realpathSync(lead.descriptor.worktree?.path ?? store.getTarget(lead.descriptor.targetId).descriptor.workspaceRoot), directory = realpathSync(target.descriptor.workspaceRoot);
   const extra = config?.targetId ? store.getTarget(config.targetId) : undefined;
   const child = relative(root, directory), within = !isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`);
-  const backend = store.getBackend(target.descriptor.backendId).descriptor, model = backend.models.find(value => value.providerId === input.route.providerId && value.modelId === input.route.modelId);
+  const backend = store.getBackend(target.descriptor.backendId).descriptor, model = backend.models.find(value => value.providerId === concrete.providerId && value.modelId === concrete.modelId);
+  if (item?.modelBinding) {
+    if (!models || hash([models.select(item.route, item.modelBinding.controllerDeviceId ?? "", true)]) !== hash([item.modelBinding]))
+      return failure("PERMISSION_DENIED", "The Worker's original model authorization has changed.");
+    const worker = input.existingWorkerId && store.getCollaborationWorker(input.existingWorkerId);
+    if (worker && worker.sessionId) models.assertBound(worker.sessionId, item.route, item.modelBinding);
+  } else if (backend.adapterKind === "hosted") {
+    return failure("PERMISSION_DENIED", "A Worker on another computer requires an approved model source.");
+  }
   const ceiling = allowedExtensionWorkerPermissionCeiling(lead.descriptor.permissionMode, config);
   const goal = store.findActiveCollaborationGoalByLeadSession(leadSessionId);
   const teamPermission = store.findSetting<TeamPermissionReceipt>("service", TEAM_PERMISSIONS, leadSessionId)?.value;
@@ -1538,7 +1584,7 @@ export function assertExtensionWorkerPlan(store: OperationalStore, leadSessionId
   }
   if (!plan) return false;
   if (!item || registered?.settledLabels?.includes(input.label) || item.targetId !== input.route.targetId
-    || target.descriptor.backendId !== item.route.backendId || input.route.providerId !== item.route.providerId || input.route.modelId !== item.route.modelId
+    || target.descriptor.backendId !== item.route.backendId || concrete.providerId !== item.route.providerId || concrete.modelId !== item.route.modelId
     || input.route.effort !== item.route.effort || input.route.fastMode !== item.route.fastMode
     || !isWorkerPermissionMode(input.route.permissionMode) || !permissionAllowed(input.route.permissionMode, effectiveWorkerCeiling) || input.route.planMode
     || target.revision.toString() !== item.targetRevision
