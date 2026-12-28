@@ -28,6 +28,17 @@ function artifact(overrides: Record<string, unknown> = {}, platform: "win32" | "
 }
 
 describe("native foreground sampler admission", () => {
+  it("samples window geometry only on request without creating a foreground input target", async () => {
+    const captureTarget = vi.fn(), captureWindowLayout = vi.fn(async () => [[-150, 100, 230, 420]]);
+    const native = { ...nativeExports(captureTarget), captureWindowLayout };
+    const options = { directory: artifact(), platform: "win32", architecture: "x64" } as const;
+    const helper = loadNativeSystemFrontmostInput({ ...options, loadNative: () => native });
+    expect(captureWindowLayout).not.toHaveBeenCalled();
+    expect(await helper?.captureWindowLayout?.()).toEqual([[-150, 100, 230, 420]]);
+    expect(captureTarget).not.toHaveBeenCalled();
+    expect(loadNativeSystemFrontmostInput({ ...options, loadNative: () => ({ ...native, captureWindowLayout: true }) })).toBeUndefined();
+  });
+
   it.each([
     ["Code.exe", undefined, "code_editor"], ["Chrome", "com.apple.Terminal", "terminal"],
     ["gnome-terminal-server", undefined, "terminal"], ["飞书", undefined, "chat"],

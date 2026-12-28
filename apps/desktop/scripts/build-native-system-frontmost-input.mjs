@@ -197,7 +197,7 @@ function buildWindows(architecture, includeRoot, nodeLibrary) {
       "/DBUILDING_NODE_EXTENSION", "/DNAPI_VERSION=8", `/I${includeRoot}`, `/Fo${object}`,
       `/Fe${temporary}`, join(desktopRoot, "native", "system-frontmost-input", "windows-frontmost-input.cc"),
       "/link", "/BREPRO", `/MACHINE:${architecture.machine}`, `/IMPLIB:${library}`,
-      "/DELAYLOAD:node.exe", nodeLibrary, "user32.lib", "delayimp.lib"], environment);
+      "/DELAYLOAD:node.exe", nodeLibrary, "user32.lib", "dwmapi.lib", "delayimp.lib"], environment);
     if (!existsSync(temporary)) throw new Error("The system frontmost native build produced no sampler.");
     renameSync(temporary, output);
     buildWindowsFilePreview(architecture, environment);

@@ -16,7 +16,25 @@
 #include <limits>
 #include <thread>
 
+#include "capture-layout.h"
+
 namespace {
+
+void SampleLayout(CaptureLayout& layout) {
+  @autoreleasepool {
+    NSArray* windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary* info in windows) {
+      if (layout.full()) break;
+      if ([info[(__bridge NSString*)kCGWindowLayer] intValue] != 0 ||
+          [info[(__bridge NSString*)kCGWindowAlpha] doubleValue] <= 0) continue;
+      CGRect rect{};
+      NSDictionary* bounds = info[(__bridge NSString*)kCGWindowBounds];
+      if (bounds && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect))
+        layout.add(false, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+    }
+  }
+}
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
@@ -363,7 +381,7 @@ NAPI_MODULE_INIT() {
   napi_value post_scroll;
   napi_value post_paste;
   // Module loading only publishes the contract; it does not sample an app.
-  if (napi_create_uint32(env, 1, &version) != napi_ok ||
+  if (!ExportWindowLayout(env, exports) || napi_create_uint32(env, 1, &version) != napi_ok ||
       napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget<false>, nullptr, &capture) != napi_ok ||
       napi_create_function(env, "captureVoiceTarget", NAPI_AUTO_LENGTH, CaptureTarget<true>, nullptr, &capture_voice) != napi_ok ||
       napi_create_function(env, "postReturn", NAPI_AUTO_LENGTH, PostReturn, nullptr, &post_return) != napi_ok ||

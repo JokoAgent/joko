@@ -1,4 +1,5 @@
 import { createRegionFrame } from "./region-capture-frame.js";
+import { WindowSelection } from "./region-capture-window.js";
 import { createCaptureInk } from "./region-capture-ink.js";
 import { markSize } from "./region-capture-annotations.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
@@ -19,6 +20,8 @@ let mode;
 let start;
 let current;
 let heldPointer;
+let dragged = false;
+let hover = new WindowSelection();
 let busy = false;
 let frozen = false;
 let scrollingResult = false;
@@ -117,8 +120,8 @@ function paint() {
   if (mode === "screen") {
     context.fillStyle = "rgb(13 13 13 / 44%)";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    if (start && current) {
-      const bounds = rectangle(start, current);
+    const bounds = dragged && start && current ? rectangle(start, current) : hover.current;
+    if (bounds) {
       const x = bounds.left * canvas.width, y = bounds.top * canvas.height;
       const width = bounds.right * canvas.width - x, height = bounds.bottom * canvas.height - y;
       if (width > 0 && height > 0) {
@@ -231,6 +234,7 @@ function rectangle(a, b) {
 
 function changeMode(next) {
   sampler.clear();
+  hover.clear();
   mode = next;
   view.dataset.mode = mode;
   element("controls").hidden = mode === "pin";
@@ -262,17 +266,49 @@ async function choose(load, bounds) {
   } finally { busy = false; }
 }
 
+function moved(point) {
+  return Math.hypot((point.x - start.x) * canvas.clientWidth, (point.y - start.y) * canvas.clientHeight) > 3;
+}
+
+function chooseHover() {
+  const bounds = hover.current;
+  if (bounds) void choose(() => bridge.select(bounds), bounds);
+}
+
+canvas.addEventListener("wheel", event => {
+  if (mode !== "screen" || busy || heldPointer !== undefined || !picture) return;
+  event.preventDefault();
+  hover.move(position(event));
+  hover.wheel(event);
+  paintOnFrame();
+}, { passive: false });
+canvas.addEventListener("pointerleave", () => {
+  if (mode !== "screen" || heldPointer !== undefined) return;
+  hover.clear();
+  paintOnFrame();
+});
 canvas.addEventListener("pointerdown", (event) => {
   if (region.adjusting || busy || heldPointer !== undefined || event.button !== 0 || !picture) return;
-  if (mode === "screen") start = current = position(event);
+  if (mode === "screen") {
+    start = current = position(event);
+    dragged = false;
+    hover.move(start);
+  }
   else if (mode !== "edit" || !ink.begin(event)) return;
   heldPointer = event.pointerId;
   canvas.setPointerCapture(heldPointer);
   paint();
 });
 canvas.addEventListener("pointermove", (event) => {
+  if (mode === "screen" && !busy && heldPointer === undefined && picture) {
+    if (hover.move(position(event))) paintOnFrame();
+    return;
+  }
   if (heldPointer !== event.pointerId) return;
-  if (mode === "screen") current = position(event);
+  if (mode === "screen") {
+    current = position(event);
+    dragged ||= moved(current);
+  }
   else if (mode === "edit") ink.move(event);
   paintOnFrame();
 });
@@ -281,11 +317,13 @@ canvas.addEventListener("pointerup", (event) => {
   heldPointer = undefined;
   if (mode === "edit") ink.end(event);
   if (!start) return;
-  const bounds = rectangle(start, position(event));
+  const end = position(event), bounds = rectangle(start, end);
+  const click = !dragged && !moved(end);
   start = current = undefined;
-  if ((bounds.right - bounds.left) * canvas.clientWidth >= 3 && (bounds.bottom - bounds.top) * canvas.clientHeight >= 3) {
+  if (click) chooseHover();
+  else if ((bounds.right - bounds.left) * canvas.clientWidth >= 3 && (bounds.bottom - bounds.top) * canvas.clientHeight >= 3) {
     void choose(() => bridge.select(bounds), bounds);
-  } else paint();
+  } else { hover.move(end); paint(); }
 });
 canvas.addEventListener("lostpointercapture", event => {
   if (heldPointer !== event.pointerId) return;
@@ -357,6 +395,7 @@ const handleEditorKey = (event) => {
   }
   if (mode === "screen" && !mod && heldPointer === undefined) {
     if (key === "r" && lastRegion) { event.preventDefault(); element("last-region").click(); }
+    else if (key === "enter" && hover.current && !event.target?.closest?.("button, summary")) { event.preventDefault(); chooseHover(); }
     else if (key === " " && !event.target?.closest?.("button, summary")) { event.preventDefault(); element("full").click(); }
     return;
   }
@@ -582,6 +621,11 @@ try {
   if (local) element("mark-editor").setAttribute("aria-label", "编辑标注");
   element("window-choices").setAttribute("aria-label", copy.select);
   lastRegion = initial.lastRegion;
+  hover = new WindowSelection(initial.windows);
+  if (initial.windows?.length) {
+    document.querySelector('[data-label="choose"]').textContent = local
+      ? "单击选择窗口，滚轮调整范围，拖动框选" : "Click a window, scroll to change the area, or drag to select";
+  }
   element("last-region").hidden = !lastRegion;
   if (initial.copyToDraft) element("copy").textContent = local ? "复制并附加" : "Copy and attach";
   element("attach").hidden = !initial.attachAvailable;

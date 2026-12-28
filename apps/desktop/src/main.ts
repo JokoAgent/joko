@@ -852,6 +852,7 @@ const globalVoiceInputLease = new SourceAwareVoiceLease<GlobalVoiceInputSource>(
 });
 const externalTextInsertionCoordinator = new ExternalTextInsertionCoordinator();
 let desktopSystemFrontmostInput: ReturnType<typeof createPlatformSystemFrontmostInput> | undefined;
+let nativeFrontmostHelper: ReturnType<typeof loadNativeSystemFrontmostInput>;
 const macShortcutVoicePasteTarget = new MacShortcutVoicePasteTarget(
   () => {
     const input = getDesktopSystemFrontmostInput();
@@ -9397,6 +9398,7 @@ function getNativeFileClipboard(): NativeFileClipboard {
 function initializeRegionCapture(): void {
   desktopRegionCapture = new DesktopRegionCapture({
     fileClipboard: getNativeFileClipboard,
+    windowLayout: async () => getNativeFrontmostHelper()?.captureWindowLayout?.(),
     entryUrl: () => new URL("./region-capture.html", navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL).href,
     preload: join(sourceDirectory, "region-capture-preload.cjs"),
     translations: new ScreenshotTranslationStore(join(app.getPath("userData"), "screenshot-translation.json")),
@@ -12006,15 +12008,19 @@ function initializeNativeGamepad(): void {
   });
 }
 
-function getDesktopSystemFrontmostInput(): ReturnType<typeof createPlatformSystemFrontmostInput> {
-  if (desktopSystemFrontmostInput?.status === "available") return desktopSystemFrontmostInput;
-  const nativeHelper = loadNativeSystemFrontmostInput({
+function getNativeFrontmostHelper() {
+  return nativeFrontmostHelper ??= loadNativeSystemFrontmostInput({
     directory: app.isPackaged
       ? resolve(process.resourcesPath, "native-system-frontmost-input")
       : resolve(sourceDirectory, "native-system-frontmost-input"),
     platform: process.platform,
     architecture: process.arch
   });
+}
+
+function getDesktopSystemFrontmostInput(): ReturnType<typeof createPlatformSystemFrontmostInput> {
+  if (desktopSystemFrontmostInput?.status === "available") return desktopSystemFrontmostInput;
+  const nativeHelper = getNativeFrontmostHelper();
   desktopSystemFrontmostInput = createPlatformSystemFrontmostInput({
     platform: process.platform,
     linuxSession: {

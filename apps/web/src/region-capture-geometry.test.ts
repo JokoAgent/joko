@@ -1,8 +1,36 @@
 import { expect, it } from "vitest";
+import { WindowSelection } from "./region-capture-window.js";
 import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, remapRegionPoint, type RegionHandle } from "./region-capture-geometry.js";
 
 const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
 const selection = { left: 200, top: 100, right: 520, bottom: 320 };
+
+it("keeps the foremost hovered region through wheel gestures and ignores occluded children", () => {
+  const front = { left: 0.1, top: 0.1, right: 0.9, bottom: 0.6 };
+  const child = { left: 0.3, top: 0.2, right: 0.5, bottom: 0.4 };
+  const back = { left: 0, top: 0.1, right: 0.85, bottom: 0.8 };
+  const picker = new WindowSelection([{ bounds: front, children: [front, { ...child }, child] },
+    { bounds: back, children: [{ ...child, right: 0.45 }] }]);
+  picker.move({ x: 0.4, y: 0.3 });
+  expect(picker.current).toEqual(child);
+  const precise = (timeStamp: number) => picker.wheel({ timeStamp, deltaMode: 0, deltaY: -30, wheelDeltaY: 90 });
+  precise(10);
+  expect(picker.current).toEqual(child);
+  precise(30);
+  precise(50);
+  precise(70);
+  picker.move({ x: 0.41, y: 0.3 });
+  expect(picker.current).toEqual(front);
+  precise(310);
+  precise(330);
+  expect(picker.current).toEqual({ left: 0, top: 0, right: 1, bottom: 1 });
+  picker.wheel({ timeStamp: 400, deltaMode: 1, deltaY: 1 });
+  expect(picker.current).toEqual(front);
+  picker.move({ x: 0.4, y: 0.6 });
+  expect(picker.current).toEqual(back);
+  picker.clear();
+  expect(picker.current).toBeUndefined();
+});
 
 it("round-trips the native pixel grid without drifting on fractional and mixed-density displays", () => {
   for (const width of [1792, 1920, 2560, 3232, 5095, 7680]) {

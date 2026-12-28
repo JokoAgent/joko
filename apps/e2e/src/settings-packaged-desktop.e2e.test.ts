@@ -487,6 +487,25 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await next.locator("#edit-actions").waitFor();
   expect(await next.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual([480, 256]);
   await closeX11Capture(application, next);
+
+  // Keep the real foreground window smaller than the private display. The
+  // stored drag rectangle and full-screen fallback must both differ from it.
+  const foreground = await application.browserWindow(main);
+  const target = { x: 64, y: 80, width: 1120, height: 800 };
+  await foreground.evaluate((window, bounds) => {
+    if (window.isMaximized()) window.unmaximize();
+    window.setBounds(bounds, false);
+    window.focus();
+  }, target);
+  await expect.poll(() => foreground.evaluate(window => window.getBounds())).toEqual(target);
+  await button.click();
+  const snap = await getCapture();
+  await snap.locator('[data-mode="screen"] #capture').waitFor();
+  await snap.mouse.click(target.x + 450, target.y + 320);
+  await snap.locator("#edit-actions").waitFor();
+  expect(await snap.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height]))
+    .toEqual([target.width, target.height]);
+  await closeX11Capture(application, snap);
 });
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {

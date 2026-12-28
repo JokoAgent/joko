@@ -2,6 +2,7 @@
 #define NOMINMAX
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <delayimp.h>
 #include <node_api.h>
 
@@ -10,8 +11,37 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include "capture-layout.h"
 
 namespace {
+
+void CaptureChildren(CaptureLayout& layout, HWND parent, unsigned depth, unsigned& budget) {
+  if (depth > 6) return;
+  for (HWND child = GetTopWindow(parent); child && budget > 0 && !layout.full(); child = GetWindow(child, GW_HWNDNEXT)) {
+    --budget;
+    RECT rect{};
+    if (!IsWindowVisible(child) || !GetWindowRect(child, &rect)) continue;
+    if (layout.add(true, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+      CaptureChildren(layout, child, depth + 1, budget);
+  }
+}
+
+void SampleLayout(CaptureLayout& layout) {
+  const HWND shell = GetShellWindow();
+  unsigned remaining = 2048;
+  for (HWND window = GetTopWindow(nullptr); window && remaining > 0 && !layout.full(); window = GetWindow(window, GW_HWNDNEXT)) {
+    --remaining;
+    if (window == shell || !IsWindowVisible(window) || IsIconic(window) || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) continue;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+    RECT rect{};
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect))) &&
+        !GetWindowRect(window, &rect)) continue;
+    if (!layout.add(false, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)) continue;
+    unsigned budget = 256;
+    CaptureChildren(layout, window, 0, budget);
+  }
+}
 
 // Electron exports Node-API from its running executable. Resolve the delayed
 // node.exe import against that image without loading a second executable.
@@ -331,7 +361,7 @@ NAPI_MODULE_INIT() {
   napi_value post_scroll;
   napi_value post_paste;
   // Loading the module only defines its contract. It never samples a window.
-  if (napi_create_uint32(env, 1, &version) != napi_ok ||
+  if (!ExportWindowLayout(env, exports) || napi_create_uint32(env, 1, &version) != napi_ok ||
       napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget<false>,
                            nullptr, &capture) != napi_ok ||
       napi_create_function(env, "captureVoiceTarget", NAPI_AUTO_LENGTH, CaptureTarget<true>,

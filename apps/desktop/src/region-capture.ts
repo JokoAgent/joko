@@ -6,6 +6,7 @@ import { isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationM
 import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
+import { captureWindowRects, displayCaptureFrame, type CaptureWindow, type CaptureBounds } from "./region-capture-layout.js";
 import { validCaptureMp4 } from "./region-capture-mp4.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
@@ -38,6 +39,7 @@ interface CaptureOptions {
   readonly node: () => RegionCaptureNode | undefined;
   readonly installResources: (partition: Session) => void;
   readonly canStopByShortcut: () => boolean;
+  readonly windowLayout?: () => Promise<unknown>;
   readonly fileClipboard: () => Pick<NativeFileClipboard, "copy" | "retireScope">;
   readonly deliver: (owner: RegionCaptureNode, file: { id: string; draftKey?: string; bytes: Uint8Array; name: string; action: CaptureTaskAction; language: string }) => boolean;
 }
@@ -53,6 +55,7 @@ interface CaptureSurface {
   readonly image: NativeImage;
   readonly mode: "screen" | "pin";
   readonly display?: Display;
+  readonly windows?: readonly CaptureWindow[];
   pin?: ScreenshotPin;
   selected?: NativeImage;
   selection?: UnitRect;
@@ -78,7 +81,7 @@ export const REGION_CAPTURE_IPC = {
   stopLive: "joko:region-capture:live:stop"
 } as const;
 
-type UnitRect = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+type UnitRect = CaptureBounds;
 type LiveMode = "scroll" | "gif" | "video" | "mp4";
 interface RegionLiveCapture {
   readonly surface: CaptureSurface;
@@ -165,7 +168,7 @@ export class DesktopRegionCapture {
       const attachAvailable = surface.mode === "screen" && this.#ownedNode() !== undefined;
       return { ...captureImage(surface.image), mode: surface.mode, locale: this.#options.locale(), dark: this.#options.dark(),
         ...(surface.pin && { pin: surface.pin.state, platform: process.platform }),
-        ...(surface.display && { lastRegion: this.#lastRegions.get(surface.display.id) }),
+        ...(surface.display && { lastRegion: this.#lastRegions.get(surface.display.id), windows: surface.windows }),
         attachAvailable, copyToDraft: attachAvailable && !!this.#draftKey, translation: attachAvailable && value ? this.#menu(value) : undefined };
     });
     ipc.handle(REGION_CAPTURE_IPC.pin, (event, action: unknown, value: unknown, x: unknown, y: unknown) => {
@@ -297,7 +300,10 @@ export class DesktopRegionCapture {
     try {
       const displays = screen.getAllDisplays();
       if (!displays.length) throw new Error("Screen capture is unavailable.");
-      const capture = await readSources({ types: ["screen"], thumbnailSize: thumbnailSize(displays) });
+      const [capture, layout] = await Promise.all([
+        readSources({ types: ["screen"], thumbnailSize: thumbnailSize(displays) }),
+        this.#sampleWindows()
+      ]);
       if (generation !== this.#generation || this.#disposed) return false;
       if (draft && !this.#ownedNode()) { this.retireSelection(); return false; }
       const matched = displays.flatMap(display => {
@@ -307,7 +313,17 @@ export class DesktopRegionCapture {
       });
       if (!matched.length) throw new Error("Screen capture is unavailable.");
       const first = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
-      for (const { display, image } of matched) this.#open("screen", image, display.bounds, display, display.id === first);
+      const scales = displays.map(entry => entry.scaleFactor);
+      for (const { display, image } of matched) {
+        let windows: readonly CaptureWindow[] = [];
+        if (layout) {
+          try {
+            windows = captureWindowRects(layout, displayCaptureFrame(display, process.platform, scales,
+              rect => screen.dipToScreenRect(null, rect)));
+          } catch { /* The display changed. Manual selection is still available. */ }
+        }
+        this.#open("screen", image, display.bounds, display, display.id === first, windows);
+      }
       this.#deadline = setTimeout(() => this.retireSelection(), SELECTION_TIMEOUT);
       return true;
     } catch {
@@ -636,7 +652,19 @@ export class DesktopRegionCapture {
     });
   }
 
-  #open(mode: CaptureSurface["mode"], image: NativeImage, bounds: Rectangle, display: Display | undefined, focus: boolean): void {
+  async #sampleWindows() {
+    if (!this.#options.windowLayout) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([this.#options.windowLayout(), new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), 350);
+      })]);
+    } catch { return undefined; }
+    finally { clearTimeout(timer); }
+  }
+
+  #open(mode: CaptureSurface["mode"], image: NativeImage, bounds: Rectangle, display: Display | undefined, focus: boolean,
+    windows: readonly CaptureWindow[] = []): void {
     const url = this.#options.entryUrl();
     const window = new BrowserWindow({ ...bounds, title: "Joko", frame: false, show: false, skipTaskbar: true,
       hasShadow: mode === "pin", resizable: false, fullscreenable: false, movable: mode === "pin",
@@ -645,7 +673,7 @@ export class DesktopRegionCapture {
         webSecurity: true, navigateOnDragDrop: false, spellcheck: false, backgroundThrottling: false, session: this.#capturePartition() }
     });
     const contents = window.webContents, contentsId = contents.id;
-    const surface: CaptureSurface = { window, image, mode, ...(display === undefined ? {} : { display }) };
+    const surface: CaptureSurface = { window, image, mode, ...(display === undefined ? {} : { display, windows }) };
     this.#surfaces.set(contentsId, surface);
     if (mode === "pin") {
       surface.pin = this.#mountPin(surface, bounds);

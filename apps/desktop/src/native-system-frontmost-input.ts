@@ -12,7 +12,7 @@ export type NativeSystemFrontmostInputOptions = NativeHelperModuleOptions;
 /** Loads the current artifact once; sampling and fixed effects never start another process. */
 export function loadNativeSystemFrontmostInput(
   options: NativeSystemFrontmostInputOptions
-): NativeSystemFrontmostInputHelper | undefined {
+): (NativeSystemFrontmostInputHelper & { readonly captureWindowLayout?: () => Promise<unknown> }) | undefined {
   const helper = options.platform === "win32" ? WINDOWS_HELPER
     : options.platform === "darwin" ? MACOS_HELPER : options.platform === "linux" ? LINUX_HELPER : undefined;
   if (helper === undefined) return undefined;
@@ -20,9 +20,11 @@ export function loadNativeSystemFrontmostInput(
     const native = loadHashedNativeHelper(options, helper, MAX_HELPER_BYTES);
     if (!record(native)) return undefined;
     const withVoice = Object.hasOwn(native, "captureVoiceTarget");
-    const keys = withVoice ? "captureTarget,captureVoiceTarget,postPaste,postReturn,postScroll,protocolVersion"
-      : "captureTarget,postPaste,postReturn,postScroll,protocolVersion";
+    const withLayout = Object.hasOwn(native, "captureWindowLayout");
+    const keys = "captureTarget," + (withVoice ? "captureVoiceTarget," : "") + (withLayout ? "captureWindowLayout," : "")
+      + "postPaste,postReturn,postScroll,protocolVersion";
     if (Object.keys(native).sort().join(",") !== keys || (withVoice && typeof native.captureVoiceTarget !== "function")
+      || (withLayout && typeof native.captureWindowLayout !== "function")
       || native.protocolVersion !== 1 || typeof native.captureTarget !== "function"
       || typeof native.postReturn !== "function" || typeof native.postPaste !== "function"
       || typeof native.postScroll !== "function") return undefined;
@@ -42,6 +44,7 @@ export function loadNativeSystemFrontmostInput(
     };
     return Object.freeze({
       captureTarget: () => parseTarget(capture()),
+      ...(withLayout && { captureWindowLayout: native.captureWindowLayout as () => Promise<unknown> }),
       ...(withVoice ? { captureVoiceTarget: () => {
         const value = (native.captureVoiceTarget as () => unknown)();
         if (!record(value)) throw new TypeError("Native voice target is invalid.");

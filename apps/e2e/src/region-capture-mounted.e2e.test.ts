@@ -239,6 +239,11 @@ mounted("samples original pixels on a scaled display, reuses the saved selection
     };
     Object.assign(window, { samplingCalls: results, jokoRegionCapture: {
       read: async () => ({ ...await image(source), locale: "en", dark: false, mode: "screen",
+        windows: [
+          { bounds: { left: 0.125, top: 0.25, right: 0.875, bottom: 0.75 },
+            children: [{ left: 0.25, top: 0.25, right: 0.625, bottom: 0.5 }] },
+          { bounds: { left: 0, top: 0.125, right: 0.75, bottom: 0.625 }, children: [] }
+        ],
         lastRegion: { top: 0.25, left: 0.25, right: 0.75, bottom: 0.75 } }),
       onShortcutStop: () => () => {},
       copyColor: async (...args: unknown[]) => { results.push(args); },
@@ -309,6 +314,26 @@ mounted("samples original pixels on a scaled display, reuses the saved selection
   await page.keyboard.press("Space");
   await expect.poll(ready).toEqual([1600, 1200]);
   expect(await page.locator("#undo").isDisabled()).toBe(true);
+  const reselect = async () => {
+    await page.locator("#reselect").click();
+    await page.locator("#last-region").waitFor();
+    await page.mouse.move(300, 240);
+  };
+  await reselect();
+  await page.mouse.click(300, 240);
+  await expect.poll(ready).toEqual([600, 300]);
+  expect((await calls()).at(-1)).toEqual({ left: 0.25, top: 0.25, right: 0.625, bottom: 0.5 });
+  await reselect();
+  await page.mouse.wheel(0, -120);
+  await page.mouse.move(302, 240);
+  await page.keyboard.press("Enter");
+  await expect.poll(ready).toEqual([1200, 600]);
+  expect((await calls()).at(-1)).toEqual({ left: 0.125, top: 0.25, right: 0.875, bottom: 0.75 });
+  await reselect();
+  await page.mouse.down();
+  await page.mouse.move(400, 290);
+  await page.mouse.up();
+  await expect.poll(ready).toEqual([200, 100]);
 });
 
 mounted("keeps pinned capture gestures and shortcuts separate from the selection controls", { timeout: 75_000 }, async () => {

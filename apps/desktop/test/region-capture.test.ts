@@ -44,6 +44,28 @@ const capture = vi.hoisted(() => {
 vi.mock("electron", () => capture.electron);
 
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+import { captureWindowRects, displayCaptureFrame } from "../src/region-capture-layout.js";
+
+it("clips ordered native windows and their children to the matching monitor, including negative origins", () => {
+  const display = { bounds: { x: -800, y: 0, width: 800, height: 600 }, scaleFactor: 1.5 };
+  const toPixels = vi.fn(() => ({ x: -1200, y: 0, width: 1200, height: 900 }));
+  const frame = displayCaptureFrame(display, "win32", [1, 1.5], toPixels);
+  expect(toPixels).toHaveBeenCalledWith(display.bounds);
+  expect(displayCaptureFrame(display, "darwin", [1, 1.5], toPixels)).toEqual(display.bounds);
+  expect(displayCaptureFrame(display, "linux", [1.5, 1.5], toPixels)).toEqual(frame);
+  expect(displayCaptureFrame(display, "linux", [1, 1.5], toPixels)).toBeUndefined();
+  const rectangles = [[-600, -10, 800, 460, -700, 225, 400, 400, 50, 0, 100, 100],
+    [0, 100, 1200, 900], [-1200, 0, 1200, 900]];
+  expect(captureWindowRects(rectangles, frame)).toEqual([
+    { bounds: { left: 0.5, top: 0, right: 1, bottom: 0.5 },
+      children: [{ left: 0.5, top: 0.25, right: 0.75, bottom: 0.5 }] },
+    { bounds: { left: 0, top: 0, right: 1, bottom: 1 }, children: [] }
+  ]);
+  expect(captureWindowRects(rectangles, undefined)).toEqual([]);
+  for (const invalid of [[[0, 0, 10, 10, "title"]], [[0, 0, 10, NaN]], Array(257).fill(rectangles[0]), [Array(520).fill(5)]]) {
+    expect(captureWindowRects(invalid, frame)).toEqual([]);
+  }
+});
 
 it("offers desktop capture on local X11 only and rejects Wayland, forwarded addresses and malformed screens", () => {
   for (const display of [":0", ":9.0", ":12345.99"]) {

@@ -39,6 +39,8 @@
 #include <thread>
 #include <vector>
 
+#include "capture-layout.h"
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -423,7 +425,7 @@ class Connection {
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
 
-  bool Open() {
+  bool OpenDisplay() {
     int display = 0;
     int screen = 0;
     if (!LocalDisplay(&display, &screen)) return false;
@@ -459,6 +461,11 @@ class Connection {
     if (roots.rem == 0 || roots.data == nullptr || roots.data->root == XCB_NONE) return false;
     root_ = roots.data->root;
     server_.root = root_;
+    return Healthy();
+  }
+
+  bool Open() {
+    if (!OpenDisplay()) return false;
     const xcb_query_extension_reply_t* extension = xcb_get_extension_data(connection_, &xcb_res_id);
     if (extension == nullptr || extension->present == 0 || !Healthy()) return false;
     const auto version_cookie = xcb_res_query_version(connection_, 1, 2);
@@ -1088,6 +1095,39 @@ napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
   });
 }
 
+// XQueryTree orders siblings from back to front. Frame windows can have a
+// client child, so use the root stack and keep children inside their parent.
+void CaptureTree(Connection& connection, CaptureLayout& layout, xcb_window_t parent,
+                 int x, int y, unsigned depth, unsigned& budget) {
+  if (!connection.Healthy() || depth > 4 || !budget || layout.full()) return;
+  const auto cookie = xcb_query_tree(connection.get(), parent);
+  const auto tree = connection.ReadReply<xcb_query_tree_reply_t>(cookie.sequence);
+  if (!tree || tree->root != connection.root() || tree->length != tree->children_len) return;
+  const auto* children = xcb_query_tree_children(tree.get());
+  for (int i = tree->children_len - 1; i >= 0 && budget && !layout.full() && connection.Healthy(); --i) {
+    --budget;
+    const auto window = children[i];
+    if (!Viewable(connection, window)) continue;
+    const auto geometry_cookie = xcb_get_geometry(connection.get(), window);
+    const auto bounds = connection.ReadReply<xcb_get_geometry_reply_t>(geometry_cookie.sequence);
+    if (!bounds || bounds->root != connection.root()) continue;
+    const int left = x + bounds->x, top = y + bounds->y;
+    const int border = bounds->border_width;
+    if (!layout.add(depth != 0, left, top, bounds->width + 2 * border, bounds->height + 2 * border)) continue;
+    unsigned subtree = std::min(budget, 128u);
+    const unsigned available = subtree;
+    CaptureTree(connection, layout, window, left + border, top + border, depth + 1, subtree);
+    budget -= available - subtree;
+  }
+}
+
+void SampleLayout(CaptureLayout& layout) {
+  Connection connection(Clock::now() + kCaptureTimeout);
+  if (!connection.OpenDisplay()) return;
+  unsigned budget = 4096;
+  CaptureTree(connection, layout, connection.root(), 0, 0, 0, budget);
+}
+
 void DestroyOwner(void* data) {
   delete static_cast<TargetOwner*>(data);
 }
@@ -1108,7 +1148,7 @@ NAPI_MODULE_INIT() {
     napi_value post_scroll;
     napi_value post_paste;
     // Loading only defines the contract; the physical callback owns live reads.
-    if (napi_create_uint32(env, 1, &version) != napi_ok ||
+    if (!ExportWindowLayout(env, exports) || napi_create_uint32(env, 1, &version) != napi_ok ||
         napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget<false>, owner, &capture) != napi_ok ||
         napi_create_function(env, "captureVoiceTarget", NAPI_AUTO_LENGTH, CaptureTarget<true>, owner, &capture_voice) != napi_ok ||
         napi_create_function(env, "postReturn", NAPI_AUTO_LENGTH, PostReturn, owner, &post_return) != napi_ok ||
