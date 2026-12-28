@@ -12,7 +12,9 @@ const native = await vi.hoisted(async () => {
   const png = Buffer.alloc(33);
   png.set([137,80,78,71,13,10,26,10]); png.writeUInt32BE(13, 8); png.write("IHDR", 12);
   png.writeUInt32BE(400, 16); png.writeUInt32BE(200, 20);
-  const image = { isEmpty: () => false, getSize: () => ({ width: 400, height: 200 }), toPNG: () => png, crop() { return this; } };
+  const pixel = { toBitmap: () => Buffer.from([255, 10, 0, 255]) };
+  const image = { isEmpty: () => false, getSize: () => ({ width: 400, height: 200 }), toPNG: () => png,
+    crop(rect: Electron.Rectangle) { return rect.width === 1 && rect.height === 1 ? pixel : this; } };
   const display = { id: 2, bounds: { x: -800, y: -100, width: 800, height: 400 }, scaleFactor: 2,
     workArea: { x: -800, y: -100, width: 800, height: 380 } };
   const cursor = vi.fn(() => ({ x: -540, y: 90 }));
@@ -42,7 +44,7 @@ const native = await vi.hoisted(async () => {
   const save = vi.fn(async () => ({ canceled: true, filePath: "" })), copy = vi.fn();
   const power = new EventEmitter();
   return { cursor, display, windows, power, menu, url, image, copy, save, png, api: {
-    BrowserWindow: Host, nativeImage: { createFromBuffer: () => image }, clipboard: { writeImage: copy },
+    BrowserWindow: Host, nativeImage: { createFromBuffer: () => image }, clipboard: { writeImage: copy, writeText: vi.fn() },
     dialog: { showSaveDialog: save }, Menu: { buildFromTemplate: menu }, powerMonitor: power,
     screen: Object.assign(new EventEmitter(), { getAllDisplays: () => [display], getCursorScreenPoint: cursor, getDisplayNearestPoint: () => display }),
     session: { fromPartition: () => ({ on() {}, setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} }) },
@@ -169,6 +171,35 @@ it("copies and saves only the frozen PNG and never asks a replacement document o
   owner = { owner: "different", documentOccurrence: "page" };
   expect(await pin(window, "ask")).toBe(false);
   expect(deliver).toHaveBeenCalledOnce();
+});
+
+it("copies only an in-frame native pixel and remembers only the most recent exported region of the active display", async () => {
+  const write = native.api.clipboard.writeText;
+  await host.begin();
+  const first = native.windows.at(-1)!;
+  expect(await call(first, "read")).toMatchObject({ lastRegion: undefined });
+  for (const invalid of [[-1, 0, "hex"], [400, 1, "hex"], [1, 200, "rgb"], [NaN, 0, "hex"], [0, 0.1, "rgb"], [0, 0, "abc"]]) {
+    await expect(call(first, "color", ...invalid)).rejects.toThrow();
+  }
+  first.focused = false;
+  await expect(call(first, "color", 0, 0, "rgb")).rejects.toThrow();
+  first.focused = true;
+  expect(write).not.toHaveBeenCalled();
+  await call(first, "color", 0, 0, "hex");
+  expect(write).toHaveBeenLastCalledWith("#000AFF");
+  await call(first, "select", { top: 0.1, left: 0.1, right: 0.9, bottom: 0.9 });
+  await call(first, "color", 399, 199, "rgb");
+  expect(write).toHaveBeenLastCalledWith("0, 10, 255");
+  await call(first, "cancel");
+  await host.begin();
+  expect(await call(native.windows.at(-1)!, "read")).toMatchObject({ lastRegion: undefined });
+  const window = await pinSelection();
+  await expect(call(window, "color", 0, 0, "rgb")).rejects.toThrow();
+  await host.begin();
+  expect(await call(native.windows.at(-1)!, "read")).toMatchObject({ lastRegion: { top: 0.25, left: 0.25, right: 0.5, bottom: 0.5 } });
+  native.power.emit("lock-screen");
+  await host.begin();
+  expect(await call(native.windows.at(-1)!, "read")).toMatchObject({ lastRegion: undefined });
 });
 
 it("retires the oldest of 32 pins and leaves the active selection open when closing all pins", async () => {

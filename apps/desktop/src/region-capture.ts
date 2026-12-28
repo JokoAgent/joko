@@ -57,7 +57,7 @@ interface CaptureSurface {
 }
 
 export const REGION_CAPTURE_IPC = {
-  pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
+  color: "joko:region-capture:color", pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
   setTranslation: "joko:region-capture:translation:set", translationChanged: "joko:region-capture:translation:changed",
   read: "joko:region-capture:read", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
   selectWindow: "joko:region-capture:select-window", action: "joko:region-capture:action", cancel: "joko:region-capture:cancel",
@@ -105,6 +105,7 @@ export class DesktopRegionCapture {
   #node: RegionCaptureNode | undefined;
   #draftKey: string | undefined;
   #selected: CaptureSurface | undefined;
+  readonly #lastRegions = new Map<number, UnitRect>();
   #windowChoices = new Map<string, DesktopCapturerSource>();
   #starting = false;
   #generation = 0;
@@ -147,6 +148,7 @@ export class DesktopRegionCapture {
       const attachAvailable = surface.mode === "screen" && this.#ownedNode() !== undefined;
       return { ...captureImage(surface.image), mode: surface.mode, locale: this.#options.locale(), dark: this.#options.dark(),
         ...(surface.pin && { pin: surface.pin.state, platform: process.platform }),
+        ...(surface.display && { lastRegion: this.#lastRegions.get(surface.display.id) }),
         attachAvailable, copyToDraft: attachAvailable && !!this.#draftKey, translation: attachAvailable && value ? this.#menu(value) : undefined };
     });
     ipc.handle(REGION_CAPTURE_IPC.pin, (event, action: unknown, value: unknown, x: unknown, y: unknown) => {
@@ -165,8 +167,22 @@ export class DesktopRegionCapture {
       current();
       return this.#menu(saved);
     });
+    ipc.handle(REGION_CAPTURE_IPC.color, (event, x: unknown, y: unknown, format: unknown) => {
+      const surface = this.#requireScreen(event), source = surface.selected ?? surface.image;
+      const { width, height } = source.getSize(1);
+      if (this.#live || surface.output || this.#actionPending || !Number.isInteger(x) || !Number.isInteger(y)
+        || typeof x !== "number" || x < 0 || x >= width || typeof y !== "number" || y < 0 || y >= height
+        || format !== "hex" && format !== "rgb") throw new Error("Choose a pixel in the current screenshot.");
+      // Native bitmap channels are BGRA. Do not copy arbitrary renderer text.
+      const bytes = source.crop({ x, y, width: 1, height: 1 }).toBitmap({ scaleFactor: 1 });
+      if (bytes.length !== 4) throw new Error("The pixel is unavailable.");
+      const color = [bytes[2]!, bytes[1]!, bytes[0]!];
+      clipboard.writeText(format === "rgb" ? color.join(", ")
+        : "#" + color.map(channel => channel.toString(16).padStart(2, "0")).join("").toUpperCase());
+    });
     ipc.handle(REGION_CAPTURE_IPC.select, (event, rectangle: unknown) => {
       const surface = this.#requireScreen(event);
+      if (this.#live || surface.output || this.#actionPending) throw new Error("The capture region is locked.");
       const crop = regionCaptureCrop(rectangle, surface.image.getSize(1));
       if (!crop) throw new TypeError("The capture region is invalid.");
       const result = this.#select(surface, surface.image.crop(crop));
@@ -300,6 +316,7 @@ export class DesktopRegionCapture {
   }
 
   #retireAll = (): void => {
+    this.#lastRegions.clear();
     this.retireSelection();
     this.closePins();
   };
@@ -359,6 +376,7 @@ export class DesktopRegionCapture {
   #select(surface: CaptureSurface, image: NativeImage): CaptureImage {
     const payload = captureImage(image);
     surface.selected = image;
+    surface.selection = undefined;
     this.#selected = surface;
     for (const [id, sibling] of this.#surfaces) if (sibling.mode === "screen" && sibling !== surface) {
       this.#surfaces.delete(id);
@@ -434,7 +452,10 @@ export class DesktopRegionCapture {
           : { ...area, width: Math.max(1, Math.round(image.width / display.scaleFactor)) };
         this.#open("pin", edited, initialPinBounds(image, area, desired), undefined, false);
       } else throw new TypeError("Unknown screen capture action.");
-      if (generation === this.#generation) this.retireSelection();
+      if (generation === this.#generation) {
+        if (surface.display && surface.selection) this.#lastRegions.set(surface.display.id, surface.selection);
+        this.retireSelection();
+      }
       return true;
     } finally {
       this.#actionPending = false;
@@ -456,7 +477,10 @@ export class DesktopRegionCapture {
         if (generation !== this.#generation || target.canceled || !target.filePath) return false;
         await writeFile(target.filePath, bytes);
       }
-      if (generation === this.#generation) this.retireSelection();
+      if (generation === this.#generation) {
+        if (surface.display && surface.selection) this.#lastRegions.set(surface.display.id, surface.selection);
+        this.retireSelection();
+      }
       return true;
     } finally { this.#actionPending = false; }
   }

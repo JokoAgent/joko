@@ -136,6 +136,66 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   }
 });
 
+mounted("samples original pixels on a scaled display, reuses the saved selection and copies colors without exporting", { timeout: 75_000 }, async () => {
+  fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
+  browser = await chromium.launch({ executablePath: executable!, headless: true });
+  const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  await page.addInitScript(() => {
+    const source = document.createElement("canvas");
+    source.width = 1600; source.height = 1200;
+    const context = source.getContext("2d")!;
+    context.fillStyle = "#0048ff";
+    context.fillRect(0, 0, 1600, 1200);
+    context.fillStyle = "#fcacd0";
+    context.fillRect(600, 800, 1, 1);
+    const results: unknown[] = [];
+    const image = async (target: HTMLCanvasElement) => {
+      const png = await new Promise<Blob>(resolve => target.toBlob(blob => resolve(blob!)));
+      return { png: new Uint8Array(await png.arrayBuffer()), width: target.width, height: target.height };
+    };
+    Object.assign(window, { samplingCalls: results, jokoRegionCapture: {
+      read: async () => ({ ...await image(source), locale: "en", dark: false, mode: "screen",
+        lastRegion: { top: 0.25, left: 0.25, right: 0.75, bottom: 0.75 } }),
+      onShortcutStop: () => () => {},
+      copyColor: async (...args: unknown[]) => { results.push(args); },
+      select: async (area: { left: number; top: number; right: number; bottom: number }) => {
+        results.push(area);
+        const part = document.createElement("canvas");
+        part.width = Math.round((area.right - area.left) * source.width);
+        part.height = Math.round((area.bottom - area.top) * source.height);
+        part.getContext("2d")!.drawImage(source, -area.left * source.width, -area.top * source.height);
+        return image(part);
+      }
+    } });
+  });
+  const calls = () => page.evaluate(() => Reflect.get(window, "samplingCalls") as unknown[]);
+  await page.goto(fixture.baseUrl + "/region-capture.html");
+  await page.locator("#last-region").waitFor();
+  await page.mouse.move(300, 400);
+  await expect.poll(() => page.locator("#pixel-value").textContent()).toBe("#FCACD0");
+  expect(await page.locator("#pixel-coordinates").textContent()).toBe("600, 800");
+  await page.keyboard.press("c");
+  await page.keyboard.press("Shift+c");
+  expect(await calls()).toEqual([[600, 800, "hex"], [600, 800, "rgb"]]);
+  await page.mouse.move(799, 599);
+  await expect.poll(() => page.locator("#pixel-coordinates").textContent()).toBe("1598, 1198");
+  const bounds = (await page.locator("#pixel-sampler").boundingBox())!;
+  expect(bounds.x + bounds.width).toBeLessThan(799);
+  expect(bounds.y + bounds.height).toBeLessThan(599);
+  await page.keyboard.press("r");
+  await page.locator("#edit-actions").waitFor();
+  expect((await calls())[2]).toEqual({ top: 0.25, left: 0.25, right: 0.75, bottom: 0.75 });
+  expect(await page.locator("#pixel-sampler").isVisible()).toBe(false);
+  const target = (await page.locator("#capture").boundingBox())!;
+  await page.getByRole("button", { name: "Rectangle", exact: true }).click();
+  await page.mouse.move(target.x + 10, target.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2);
+  await page.mouse.up();
+  await page.keyboard.press("c");
+  expect((await calls()).at(-1)).toEqual([400, 300, "hex"]);
+});
+
 mounted("keeps pinned capture gestures and shortcuts separate from the selection controls", { timeout: 75_000 }, async () => {
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });
@@ -171,7 +231,7 @@ mounted("keeps pinned capture gestures and shortcuts separate from the selection
   await page.goto(fixture.baseUrl + "/region-capture.html");
   const calls = () => page.evaluate(() => Reflect.get(window, "pinResults") as unknown[][]);
   const names = async () => (await calls()).map(([action]) => action);
-  await page.locator('[data-mode="pin"] canvas').waitFor();
+  await page.locator('[data-mode="pin"] #capture').waitFor();
   expect(await page.locator("#controls").isVisible()).toBe(false);
   await page.mouse.move(105, 45);
   await page.mouse.wheel(0, -100);

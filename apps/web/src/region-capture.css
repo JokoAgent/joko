@@ -21,10 +21,35 @@ html, body, #view, #stage { width: 100%; height: 100%; margin: 0; overflow: hidd
 body { color: var(--text); background: var(--surface); }
 #stage { display: grid; place-items: center; }
 canvas { display: block; touch-action: none; user-select: none; }
-[data-mode="screen"] canvas { width: 100%; height: 100%; cursor: crosshair; }
+#pixel-sampler {
+  position: fixed;
+  pointer-events: none;
+  width: 122px;
+  padding-bottom: 5px;
+  font: 12px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+#pixel-sampler::after {
+  content: "";
+  position: absolute;
+  top: 56px;
+  left: 56px;
+  width: 8px;
+  height: 8px;
+  outline: 1px solid #fff;
+  box-shadow: 0 0 0 2px #0d0d0d;
+}
+#pixel-sample { width: 120px; height: 120px; image-rendering: pixelated; }
+#pixel-sampler div, #pixel-sampler small { display: block; padding: 0 7px; }
+#pixel-color { display: inline-block; vertical-align: middle; width: 12px; height: 12px; margin-right: 6px; border: 1px solid var(--line); }
+[data-mode="screen"] #capture { width: 100%; height: 100%; cursor: crosshair; }
 [data-mode="edit"] #stage { padding: max(72px, calc(var(--editor-toolbar-height, 0px) + 24px)) 24px 28px; background: var(--veil); }
-[data-mode="edit"] canvas { max-width: 100%; max-height: 100%; object-fit: contain; cursor: crosshair; }
-[data-mode="pin"] canvas { width: 100%; height: 100%; cursor: move; }
+[data-mode="edit"] #capture { max-width: 100%; max-height: 100%; object-fit: contain; cursor: crosshair; }
+[data-mode="pin"] #capture { width: 100%; height: 100%; cursor: move; }
 [data-pin-window] body { background: transparent; }
 #pin-zoom, #pin-unlock {
   position: fixed;

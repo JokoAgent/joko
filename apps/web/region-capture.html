@@ -14,6 +14,12 @@
       <video id="playback" playsinline controls hidden></video>
       <img id="animation" alt="Captured animation" hidden>
     </div>
+    <aside id="pixel-sampler" aria-hidden="true" hidden>
+      <canvas id="pixel-sample" width="15" height="15"></canvas>
+      <div id="pixel-coordinates"></div>
+      <div><span id="pixel-color"></span><span id="pixel-value"></span></div>
+      <small>C · HEX</small><small>Shift + C · RGB</small>
+    </aside>
     <output id="pin-zoom" hidden></output>
     <button id="pin-unlock" type="button" hidden>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -24,6 +30,7 @@
       <div id="select-actions" hidden>
         <span data-label="choose">Drag to select a region</span>
         <button id="full" data-label="full" type="button">Full screen</button>
+        <button id="last-region" data-label="lastRegion" type="button" aria-keyshortcuts="R" hidden>Last region (R)</button>
         <button id="windows" data-label="windows" type="button">Choose a window</button>
         <select id="window-choices" aria-label="Choose a window" hidden></select>
       </div>

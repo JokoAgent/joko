@@ -417,6 +417,18 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await button.click();
   const selection = await getCapture();
   await selection.locator('[data-mode="screen"] #capture').waitFor();
+  expect(await selection.locator("#last-region").isVisible()).toBe(false);
+  await selection.mouse.move(362, 310);
+  await expect.poll(() => selection.locator("#pixel-coordinates").textContent()).toBe("362, 310");
+  const hex = await selection.locator("#pixel-value").textContent();
+  expect(hex).toMatch(/^#[A-F0-9]{6}$/u);
+  const clipboard = () => application.evaluate(({ clipboard }) => clipboard.readText());
+  await selection.keyboard.press("c");
+  await expect.poll(clipboard).toBe(hex);
+  await selection.keyboard.press("Shift+c");
+  const rgb = hex!.slice(1).match(/../gu)!.map(pair => Number.parseInt(pair, 16)).join(", ");
+  await expect.poll(clipboard).toBe(rgb);
+  expect(await selection.isClosed()).toBe(false);
   await selection.mouse.move(160, 256);
   await selection.mouse.down();
   await selection.mouse.move(640, 512, { steps: 4 });
@@ -448,6 +460,15 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await pinned.keyboard.press("Escape");
   await expect.poll(() => pinned.isClosed()).toBe(true);
   expect(await button.isVisible()).toBe(true);
+  await main.bringToFront();
+  await button.click();
+  const next = await getCapture();
+  await next.locator("#last-region").waitFor();
+  await next.keyboard.press("r");
+  await next.locator("#edit-actions").waitFor();
+  expect(await next.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual([480, 256]);
+  await next.keyboard.press("Escape");
+  await expect.poll(() => next.isClosed()).toBe(true);
 });
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {

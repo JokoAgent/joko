@@ -1,3 +1,4 @@
+import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
 import { beginRegionRecording } from "./region-capture-live.js";
 
@@ -28,9 +29,17 @@ let recordedBlob;
 let playbackUrl;
 let pageHidden = false;
 let canRecord = false;
+let lastRegion, noticeTimer;
+const sampler = createPixelSampler({ bridge, canvas, image: () => picture, mode: () => mode,
+  canCopy: () => !busy && !pageHidden && typeof bridge?.copyColor === "function" && (mode === "screen" || mode === "edit" && canRecord),
+  notify: ok => {
+    notice(ok ? document.documentElement.lang === "zh-CN" ? "已复制颜色" : "Color copied" : copy.unavailable);
+    noticeTimer = setTimeout(() => notice(""), 1_500);
+  }
+});
 
 const chinese = {
-  choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
+  lastRegion: "上次选区 (R)", choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
   undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到草稿", cancel: "关闭",
   languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", ask: "在新任务中提问", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
@@ -49,6 +58,7 @@ const english = {
 let copy = english;
 
 function notice(message) {
+  clearTimeout(noticeTimer);
   status.textContent = message;
   status.hidden = message === "";
 }
@@ -205,6 +215,7 @@ function rectangle(a, b) {
 }
 
 function changeMode(next) {
+  sampler.clear();
   mode = next;
   view.dataset.mode = mode;
   element("controls").hidden = mode === "pin";
@@ -281,6 +292,9 @@ canvas.addEventListener("lostpointercapture", () => {
   paint();
 });
 
+element("last-region").addEventListener("click", () => {
+  if (lastRegion) void choose(() => bridge.select(lastRegion), true);
+});
 element("full").addEventListener("click", () => choose(() => bridge.select({ left: 0, top: 0, right: 1, bottom: 1 }), true));
 element("windows").addEventListener("click", async () => {
   if (busy) return;
@@ -313,9 +327,19 @@ toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
 const handleEditorKey = (event) => {
   if (event.key === "Escape") { event.preventDefault(); void bridge.cancel().catch(() => undefined); }
-  if (mode !== "edit" || event.altKey || event.isComposing || event.target?.matches?.("input, textarea, select")) return;
+  if (event.altKey || event.isComposing || event.target?.matches?.("input, textarea, select")) return;
   const key = event.key.toLowerCase();
   const mod = event.metaKey || event.ctrlKey;
+  if (!mod && key === "c" && (mode === "screen" || mode === "edit")) {
+    if (!event.repeat) sampler.copy(event.shiftKey);
+    return;
+  }
+  if (mode === "screen" && !mod && heldPointer === undefined) {
+    if (key === "r" && lastRegion) { event.preventDefault(); element("last-region").click(); }
+    else if (key === " " && !event.target?.closest?.("button, summary")) { event.preventDefault(); element("full").click(); }
+    return;
+  }
+  if (mode !== "edit") return;
   if (key === "enter" && !event.target?.closest?.("button, summary") || mod && ["c", "s", "t"].includes(key)) {
     event.preventDefault();
     if (!event.repeat) element(key === "s" ? "save" : key === "t" ? "pin" : "copy").click();
@@ -487,6 +511,8 @@ window.addEventListener("pagehide", () => {
   clearShortcut?.();
   clearTranslation?.();
   clearPin?.();
+  clearTimeout(noticeTimer);
+  sampler.clear();
   toolbarObserver.disconnect();
   window.removeEventListener("keydown", handleEditorKey);
   if (pendingPaint) cancelAnimationFrame(pendingPaint);
@@ -506,6 +532,8 @@ try {
     if (local && chinese[item.dataset.label]) item.textContent = chinese[item.dataset.label];
   }
   element("window-choices").setAttribute("aria-label", copy.select);
+  lastRegion = initial.lastRegion;
+  element("last-region").hidden = !lastRegion;
   if (initial.copyToDraft) element("copy").textContent = local ? "复制并附加" : "Copy and attach";
   element("attach").hidden = !initial.attachAvailable;
   element("capture-task-actions").hidden = !initial.attachAvailable;
