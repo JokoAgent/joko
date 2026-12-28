@@ -159,7 +159,7 @@ interface ActiveMessageRewind extends MessageRewindPreviewState {
   readonly completionCursor?: bigint;
   readonly target: NativeNavigationTargetView | { readonly kind: "history"; readonly sourceGeneration: bigint;
     readonly receipts: NonNullable<AppController["historyRewindReceipts"]>; readonly record: PendingHistoryRewind;
-    readonly legacyKey?: string; readonly inSnapshot: boolean };
+    readonly inSnapshot: boolean };
   readonly generation: bigint;
   readonly navigate: AppController["navigateSessionBranch"];
   readonly executeWorkspaceRewind: AppController["executeWorkspaceRewind"];
@@ -2460,32 +2460,15 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     if (!canPreviewMessageRewind(item) || item.sourceEventId === undefined) return;
     const native = messageRewindSupported ? messageDialogueRewindTarget(item, rewindToStartSupported, session.generation) : undefined;
     let navigationTarget: ActiveMessageRewind["target"];
-    let checkOnly = false;
     if (native !== undefined) navigationTarget = native;
     else {
       const sourceGeneration = historyRewindGeneration(item);
-      const view = paneRef.current?.ownerDocument.defaultView;
-      if (sourceGeneration === undefined || !view || !rewindReceipts || !item.messageId) return;
-      // An older renderer may have saved an unconfirmed operation in this tab only.
-      const recordKey = "joko.history-rewind.v1:" + JSON.stringify([editOwner, controller.state.activeProfile?.deviceId,
-        session.generation.toString(), sourceGeneration.toString(), item.messageId, item.sourceEventId]);
-      try {
-        const storage = view.sessionStorage;
-        const original = storage.getItem(recordKey);
-        if (original !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(original)) {
-          throw new Error(t("timeline.historyRewindStorage"));
-        }
-        checkOnly = original !== null;
-        const inSnapshot = controller.state.snapshot.timelineBySession.get(session.id)?.some(row => row.id === item.id) === true;
-        const record = { operationId: original ?? randomUuid(), sessionId: session.id, backendId: session.backendId,
-          targetId: session.targetId, generation: session.generation.toString(), sourceGeneration: sourceGeneration.toString(),
-          messageId: item.messageId, eventId: item.sourceEventId };
-        navigationTarget = { kind: "history", sourceGeneration, receipts: rewindReceipts, record, inSnapshot,
-          ...(original !== null ? { legacyKey: recordKey } : {}) };
-      } catch {
-        runAction("history-rewind:" + session.id, async () => { throw new Error(t("timeline.historyRewindStorage")); });
-        return;
-      }
+      if (sourceGeneration === undefined || !rewindReceipts || !item.messageId) return;
+      const inSnapshot = controller.state.snapshot.timelineBySession.get(session.id)?.some(row => row.id === item.id) === true;
+      const record = { operationId: randomUuid(), sessionId: session.id, backendId: session.backendId,
+        targetId: session.targetId, generation: session.generation.toString(), sourceGeneration: sourceGeneration.toString(),
+        messageId: item.messageId, eventId: item.sourceEventId };
+      navigationTarget = { kind: "history", sourceGeneration, receipts: rewindReceipts, record, inSnapshot };
     }
     const history = navigationTarget.kind === "history";
     const ownsHistory = history ? capturePaneMessageAction(false) : undefined;
@@ -2494,7 +2477,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     setRewindDraftContinuation(undefined);
     const requestId = ++messageRewindRequestIdRef.current;
     const runId = history ? retainedFileRunId(item) : messageRoundRunId(visibleTimeline, item.id);
-    const filesSupported = !checkOnly && workspace !== undefined && backend?.capabilities.get("workspace.rewind")?.supported === true && runId !== undefined;
+    const filesSupported = workspace !== undefined && backend?.capabilities.get("workspace.rewind")?.supported === true && runId !== undefined;
     const sourceController = controllerRef.current;
     const generation = session.generation;
     const sourceEpoch = rewindEpochRef.current;
@@ -2512,7 +2495,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     setMessageRewind({ requestId, sessionId: session.id, itemId: item.id, sourceMessageId: item.messageId ?? item.id,
       sourceEventId: item.sourceEventId, completionCursor: item.completionCursor,
       target: navigationTarget, generation, navigate: sourceController.navigateSessionBranch, executeWorkspaceRewind: sourceController.executeWorkspaceRewind,
-      isCurrent, history, checkOnly, loadingFiles: filesSupported });
+      isCurrent, history, loadingFiles: filesSupported });
     if (!filesSupported || workspace === undefined || runId === undefined) return;
     const sourceSessionId = session.id;
     const workspaceId = workspace.id;
@@ -2593,7 +2576,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     if (rewind === undefined || !rewind.isCurrent() || rewind.sessionId !== session.id) throw new Error(t("timeline.rewindUnavailable"));
     const item = readCurrentRewindMessage(rewind);
     if (rewind.target.kind === "history") {
-      const { receipts, legacyKey } = rewind.target;
+      const { receipts } = rewind.target;
       const restore = (): PendingHistoryRewind["historyFileRestore"] => {
         const plan = rewind.historyPreview;
         if (rewind.checkOnly || !plan || !workspace?.trusted || rewind.fileSource?.workspaceId !== workspace.id
@@ -2628,12 +2611,6 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       } catch (error) {
         if (!checkOnly) await receipts.finish(record);
         throw error;
-      }
-      if (legacyKey) {
-        try {
-          const storage = paneRef.current?.ownerDocument.defaultView?.sessionStorage;
-          if (storage?.getItem(legacyKey) === record.operationId) storage.removeItem(legacyKey);
-        } catch { /* The durable receipt already owns this operation. */ }
       }
       setRewindRecovery({ owner: rewindOwner, receipts, status: "pending" });
       setMessageRewind(current => current?.requestId === rewind.requestId && current.target.kind === "history"

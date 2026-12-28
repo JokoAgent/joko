@@ -141,7 +141,11 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     const container = mountPane(controller, sourceSession, sourceBackend, sourceMessage, { workspace });
     await act(async () => undefined);
     expect(container.querySelector('[data-testid="editable-message"]')?.textContent).toBe(sourceMessage.id);
-    await clickButton(container, "Preview rewind");
+    const tabStorage = vi.spyOn(window, "sessionStorage", "get");
+    try {
+      await clickButton(container, "Preview rewind");
+      expect(tabStorage).not.toHaveBeenCalled();
+    } finally { tabStorage.mockRestore(); }
     expect(document.body.textContent).toContain("timeline.historyRewindBoundary");
     expect(document.body.textContent).not.toContain("timeline.rewindFilesTitle");
     expect(navigateSessionBranch).not.toHaveBeenCalled();
@@ -156,7 +160,7 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     const saved = await receipts.read(sourceSession.id, sourceSession.backendId, sourceSession.targetId);
     expect(saved).toEqual({ operationId, sessionId: sourceSession.id, ...binding, generation: "7",
       sourceGeneration: sourceMessage.sourceSessionGeneration.toString(), messageId: "stable-prompt", eventId: "complete" });
-    expect(Object.keys(sessionStorage).some(key => key.startsWith("joko.history-rewind.v1:"))).toBe(false);
+    expect(sessionStorage.length).toBe(0);
     await clickButton(document, "common.cancel");
     await act(async () => roots.pop()!.unmount());
     sessionStorage.clear();
