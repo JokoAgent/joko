@@ -1,5 +1,5 @@
 import { isInternalContinuation, redactSecrets, type MessageBlock, type RuntimeHandoffMetrics, type ToolWorkDetails } from "@joko/core";
-import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent } from "@joko/store";
+import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent, type RuntimeSwitchContext } from "@joko/store";
 import { stripTranscriptNul, toolTranscript } from "./tool-transcript.js";
 
 export interface HandoffSourceMessage {
@@ -55,6 +55,7 @@ const HANDOFF_WINDOW_FRACTION = 0.30;
 const WINDOW_AFTER_OUTPUT_RESERVE = 0.65;
 const PARKED_USABLE_WINDOW_FRACTION = 0.70;
 const MINIMUM_PARKED_CONTEXT_HEADROOM = 24_000;
+const UNKNOWN_PARKED_WINDOW_FRACTION = 0.35;
 const SCHEDULED_HANDOFF_MAX_TOKENS = 8_000;
 const UNITS_PER_TOKEN = 10;
 const ASCII_TOKEN_UNITS = 4;
@@ -484,21 +485,30 @@ export function buildSessionHandoffText(
 export function buildSessionHandoff(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
-): { readonly handoff: string; readonly handoffMetrics: RuntimeHandoffMetrics } {
+): { readonly handoff: string; readonly handoffMetrics: RuntimeHandoffMetrics; readonly switchContext?: RuntimeSwitchContext } {
   const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
-  const budget = handoffBudget(opts);
   const footer = handoffFooter(opts.sessionId, providerClosedTurn);
   const work = extractWorkState(opts.workStateMessages ?? messages, opts.crossBackend === true);
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
+  const parked = opts.mode === "delta";
+  const switchContext: RuntimeSwitchContext | undefined = opts.crossBackend ? {
+    hasHistory: messages.length > 0 || workLedgerCount > 0,
+    ...(parked ? { parkedContextTokens: opts.parkedContextTokens && opts.parkedContextTokens > 0 ? opts.parkedContextTokens : null } : {})
+  } : undefined;
+  const budget = handoffBudget({ ...opts, parkedContextTokens: parked ? opts.parkedContextTokens : undefined, switchContext });
   const result = (handoff: string, handoffCoverage: RuntimeHandoffMetrics["handoffCoverage"]) => ({
     handoff, handoffMetrics: { handoffCoverage, workLedgerCount, handoffTokens: estimateSessionHandoffTokens(handoff) },
+    ...(switchContext ? { switchContext } : {})
   });
+  if (switchContext && !parked && !switchContext.hasHistory) return result("", "complete");
   const ledgerCharacters = Math.floor(Math.min(budget.characters, budget.bytes, budget.tokenUnits / ASCII_TOKEN_UNITS) * 0.25);
   const header = cleanHandoffText(handoffHeader(opts, providerClosedTurn, work, ledgerCharacters));
   const complete = completeReplay(messages, opts, header, footer, budget);
   if (complete !== undefined) return result(complete, "complete");
 
-  return result(condensedReplay(messages, opts, header, footer, budget, providerClosedTurn), "condensed");
+  if (switchContext && !switchContext.hasHistory) return result("", "complete");
+  const condensed = condensedReplay(messages, opts, header, footer, budget, providerClosedTurn);
+  return result(switchContext && (!condensed || condensed === HANDOFF_TERMINATOR) ? omissionNotice(budget) : condensed, "condensed");
 }
 
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
@@ -548,6 +558,7 @@ export function shouldReplaceParkedHandoff(window: number | undefined, occupiedT
 
 function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "crossBackend" | "maxUtf8Bytes" | "parkedContextTokens"> & {
   readonly nextInputCharacters?: number;
+  readonly switchContext?: RuntimeSwitchContext;
   readonly compactMode?: boolean;
 }): HandoffBudget {
   const window = opts.targetContextWindow;
@@ -558,9 +569,13 @@ function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "
   if (knownWindow) {
     const reserve = opts.nextInputCharacters === undefined ? Infinity
       : Math.max(0, Math.floor(window * WINDOW_AFTER_OUTPUT_RESERVE) - opts.nextInputCharacters);
-    const headroom = parkedContextHeadroom(window, opts.parkedContextTokens);
-    const parkedLimit = headroom === undefined ? Infinity : Math.max(0, Math.floor(headroom / 2));
-    tokens = Math.min(Math.floor(window * HANDOFF_WINDOW_FRACTION), opts.crossBackend ? 32_000 : 100_000, reserve, parkedLimit);
+    const parked = opts.switchContext?.parkedContextTokens;
+    const headroom = parked === null
+      ? Math.min(MINIMUM_PARKED_CONTEXT_HEADROOM, Math.floor(window * UNKNOWN_PARKED_WINDOW_FRACTION))
+      : parkedContextHeadroom(window, parked ?? opts.parkedContextTokens);
+    const parkedLimit = headroom === undefined ? Infinity : Math.max(0, Math.min(Math.floor(headroom / 2),
+      headroom - (opts.switchContext ? opts.nextInputCharacters ?? 0 : 0)));
+    tokens = Math.min(Math.floor(window * HANDOFF_WINDOW_FRACTION), opts.crossBackend || opts.switchContext ? 32_000 : 100_000, reserve, parkedLimit);
   }
   return {
     characters: knownWindow || hasByteLimit ? MAXIMUM_RUNTIME_HANDOFF_CHARACTERS : UNKNOWN_WINDOW_CHARACTERS,
@@ -621,16 +636,26 @@ function completeReplay(
 export function fitSessionHandoffForInput(note: string, options: {
   readonly sessionId: string;
   readonly input: string;
+  readonly switchContext?: RuntimeSwitchContext;
   readonly targetContextWindow?: number;
   readonly maxUtf8Bytes?: number;
   readonly compactMode?: boolean;
 }): string {
   note = cleanHandoffText(note);
   const budget = handoffBudget({ targetContextWindow: options.targetContextWindow, maxUtf8Bytes: options.maxUtf8Bytes,
-    nextInputCharacters: options.input.length + 2, compactMode: options.compactMode });
+    nextInputCharacters: options.input.length + 2, compactMode: options.compactMode, switchContext: options.switchContext });
   if (fitsHandoff(note, budget)) return note;
   const footer = handoffFooter(options.sessionId, false);
-  return clipHandoff(note, note.endsWith("\n\n" + footer) ? footer : HANDOFF_TERMINATOR, budget, note.includes("\n\n" + CLOSED_TURN + "\n\n"));
+  if (options.switchContext?.hasHistory === false) return "";
+  const clipped = clipHandoff(note, note.endsWith("\n\n" + footer) ? footer : HANDOFF_TERMINATOR, budget, note.includes("\n\n" + CLOSED_TURN + "\n\n"));
+  return options.switchContext && (!clipped || clipped === HANDOFF_TERMINATOR) ? omissionNotice(budget) : clipped;
+}
+
+// For a Backend switch the first accepted turn must account for prior history
+// even when the new input consumes the token allowance. The wire cap is hard.
+function omissionNotice(budget: HandoffBudget): string {
+  const notice = "Earlier records omitted.\n\n" + HANDOFF_TERMINATOR;
+  return Buffer.byteLength(notice) <= budget.bytes ? notice : "";
 }
 
 function clipHandoff(note: string, footer: string, budget: HandoffBudget, providerClosedTurn: boolean): string {

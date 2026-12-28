@@ -985,9 +985,11 @@ describe("OperationalStore", () => {
     expect(store.getRetainedSessionContextCursors("session-1")).toBeUndefined();
     expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "ready",
-      binding, backendInstanceGeneration: 0, resumed: false, handoff });
+      binding, backendInstanceGeneration: 0, resumed: false, handoff, switchContext: { hasHistory: !!handoff } });
     const { modelId: _model, ...incomplete } = source;
     const record = handoffs.read("session-1")!;
+    expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, switchContext: undefined } })).toThrow(/current-v1/u);
+    expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, resumed: true } })).toThrow(/current-v1/u);
     expect(() => readRuntimeHandoffRecord({ ...record, pending: { ...record.pending, origin: incomplete } })).toThrow(/current-v1/u);
     for (const patch of [{ modelId: "late-model" }, { providerId: "late-provider" }]) {
       expect(() => store.transaction(owner => {
@@ -1015,7 +1017,7 @@ describe("OperationalStore", () => {
     expect(reopened.read("session-1")?.parked).toEqual([{
       backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: source.cursor, contextTokens: 321
     }]);
-    expect(reopened.claimInjection("session-1", queued.id)).toBe(handoff || undefined);
+    expect(reopened.claimInjection("session-1", queued.id)).toEqual(handoff ? { text: handoff, switchContext: { hasHistory: true } } : undefined);
     expect(() => f.store.createSession({ ...f.store.getSession("session-1").descriptor, id: "steal-parked", backendId: "pi", binding: source.binding }))
       .toThrow(/reserved/u);
     if (handoff) {
@@ -1044,18 +1046,43 @@ describe("OperationalStore", () => {
     handoffs.stage(sessionId, 1, profile, "agent");
     handoffs.transition(sessionId, 1, { generation: 1, source: "agent", profile, phase: "ready", origin,
       binding: { opaqueRef: "native/adopted-handoff.jsonl", nativeSessionId: "adopted-handoff", generation: binding.generation + 1 },
-      backendInstanceGeneration: origin.backendInstanceGeneration, resumed: false, handoff: claimed, handoffMetrics: metrics });
+      backendInstanceGeneration: origin.backendInstanceGeneration, resumed: false, handoff: claimed, handoffMetrics: metrics, switchContext: { hasHistory: true } });
     const adopted = store.adoptSessionRuntimeHandoff(sessionId, 1);
     const event = store.listEvents({ sessionId, activeNativeTimeline: true }).find(row => row.payload.type === "runtime_handoff")!;
     return { handoffs, sessionId, binding: adopted.descriptor.binding, claimed, metrics, event, adopted };
   }
+
+  it.each([40_000, null])("retains parked usage and original queue ownership across reopen with %s tokens", parkedContextTokens => {
+    const f = createFixture(), { handoffs, sessionId, claimed } = adoptRuntime(f);
+    const original = handoffs.read(sessionId)!;
+    const switchContext = { hasHistory: true, parkedContextTokens };
+    const injected = { ...original.injection!, switchContext };
+    handoffs.save(sessionId, { ...original, injection: injected });
+    const path = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(path));
+    const reopened = new SessionRuntimeHandoffStore(f.store);
+    expect(reopened.claimInjection(sessionId, "first")).toEqual({ text: claimed, switchContext });
+    expect(() => reopened.discardEmptyDelta(sessionId, "first")).toThrow(/empty switch delta/u);
+    reopened.releaseUndispatchedInjection(sessionId, "first");
+    expect(reopened.claimInjection(sessionId, "next")).toEqual({ text: claimed, switchContext });
+    for (const invalid of [-1, 0, "40000", 3.5]) {
+      expect(() => readRuntimeHandoffRecord({ ...original, injection: { ...injected,
+        switchContext: { hasHistory: true, parkedContextTokens: invalid } } })).toThrow(/current-v1/u);
+    }
+    reopened.save(sessionId, { ...original, injection: { ...injected, switchContext: { ...switchContext, hasHistory: false } } });
+    reopened.claimInjection(sessionId, "owner");
+    expect(() => reopened.discardEmptyDelta(sessionId, "wrong")).toThrow(/original input/u);
+    reopened.discardEmptyDelta(sessionId, "owner");
+    expect(reopened.claimInjection(sessionId, "later")).toBeUndefined();
+  });
 
   it("keeps only the bounded consumption preview of the accepted runtime handoff across reopen", () => {
     const f = createFixture(), { handoffs, sessionId, binding, claimed, metrics, event } = adoptRuntime(f);
     const applied = { text: `Visible beginning\n${"\u0001".repeat(3_500)}\nVisible end 🚀`, condensed: true, handoffTokens: 910 };
     expect(handoffs.inspect(sessionId, event!.id)).toEqual({ consumed: false, preview: claimed, characters: claimed.length, metrics });
     expect(handoffs.inspect("another-session", event!.id)).toBeUndefined();
-    expect(handoffs.claimInjection(sessionId, "original-queue")).toBe(claimed);
+    expect(handoffs.claimInjection(sessionId, "original-queue")).toEqual({ text: claimed, switchContext: { hasHistory: true } });
     handoffs.prepareInjection(sessionId, "original-queue", "original-attempt", applied);
     handoffs.consumeInjection(sessionId, "another-queue", "original-attempt");
     expect(handoffs.consumption(sessionId, binding.generation)).toBeUndefined();

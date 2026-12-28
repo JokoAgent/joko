@@ -1,6 +1,6 @@
 import type { InteractionRecord, PersistedSessionEvent } from "@joko/store";
 import { describe, expect, it } from "vitest";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, buildSessionHandoffText, estimateSessionHandoffTokens, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
 
 const handoffOptions = { sessionId: "sess-1", fromLabel: "Pi", toLabel: "Claude Code", includeToolResults: true };
 
@@ -422,6 +422,65 @@ describe("native Session handoff budget", () => {
       sessionId: handoffOptions.sessionId, targetContextWindow, input: "x".repeat(2_600)
     })).toBe("");
     expect(buildSessionHandoffText(messages, { ...options, targetContextWindow: 10 })).toBe("");
+  });
+
+  const omitted = "Earlier records omitted.\n\n== End of handoff note; the user's new message follows ==";
+  const switchHistory = [
+    ...Array.from({ length: 60 }, (_, i) => ({ role: i % 2 === 0 ? "user" : "assistant",
+      content: "Check the selected workspace. ".repeat(70), createdAt: i })),
+    { role: "user", content: "Keep the last correction.", createdAt: 60 },
+    { role: "assistant", content: "The updated result is ready.", createdAt: 61 }
+  ];
+  it.each([
+    { occupied: 40_000, inputLength: 15_000, cap: 15_000 },
+    { occupied: 40_000, inputLength: 25_000, cap: 5_000 },
+    { occupied: 40_000, inputLength: 30_000, cap: 0 },
+    { occupied: undefined, inputLength: 20_000, cap: 4_000 },
+    { occupied: 0, inputLength: 24_000, cap: 0 }
+  ])("reserves the first assembled input of $inputLength against parked use $occupied", ({ occupied, inputLength, cap }) => {
+    const target = { ...options, mode: "delta" as const, crossBackend: true, targetContextWindow: 100_000 };
+    const prepared = buildSessionHandoff(switchHistory, { ...target, parkedContextTokens: occupied });
+    expect(prepared.handoffMetrics.handoffTokens).toBeLessThanOrEqual(occupied ? 15_000 : 12_000);
+    const fitted = fitSessionHandoffForInput(prepared.handoff, { sessionId: target.sessionId, targetContextWindow: target.targetContextWindow,
+      input: "界".repeat(inputLength), switchContext: prepared.switchContext });
+    if (!cap) expect(fitted).toBe(omitted);
+    else {
+      expect(fitted).toContain("Keep the last correction.");
+      expect(fitted).toContain("The updated result is ready.");
+      expect(estimateSessionHandoffTokens(fitted)).toBeLessThanOrEqual(cap);
+      expect(estimateSessionHandoffTokens(fitted)).toBeGreaterThan(cap * 0.7);
+    }
+  });
+
+  it("reserves a bounded unknown parked window even before the next input arrives", () => {
+    const target = { ...options, mode: "delta" as const, crossBackend: true, targetContextWindow: 40_000 };
+    const prepared = buildSessionHandoff(switchHistory, target);
+    expect(prepared.handoffMetrics.handoffTokens).toBeLessThanOrEqual(7_000);
+    expect(prepared.handoffMetrics.handoffTokens).toBeGreaterThan(5_000);
+    expect(buildSessionHandoff(switchHistory, { ...target, crossBackend: false }).handoffMetrics.handoffTokens).toBeGreaterThan(7_000);
+  });
+
+  it("distinguishes empty engine switches from an omitted attachment or ledger without exceeding the byte limit", () => {
+    const target = { ...options, mode: "full" as const, crossBackend: true, targetContextWindow: 100_000 };
+    const fit = (prepared: ReturnType<typeof buildSessionHandoff>, length: number, bytes?: number) =>
+      fitSessionHandoffForInput(prepared.handoff, { sessionId: target.sessionId, targetContextWindow: target.targetContextWindow,
+        input: "字".repeat(length), switchContext: prepared.switchContext, maxUtf8Bytes: bytes });
+    expect(buildSessionHandoff([], target).handoff).toBe("");
+    const delta = buildSessionHandoff([], { ...target, mode: "delta", parkedContextTokens: 40_000 });
+    expect(fit(delta, 3)).toContain("No new messages while you were away");
+    expect(fit(delta, 30_000)).toBe("");
+    const file = buildSessionHandoff([{ role: "user", content: "", createdAt: 1, attachmentOnly: true,
+      attachmentReplay: { text: "", marker: "[Attachment: brief.pdf]" } }], target);
+    const ledger = buildSessionHandoff([], { ...target, workStateMessages: [
+      { role: "tool_use", content: { toolName: "Edit", input: { file_path: "index.ts" } }, createdAt: 1 }
+    ] });
+    for (const note of [file, ledger]) {
+      for (const length of [64_965, 64_999, 65_000, 120_000]) expect(fit(note, length)).toBe(omitted);
+      expect(fit(note, 65_000, Buffer.byteLength(omitted) - 1)).toBe("");
+    }
+    expect(fitSessionHandoffForInput(file.handoff, {
+      sessionId: target.sessionId, targetContextWindow: 100_000, input: "x".repeat(65_000)
+    })).toBe("");
   });
 
   it("uses half of the remaining parked context for delta history", () => {

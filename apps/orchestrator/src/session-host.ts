@@ -8877,7 +8877,9 @@ export class SessionHost {
           const prepared = fork ? await adapter.forkSessionForModel!(origin.binding, createInput, context) : await adapter.createSession(createInput, context);
           binding = { ...prepared, generation };
           update({ ...pending, phase: "effect", effect: "configure", binding, resumed: fork,
-            ...(carried === undefined ? {} : { handoff: carried.text, handoffMetrics: carried.metrics }) });
+            ...(carried === undefined ? {} : { handoff: carried.text,
+              ...(carried.metrics ? { handoffMetrics: carried.metrics } : {}),
+              ...(carried.switchContext ? { switchContext: carried.switchContext } : {}) }) });
         } else if (parked) {
           update({ ...pending, phase: "effect", effect: "resume", binding: { ...parked.binding, generation }, backendInstanceGeneration: targetBackendGeneration });
           try {
@@ -20566,20 +20568,22 @@ export class SessionHost {
         ? "The isolated checkout is ready at the pinned commit. Continue the original request in this workspace.\n\n" : "";
       if (checkoutPrefix && attemptId) sendContext = { ...sendContext, operationId: stableId("checkout-input", attemptId) };
       const refreshPrefix = checkoutPrefix + (worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`);
-      const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff, {
+      const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff.text, {
+        switchContext: preparedHandoff.switchContext,
         sessionId, input: voiceDictationPrefix + refreshPrefix + dispatchBody.text,
         targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
         compactMode: run.descriptor.source === "schedule",
         ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
       });
       if (preparedHandoff !== undefined && !handoffText) {
-        this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+        if (preparedHandoff.switchContext?.hasHistory === false) this.#runtimeHandoffs.discardEmptyDelta(sessionId, item.id);
+        else this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
       }
       let handoffAttached = !!handoffText;
       const prepareHandoff = (text: string) => {
         if (attemptId === undefined) throw new StoreError("A runtime handoff requires an exact dispatch Attempt.");
         this.#runtimeHandoffs.prepareInjection(sessionId, item.id, attemptId, {
-          text, condensed: handoffText !== preparedHandoff, handoffTokens: estimateSessionHandoffTokens(text),
+          text, condensed: handoffText !== preparedHandoff?.text, handoffTokens: estimateSessionHandoffTokens(text),
         });
       };
       let handoffPlacement: "before" | "after" = "before";

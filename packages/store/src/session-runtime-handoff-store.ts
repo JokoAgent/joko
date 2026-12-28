@@ -39,6 +39,13 @@ export interface RuntimeHandoffSource extends ParkedRuntimeBinding {
 export const RUNTIME_ROUTE_ACTORS = ["user", "agent", "fallback", "model-group", "provider-group", "config-sync", "scheduler", "unknown"] as const;
 export type RuntimeRouteActor = (typeof RUNTIME_ROUTE_ACTORS)[number];
 
+/** Private inputs to the first prompt budget on the newly selected Backend. */
+export interface RuntimeSwitchContext {
+  readonly hasHistory: boolean;
+  /** A fresh binding has no parked context. Null means native usage was unavailable. */
+  readonly parkedContextTokens?: number | null;
+}
+
 export interface PendingRuntimeHandoff {
   /** Attribution for the eventual applied route. Never used for routing or authorization. */
   readonly routeActor?: RuntimeRouteActor;
@@ -50,6 +57,7 @@ export interface PendingRuntimeHandoff {
   readonly backendInstanceGeneration?: number;
   readonly binding?: NativeSessionBinding; readonly resumed?: boolean; readonly handoff?: string;
   readonly handoffMetrics?: RuntimeHandoffMetrics;
+  readonly switchContext?: RuntimeSwitchContext;
   readonly fresh?: boolean;
   readonly nativeProvider?: true;
   /** The original accepted input owns an automatic paired ACP account handoff and its context. */
@@ -64,6 +72,7 @@ export interface RuntimeHandoffRecord {
   readonly injection?: {
     readonly generation: number; readonly binding: NativeSessionBinding; readonly text: string;
     readonly metrics?: RuntimeHandoffMetrics; readonly queueItemId?: string;
+    readonly switchContext?: RuntimeSwitchContext;
     readonly prepared?: { readonly attemptId: string; readonly receipt: RuntimeHandoffConsumption };
   };
 }
@@ -235,9 +244,10 @@ export class SessionRuntimeHandoffStore {
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
       ...(!pending.handoff ? {} : { injection: { generation, binding, text: pending.handoff,
         ...(pending.handoffMetrics === undefined ? {} : { metrics: pending.handoffMetrics }),
+        ...(pending.switchContext === undefined ? {} : { switchContext: pending.switchContext }),
         ...(queueItemId === undefined ? {} : { queueItemId }) } }) });
   }
-  claimInjection(sessionId: string, queueItemId: string): string | undefined {
+  claimInjection(sessionId: string, queueItemId: string): { readonly text: string; readonly switchContext?: RuntimeSwitchContext } | undefined {
     return this.store.transaction(() => {
       const current = this.read(sessionId), injection = current?.injection;
       if (!current || !injection) return undefined;
@@ -251,7 +261,8 @@ export class SessionRuntimeHandoffStore {
       if (injection.queueItemId !== undefined && injection.queueItemId !== queueItemId) {
         throw new StoreError("A prior input owns the unconfirmed handoff injection. Inspect its delivery before continuing.");
       }
-      this.save(sessionId, { ...current, injection: { ...injection, queueItemId } }); return injection.text;
+      this.save(sessionId, { ...current, injection: { ...injection, queueItemId } });
+      return { text: injection.text, ...(injection.switchContext ? { switchContext: injection.switchContext } : {}) };
     });
   }
   prepareInjection(sessionId: string, queueItemId: string, attemptId: string, applied: {
@@ -315,6 +326,15 @@ export class SessionRuntimeHandoffStore {
     for (const setting of this.store.listSettings("service", scope)) this.store.deleteSetting("service", scope, setting.key);
   }
 
+  /** A no-progress notice that cannot fit must not turn up beside a later prompt. */
+  discardEmptyDelta(sessionId: string, queueItemId: string): void {
+    const current = this.read(sessionId);
+    if (current?.injection?.queueItemId !== queueItemId || current.injection.switchContext?.hasHistory !== false
+      || current.injection.prepared) throw new StoreError("Only the original input may skip an empty switch delta.");
+    const { injection: _empty, ...remaining } = current;
+    this.save(sessionId, remaining);
+  }
+
   releaseUndispatchedInjection(sessionId: string, queueItemId: string): void {
     const current = this.read(sessionId);
     if (current?.injection?.queueItemId !== queueItemId) return;
@@ -346,7 +366,7 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
     || pending["routeActor"] !== undefined && !RUNTIME_ROUTE_ACTORS.some(actor => actor === pending["routeActor"])
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
@@ -367,16 +387,20 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || pending["nativeProvider"] !== undefined && (pending["nativeProvider"] !== true || pending["fresh"] === true
       || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["handoff"] !== undefined && !handoffText(pending["handoff"])
+    || pending["switchContext"] !== undefined && (!handoffText(pending["handoff"]) || !validSwitchContext(pending["switchContext"]))
+    || handoffText(pending["handoff"]) && origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId
+      && (!validSwitchContext(pending["switchContext"]) || (pending["switchContext"].parkedContextTokens !== undefined) !== pending["resumed"])
     || pending["handoffMetrics"] !== undefined && (!handoffText(pending["handoff"]) || !validMetrics(pending["handoffMetrics"]))
     || pending["phase"] === "ready" && (!binding(pending["binding"]) || !integer(pending["backendInstanceGeneration"])
       || typeof pending["resumed"] !== "boolean" || pending["nativeProvider"] !== true && !handoffText(pending["handoff"])))) throw invalid();
   const injection = value["injection"];
-  if (injection !== undefined && (!object(injection) || !keys(injection, ["generation", "binding", "text", "metrics", "queueItemId", "prepared"])
+  if (injection !== undefined && (!object(injection) || !keys(injection, ["generation", "binding", "text", "metrics", "switchContext", "queueItemId", "prepared"])
     || !integer(injection["generation"]) || !binding(injection["binding"]) || !handoffText(injection["text"]) || injection["text"] === ""
     || injection["queueItemId"] !== undefined && !boundedText(injection["queueItemId"], 512)
     || injection["prepared"] !== undefined && (!object(injection["prepared"]) || !keys(injection["prepared"], ["attemptId", "receipt"])
       || !boundedText(injection["prepared"]["attemptId"], 512) || !validConsumption(injection["prepared"]["receipt"])
       || injection["prepared"]["receipt"].queueItemId !== injection["queueItemId"])
+    || injection["switchContext"] !== undefined && !validSwitchContext(injection["switchContext"])
     || injection["metrics"] !== undefined && !validMetrics(injection["metrics"]))) throw invalid();
   return value as unknown as RuntimeHandoffRecord;
 }
@@ -393,6 +417,12 @@ function validConsumption(value: unknown): value is RuntimeHandoffConsumption {
     && boundedText(value["preview"], HANDOFF_PREVIEW_CHARACTERS) && Buffer.byteLength(JSON.stringify(value["preview"])) <= HANDOFF_PREVIEW_JSON_BYTES
     && (value["metrics"] === undefined || validMetrics(value["metrics"]))
     && integer(value["characters"]) && value["characters"] > 0 && value["characters"] <= MAXIMUM_RUNTIME_HANDOFF_CHARACTERS;
+}
+
+function validSwitchContext(value: unknown): value is RuntimeSwitchContext {
+  return object(value) && keys(value, ["hasHistory", "parkedContextTokens"]) && typeof value["hasHistory"] === "boolean"
+    && (value["parkedContextTokens"] === undefined || value["parkedContextTokens"] === null
+      || integer(value["parkedContextTokens"]) && value["parkedContextTokens"] > 0);
 }
 
 function validMetrics(value: unknown): value is RuntimeHandoffMetrics {

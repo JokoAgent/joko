@@ -1318,6 +1318,8 @@ describe("SessionHost", () => {
 
   it.each([
     { occupied: 46_000, providerId: "test", resumed: true },
+    { occupied: 40_000, providerId: "test", resumed: true, longInput: 30_000 },
+    { occupied: undefined, providerId: "test", resumed: true, longInput: 24_000 },
     { occupied: 46_001, providerId: "test", resumed: false },
     { occupied: 46_000, providerId: "alternate", resumed: false },
     { occupied: undefined, providerId: "test", resumed: true },
@@ -1378,12 +1380,22 @@ describe("SessionHost", () => {
     }
     const resume = vi.spyOn(returningAdapter, "resumeSession"), sent = vi.spyOn(returningAdapter, "send");
     await select(first.id, providerId);
-    const returning = send("parked-budget-return", "Return to this Backend.");
+    const message = scenario.longInput !== undefined ? "文".repeat(scenario.longInput) : "Return to this Backend.";
+    const returning = send("parked-budget-return", message);
     await eventually(() => f.store.getRun(returning.runId).descriptor.state === "completed");
     expect(resume.mock.calls.some(([binding]) => binding.nativeSessionId === original.nativeSessionId)).toBe(resumed);
     expect(f.store.getSession(sessionId).descriptor.binding.nativeSessionId === original.nativeSessionId).toBe(resumed);
-    expect(sent.mock.calls.at(-1)![0].text).toContain(resumed ? "worked on this conversation before" : "This conversation was previously driven");
-    expect(sent.mock.calls.at(-1)![0].text).toContain("Progress made while switched.");
+    if (scenario.longInput !== undefined) {
+      const notice = "Earlier records omitted.\n\n== End of handoff note; the user's new message follows ==";
+      expect(sent.mock.calls.at(-1)![0].text).toBe(notice + "\n\n" + message);
+      expect(f.store.getQueueItem(returning.queueItemId).body.text).toBe(message);
+      const event = f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1)!;
+      expect(handoffs.inspect(sessionId, event.id)).toMatchObject({ consumed: true, preview: notice,
+        metrics: { handoffCoverage: "condensed", handoffTokens: 34 } });
+    } else {
+      expect(sent.mock.calls.at(-1)![0].text).toContain(resumed ? "worked on this conversation before" : "This conversation was previously driven");
+      expect(sent.mock.calls.at(-1)![0].text).toContain("Progress made while switched.");
+    }
     expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1)?.payload)
       .toMatchObject({ type: "runtime_handoff", toBackendId: first.id, resumed });
   });
@@ -1982,25 +1994,17 @@ describe("SessionHost", () => {
     const input = "Continue the task.";
     const queued = enqueue("handoff-budget-next", input);
     await eventually(() => f.store.getRun(queued.runId).descriptor.state === "completed");
-    expect(sent.mock.calls.map(([prompt]) => prompt.text)).toEqual([input + addedContext]);
+    const notice = "Earlier records omitted.\n\n== End of handoff note; the user's new message follows ==";
+    expect(sent.mock.calls.map(([prompt]) => prompt.text)).toEqual([notice + "\n\n" + input + addedContext]);
     expect(f.store.getQueueItem(queued.queueItemId).body.text).toBe(input);
     expect(f.store.getSession(sessionId).descriptor.backendId).toBe(second.id);
     const handoffs = new SessionRuntimeHandoffStore(f.store);
-    expect(handoffs.read(sessionId)?.injection?.text).toContain("Keep this earlier history if it fits.");
-    expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
     const boundary = f.store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff");
     expect(boundary?.payload).toMatchObject({ metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
-    expect(handoffs.inspect(sessionId, boundary!.id)).toMatchObject({ consumed: false });
-
+    expect(handoffs.inspect(sessionId, boundary!.id)).toEqual({ consumed: true, preview: notice, characters: notice.length,
+      metrics: { workLedgerCount: 0, handoffTokens: 34, handoffCoverage: "condensed" } });
     includeContext = false;
-    const next = enqueue("handoff-budget-delivery", "Check the earlier work.");
-    await eventually(() => f.store.getRun(next.runId).descriptor.state === "completed");
-    expect(sent.mock.calls.at(-1)?.[0].text).toContain("Keep this earlier history if it fits.");
-    expect(sent.mock.calls.at(-1)?.[0].text).toMatch(/Check the earlier work\.$/u);
-    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
-    expect(handoffs.inspect(sessionId, boundary!.id)).toMatchObject({ consumed: true,
-      preview: expect.stringContaining("Keep this earlier history if it fits."), metrics: { workLedgerCount: 0, handoffTokens: expect.any(Number) } });
-
     const after = enqueue("handoff-budget-consumed", "One more input.");
     await eventually(() => f.store.getRun(after.runId).descriptor.state === "completed");
     expect(sent.mock.calls.at(-1)?.[0].text).toBe("One more input.");
@@ -2109,7 +2113,7 @@ describe("SessionHost", () => {
     expect(handoffs.read(sessionId)?.injection).toBeUndefined();
   });
 
-  it("discards parked bindings and unsent runtime handoff text when clearing context", async () => {
+  it.each(["sent notice", "deferred control"] as const)("discards parked bindings and unsent runtime handoff text when clearing context (%s)", async mode => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability),
       models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
@@ -2134,11 +2138,28 @@ describe("SessionHost", () => {
     };
     await send("clear-handoff-original", "The private history before clear.");
     await select(second.id);
-    await send("clear-handoff-full-prompt", "Large input before clear. ".repeat(120));
+    const previousInput = (mode === "deferred control" ? "/compact " : "") + "Large input before clear. ".repeat(120);
+    const previousSend = vi.spyOn(second, "send");
+    await send("clear-handoff-full-prompt", previousInput);
     const handoffs = new SessionRuntimeHandoffStore(f.store);
-    const legacy = handoffs.read(sessionId)!;
-    expect(legacy.parked).toMatchObject([{ backendId: first.id, binding: original }]);
-    expect(legacy.injection?.text).toContain("The private history before clear.");
+    const beforeClear = handoffs.read(sessionId)!;
+    expect(beforeClear.parked).toMatchObject([{ backendId: first.id, binding: original }]);
+    const boundary = f.store.readSessionRuntimeHandoffHistory(sessionId).find(event => event.payload.type === "runtime_handoff")!;
+    const generation = boundary.generation;
+    if (mode === "deferred control") {
+      expect(handoffs.inspect(sessionId, boundary.id)).toMatchObject({ consumed: false });
+      expect(previousSend.mock.calls.at(-1)?.[0].text).toBe(previousInput);
+      expect(beforeClear.injection?.text).toContain("The private history before clear.");
+      expect(beforeClear.injection?.queueItemId).toBeUndefined();
+      expect(handoffs.consumption(sessionId, generation)).toBeUndefined();
+    } else {
+      expect(previousSend.mock.calls.at(-1)?.[0].text).toBe(
+        "Earlier records omitted.\n\n== End of handoff note; the user's new message follows ==\n\n" + previousInput);
+      expect(beforeClear.injection).toBeUndefined();
+      expect(handoffs.inspect(sessionId, boundary.id)).toMatchObject({ consumed: true, metrics: { handoffCoverage: "condensed" } });
+      expect(handoffs.consumption(sessionId, generation)?.metrics?.handoffCoverage).toBe("condensed");
+    }
+    previousSend.mockRestore();
 
     await select(first.id);
     const previousGeneration = f.host.getSessionRuntimeControl(sessionId).generation;
@@ -2147,8 +2168,10 @@ describe("SessionHost", () => {
     expect(f.store.getSession(sessionId).descriptor).toMatchObject({ backendId: second.id, providerId: "test", modelId: "text" });
     expect(handoffs.read(sessionId)).toEqual({ format: 1, generation: previousGeneration + 1, parked: [] });
 
-    // Simulate older service data that still refers to the cleared bindings.
-    handoffs.save(sessionId, { ...legacy, generation: previousGeneration + 1 });
+    expect(handoffs.consumption(sessionId, generation)).toBeUndefined();
+    expect(handoffs.inspect(sessionId, boundary.id)).toBeUndefined();
+    // A late save from the previous binding cannot cross the reset boundary.
+    handoffs.save(sessionId, { ...beforeClear, generation: previousGeneration + 1 });
     expect(handoffs.read(sessionId)).toEqual({ format: 1, generation: previousGeneration + 1, parked: [] });
     const secondSend = vi.spyOn(second, "send");
     await send("clear-handoff-new", "Only the new history.");
