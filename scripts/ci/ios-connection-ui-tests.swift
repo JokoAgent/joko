@@ -1961,6 +1961,7 @@ final class JokoConnectionUITests: XCTestCase {
         let timeline = activeTaskTimeline("Original workspace PDF task")
         let table = app.staticTexts["GRANITE"].firstMatch
         let quote = app.staticTexts["QUARRY"].firstMatch
+        let trailingSample = ["Basalt", "Birch", "COBALT"].map { app.staticTexts[$0].firstMatch }
         // A restored list can start at the previous PDF turn with the entire
         // reply outside the native accessibility viewport. Scroll from a known
         // earlier row only, and still require the real code to become hittable.
@@ -1989,13 +1990,27 @@ final class JokoConnectionUITests: XCTestCase {
             timeline.swipeUp(velocity: .slow)
             return true
         }
+        func returnFromSampleTail(in viewport: CGRect) -> Bool {
+            // After sending, the timeline can follow the final run events.
+            // The table's last row is then visible without its header, while
+            // WebKit can still report an offscreen code node at a stale offset.
+            for marker in trailingSample {
+                guard let frame = visibleFrame(marker, in: viewport) else { continue }
+                reportCheckpoint("wallpaper-sample-tail-visible")
+                let offset = viewport.minY + viewport.height * 0.60 - frame.midY
+                dragMargin(max(0.18 * viewport.height, offset), in: viewport)
+                return true
+            }
+            return false
+        }
         let sampleLoaded = {
             let viewport = timeline.frame
             return (code.exists && !code.frame.isEmpty) || visibleFrame(table, in: viewport) != nil || visibleFrame(quote, in: viewport) != nil
         }
         for _ in 0..<4 {
             let viewport = timeline.frame
-            guard !viewport.isEmpty, !sampleLoaded(), advanceFromEarlierTurn(in: viewport) else { break }
+            guard !viewport.isEmpty, !sampleLoaded() else { break }
+            guard returnFromSampleTail(in: viewport) || advanceFromEarlierTurn(in: viewport) else { break }
         }
         let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sampleLoaded() }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sample], timeout: 25), .completed,
@@ -2013,10 +2028,10 @@ final class JokoConnectionUITests: XCTestCase {
                 // not mean we have scrolled past the code while WebKit paints.
                 offset = viewport.minY + viewport.height * 0.15 - frame.midY
                 if abs(offset) < viewport.height * 0.05 { break }
-            } else if advanceFromEarlierTurn(in: viewport) {
-                continue
             } else if visibleFrame(table, in: viewport) != nil && table.isHittable {
                 offset = 0.30 * viewport.height
+            } else if returnFromSampleTail(in: viewport) || advanceFromEarlierTurn(in: viewport) {
+                continue
             } else if code.exists && !code.frame.isEmpty {
                 offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
             } else { break }
