@@ -3805,6 +3805,7 @@ export async function createOrchestratorApplication(
     continueTask: (scope, text, guard) => sessionHost.enqueueExtensionCardMessage(scope.sessionId, scope.extensionId, text, guard) });
   const extensionForms = dependencies.desktopExtensionForms ? new ExtensionFormHost() : undefined;
   extensionCardRuntime = new ExtensionCardRuntime({ catalog: extensionCatalog, resources: piResources, store, projects: extensionProjects, forms: extensionForms,
+    declaredSettings: extensionSettings.declared,
     authorizeHostAction: (...args) => sessionHost.authorizeMcpAppTool(...args),
     nodeWorkers: new ExtensionNodeWorkers({ rootDirectory: join(config.dataDirectory, "extension-node-workers"),
       generation: durableRuntimeGeneration(), supervisor: createDefaultManagedProcessSupervisor(), resources: piResources, redact: value => credentials.redactText(value) }),

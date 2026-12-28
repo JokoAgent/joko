@@ -63,6 +63,7 @@ import { Button, CheckboxControl, EmptyState, IconButton, Modal, Pill, StatusDot
 import { moveTablistSelection } from "./tablist-navigation.js";
 import { ExtensionMainViewPage, extensionMainViewReady } from "./ExtensionMainViewPage.js";
 import { ExtensionControlReview } from "./ExtensionControlReview.js";
+import { ExtensionHostSettings } from "./ExtensionHostSettings.js";
 import { ExtensionLibrarySection } from "./ExtensionLibrarySection.js";
 import { ExtensionNetworkSection } from "./ExtensionNetworkSection.js";
 import { ExtensionOAuthSection } from "./ExtensionOAuthSection.js";
@@ -1659,6 +1660,8 @@ function ExtensionDetail({ controller, extension, oauthRevision, projectSelected
     <ExtensionDetailSection title={t("extensions.tools")} empty={t("extensions.noTools")} items={extension.tools.map((tool) => <div className="extension-capability-row" key={tool.name}><span><strong>{tool.name}</strong><small>{tool.description}</small></span>{tool.requiresPermission && <Pill tone="warning">{t("extensions.permissionRequired")}</Pill>}</div>)} />
     <ExtensionControlReview controller={controller} t={t} extension={extension} scope="settings"
       disabled={busy || projectSelected && (!projectReady || !projectEnabled)} refresh={onNetworkChanged} />
+    <ExtensionHostSettings controller={controller} t={t} extension={extension}
+      disabled={busy || projectSelected && (!projectReady || !projectEnabled)} />
     <ExtensionDetailSection title={t("extensions.permissions")} empty={t("extensions.noPermissions")} items={extension.permissions.map((permission) => <div className="extension-capability-row" key={permission.id}><span><strong>{permission.label}</strong><small>{permission.description}</small></span><Pill tone={permission.granted ? "success" : permission.required ? "warning" : "neutral"}>{permission.granted ? t("extensions.granted") : permission.required ? t("extensions.required") : t("extensions.optional")}</Pill></div>)} />
   </article>;
 }

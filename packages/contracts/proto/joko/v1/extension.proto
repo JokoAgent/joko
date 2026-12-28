@@ -850,6 +850,38 @@ message ExtensionHostUiDescriptor {
   // Only for the selected local message or tool display with separate consent.
   bool context_enabled = 4;
   bool supports_task_pages = 5;
+  // Only after the installed package's controls have been granted.
+  bool has_settings = 6;
+}
+
+message ExtensionHostSettingValue {
+  oneof value {
+    bool flag = 1;
+    string text = 2;
+    double number = 3;
+  }
+}
+
+message ExtensionHostSettingOption {
+  string label = 1;
+  ExtensionHostSettingValue value = 2;
+}
+
+message ExtensionHostSettingField {
+  string id = 1;
+  string title = 2;
+  optional string description = 3;
+  ExtensionHostSettingValue default_value = 4;
+  // Absence means the default is in use, including a false or empty default.
+  ExtensionHostSettingValue override_value = 5;
+  optional double min = 6;
+  optional double max = 7;
+  optional uint32 max_length = 8;
+  repeated ExtensionHostSettingOption options = 9;
+}
+
+message ExtensionHostSettingPatch {
+  map<string, ExtensionHostSettingValue> fields = 1;
 }
 
 message ExtensionHostUiCommand {

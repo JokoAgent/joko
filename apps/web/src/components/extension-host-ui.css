@@ -1,3 +1,34 @@
+.extension-host-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.extension-host-settings summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.extension-host-settings > div {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding-block: 12px;
+}
+
+.extension-host-settings label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.extension-host-settings label span { flex: 1 1 160px; }
+.extension-host-settings small { display: block; color: var(--text-soft); }
+.extension-host-settings :is(textarea, select, input[type="number"]) { width: min(100%, 260px); }
+
 .extension-controls-review {
   display: flex;
   flex-wrap: wrap;

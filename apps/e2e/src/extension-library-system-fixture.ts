@@ -334,6 +334,13 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context"],
+              settings: [
+                { id: "labels", title: "Show labels", type: "boolean", default: false },
+                { id: "scale", title: "Label scale", type: "number", min: 0.25, max: 2, default: 1 },
+                { id: "prefix", title: "Label prefix", type: "string", maxLength: 24, default: "" },
+                { id: "placement", title: "Label placement", type: "string", default: "before",
+                  options: [{ label: "Before", value: "before" }, { label: "After", value: "after" }] }
+              ],
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
                 { id: "pet", title: "Test companion", html: "host/pet/index.html" },
@@ -395,10 +402,13 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
       writeFile(join(runtime, "index.html"), '<script defer src="host.js"></script>'),
       writeFile(join(runtime, "host.js"), `
 const active = new Map();
-joko.hostUi.registerItems("options-list", ({ sessionId }) => ({
-  items: [{ id: "two", title: active.get(sessionId) || "Set option two" },
-    { id: "locked", title: "Locked choice", disabled: true }, { id: "hidden", title: "Hidden choice", visible: false }]
-}));
+joko.hostUi.registerItems("options-list", async ({ sessionId }) => {
+  const { ok, result } = await joko.settings();
+  if (!ok) throw new Error("Cannot read declared settings.");
+  return { items: [{ id: "two", title: active.get(sessionId) || "Set option two" },
+    { id: "locked", title: result.value.labels ? result.value.prefix : "Locked choice", disabled: true },
+    { id: "hidden", title: "Hidden choice", visible: false }] };
+});
 joko.tools.register("host_action", async ({ sessionId, arguments: args, composer }) => {
   if (args.trigger === "/" && args.query === "preview" && !composer)
     return { ok: true, result: { items: [{ id: "one", label: "Preview plugin note", insertText: "Note selected" }] } };

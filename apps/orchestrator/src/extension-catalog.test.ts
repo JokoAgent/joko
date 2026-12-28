@@ -308,7 +308,7 @@ it("defers, enables and withdraws only the original installed plugin controls wi
     const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html",
       tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
       network: { hosts: ["files.example.test"] }, node: { entry: "worker.mjs", methods: ["read"] } });
-    const hostUi = parseExtensionHostUi({ contributions: [
+    const hostUi = parseExtensionHostUi({ settings: registeredSettings, contributions: [
       { id: "review", title: "Review", position: "composer.toolbar", tool: "read" },
       { id: "file", title: "Read", position: "composer.attachment", accept: { extensions: [".notes"] }, tool: "read" },
       { id: "suggest", title: "Suggestions", position: "composer.completion", trigger: "/", tool: "read" }
@@ -323,13 +323,18 @@ it("defers, enables and withdraws only the original installed plugin controls wi
       setup = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId, value: true, expectedRevision: setup.revision });
     }
     const original = catalog.completeSetup(entry.id, attemptId, setup.revision);
+    const notifyDeclared = vi.fn((_id: string, assertCurrent: () => void) => assertCurrent());
+    const extensionSettings = new ExtensionSettingsManager({ store, credentials, catalog, fetch, notifyDeclared,
+      vault: await CredentialVault.open(join(root, "vault.key")) });
     const application = { config: { publicOrigin: "https://orchestrator.example.test" }, store, adapters: [],
-      sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store),
+      sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store), extensionSettings,
       piResources: { list: () => [installed], get: () => installed }
     } as unknown as OrchestratorApplication;
     const transport = createRouterTransport(router => registerConnectServices(router, application));
     const operations = createClient(contract.OperationService, transport), extensions = createClient(contract.ExtensionService, transport);
     const read = async () => (await extensions.getExtension({ extensionId: entry.id }, auth)).extension!;
+    const settings = async (value: bigint, surfaceId?: string) => contract.readPluginSettingSnapshot(
+      await extensions.getExtensionHostSettings({ extensionId: entry.id, expectedRevision: { value }, surfaceId }, auth), entry.id, value);
     const submit = (operationId: string, revision: bigint, decision: { case: "enabled"; value: boolean } | { case: "deferPrompt"; value: boolean },
       headers = auth) => operations.submitOperation({ operationId, mutation: { payload: { case: "reviewExtensionHostUi",
         value: { extensionId: entry.id, expectedRevision: { value: revision }, attemptId, decision } } } }, headers);
@@ -344,6 +349,7 @@ it("defers, enables and withdraws only the original installed plugin controls wi
     const later = await read();
     expect(later.hostUiPromptDeferred).toBe(true);
     expect(later.hostUi).toBeUndefined();
+    await expect(settings(later.revision!.value)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const reopened = new ExtensionCatalogManager({ store, credentials });
     reopened.initialize();
     expect(reopened.reconcile([installed], []).entries[0]!.hostUiPromptDeferred).toBe(true);
@@ -356,8 +362,37 @@ it("defers, enables and withdraws only the original installed plugin controls wi
       .toEqual(expect.arrayContaining([EXTENSION_NODE_PERMISSION_ID, contract.EXTENSION_HOST_UI_PERMISSION]));
     const otherPermissions = (value: contract.ExtensionCatalogEntry) => value.permissions.filter(item => item.permissionId !== contract.EXTENSION_HOST_UI_PERMISSION);
     expect(otherPermissions(enabled)).toEqual(otherPermissions(later));
+    const revision = enabled.revision!.value;
+    expect(enabled.hostUi?.hasSettings).toBe(true);
+    await expect(settings(revision, "other-surface")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const initial = await settings(revision);
+    expect(initial.fields).toEqual(registeredSettings);
+    expect(initial.value).toEqual({ show_labels: false, zoom: 1, color: "blue" });
+    const change = (operationId: string, settingsRevision: string, patch?: Record<string, contract.PluginSettingValue>, surfaceId?: string) =>
+      operations.submitOperation({ operationId, mutation: { payload: { case: "updateExtensionHostSettings", value: {
+        extensionId: entry.id, expectedRevision: { value: revision }, settingsRevision, surfaceId,
+        change: patch ? { case: "patch", value: { fields: Object.fromEntries(Object.entries(patch)
+          .map(([id, value]) => [id, contract.toPluginSetting(value)])) } } : { case: "reset", value: true }
+      } } } }, auth);
+    const values = { show_labels: true, zoom: 0.75, color: "red" };
+    await expect(change("other", initial.revision, values, "other-surface")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(change("invalid", initial.revision, { zoom: 5 })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(change("update", initial.revision, values)).resolves.toMatchObject(accepted);
+    const saved = await settings(revision);
+    expect(saved).toMatchObject({ value: values, overrides: values });
+    await expect(change("update", initial.revision, values)).resolves.toMatchObject(accepted);
+    expect(await settings(revision)).toEqual(saved);
+    expect(notifyDeclared).toHaveBeenCalledTimes(1);
+    await expect(change("stale", initial.revision)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(change("reset", saved.revision)).resolves.toMatchObject(accepted);
+    const reset = await settings(revision);
+    expect(reset).toMatchObject({ value: initial.value, overrides: {} });
+    expect(reset.revision).not.toEqual(initial.revision);
+    expect(notifyDeclared).toHaveBeenCalledTimes(2);
     await expect(submit("withdraw", enabled.revision!.value, { case: "enabled", value: false })).resolves.toMatchObject(accepted);
     const withdrawn = await read();
+    await expect(settings(withdrawn.revision!.value)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(change("replaced", reset.revision, values)).rejects.toThrow();
     expect(withdrawn.hostUi).toBeUndefined();
     expect(withdrawn.hostUiPromptDeferred).toBe(true);
     expect(otherPermissions(withdrawn)).toEqual(otherPermissions(later));

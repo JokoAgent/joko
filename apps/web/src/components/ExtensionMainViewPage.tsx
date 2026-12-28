@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowLeft, ExternalLink, Menu, RefreshCcw } from "lucide
 import { createConnectionFetch, ExtensionSettingsRejected, extensionSettingsReadOnly, readExtensionLibraryVideo } from "@joko/connection-transport";
 import { EXTENSION_LIBRARY_FILE_NOT_FOUND, ErrorInfoSchema, parseExtensionSettingsBridgeRequest, type ExtensionSettingsDirectoryChoice } from "@joko/contracts";
 import { ExtensionSettingsDirectoryDialog } from "./ExtensionSettingsDirectoryDialog.js";
-import { decodeExtensionFormValues, parseExtensionForm } from "@joko/contracts";
+import { decodeExtensionFormValues, parseExtensionForm, parsePluginSettingRequest } from "@joko/contracts";
 import { sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "../extension-settings-operation.js";
 import { mountIsolatedSurface } from "../isolated-surface.js";
 import { bindExtensionSurfaceResources } from "../extension-main-view-resource-bridge.js";
@@ -245,7 +245,7 @@ export function ExtensionMainViewPage({
         return;
       }
       if (!disposed && request === requestRevision.current) setState({ phase: "opening" });
-      const api = settings ? controller.extensionSettingsApi?.() : undefined;
+      const api = settings || placement && extension.hostUi?.hasSettings ? controller.extensionSettingsApi?.() : undefined;
       if (settings && !api) throw new Error("Plugin author settings are unavailable.");
       settingsApi.current = api;
       const surface = settings ? await api!.open(extension.id, extension.revision, abort.signal)
@@ -327,6 +327,7 @@ export function ExtensionMainViewPage({
     const backgroundRequest = (event: MessageEvent) => {
       if (!frame.inert || event.source !== frame.contentWindow || event.origin !== "null") return;
       if (event.data?.type === "joko:extension-resource" || event.data?.type === "joko:extension-form"
+        || event.data?.type === "joko:extension-host-settings"
         || parseExtensionSettingsBridgeRequest(event.data) || parseExtensionLibraryBridgeRequest(event.data)) retire(true);
     };
     const timer = window.setInterval(() => {
@@ -734,6 +735,43 @@ export function ExtensionMainViewPage({
       for (const abort of pending) abort.abort();
     };
   }, [controller, frameRevision, ownerDocument, settings, state]);
+
+  useEffect(() => {
+    const frame = frameRef.current, owner = ownerDocument.defaultView, api = settingsApi.current;
+    if (state.phase !== "ready" || state.surface.purpose !== "hostUi" || !state.extension.hostUi?.hasSettings
+      || !frame || !owner || !api?.getHostSettings || !api.updateHostSettings) return;
+    const abort = new AbortController(), seen = new Set<string>();
+    let active = 0;
+    const current = () => !abort.signal.aborted && !frame.inert && frame.isConnected && ownerDocument.visibilityState !== "hidden"
+      && frameRef.current === frame && liveOwnerRef.current === controllerOwner && surfaceRef.current === state.surface;
+    const listener = async (event: MessageEvent) => {
+      const msg = event.data;
+      if (!current() || !frame.contentWindow || event.source !== frame.contentWindow || event.origin !== "null"
+        || msg?.type !== "joko:extension-host-settings" || msg.version !== 1 || typeof msg.id !== "string"
+        || !/^settings_[a-f0-9]{32}$/u.test(msg.id) || seen.has(msg.id) || seen.size >= 4096) return;
+      seen.add(msg.id);
+      const reply = (result: unknown) => {
+        if (current()) frame.contentWindow?.postMessage({ type: "joko:extension-host-settings-result", version: 1, id: msg.id, result }, "*");
+      };
+      const command = parsePluginSettingRequest(msg.command);
+      if (!command || Object.keys(msg).length !== 4) return reply({ ok: false, errorCode: "INVALID_REQUEST" });
+      if (active >= 8) return reply({ ok: false, errorCode: "BUSY" });
+      active++;
+      try {
+        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]);
+        if (command.operation !== "get") {
+          await api.updateHostSettings!(state.extension, command.revision,
+            command.operation === "reset" ? undefined : command.patch, signal, state.surface.id);
+          if (!current()) return;
+        }
+        const result = await api.getHostSettings!(state.extension, signal, state.surface.id);
+        reply({ ok: true, result });
+      } catch { reply({ ok: false, errorCode: "UNAVAILABLE" }); }
+      finally { active--; }
+    };
+    owner.addEventListener("message", listener);
+    return () => { abort.abort(); owner.removeEventListener("message", listener); };
+  }, [controllerOwner, frameRevision, ownerDocument, state]);
 
   const extension = "extension" in state ? state.extension : undefined;
   const declaredTitle = taskSessionId === undefined ? extension?.mainView?.title : extension?.taskView?.title;

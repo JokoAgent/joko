@@ -268,6 +268,7 @@ message OperationMutation {
     SetCodexCompactionPreferenceMutation set_codex_compaction_preference = 246;
     ReviewExtensionHostUiMutation review_extension_host_ui = 247;
     CreateReviewedProjectMutation create_reviewed_project = 248;
+    UpdateExtensionHostSettingsMutation update_extension_host_settings = 249;
   }
 }
 
@@ -600,6 +601,18 @@ message ReviewExtensionHostUiMutation {
     bool enabled = 4;
     bool defer_prompt = 5; // Only true is valid. Does not grant access.
   }
+}
+
+message UpdateExtensionHostSettingsMutation {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string settings_revision = 3;
+  oneof change {
+    ExtensionHostSettingPatch patch = 4;
+    bool reset = 5; // Only true is valid.
+  }
+  // Bound by the host for calls from an installed view. The task or view cannot choose an installation.
+  optional string surface_id = 6;
 }
 
 message RevokeExtensionSetupMutation {

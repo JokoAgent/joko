@@ -1,12 +1,24 @@
 export const EXTENSION_VIEW_LIFECYCLE_ASSET = "__joko_extension_view__.js";
-function lifecycleScript(mobileSettings: boolean): Buffer {
+function lifecycleScript(mobileSettings: boolean, hostSettings = false): Buffer {
   return Buffer.from(String.raw`(() => {
   "use strict";
   const guards = new Set();
   const forms = new Map();
+  const settings = new Map();
+  const unavailable = () => ({ ok: false, errorCode: "UNAVAILABLE" });
   const cancelled = () => ({ ok: true, outcome: "cancel" });
   let pending = false;
   Object.defineProperty(window, "jokoView", { value: Object.freeze({
+    ...(${hostSettings} ? { settings(command = { operation: "get" }) {
+      if (settings.size >= 8) return Promise.resolve({ ok: false, errorCode: "BUSY" });
+      const id = "settings_" + Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("");
+      return new Promise(resolve => {
+        const timer = setTimeout(() => settings.get(id)?.(unavailable()), 30000);
+        settings.set(id, result => { settings.delete(id); clearTimeout(timer); resolve(result); });
+        try { window.parent.postMessage({ type: "joko:extension-host-settings", version: 1, id, command }, "*"); }
+        catch { settings.get(id)({ ok: false, errorCode: "INVALID_REQUEST" }); }
+      });
+    } } : {}),
     form(spec) {
       if (${mobileSettings}) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
       if (forms.size >= 8) return Promise.resolve({ ok: false, errorCode: "BUSY" });
@@ -26,6 +38,9 @@ function lifecycleScript(mobileSettings: boolean): Buffer {
   }), configurable: false, writable: false });
   window.addEventListener("message", event => {
     const value = event.data;
+    if (event.source === window.parent && value?.type === "joko:extension-host-settings-result" && value.version === 1) {
+      settings.get(value.id)?.(value.result); return;
+    }
     if (event.source === window.parent && value?.type === "joko:extension-form-result" && value.version === 1) {
       forms.get(value.id)?.(value.result); return;
     }
@@ -38,10 +53,14 @@ function lifecycleScript(mobileSettings: boolean): Buffer {
     ).then(allowed => window.parent.postMessage({ type: "joko:extension-close-result", version: 1, id: value.id, allowed }, "*"))
       .finally(() => { pending = false; });
   });
-  window.addEventListener("pagehide", () => { for (const finish of forms.values()) finish(cancelled()); }, { once: true });
+  window.addEventListener("pagehide", () => {
+    for (const finish of forms.values()) finish(cancelled());
+    for (const finish of settings.values()) finish(unavailable());
+  }, { once: true });
   window.parent.postMessage({ type: "joko:extension-close-ready", version: 1 }, "*");
 })();`, "utf8");
 }
 
 export const EXTENSION_VIEW_LIFECYCLE_SCRIPT = lifecycleScript(false);
+export const HOST_SETTINGS_LIFECYCLE_SCRIPT = lifecycleScript(false, true);
 export const MOBILE_SETTINGS_LIFECYCLE_SCRIPT = lifecycleScript(true);

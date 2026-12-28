@@ -3,6 +3,7 @@ import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts
 import type { AppController } from "../controller.js";
 import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
+import { ExtensionHostSettings } from "./ExtensionHostSettings.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -133,6 +134,11 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
 function approvedHostUi(entry: ExtensionCatalogEntryView): entry is CatalogItem {
   return entry.hostUi !== undefined && entry.owner.kind === "resource" && entry.installed && entry.enabled
     && (entry.installState === "installed" || entry.installState === "updateAvailable") && entry.setup.state === "ready";
+}
+
+export function ExtensionSettingsSections({ t }: { t: Translator }) {
+  const scope = useContext(HostUiContext);
+  return scope?.entries.map(extension => <ExtensionHostSettings controller={scope.controller} key={extension.id} extension={extension} t={t} />);
 }
 
 export function ExtensionControlPrompt({ t }: { t: Translator }) {

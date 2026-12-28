@@ -603,6 +603,7 @@ service ExtensionService {
   rpc OpenExtensionMainView(OpenExtensionMainViewRequest) returns (OpenExtensionMainViewResponse);
   rpc OpenExtensionTaskView(OpenExtensionTaskViewRequest) returns (OpenExtensionTaskViewResponse);
   rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
+  rpc GetExtensionHostSettings(GetExtensionHostSettingsRequest) returns (GetExtensionHostSettingsResponse);
   rpc ListExtensionHostUiItems(ListExtensionHostUiItemsRequest) returns (ListExtensionHostUiItemsResponse);
   rpc InvokeExtensionHostUi(InvokeExtensionHostUiRequest) returns (InvokeExtensionHostUiResponse);
   rpc PushExtensionComposerAttachment(PushExtensionComposerAttachmentRequest) returns (PushExtensionComposerAttachmentResponse);
@@ -3288,6 +3289,17 @@ message OpenExtensionHostUiRequest {
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
+}
+message GetExtensionHostSettingsRequest {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  optional string surface_id = 3;
+}
+message GetExtensionHostSettingsResponse {
+  string extension_id = 1;
+  Revision revision = 2;
+  string settings_revision = 3;
+  repeated ExtensionHostSettingField fields = 4;
 }
 message ListExtensionHostUiItemsRequest {
   string extension_id = 1;

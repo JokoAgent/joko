@@ -3,7 +3,8 @@ import { extensionSettingsReadOnly } from "@joko/connection-transport";
 import type { ConnectionProfile, ExtensionCatalogEntryView, ExtensionSettingsApi } from "./model.js";
 
 export const extensionSettingsOperationKinds = ["setExtensionSettingsRoutingData", "clearExtensionSetupCredential", "pickExtensionDirectory",
-  "beginExtensionSetup", "submitExtensionSetupInteraction", "commitExtensionSetupCredential", "completeExtensionSetup", "reviewExtensionHostUi"] as const;
+  "beginExtensionSetup", "submitExtensionSetupInteraction", "commitExtensionSetupCredential", "completeExtensionSetup", "reviewExtensionHostUi",
+  "updateExtensionHostSettings"] as const;
 export type ExtensionSettingsOperationKind = typeof extensionSettingsOperationKinds[number];
 export interface PendingExtensionSettingsOperation {
   readonly operationId: string; readonly kind: ExtensionSettingsOperationKind; readonly extensionId: string;
@@ -106,6 +107,12 @@ export function bindExtensionSettingsOperationJournal(api: ExtensionSettingsApi,
     current(); signal.throwIfAborted();
   };
   return { ...api,
+    ...(api.updateHostSettings && { updateHostSettings: async (extension, revision, patch, signal, surfaceId) => {
+      current(); signal.throwIfAborted();
+      if (await local.readExtensionSettingsOperation(profile, extension.id)) throw new Error("Check the original plugin operation first.");
+      current(); signal.throwIfAborted();
+      return api.updateHostSettings!(extension, revision, patch, signal, surfaceId, observer(signal));
+    } }),
     ...(api.reviewHostUi && { reviewHostUi: async (extension, decision, signal) => {
       current(); signal.throwIfAborted();
       if (await local.readExtensionSettingsOperation(profile, extension.id)) throw new Error("Check the original plugin operation first.");

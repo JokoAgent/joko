@@ -2,6 +2,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import { ExtensionSettingsRejected } from "@joko/connection-transport";
+import { toPluginSetting } from "@joko/contracts";
 import { ExtensionCatalogSource, ExtensionInstallState, ExtensionSetupFieldKind, ExtensionSetupState, OperationState, type ExtensionSettingsHost } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
@@ -19,7 +20,7 @@ async function fixture(operationCall?: (method: string, input: any) => Promise<R
   const calls: Array<{ method: string; input: unknown }> = [];
   const transport = { unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
     calls.push({ method: method.localName, input });
-    const value = operationCall && ["submitOperation", "getOperation", "listExtensionSettingsAgentModels", "listExtensionSettingsImageModels"].includes(method.localName) ? await operationCall(method.localName, input)
+    const value = operationCall && ["submitOperation", "getOperation", "getExtensionHostSettings", "listExtensionSettingsAgentModels", "listExtensionSettingsImageModels"].includes(method.localName) ? await operationCall(method.localName, input)
       : method.localName === "getSnapshot" ? { snapshot: {} }
       : method.localName === "openExtensionSettings" || method.localName === "getExtensionMainViewSurface" ? { surface }
         : method.localName === "getExtension" ? { extension: entry, catalogRevision: { value: 4n } } : method.localName === "closeExtensionMainView" ? { closed: true }
@@ -107,6 +108,56 @@ it("cannot accept delayed consent or send a credential mutation after the origin
     // Cleanup uses the captured original transport, even after its live owner retired.
     await expect(api.close(surface.id)).resolves.toBe(true);
     expect(f.calls.filter(call => call.method === "closeExtensionMainView")).toMatchObject([{ input: { surfaceId: surface.id } }]);
+  } finally { f.gateway.disconnect(); }
+});
+
+it("keeps declared values pinned to the original surface and recovers a lost write without another submit", async () => {
+  let original: any, recovered = false, retained: PendingExtensionSettingsOperation | undefined;
+  const revision = "sha256:" + "c".repeat(64), signal = new AbortController().signal;
+  const f = await fixture(async (method, input) => {
+    if (method === "getExtensionHostSettings") return {
+      extensionId: input.extensionId, revision: { value: 4n }, settingsRevision: revision, fields: [
+        { id: "count", title: "Count", min: 0, max: 2, defaultValue: toPluginSetting(1), overrideValue: toPluginSetting(0) }
+      ]
+    };
+    if (method === "submitOperation") {
+      expect(retained?.operationId).toBe(input.operationId);
+      original = input;
+      throw new ConnectError("Lost first response", Code.Unavailable);
+    }
+    if (!recovered) throw new ConnectError("No result yet", Code.NotFound);
+    return { operation: { operationId: original.operationId, connectionId: "profile", mutation: original.mutation,
+      state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: { accepted: true } } } } };
+  });
+  const permissionId = "extension-host-ui", surface = f.surface.surfaceId;
+  Object.assign(f.entry, { settings: undefined, enabled: true, hostUiPromptDeferred: false, hostUi: { hasSettings: true },
+    permissions: [{ permissionId, label: "Controls", granted: true }],
+    setup: { state: ExtensionSetupState.READY, revision: { value: 2n }, attemptId: "completed", fields: [
+      { fieldId: permissionId, label: "Controls", kind: ExtensionSetupFieldKind.CONFIRMATION }
+    ] }
+  });
+  const api = bindExtensionSettingsOperationJournal(f.settingsApi(), {
+    readExtensionSettingsOperation: async () => retained,
+    claimExtensionSettingsOperation: async (_profile, record) => { retained = record; },
+    finishExtensionSettingsOperation: async (_profile, record) => { expect(record).toEqual(retained); retained = undefined; }
+  }, f.profile, () => undefined);
+  try {
+    const entry = (await f.gateway.getExtension(f.entry.extensionId)).extensions[0]!;
+    expect(await api.getHostSettings!(entry, signal, surface)).toMatchObject({ value: { count: 0 } });
+    expect(f.calls.at(-1)?.input).toMatchObject({ surfaceId: surface, expectedRevision: { value: 4n } });
+    await expect(api.getHostSettings!({ ...entry, revision: 5n }, signal)).rejects.toThrow();
+    await expect(api.updateHostSettings!(entry, "stale", undefined, signal)).rejects.toThrow();
+    await expect(api.updateHostSettings!(entry, revision, { count: 3 }, signal)).rejects.toThrow();
+    expect(retained).toBeUndefined();
+    await expect(api.updateHostSettings!(entry, revision, { count: 2 }, signal, surface)).rejects.toThrow();
+    expect(original.mutation.payload).toMatchObject({ case: "updateExtensionHostSettings", value: { extensionId: entry.id,
+      surfaceId: surface, settingsRevision: revision, expectedRevision: { value: 4n },
+      change: { case: "patch", value: { fields: { count: toPluginSetting(2) } } } } });
+    await expect(api.updateHostSettings!(entry, revision, undefined, signal)).rejects.toThrow();
+    recovered = true;
+    await expect(api.checkOriginal!(retained!, signal)).resolves.toEqual({ state: "succeeded" });
+    expect(retained).toBeUndefined();
+    expect(f.calls.filter(call => call.method === "submitOperation")).toHaveLength(1);
   } finally { f.gateway.disconnect(); }
 });
 

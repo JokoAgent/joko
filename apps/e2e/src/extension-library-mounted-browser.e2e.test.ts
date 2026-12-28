@@ -141,6 +141,7 @@ describe("mounted Extension Library main-view bridge", () => {
       .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority",
         "suggest", "convert", "directory", "task-title", "answer"]);
     expect(binding.hostUi?.contextEnabled).toBe(true);
+    expect(binding.hostUi?.hasSettings).toBe(true);
     expect(binding.hostUi?.supportsTaskPages).toBe(true);
     expect(binding.hostUi?.contributions.at(-1)?.matchRoles).toEqual(["assistant"]);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
@@ -284,11 +285,45 @@ describe("mounted Extension Library main-view bridge", () => {
     const sidebarSlot = page.locator('[data-position="sidebar.section"]');
     if (targetCase === "pages") {
       await page.goto(fixture.baseUrl + "/#/settings/tools");
+      const panel = page.locator(".extension-host-settings");
+      await panel.locator("summary").click();
+      const labels = panel.getByRole("checkbox", { name: "Show labels" });
+      expect(await labels.isChecked()).toBe(false);
+      await labels.check();
+      const scale = panel.getByRole("spinbutton", { name: "Label scale" });
+      await scale.fill("5");
+      const save = panel.getByRole("button", { name: "Save", exact: true });
+      expect(await save.isEnabled()).toBe(false);
+      await scale.fill("1.5");
+      await panel.getByRole("textbox", { name: "Label prefix" }).fill("Private option");
+      await panel.getByRole("combobox", { name: "Label placement" }).selectOption({ label: "After" });
+      await save.click();
+      await panel.getByText("Plugin settings saved.", { exact: true }).waitFor();
+      expect((await list()).items.find(item => item.value === "locked")?.title).toBe("Private option");
       const settingsSlot = page.locator('[data-position="settings.section"]');
       await settingsSlot.getByRole("button", { name: "Open package settings" }).click();
       const settingsPage = settingsSlot.frameLocator("iframe[title='Package settings']").locator("#package-settings");
       await waitFor(() => settingsPage.textContent(), text => text === "Approved package settings", "declared page inside Settings");
       expect(await settingsPage.evaluate(() => "joko" in window)).toBe(false);
+      const call = (command: Record<string, unknown>) => settingsPage.evaluate(async (_, input) => {
+        const sdk = (window as Window & { jokoView?: { settings(command: unknown): Promise<{
+          ok: boolean; result?: { revision: string; value: Record<string, unknown> };
+        }> } }).jokoView!;
+        return sdk.settings(input);
+      }, command);
+      const opened = await call({ operation: "get" });
+      expect(opened.result?.value).toEqual({ labels: true, scale: 1.5, prefix: "Private option", placement: "after" });
+      const revision = opened.result!.revision;
+      expect(await call({ operation: "update", revision, patch: { secret: true } })).toMatchObject({ ok: false });
+      expect(await call({ operation: "get", extensionId: "another" })).toMatchObject({ ok: false });
+      const changed = await call({ operation: "update", revision, patch: { labels: false } });
+      expect(changed.result?.value).toMatchObject({ labels: false, scale: 1.5 });
+      expect(await call({ operation: "reset", revision })).toMatchObject({ ok: false });
+      await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+      await waitFor(() => labels.isChecked(), checked => !checked, "the current plugin setting after a view edit");
+      await panel.getByRole("button", { name: "Restore defaults", exact: true }).click();
+      await waitFor(() => scale.inputValue(), value => value === "1", "reset registered fields");
+      expect((await call({ operation: "get" })).result?.value).toEqual({ labels: false, scale: 1, prefix: "", placement: "before" });
       await page.goto(fixture.baseUrl + "/#/tasks/" + sessionId);
       await page.locator(".session-header").getByRole("button", { name: "Original plugin task", exact: true }).waitFor();
       const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true }).first();

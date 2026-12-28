@@ -1,6 +1,22 @@
 import { isExtensionHostUiId } from "./extension-host-ui.js";
 
 export type PluginSettingValue = string | number | boolean;
+export type PluginSettingRequest = { operation: "get" } | { operation: "reset"; revision: string }
+  | { operation: "update"; revision: string; patch: Record<string, PluginSettingValue> };
+
+export function parsePluginSettingRequest(input: unknown): PluginSettingRequest | undefined {
+  if (!record(input, ["operation", "revision", "patch"])) return;
+  const { operation, revision, patch } = input;
+  if (operation === "get" && Object.keys(input).length === 1) return { operation };
+  if (typeof revision !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(revision)) return;
+  if (operation === "reset" && !("patch" in input)) return { operation, revision };
+  if (operation !== "update" || !patch || typeof patch !== "object" || Array.isArray(patch)) return;
+  const fields = Object.entries(patch);
+  if (!fields.length || fields.some(([key, value]) => !isExtensionHostUiId(key)
+    || typeof value !== "string" && typeof value !== "boolean" && !Number.isFinite(value))
+    || JSON.stringify(patch).length > 96 * 1024) return;
+  return { operation, revision, patch: Object.fromEntries(fields) };
+}
 export interface PluginSettingField {
   readonly id: string;
   readonly title: string;

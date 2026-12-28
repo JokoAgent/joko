@@ -8,6 +8,7 @@ import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js"
 import { isInternalContinuation, captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
 import { priceMicros, toProtoModelPriceOverrideValues } from "./model-pricing-projection.js";
 import type { ExtensionSettingsManager } from "./extension-settings.js";
+import { PluginSettingError, type HostSettingPatch, type HostSettingSnapshot } from "./extension-host-settings.js";
 import { ExtensionSecretCheckUpstreamError } from "./extension-secret-check.js";
 import type { ExtensionDirectoryPicker, ExtensionDirectoryPage, PickedExtensionDirectory } from "./extension-directory-picker.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
@@ -6584,6 +6585,22 @@ export function createConnectServices(application: OrchestratorApplication, proj
         await dependencies.extensionMainViews.closeSurface(surface.id, connection.id).catch(() => undefined);
         throw error;
       }
+    },
+    getExtensionHostSettings: async (request, context) => {
+      const connection = authenticate(context);
+      if (!request.expectedRevision) throw invalidArgument("expected_revision is required");
+      const revision = fromProtoRevision(request.expectedRevision, "get_extension_host_settings.expected_revision");
+      const current = await declaredSettingsOwner(dependencies, request.extensionId, revision, request.surfaceId, connection.id);
+      context.signal.throwIfAborted();
+      dependencies.connections.fence(connection);
+      const snapshot = declaredSettingAction(() => current().read(request.extensionId));
+      return { extensionId: request.extensionId, revision: toProtoRevision(revision), settingsRevision: snapshot.revision,
+        fields: snapshot.fields.map(field => ({
+          id: field.id, title: field.title, description: field.description, min: field.min, max: field.max, maxLength: field.maxLength,
+          defaultValue: contract.toPluginSetting(field.default),
+          ...(Object.hasOwn(snapshot.overrides, field.id) && { overrideValue: contract.toPluginSetting(snapshot.overrides[field.id]!) }),
+          options: field.options?.map(option => ({ label: option.label, value: contract.toPluginSetting(option.value) })) ?? []
+        })) };
     },
     listExtensionHostUiItems: async (request, context) => {
       const result = await hostAction(request, context);
@@ -14354,9 +14371,10 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const pet = allowed(contract.EXTENSION_COMPOSER_PET_PERMISSION) ? hostUi.composerPet : undefined;
   const petView = pet && hostUi.views.find(view => view.id === pet.view);
   const supportsTaskPages = controls && allowed("runtime-managed-tasks") && hostUi.views.some(view => view.scope === "task");
-  if (!contributions.length && !commands.length && !petView && !supportsTaskPages) return undefined;
+  const hasSettings = controls && !!hostUi.settings?.length;
+  if (!contributions.length && !commands.length && !petView && !supportsTaskPages && !hasSettings) return undefined;
   return create(contract.ExtensionHostUiDescriptorSchema, {
-    supportsTaskPages,
+    supportsTaskPages, hasSettings,
     contextEnabled: controls && !!hostUi.capabilities?.includes("context") && allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION),
     contributions,
     commands,
@@ -14510,6 +14528,36 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
   });
 }
 
+function declaredSettingAction<T>(run: () => T): T {
+  try { return run(); }
+  catch (error) {
+    if (!(error instanceof PluginSettingError)) throw error;
+    throw new ConnectError(error.message, error.reason === "invalid" ? Code.InvalidArgument
+      : error.reason === "changed" ? Code.Aborted : Code.FailedPrecondition);
+  }
+}
+
+async function declaredSettingsOwner(dependencies: ConnectServiceDependencies, id: string, revision: bigint,
+  surfaceId: string | undefined, connectionId: string) {
+  const settings = dependencies.extensionSettings?.declared;
+  if (!settings) throw new ConnectError("Plugin settings are unavailable.", Code.Unimplemented);
+  const views = dependencies.extensionMainViews;
+  const surface = surfaceId !== undefined && views
+    ? await extensionMainViewEffect(() => views.getSurface(surfaceId, connectionId)) : undefined;
+  if (surfaceId !== undefined && (!surface?.authority.hostUi?.hasSettings || surface.extensionId !== id)) {
+    throw new ConnectError("The plugin view does not own those settings.", Code.PermissionDenied);
+  }
+  requireExtensionMutation(dependencies, id, revision);
+  return () => {
+    requireCurrentExtensionMutation(dependencies, id, revision);
+    if (surface) {
+      if (!views!.isSurfaceCurrent(surface.id, connectionId)) throw new ConnectError("Plugin view retired.", Code.FailedPrecondition);
+      assertCurrentExtensionMainViewAuthority(dependencies, surface.authority);
+    }
+    return settings;
+  };
+}
+
 async function requireExtensionSettingsSurface(dependencies: ConnectServiceDependencies, surfaceId: string, connectionId: string): Promise<NativeExtensionMainViewSurface> {
   if (!dependencies.extensionMainViews || !dependencies.extensionSettings) throw new ConnectError("Plugin settings are unavailable.", Code.Unimplemented);
   const surface = await extensionMainViewEffect(() => dependencies.extensionMainViews!.getSurface(surfaceId, connectionId));
@@ -14619,13 +14667,11 @@ function requireExtensionMainViewAuthority(
     ...(extension.settings.title === undefined ? {} : { title: extension.settings.title }),
     ...(extension.settings.height === undefined ? {} : { height: extension.settings.height })
   } : undefined;
+  const { extensionEntry: hostEntry, ...hostDeclaration } = hostUi ?? { extensionEntry: undefined };
   const matchingDetails = resource.resourceDetails.filter((detail) => detail.kind === "extension"
     && detail.entryPath === declaration.extensionEntry
-    && (hostPlacement ? !!detail.hostUi && JSON.stringify(detail.hostUi) === JSON.stringify({
-      views: hostUi!.views, contributions: hostUi!.contributions, ...(hostUi!.commands === undefined ? {} : { commands: hostUi!.commands }),
-      ...(hostUi!.composerPet === undefined ? {} : { composerPet: hostUi!.composerPet }),
-      ...(hostUi!.capabilities === undefined ? {} : { capabilities: hostUi!.capabilities })
-    }) : taskView ? detail.taskView?.html === taskView.html && detail.taskView?.assetRoot === taskView.assetRoot && detail.taskView?.title === taskView.title
+    && (hostPlacement ? !!detail.hostUi && hostEntry === detail.entryPath && JSON.stringify(detail.hostUi) === JSON.stringify(hostDeclaration)
+      : taskView ? detail.taskView?.html === taskView.html && detail.taskView?.assetRoot === taskView.assetRoot && detail.taskView?.title === taskView.title
       : settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
       && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.assetRoot === settingsDescriptor.assetRoot && detail.settings?.title === settingsDescriptor.title
       && detail.settings?.height === settingsDescriptor.height : detail.mainView?.html === extension.mainView?.html
@@ -14670,6 +14716,8 @@ function requireExtensionMainViewAuthority(
     ...(page === undefined || task === undefined ? {} : { taskView: { html: page.html, ...(page.assetRoot === undefined ? {} : { assetRoot: page.assetRoot }), title: page.title,
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(hostView === undefined || hostPlacement === undefined ? {} : { hostUi: { placement: hostPlacement, viewId: hostView.id, scope: hostView.scope,
+      ...(hostUi?.settings?.length && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_PERMISSION && item.granted)
+        ? { hasSettings: true as const } : {}),
       ...(hostView.scope === "task" && hostPlacement.kind === "contribution" && hostUi?.capabilities?.includes("context")
         && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION && item.granted)
         && hostUi.contributions.some(item => item.id === hostPlacement.id && ["message.body", "tool.body", "workdir.menu"].includes(item.position))
@@ -26995,6 +27043,32 @@ async function dispatchMutation(
             expectedRevision
           ));
           return { accepted: true, resultCase: "acknowledgement", entityId: current.id } satisfies OperationOutcome;
+        }
+      }));
+    }
+    case "updateExtensionHostSettings": {
+      const request = payload.value, id = request.extensionId;
+      if (!request.expectedRevision || !/^sha256:[a-f0-9]{64}$/u.test(request.settingsRevision)) {
+        throw invalidArgument("Both current installation and settings revisions are required.");
+      }
+      const revision = fromProtoRevision(request.expectedRevision, "update_extension_host_settings.expected_revision");
+      const current = await declaredSettingsOwner(dependencies, id, revision, request.surfaceId, connection.id);
+      let patch: HostSettingPatch | undefined;
+      if (request.change.case === "patch") {
+        try {
+          patch = Object.fromEntries(Object.entries(request.change.value.fields).map(([field, value]) => [field, contract.fromPluginSetting(value)]));
+          dependencies.extensionSettings!.validateRoutingData(JSON.stringify(patch));
+        } catch { throw invalidArgument("Invalid plugin settings patch."); }
+      } else if (request.change.case !== "reset" || !request.change.value) throw invalidArgument("Choose a settings change.");
+      let saved: HostSettingSnapshot | undefined;
+      return presented(await host.mutate({ operationId, connection, kind: payload.case, body: mutation,
+        commit: () => {
+          dependencies.connections.fence(connection);
+          saved = declaredSettingAction(() => current().plan(id, request.settingsRevision, patch).commit());
+          return { accepted: true, resultCase: "acknowledgement", entityId: id } satisfies OperationOutcome;
+        },
+        afterCommit: execution => {
+          if (!execution.replayed && saved) current().committed(saved, () => dependencies.connections.fence(connection));
         }
       }));
     }

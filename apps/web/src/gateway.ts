@@ -2,6 +2,7 @@ import { callExtensionComposer } from "./composer-extensions.js";
 import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
+import { acceptsPluginSetting, readPluginSettingSnapshot, toPluginSetting } from "@joko/contracts";
 import { fromAuxiliaryTextRef, toAuxiliaryTextRef } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
@@ -8017,7 +8018,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (JSON.stringify(record.profile) !== extensionSettingsProfileKey(profile)) throw new GatewayError("The plugin settings operation belongs to another node connection.");
       const response = await api.getExtension({ extensionId: record.extensionId }, { signal }); current(); signal.throwIfAborted();
       const owner = response.extension ? mapExtensionCatalogEntry(response.extension).owner : undefined;
-      if (response.extension?.extensionId !== record.extensionId || !response.extension.installed || record.kind !== "reviewExtensionHostUi" && !response.extension.settings
+      if (response.extension?.extensionId !== record.extensionId || !response.extension.installed
+        || record.kind !== "reviewExtensionHostUi" && record.kind !== "updateExtensionHostSettings" && !response.extension.settings
         || owner?.kind !== "resource" || owner.resourceId !== record.resourceId
         || owner.resourceRevision.toString() !== record.resourceRevision || owner.discoveredRevision !== record.discoveredRevision) {
         throw new GatewayError("The original plugin settings Resource installation changed.");
@@ -8041,7 +8043,30 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         if (receipt?.state === "failed") throw new ExtensionSettingsRejected("rejected");
       };
     };
+    const readDeclared = async (extension: ExtensionCatalogEntryView, signal: AbortSignal, surfaceId?: string) => {
+      current(); signal.throwIfAborted();
+      if (this.#taskSharing || !extension.hostUi?.hasSettings || !extensionHostUiPermission(extension)?.granted
+        || surfaceId !== undefined && !/^extension_surface_[a-f0-9]{32}$/u.test(surfaceId)) throw new GatewayError("Plugin settings are unavailable.");
+      const response = await api.getExtensionHostSettings({ extensionId: extension.id, expectedRevision: { value: extension.revision }, surfaceId }, { signal });
+      current(); signal.throwIfAborted();
+      return readPluginSettingSnapshot(response, extension.id, extension.revision);
+    };
     return {
+      getHostSettings: (extension, signal, surfaceId) => readDeclared(extension, combined(signal), surfaceId),
+      updateHostSettings: async (extension, settingsRevision, patch, signal, surfaceId, observeReceipt) => {
+        if (!observeReceipt) throw new GatewayError("The original plugin settings operation journal is unavailable.");
+        const active = combined(signal);
+        const original = await readDeclared(extension, active, surfaceId);
+        const fields = patch === undefined ? undefined : Object.entries(patch);
+        if (original.revision !== settingsRevision || fields && (!fields.length || fields.some(([key, value]) =>
+          !original.fields.some(field => field.id === key && acceptsPluginSetting(field, value)))))
+          throw new GatewayError("Review the current plugin settings before saving.");
+        await this.submit({ case: "updateExtensionHostSettings", value: { extensionId: extension.id,
+          expectedRevision: { value: extension.revision }, settingsRevision, surfaceId,
+          change: fields ? { case: "patch", value: { fields: Object.fromEntries(fields.map(([key, value]) => [key, toPluginSetting(value)])) } }
+            : { case: "reset", value: true }
+        } }, true, [], active, observe(extension, "updateExtensionHostSettings", active, observeReceipt), undefined, true);
+      },
       reviewHostUi: async (extension, decision, signal, observeReceipt) => {
         const active = combined(signal);
         current(); active.throwIfAborted();
@@ -22528,7 +22553,8 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
     throw new GatewayError("Invalid plugin composer pet.");
   }
   return { contributions, ...(commands.length ? { commands } : {}), ...(pet === undefined ? {} : { composerPet: pet }),
-    ...(value.contextEnabled && { contextEnabled: true as const }), ...(value.supportsTaskPages && { supportsTaskPages: true as const }) };
+    ...(value.contextEnabled && { contextEnabled: true as const }), ...(value.supportsTaskPages && { supportsTaskPages: true as const }),
+    ...(value.hasSettings && { hasSettings: true as const }) };
 }
 
 function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): ExtensionMainViewSurfaceView {

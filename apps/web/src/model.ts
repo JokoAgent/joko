@@ -4805,6 +4805,7 @@ export type ExtensionMainViewIconView =
 
 export interface ExtensionHostUiView {
   readonly contextEnabled?: true;
+  readonly hasSettings?: true;
   readonly supportsTaskPages?: true;
   readonly contributions: readonly {
     readonly contributionId: string;
@@ -4890,6 +4891,10 @@ export interface ExtensionMainViewSurfaceView {
 export type ExtensionHostUiDecision = "enable" | "disable" | "defer";
 
 export interface ExtensionSettingsApi {
+  getHostSettings?(extension: ExtensionCatalogEntryView, signal: AbortSignal, surfaceId?: string): Promise<import("@joko/contracts").PluginSettingSnapshot>;
+  updateHostSettings?(extension: ExtensionCatalogEntryView, revision: string,
+    patch: Readonly<Record<string, import("@joko/contracts").PluginSettingValue>> | undefined, signal: AbortSignal, surfaceId?: string,
+    observeReceipt?: import("./extension-settings-operation.js").ExtensionSettingsOperationObserver): Promise<void>;
   reviewHostUi?(extension: ExtensionCatalogEntryView, decision: ExtensionHostUiDecision, signal: AbortSignal,
     observeReceipt?: import("./extension-settings-operation.js").ExtensionSettingsOperationObserver): Promise<void>;
   open(extensionId: string, expectedRevision: bigint, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;

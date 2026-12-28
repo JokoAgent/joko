@@ -2,7 +2,7 @@ import { useSidebarDiagnostics } from "../sidebar-diagnostics.js";
 import { modelSelectionAliases } from "../model-selection-alias.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
-import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionSettingsSections } from "./ExtensionHostUi.js";
 import { PiReleaseSettings } from "./PiReleaseSettings.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
 import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
@@ -378,6 +378,7 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
             {section === "providers" && <SettingsPageSection id="providers"><ProviderSettings key={searchEntry === undefined ? subsection : `${searchEntry.id}:${searchActivation}`} controller={controller} snapshot={snapshot} runAction={runAction} onSuccess={showSuccess} initialView={searchEntry?.providerView ?? (subsection === "credentials" ? "credentials" : undefined)} t={t} /></SettingsPageSection>}
             {section === "tools" && <><SettingsHeading title={t("settings.toolPolicies.nav")} body={t("settings.toolsBody")} /><SettingsPageSection id="tools"><SettingsSectionHeading title={t("settings.toolPolicies.title")} body={t("settings.toolPolicies.body")} /><ToolPolicySettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} showHeading={false} t={t} /></SettingsPageSection><SettingsPageSection id="mcp"><McpSettings controller={controller} snapshot={snapshot} runAction={runAction} t={t} /></SettingsPageSection></>}
             {section === "tools" && <ExtensionHostUiScope controller={controller} t={t}>
+              <ExtensionSettingsSections t={t} />
               <ExtensionHostUiSlot position="settings.section" t={t} />
             </ExtensionHostUiScope>}
             {section === "automation" && <SettingsPageSection id="automation"><AutomationSettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}

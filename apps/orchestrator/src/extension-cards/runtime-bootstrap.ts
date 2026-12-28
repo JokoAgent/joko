@@ -48,6 +48,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   const hostControls = new Map();
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
+    ...(capabilities.settings ? { settings: (command = { operation: "get" }, callId) => request({ type: "plugin-settings", command, callId }) } : {}),
     ...(capabilities.hostUi?.length ? { hostUi: Object.freeze({ registerItems: (id, handler) => {
       if (!capabilities.hostUi.includes(id) || hostControls.has(id) || typeof handler !== "function") throw new Error("Invalid task control.");
       hostControls.set(id, handler);
