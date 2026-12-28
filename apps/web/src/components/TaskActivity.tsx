@@ -2,10 +2,12 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type P
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ChevronDown, MonitorSmartphone } from "lucide-react";
 import { taskActivityMessages, type TaskActivityDevice, type TaskActivityState } from "@joko/contracts";
-import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
+import { databaseWarningSnapshot, followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
 import type { AppController } from "../controller.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal } from "./ui.js";
+import { DatabaseWarningContext } from "./DatabaseWarning.js";
+import { databaseWarningSearch, settingsSearchHash } from "./settings-search.js";
 import { TaskArchiveContext, TaskArchiveNotice } from "./TaskArchive.js";
 import "./task-activity.css";
 
@@ -98,6 +100,12 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
     } catch { if (ownerRef.current === target.owner && flight.current === token) setError(true); }
     finally { if (ownerRef.current === target.owner && flight.current === token) { flight.current = undefined; setBusy(false); } }
   };
+  const warning = owner && projection?.owner === owner ? databaseWarningSnapshot(projection.value?.databaseWarning) : undefined;
+  const warningOwner = owner && port?.databaseWarning && warning ? {
+    owner, port: port.databaseWarning, state: warning, generation: state.snapshot.generation,
+    chinese: state.effectiveLocale === "zh-CN",
+    open: () => { if (ownerRef.current === owner) controller.navigate({ kind: "settings" }, { exactHash: settingsSearchHash(databaseWarningSearch) }); }
+  } : undefined;
   const archive = projection?.owner === owner ? projection?.value?.taskArchive : undefined;
   const archiveOwner = owner && port?.archive && archive ? { owner, port: port.archive, state: archive,
     generation: state.snapshot.generation, chinese: state.effectiveLocale === "zh-CN" } : undefined;
@@ -105,7 +113,7 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
     locale: state.effectiveLocale, manage: () => controller.navigate({ kind: "settings" }, { exactHash: "#/settings/connections" }),
     confirm: device => { if (port && owner) { setConfirmation({ owner, port, device: { ...device } }); setError(false); } } }}>
     <TaskArchiveContext.Provider value={archiveOwner}>
-      {children}
+      <DatabaseWarningContext.Provider value={warningOwner}>{children}</DatabaseWarningContext.Provider>
       <TaskArchiveNotice />
     </TaskArchiveContext.Provider>
     <Modal open={currentConfirmation !== undefined} title={m.title} description={m.body(currentConfirmation?.device.displayName ?? "")}

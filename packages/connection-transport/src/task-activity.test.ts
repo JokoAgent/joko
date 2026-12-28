@@ -1,9 +1,53 @@
 import { create } from "@bufbuild/protobuf";
-import { Code, ConnectError } from "@connectrpc/connect";
-import { TaskActivityStateSchema, type TaskActivityState } from "@joko/contracts";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
+import { TaskActivityService, TaskActivityStateSchema, type TaskActivityState } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { databaseWarningPort } from "./database-warning.js";
 import { followTaskActivity, type TaskActivityPort } from "./task-activity.js";
 afterEach(() => vi.useRealTimers());
+
+it("measures the current node, recovers a lost database warning reply with the same receipt and rejects a later owner", async () => {
+  const life = new AbortController();
+  const ids: string[] = [];
+  let active = true;
+  const port = databaseWarningPort(createRouterTransport(router => router.service(TaskActivityService, {
+    measureDatabaseWarning(request) {
+      expect(request.generation).toBe(6n);
+      return { state: { revision: 3n, databaseBytes: 12345n, settings: { thresholdGib: 1.75, disabled: true } } };
+    },
+    controlDatabaseWarning(request) {
+      expect(request).toMatchObject({ generation: 6n, expectedRevision: 3n, action: { case: "update", value: { disabled: false } } });
+      ids.push(request.requestId);
+      if (ids.length === 1) throw new ConnectError("Lost reply", Code.Unavailable);
+      return { replayed: true, committedRevision: 4n, state: { revision: 5n, settings: { thresholdGib: 1024, disabled: true } } };
+    }
+  })), life.signal, () => { if (!active) throw new Error("Retired"); });
+  expect(await port.measure(6n, life.signal)).toEqual({ revision: 3n, bytes: 12345n, thresholdGiB: 1.75, disabled: true });
+  const result = await port.control(6n, 3n, "original", { disabled: false });
+  expect(result).toMatchObject({ replayed: true, committedRevision: 4n, state: { revision: 5n, thresholdGiB: 1024, disabled: true } });
+  expect(ids).toEqual(["original", "original"]);
+  const late = port.measure(6n, life.signal);
+  active = false;
+  await expect(late).rejects.toThrow("Retired");
+  await expect(port.control(6n, 5n, "next")).rejects.toThrow("Retired");
+  expect(ids).toHaveLength(2);
+});
+
+it("rejects missing policy fields and incorrect database reset confirmations without retrying", async () => {
+  const life = new AbortController();
+  const requests: string[] = [];
+  const port = databaseWarningPort(createRouterTransport(router => router.service(TaskActivityService, {
+    measureDatabaseWarning: () => ({ state: { settings: { disabled: false } } }),
+    controlDatabaseWarning(request) {
+      requests.push(request.requestId);
+      expect(request.action).toEqual({ case: "reset", value: true });
+      return { committedRevision: 8n, state: { revision: 8n, settings: { thresholdGib: 1, disabled: false } } };
+    }
+  })), life.signal, () => {});
+  await expect(port.measure(1n, life.signal)).rejects.toThrow("unavailable");
+  await expect(port.control(1n, 2n, "reset")).rejects.toThrow("not confirmed");
+  expect(requests).toEqual(["reset"]);
+});
 
 it("clears a lost stream, restores the same revision on reconnect, and never replays a mutation", async () => {
   vi.useFakeTimers(); const abort = new AbortController(), changes: Array<TaskActivityState | undefined> = [];

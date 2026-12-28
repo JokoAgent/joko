@@ -577,7 +577,7 @@ jobs:
         run: |
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/task-activity.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/MobileTaskActivity.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-input.test.ts src/components/TaskActivity.test.tsx src/components/TaskInputDelivery.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-input.test.ts src/components/TaskActivity.test.tsx src/components/DatabaseWarning.test.tsx src/components/TaskInputDelivery.test.tsx
       - name: Exercise automatic task archive settings and undo across two owner connections
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
@@ -585,7 +585,7 @@ jobs:
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-activity-mounted-browser.e2e.test.ts -t 'previews and undoes idle task archiving'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-activity-mounted-browser.e2e.test.ts -t 'previews and undoes idle task archiving|measures and edits a database warning'
       - name: Retain idle task archiving evidence
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         uses: actions/upload-artifact@v4

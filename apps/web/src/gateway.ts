@@ -111,7 +111,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
-import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
+import { databaseWarningPort, taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
@@ -1791,6 +1791,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const current = () => { scope.signal.throwIfAborted(); if (this.#transport !== scope.transport) throw new GatewayError("The task activity connection changed."); };
     return {
       archive: taskArchivePort(scope.transport, scope.signal, current),
+      databaseWarning: databaseWarningPort(scope.transport, scope.signal, current),
       watch: async function* (ids, signal, protection) {
         current();
         const { streamTaskActivity } = await import('@joko/connection-transport');

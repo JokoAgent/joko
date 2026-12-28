@@ -35,6 +35,7 @@ export function createConnectTransport(options: ConnectTransportOptions & Omit<E
 export * from "./extension-settings-client.js";
 export * from "./extension-library-media.js";
 export * from "./task-activity.js";
+export * from "./database-warning.js";
 export * from "./paired-draft.js";
 export * from "./external-session-import.js";
 export * from "./queue-retry.js";

@@ -26,6 +26,7 @@ import {
 } from "../app-shortcuts.js";
 import type { AppSnapshot } from "../model.js";
 import type { NavigationMode } from "../navigation-layout.js";
+import { DatabaseWarningBanner } from "./DatabaseWarning.js";
 import { DesktopUpdateBanner, DesktopUpdateRestoreButton } from "./DesktopUpdateBanner.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, StatusDot, Tip, cx } from "./ui.js";
@@ -262,6 +263,7 @@ export function SidebarFrameShell(props: SidebarFrameShellProps): JSX.Element {
 
     {props.children(rootRef, railPresentation)}
 
+    <DatabaseWarningBanner collapsed={railPresentation || !props.open} t={props.t} />
     <DesktopUpdateBanner collapsed={railPresentation} probeRuntimeActivity={props.probeRuntimeActivity} t={props.t} />
     <SidebarOrchestratorFooter server={props.server} t={props.t} onHome={props.onHome} onDisconnect={props.onDisconnect} rail={railPresentation} />
 

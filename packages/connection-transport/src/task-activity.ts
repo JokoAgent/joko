@@ -34,6 +34,7 @@ export interface TaskActivityPort {
   watch(viewedSessionIds: readonly string[], signal: AbortSignal, protection?: ArchiveProtection): AsyncIterable<TaskActivityState>;
   readonly archiveDrafts?: ArchiveDraftSource;
   readonly archive?: TaskArchivePort;
+  readonly databaseWarning?: import("./database-warning.js").DatabaseWarningPort;
   revoke(deviceId: string): Promise<void>;
 }
 

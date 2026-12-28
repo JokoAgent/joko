@@ -197,6 +197,64 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
   }
 });
 
+mountedIt("measures and edits a database warning through the paired Web settings and the original computer", { timeout: 90_000 }, async () => {
+  if (!browserPath || !webDirectory || !isAbsolute(browserPath) || !isAbsolute(webDirectory)) throw new Error("Absolute production Web and browser paths are required.");
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory });
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const errors: string[] = [], stop = new AbortController();
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    const peer = await fixture.pair("Second storage owner");
+    const api = peer.clients.taskActivity;
+    const activity = api.watchTaskActivity({}, { signal: stop.signal })[Symbol.asyncIterator]();
+    const initial = (await activity.next()).value!.state!;
+    stop.abort();
+    const generation = initial.generation;
+    expect(initial.databaseWarning?.settings).toMatchObject({ thresholdGib: 10, disabled: false });
+    expect(initial.databaseWarning?.databaseBytes).toBeGreaterThan(0n);
+    const read = async () => (await api.measureDatabaseWarning({ generation })).state!;
+    await routeFixtureDiscovery(page.context(), fixture.baseUrl);
+    await page.goto(`${fixture.baseUrl}/#/settings/general`);
+    await pairMountedNode(page, fixture, "Desktop storage owner");
+    await waitForMountedConnection(page);
+    await page.evaluate(() => { location.hash = "#/settings/about?search=about.databaseWarning"; });
+    const section = page.getByRole("region", { name: "Database size warning", exact: true });
+    const threshold = section.getByRole("spinbutton", { name: "Warning threshold (GiB)", exact: true });
+    const disable = section.getByRole("switch", { name: "Disable database size warning", exact: true });
+    await section.getByText(/^Current database size is /u).waitFor();
+    expect(await threshold.inputValue()).toBe("10");
+    await threshold.fill("0.8"); await threshold.press("Enter");
+    await section.getByRole("alert").waitFor();
+    expect((await read()).revision).toBe(0n);
+    await threshold.fill("2.5"); await threshold.press("Enter");
+    await expect.poll(async () => (await read()).settings?.thresholdGib).toBe(2.5);
+    await disable.click();
+    await expect.poll(async () => (await read()).settings?.disabled).toBe(true);
+    const saved = await read();
+    expect(saved.settings?.thresholdGib).toBe(2.5);
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.locator(".theme-picker").waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
+    await page.evaluate(() => { location.hash = "#/settings/about"; });
+    await section.waitFor();
+    expect(await threshold.inputValue()).toBe("2.5"); expect(await disable.getAttribute("aria-checked")).toBe("true");
+    const latest = await api.controlDatabaseWarning({ generation, requestId: "other-window-warning", expectedRevision: saved.revision,
+      action: { case: "update", value: { thresholdGib: 3.75 } } });
+    await expect.poll(() => threshold.inputValue()).toBe("3.75");
+    await section.getByRole("button", { name: "Reset to defaults", exact: true }).click();
+    await expect.poll(async () => (await read()).revision).toBeGreaterThan(latest.committedRevision);
+    expect((await read()).settings).toMatchObject({ thresholdGib: 10, disabled: false });
+    await expect.poll(() => threshold.inputValue()).toBe("10");
+    await expect.poll(() => disable.getAttribute("aria-checked")).toBe("false");
+    expect(errors).toEqual([]);
+  } finally {
+    stop.abort();
+    try { await browser.close(); } finally { await fixture.close(); }
+  }
+});
+
 mountedIt("previews and undoes idle task archiving while a second paired owner protects open tasks and drafts", { timeout: 125_000 }, async () => {
   if (!browserPath || !webDirectory || !isAbsolute(browserPath) || !isAbsolute(webDirectory)) throw new Error("Absolute production Web and browser paths are required.");
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, idleTaskArchive: true });

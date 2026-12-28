@@ -28,6 +28,7 @@ export interface SettingsSearchContext {
   readonly desktopCapabilities: readonly string[];
   readonly awayAppearanceAvailable?: boolean;
   readonly waylandVoiceAvailable?: boolean;
+  readonly databaseWarningAvailable?: boolean;
 }
 
 const CATEGORY_KEYS: Readonly<Record<SettingsSection, MessageKey>> = {
@@ -51,6 +52,12 @@ function group(
     aliases: titleKey === sectionKey ? options.aliases : undefined
   }));
 }
+
+export const databaseWarningSearch: SettingsSearchEntry = {
+  id: "about.databaseWarning", section: "about", titleKey: "settings.databaseWarning", sectionKey: "settings.diagnostics",
+  targetId: "settings-database-warning", fallbackTargetId: "settings-subsection-about",
+  aliases: ["database size", "warning", "threshold", "storage", "GiB", "数据库大小", "存储", "提醒", "阈值"]
+};
 
 /** Labels and destinations only: indexing never mounts another page or reads setting values. */
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
@@ -145,6 +152,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ], { aliases: ["browser", "computer", "android", "automation", "浏览器", "电脑", "安卓", "自动化"] }),
   ...group("about", "settings.about", ["settings.aboutAutoUpdateLabel", "settings.betaChannel.title"], { capability: "app.update", aliases: ["update", "beta", "version", "更新", "版本"] }),
   ...group("about", "settings.backends", ["settings.backends", "settings.defaultPermission", "settings.planMode"], { subsection: "backends", aliases: ["backend", "runtime", "permission", "执行器", "权限"] }),
+  databaseWarningSearch,
   ...group("about", "settings.diagnostics", [
     "settings.diagnostics", "settings.diagnosticLevel", "settings.retention", "settings.performanceMetrics",
     "settings.backendPayloads", "settings.operationalDiagnostics", "settings.taskArchiveTitle", "settings.taskHistoryTitle", "settings.taskHistoryRetention",
@@ -160,6 +168,7 @@ export function normalizeSettingsSearchText(value: string): string {
 export function buildSettingsSearchDocuments(t: Translator, context: SettingsSearchContext): SettingsSearchDocument[] {
   const visible = new Set(context.visibleSections);
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => visible.has(entry.section)
+    && (entry !== databaseWarningSearch || context.databaseWarningAvailable === true)
     && (entry.titleKey !== "settings.waylandVoice.title" || context.waylandVoiceAvailable === true)
     && (entry.titleKey !== "settings.awayGuard.appearance" || context.awayAppearanceAvailable !== false)
     && (entry.capability === undefined || context.desktopCapabilities.includes(entry.capability))).map((entry) => {

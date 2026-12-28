@@ -137,6 +137,7 @@ import { resetWindowLayout } from "../layout-reset-orchestration.js";
 import { readVoiceInputPreferences } from "../voice-input-preferences.js";
 import { SettingsSearchBox } from "./SettingsSearchBox.js";
 import { HelpAssistant } from "./HelpAssistant.js";
+import { DatabaseWarningSettings, useDatabaseWarningAvailable } from "./DatabaseWarning.js";
 import { TaskArchiveSettings } from "./TaskArchive.js";
 import { WorktreeRecycleSettings } from "./WorktreeRecycleSettings.js";
 import { StorageCompositionBar } from "./StorageCompositionBar.js";
@@ -302,10 +303,12 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
   const desktopCapabilityKey = (typeof window === "undefined" ? [] : window.jokoDesktop?.capabilities ?? []).join("\n");
   const awayAppearanceAvailable = typeof window !== "undefined" && window.jokoDesktop?.awayGuard?.setAppearance !== undefined;
   const waylandVoiceAvailable = useWaylandVoice() !== undefined;
+  const databaseWarningAvailable = useDatabaseWarningAvailable();
   const searchDocuments = useMemo(() => buildSettingsSearchDocuments(t, {
+    databaseWarningAvailable,
     visibleSections: SETTINGS_NAV_SECTION_IDS.filter((id) => id !== "taskStatus" || nativeTaskStatusVisible),
     desktopCapabilities: desktopCapabilityKey.split("\n"), awayAppearanceAvailable, waylandVoiceAvailable
-  }), [t, nativeTaskStatusVisible, desktopCapabilityKey, awayAppearanceAvailable, waylandVoiceAvailable]);
+  }), [t, nativeTaskStatusVisible, desktopCapabilityKey, awayAppearanceAvailable, waylandVoiceAvailable, databaseWarningAvailable]);
   const searchEntry = settingsSearchEntryFromHash(navigationHash, section, subsection, searchDocuments);
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2772,6 +2775,7 @@ function AboutSettings({ controller, snapshot, t }: { readonly controller?: AppC
         <Button onClick={() => controller.navigate({ kind: "productFeedback" })}>{controller.state.effectiveLocale === "zh-CN" ? "打开反馈" : "Open feedback"}</Button>
       </div>}
     </section>
+    {controller !== undefined && <DatabaseWarningSettings t={t} />}
     {controller !== undefined && <TaskArchiveSettings t={t} />}
     {controller !== undefined && <TaskHistoryMaintenanceCard controller={controller} t={t} />}
     {controller !== undefined && <ArtifactStorageSettingsCard controller={controller} snapshot={snapshot} t={t} />}
