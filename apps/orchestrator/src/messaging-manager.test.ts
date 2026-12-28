@@ -3738,6 +3738,36 @@ describe("MessagingManager", () => {
     expect(transport.sentText.every(entry => entry.address.providerConversationId === "444444444444444444")).toBe(true);
   });
 
+  it("settles a delayed Discord owner acknowledgement after unlink without reopening or duplicating the delivery", async () => {
+    class SlowDiscord extends FakeDiscordTransport {
+      override async sendTextPart(input: Parameters<FakeDiscordTransport["sendTextPart"]>[0] & { signal?: AbortSignal }) {
+        if (input.text.includes("credential was cleared")) {
+          await new Promise(resolve => setTimeout(resolve, 1_750));
+          input.signal?.throwIfAborted();
+        }
+        return super.sendTextPart(input);
+      }
+    }
+    const transport = new SlowDiscord();
+    vi.spyOn(transport, "poll").mockImplementation(async input => waitForAbort(input.signal));
+    const fixture = await createFixture(undefined, undefined, () => transport);
+    const created = fixture.manager.createDiscordConnection({ ownerProviderUserId: "111111111111111111" });
+    await replaceCredential(fixture, created, "discord-owner", true);
+    const deliveries = () => fixture.store.listMessagingDeliveries({ connectionId: created.id });
+    await vi.waitFor(() => expect(deliveries().map(item => item.status)).toEqual(["sent"]));
+    const original = fixture.store.getMessagingConnection(created.id);
+    const clearing = fixture.manager.clearCredential({ connectionId: created.id, expectedRevision: original.revision,
+      expectedGeneration: original.generation });
+    await vi.waitFor(() => expect(fixture.store.getMessagingConnection(created.id).enabled).toBe(false));
+    await clearing;
+    expect(deliveries().filter(item => item.dedupeKey.startsWith("lifecycle:credential-cleared:")))
+      .toEqual([expect.objectContaining({ status: "sent", attempts: 1 })]);
+    expect(transport.sentText.map(entry => entry.text)).toEqual([
+      "Discord is linked to Joko. Send a message to get started.",
+      "Joko is disconnecting because its Discord credential was cleared."
+    ]);
+  });
+
   it("consumes the manual Discord notice even when the first probe fails before an automatic retry", async () => {
     const transport = new FakeDiscordTransport();
     const polls = vi.spyOn(transport, "poll").mockImplementation(async input => waitForAbort(input.signal));

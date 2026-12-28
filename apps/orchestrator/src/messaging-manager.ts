@@ -135,6 +135,7 @@ const TELEGRAM_GROUP_MEDIA_LIMIT = 200;
 const TELEGRAM_GROUP_MEDIA_MAX_AGE_MS = 24 * 60 * 60_000;
 const TELEGRAM_GROUP_MEDIA_QUOTA = { image: 6, file: 4 } as const;
 const LIFECYCLE_DRAIN_TIMEOUT_MS = 1_500;
+const DISCORD_OWNER_NOTICE_TIMEOUT_MS = 4_500;
 const MAXIMUM_CREDENTIAL_TICKETS = 128;
 const MAXIMUM_TRACKED_TELEGRAM_SPEAKERS = 1_024;
 const WECOM_EMPTY_REPLY_TEXT = "_(Empty reply)_";
@@ -6776,7 +6777,7 @@ export class MessagingManager {
     if (!notice) return;
     const delivery = this.#store.getMessagingDelivery(notice.deliveryId);
     const settlement = { deliveryId: delivery.id, expectedRevision: delivery.revision, claimToken: notice.claimToken };
-    const signal = AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(disabled.channel === "discord" ? DISCORD_OWNER_NOTICE_TIMEOUT_MS : LIFECYCLE_DRAIN_TIMEOUT_MS);
     const assertCurrent = () => {
       signal.throwIfAborted();
       const latest = this.#store.getMessagingConnection(disabled.id), current = this.#store.getMessagingDelivery(delivery.id);
