@@ -464,7 +464,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
       read: async () => ({ ...await initial(), mode: "screen", locale: "en", dark: false, attachAvailable: true }),
       select: initial, startLive: (mode: string) => {
         evidence.modes.push(mode);
-        return { selection, width, height, shortcutStops: false, autoScroll: mode === "scroll" };
+        return { selection, width, height, shortcutStops: false, autoScroll: mode === "scroll", scrollPreview: mode === "scroll" };
       },
       autoScroll: async (command: string) => {
         if (command === "step") evidence.draw(24);
@@ -495,9 +495,20 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await open();
   await page.getByRole("button", { name: "Scrolling capture" }).click();
   await page.getByText("Scroll within the selected area · 90 px").waitFor();
+  await page.setViewportSize({ width: 320, height: 224 });
+  const preview = page.getByRole("complementary", { name: "Scrolling capture preview" });
+  const drawn = () => preview.locator("canvas").evaluate((canvas: HTMLCanvasElement) =>
+    canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data.some((value, i) => i % 4 === 3 && value === 255));
+  await expect.poll(drawn).toBe(true);
+  await expect.poll(() => preview.evaluate(view => view.scrollTop > 0)).toBe(true);
+  await preview.press("Home");
+  await expect.poll(() => preview.evaluate(view => view.scrollTop)).toBe(0);
   await page.evaluate(() => Reflect.get(window, "regionTest").draw(24));
   await page.getByText("Scroll within the selected area · 114 px").waitFor();
-  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  expect(await preview.evaluate(view => view.scrollTop)).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await preview.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Attach to draft", exact: true }).click();
   await expect.poll(async () => (await evidence()).actions.at(-1)?.action).toBe("attach");
   expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);
@@ -512,7 +523,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   expect(await automatic.getAttribute("aria-pressed")).toBe("false");
   await page.getByRole("button", { name: "Resume", exact: true }).click();
   expect(await automatic.isEnabled()).toBe(true);
-  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByText("160 × 114", { exact: true }).waitFor();
   const editor = page.locator("#capture");
   const zoom = (name: string) => page.getByRole("button", { name, exact: true }).click();
@@ -540,6 +551,19 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.getByRole("button", { name: "Attach to draft", exact: true }).click();
   await expect.poll(async () => (await evidence()).actions.at(-1)?.action).toBe("attach");
   expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);
+
+  for (const action of ["Copy", "Save"]) {
+    await open();
+    await page.getByRole("button", { name: "Scrolling capture" }).click();
+    await page.getByText("Scroll within the selected area · 90 px").waitFor();
+    await page.evaluate(() => Reflect.get(window, "regionTest").draw(-24));
+    await page.getByText("Scroll within the selected area · 114 px").waitFor();
+    await expect.poll(drawn).toBe(true);
+    expect(await preview.evaluate(view => view.scrollTop)).toBe(0);
+    await page.getByRole("button", { name: action, exact: true }).click();
+    await expect.poll(async () => (await evidence()).actions.map(value => value.action)).toEqual([action.toLowerCase()]);
+    expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);
+  }
 
   await open();
   await page.getByRole("button", { name: "GIF", exact: true }).click();

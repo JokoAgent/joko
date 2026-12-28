@@ -539,6 +539,12 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     await scroll.mouse.up();
     await scroll.locator("#scroll").click();
     await scroll.locator('#live-status').filter({ hasText: "90 px" }).waitFor();
+    const panel = await application.browserWindow(scroll);
+    const location = await panel.evaluate(window => window.getBounds());
+    expect(location.x >= 400 || location.x + location.width <= 240
+      || location.y >= 400 || location.y + location.height <= 310).toBe(true);
+    await expect.poll(() => scroll.locator("#scroll-preview canvas").evaluate((canvas: HTMLCanvasElement) =>
+      canvas.getContext("2d")!.getImageData(0, 0, 1, 1).data[3])).toBe(255);
     expect(events).toHaveLength(0);
     await scroll.locator("#auto-scroll").click();
     await expect.poll(() => events[0], { timeout: 10_000 }).toBe("front 5 320 355");

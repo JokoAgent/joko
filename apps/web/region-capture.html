@@ -20,6 +20,7 @@
       <video id="playback" playsinline controls hidden></video>
       <img id="animation" alt="Captured animation" hidden>
     </div>
+    <aside id="scroll-preview" aria-label="Scrolling capture preview" tabindex="0" hidden></aside>
     <aside id="pixel-sampler" aria-hidden="true" hidden>
       <canvas id="pixel-sample" width="15" height="15"></canvas>
       <div id="pixel-coordinates"></div>
@@ -110,6 +111,8 @@
         <button id="auto-scroll" type="button" aria-pressed="false" hidden>Auto-scroll</button>
         <button id="pause" data-label="pause" type="button">Pause</button>
         <button id="finish" data-label="finish" type="button">Finish</button>
+        <button id="copy-scroll" data-label="copy" type="button" hidden>Copy</button>
+        <button id="save-scroll" data-label="save" type="button" hidden>Save</button>
       </div>
       <div id="recording-actions" hidden>
         <span id="clip-info"></span>

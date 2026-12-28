@@ -1,5 +1,30 @@
 import type { Display, Rectangle } from "electron";
 
+/** A single protected window holds both the running preview and its actions.
+ * Keep even its outer edge clear of the sampled display pixels. */
+export function scrollingPanelBounds(region: Rectangle, workAreas: readonly Rectangle[]): Rectangle | undefined {
+  const widthLimit = Math.min(540, Math.max(400, Math.round(region.width * 0.6)));
+  for (const area of workAreas) {
+    const left = area.x + 8, right = area.x + area.width - 8;
+    const top = area.y + 8, bottom = area.y + area.height - 8;
+    const start = region.x + region.width + 12, end = region.y + region.height + 12;
+    const slots = [
+      { x: Math.max(left, start), y: top, right, bottom },
+      { x: left, y: top, right: Math.min(right, region.x - 12), bottom },
+      { x: left, y: Math.max(top, end), right, bottom },
+      { x: left, y: top, right, bottom: Math.min(bottom, region.y - 12) }
+    ];
+    for (const slot of slots) {
+      const width = Math.min(widthLimit, slot.right - slot.x), height = Math.min(640, slot.bottom - slot.y);
+      if (width < 208 || height < 162) continue;
+      const x = Math.max(slot.x, Math.min(slot.right - width, region.x + region.width - width));
+      const y = Math.max(slot.y, Math.min(slot.bottom - height, region.y + region.height - height));
+      return { x, y, width, height };
+    }
+  }
+  return undefined;
+}
+
 export type CaptureBounds = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
 type HitRegion = { parent: number; bounding?: CaptureBounds[]; input?: CaptureBounds[] };
 export type CaptureWindow = { readonly bounds: CaptureBounds; readonly children: readonly CaptureBounds[]; readonly regions?: readonly HitRegion[] };

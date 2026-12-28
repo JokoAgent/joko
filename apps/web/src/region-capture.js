@@ -1,5 +1,6 @@
 import { createRegionFrame } from "./region-capture-frame.js";
 import { mountImageViewport } from "./region-capture-viewport.js";
+import { mountScrollPreview } from "./region-capture-preview.js";
 import { CaptureAutoScroll } from "./region-capture-automatic.js";
 import { WindowSelection } from "./region-capture-window.js";
 import { createCaptureInk } from "./region-capture-ink.js";
@@ -476,6 +477,13 @@ async function startRecording(format) {
   const systemAudio = video && element("system-audio").checked;
   try {
     const capture = await bridge.startLive(format, microphone, systemAudio);
+    if (format === "scroll" && capture.scrollPreview) {
+      recording.preview = mountScrollPreview(element("scroll-preview"));
+      element("copy-scroll").textContent = element("copy").textContent;
+    }
+    element("copy-scroll").hidden = element("save-scroll").hidden = !recording.preview;
+    const local = document.documentElement.lang === "zh-CN";
+    element("finish").textContent = recording.preview ? (local ? "编辑" : "Edit") : (local ? "完成" : "Finish");
     recording.dimensions = capture.width + " × " + capture.height;
     const auto = element("auto-scroll");
     auto.hidden = !(format === "scroll" && capture.autoScroll && bridge.autoScroll);
@@ -499,7 +507,7 @@ async function startRecording(format) {
     });
     recording.abort.signal.throwIfAborted();
     recording.runtime = await beginRegionRecording(format, capture, {
-      microphone, systemAudio, signal: recording.abort.signal,
+      microphone, systemAudio, signal: recording.abort.signal, preview: recording.preview,
       showControls: () => {
         element("live-status").textContent = format === "scroll" ? copy.scrolling : copy.recording;
         element("pause").textContent = copy.pause;
@@ -515,13 +523,14 @@ async function startRecording(format) {
     });
   } catch {
     await bridge.endLive(false).catch(() => undefined);
+    recording.preview?.dispose();
     activeRecording = undefined;
     changeMode("edit");
     if (!recording.abort.signal.aborted) notice(format === "mp4" ? copy.videoFailed : copy.recordingFailed);
   } finally { busy = false; }
 }
 
-async function finishRecording() {
+async function finishRecording(action) {
   const recording = activeRecording;
   if (pageHidden || !recording || recording.finishing) return;
   if (recording.runtime === undefined) {
@@ -531,6 +540,7 @@ async function finishRecording() {
   }
   recording.finishing = true;
   recording.scroll?.stop();
+  recording.preview?.dispose();
   busy = true;
   try {
     const result = await recording.runtime.finish();
@@ -561,6 +571,13 @@ async function finishRecording() {
       changeMode("edit");
       releaseViewport = mountImageViewport(stage, canvas, ink.updatePlacement);
       element("copy").focus({ preventScroll: true });
+      // Reuse the validated detached surface and its original draft. A
+      // cancelled save or lost focus leaves that same image open for retry.
+      if (action === "copy" || action === "save") {
+        try {
+          if (!(await bridge.action(action, png))) notice(copy.closed);
+        } catch { notice(copy.unavailable); }
+      }
     } else {
       const bytes = new Uint8Array(await result.arrayBuffer());
       if (pageHidden) return;
@@ -630,6 +647,9 @@ element("pause").addEventListener("click", () => {
   element("pause").textContent = record.paused ? copy.resume : copy.pause;
 });
 for (const action of ["copy", "save"]) {
+  element(`${action}-scroll`).addEventListener("click", () => {
+    if (!busy && activeRecording?.preview) void finishRecording(action);
+  });
   element(`${action}-recording`).addEventListener("click", async () => {
     if (busy || recordedBlob === undefined || mode !== "recording") return;
     busy = true;
@@ -660,6 +680,7 @@ window.addEventListener("pagehide", () => {
   if (pendingPaint) cancelAnimationFrame(pendingPaint);
   pendingPaint = 0;
   activeRecording?.abort.abort();
+  activeRecording?.preview?.dispose();
   activeRecording?.scroll?.stop();
   if (playbackUrl) URL.revokeObjectURL(playbackUrl);
   playbackUrl = recordedBlob = undefined;
@@ -675,6 +696,7 @@ try {
     if (local && chinese[item.dataset.label]) item.textContent = chinese[item.dataset.label];
   }
   if (local) {
+    element("scroll-preview").setAttribute("aria-label", "滚动截图预览");
     element("mark-editor").setAttribute("aria-label", "编辑标注");
     element("zoom-in").setAttribute("aria-label", "放大");
     element("zoom-out").setAttribute("aria-label", "缩小");

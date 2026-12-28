@@ -176,6 +176,7 @@ export async function beginRegionRecording(format, grant, options) {
         } else if (previous === undefined) {
           parts = [frame];
           previous = frame;
+          options.preview?.update(parts, frame.height, 0);
         } else {
           const offset = regionScrollOffset(previous, frame);
           if (offset === undefined) { options.sample?.(undefined); options.unmatched(); return; }
@@ -190,6 +191,7 @@ export async function beginRegionRecording(format, grant, options) {
           if (before) { parts.unshift(regionScrollExtraRows(frame, -before)); firstRow = position; }
           if (after) { parts.push(regionScrollExtraRows(frame, after)); afterLastRow = position + frame.height; }
           previous = frame;
+          if (before || after) options.preview?.update(parts, afterLastRow - firstRow, before);
           options.progress({ seconds, height: afterLastRow - firstRow });
           options.sample?.(offset);
         }

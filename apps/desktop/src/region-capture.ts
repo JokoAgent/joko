@@ -6,7 +6,7 @@ import { isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationM
 import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
-import { captureWindowSnapshot, displayCaptureFrame, type CaptureWindowSnapshot, type CaptureBounds } from "./region-capture-layout.js";
+import { captureWindowSnapshot, displayCaptureFrame, scrollingPanelBounds, type CaptureWindowSnapshot, type CaptureBounds } from "./region-capture-layout.js";
 import { validCaptureMp4 } from "./region-capture-mp4.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
@@ -500,8 +500,10 @@ export class DesktopRegionCapture {
     }
     const crop = regionCaptureCrop(selection, display.bounds);
     if (!crop) throw new Error("The display region changed.");
-    const controls = regionCaptureControlBounds({ x: display.bounds.x + crop.x, y: display.bounds.y + crop.y, width: crop.width, height: crop.height },
-      [display.workArea, ...screen.getAllDisplays().filter(candidate => candidate.id !== display.id).map(candidate => candidate.workArea)]);
+    const region = { x: display.bounds.x + crop.x, y: display.bounds.y + crop.y, width: crop.width, height: crop.height };
+    const areas = [display.workArea, ...screen.getAllDisplays().filter(candidate => candidate.id !== display.id).map(candidate => candidate.workArea)];
+    const panel = mode === "scroll" ? scrollingPanelBounds(region, areas) : undefined;
+    const controls = panel ?? regionCaptureControlBounds(region, areas);
     if (controls === undefined && !this.#options.canStopByShortcut()) throw new Error("The capture shortcut or room for recording controls is required.");
     const size = selected.getSize(1);
     const edge = mode === "gif" ? 960 : video ? 1920 : 1600;
@@ -509,11 +511,11 @@ export class DesktopRegionCapture {
     const dimension = (n: number) => mode === "mp4" ? 2 * Math.max(1, Math.floor(n * scale / 2)) : Math.max(1, Math.round(n * scale));
     const width = dimension(size.width), height = dimension(size.height);
     surface.output = { mode, width, height };
-    const advance = mode === "scroll" && controls && controls.width >= 400 && width >= 32 && height >= 32
+    const advance = mode === "scroll" && controls && (panel || controls.width >= 400) && width >= 32 && height >= 32
       ? surface.snapshot?.scrollTarget?.(selection) : undefined;
     this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls, grantAvailable: true,
       ...(advance && { advance }), shown: false, automatic: false, lastStep: -Infinity };
-    return { selection, width, height, shortcutStops: controls === undefined, ...(advance && { autoScroll: true }) };
+    return { selection, width, height, shortcutStops: controls === undefined, ...(panel && { scrollPreview: true }), ...(advance && { autoScroll: true }) };
   }
 
   #select(surface: CaptureSurface, image: NativeImage): CaptureImage {

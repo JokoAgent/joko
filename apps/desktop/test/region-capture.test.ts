@@ -45,7 +45,7 @@ const capture = vi.hoisted(() => {
 vi.mock("electron", () => capture.electron);
 
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
-import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame } from "../src/region-capture-layout.js";
+import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame, scrollingPanelBounds } from "../src/region-capture-layout.js";
 
 it("binds automatic scroll exclusively to the matching private row at the selected display center", () => {
   const scroll = vi.fn(() => true);
@@ -301,6 +301,17 @@ it("maps an exact dragged region using the captured display pixels and rejects o
   expect(regionCaptureCrop({ left: -.01, top: 0, right: 1, bottom: 1 }, image)).toBeUndefined();
   expect(regionCaptureCrop({ left: .5, top: 0, right: .5, bottom: 1 }, image)).toBeUndefined();
   expect(regionCaptureCrop({ left: 0, top: 0, right: 1, bottom: 1, display: 5 }, image)).toBeUndefined();
+});
+
+it("keeps all live preview pixels outside the crop even on narrow, offset and secondary displays", () => {
+  const area = { x: -800, y: -64, width: 800, height: 720 };
+  const full = { ...area, width: 572 };
+  expect(scrollingPanelBounds(full, [area])).toEqual({ x: -216, y: 8, width: 208, height: 640 });
+  expect(scrollingPanelBounds({ ...full, x: -572 }, [area])).toEqual({ x: -792, y: 8, width: 208, height: 640 });
+  expect(scrollingPanelBounds({ ...area, height: 530 }, [area])).toMatchObject({ y: 478, height: 170 });
+  expect(scrollingPanelBounds({ ...area, y: 126, height: 530 }, [area])).toMatchObject({ y: -56, height: 170 });
+  expect(scrollingPanelBounds(area, [area])).toBeUndefined();
+  expect(scrollingPanelBounds(area, [area, { x: 0, y: 0, width: 1024, height: 768 }])?.x).toBe(12);
 });
 
 it("places recording controls outside the selected area or on another monitor", () => {
