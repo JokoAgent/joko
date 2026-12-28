@@ -91,6 +91,8 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
       if (claim.remainingMs < 1 || claim.remainingMs > 5_000 || performance.now() >= deadline) throw invalid();
     };
     const wallpaper = currentWallpaperApi();
+    // Older v1 nodes can only approve the four original wallpaper controls.
+    let includeMotion = true;
     let hasImage = false;
     const read = async (section: RendererSection) => {
       const localState = await local.readRendererSettings(section, check, host.ownerId);
@@ -103,10 +105,11 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
       if (currentWallpaperApi() !== wallpaper) throw invalid();
       // Only public controls and the device revision leave this document.
       const controls: RendererWallpaper = { wallpaperId: native.mode, wallpaperOverlay: native.maskOpacity,
-        wallpaperVisibility: native.visibility ?? null, wallpaperBlur: native.blur ?? null };
+        wallpaperVisibility: native.visibility ?? null, wallpaperBlur: native.blur ?? null,
+        ...(includeMotion && { wallpaperMotion: native.motion ?? "static" }) };
       return { revision: localState.revision, wallpaperRevision: native.revision,
         value: rendererValue(section, { ...localState.value, ...controls }),
-        defaults: rendererValue(section, { ...localState.defaults, ...nativeDefaults }) };
+        defaults: rendererValue(section, { ...localState.defaults, ...nativeDefaults, ...(includeMotion && { wallpaperMotion: "static" }) }) };
     };
     let mayHaveCommitted = false;
     try {
@@ -116,6 +119,8 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
         const { interactionId, reset } = claim.write;
         const expected = rendererStateFromWire(section, claim.write.expected);
         const requested = rendererValueFromWire(section, claim.write.requested);
+        includeMotion = "wallpaperMotion" in expected.value;
+        if (includeMotion !== ("wallpaperMotion" in requested)) throw invalid();
         deadline = Math.min(deadline, await approvals.take(interactionId, claim.sessionId, section, expected, requested, reset));
         check();
         const themeChanged = "theme" in requested && "theme" in expected.value && requested.theme !== expected.value.theme;
@@ -139,7 +144,8 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
               // The native store can publish before IPC loses its acknowledgement.
               mayHaveCommitted = true;
               const result = await wallpaper.set({ expectedRevision: expected.wallpaperRevision, mode: next.wallpaperId,
-                maskOpacity: next.wallpaperOverlay, visibility: next.wallpaperVisibility, blur: next.wallpaperBlur });
+                maskOpacity: next.wallpaperOverlay, visibility: next.wallpaperVisibility, blur: next.wallpaperBlur,
+                ...(next.wallpaperMotion !== undefined && { motion: next.wallpaperMotion }) });
               check();
               if (currentWallpaperApi() !== wallpaper || normalizeWallpaperSettings(result).revision !== expected.wallpaperRevision + 1) throw invalid();
               if (JSON.stringify(previous.value) === JSON.stringify(proposal)) return;

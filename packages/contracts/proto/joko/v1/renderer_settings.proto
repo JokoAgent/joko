@@ -60,6 +60,8 @@ message RendererWallpaperSettings {
   // Absence follows the theme and overlay or the default blur.
   optional double visibility = 3;
   optional uint32 blur = 4;
+  // Absent when the owning desktop does not offer video playback.
+  optional string motion = 5;
 }
 
 message RendererSettingsValue {

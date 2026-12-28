@@ -22,7 +22,8 @@ export const rendererPatches = {
     uiFamily: family, codeFamily: family, terminalFamily: family, uiSize: z.int().min(12).max(24),
     codeSize, terminalSize: codeSize.nullable(), windowZoom: z.number().min(0.5).max(3).multipleOf(0.1),
     wallpaperId: z.enum(["none", "custom"]), wallpaperOverlay: z.number().min(0).max(1).multipleOf(0.05),
-    wallpaperVisibility: z.number().min(0).max(1).multipleOf(0.01).nullable(), wallpaperBlur: z.int().min(0).max(20).nullable()
+    wallpaperVisibility: z.number().min(0).max(1).multipleOf(0.01).nullable(), wallpaperBlur: z.int().min(0).max(20).nullable(),
+    wallpaperMotion: z.enum(["static", "dynamic"])
   }).partial()
 };
 export function isRendererSetting(section: string): section is RendererSection {

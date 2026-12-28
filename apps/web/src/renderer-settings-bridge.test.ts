@@ -159,7 +159,7 @@ it("edits only the reviewed device wallpaper, fences a replaced image and keeps 
     return result.case === "state" ? rendererStateFromWire("appearance", result.value) : undefined;
   };
   const prepare = async (before: RendererSnapshot, reset = false) => {
-    const requested = reset ? before.defaults : rendererValue("appearance", { ...before.value, wallpaperBlur: 12, wallpaperVisibility: 0 });
+    const requested = reset ? before.defaults : rendererValue("appearance", { ...before.value, wallpaperBlur: 12, wallpaperVisibility: 0, wallpaperMotion: "dynamic" });
     const review = rendererSettingsReview("appearance", before.value, requested, reset, false, before.wallpaperRevision);
     expect(review.summary).not.toContain(id);
     const decision = { kind: "permission" as const, decisionId: String(PermissionDecisionKind.ALLOW_ONCE) };
@@ -171,7 +171,7 @@ it("edits only the reviewed device wallpaper, fences a replaced image and keeps 
     }, decision, async () => {});
   };
   const before = (await invoke())!;
-  expect(before).toMatchObject({ wallpaperRevision: 3, value: { wallpaperId: "custom", wallpaperBlur: null, uiSize: 16 } });
+  expect(before).toMatchObject({ wallpaperRevision: 3, value: { wallpaperId: "custom", wallpaperBlur: null, wallpaperMotion: "static", uiSize: 16 } });
   await prepare(before);
   native = { ...native, revision: 4 };
   expect(await invoke()).toBeUndefined();
@@ -180,14 +180,14 @@ it("edits only the reviewed device wallpaper, fences a replaced image and keeps 
   const fresh = (await invoke())!;
   await prepare(fresh);
   const changed = (await invoke())!;
-  expect(changed).toMatchObject({ revision: fresh.revision, wallpaperRevision: 5, value: { wallpaperBlur: 12, wallpaperVisibility: 0 } });
+  expect(changed).toMatchObject({ revision: fresh.revision, wallpaperRevision: 5, value: { wallpaperBlur: 12, wallpaperVisibility: 0, wallpaperMotion: "dynamic" } });
   expect(await invoke()).toBeUndefined();
   expect(set).toHaveBeenCalledOnce();
   expect(publish).not.toHaveBeenCalled();
   await prepare(changed, true);
   const reset = (await invoke())!;
   expect(reset).toMatchObject({ wallpaperRevision: 6, value: changed.defaults });
-  expect(native).toMatchObject({ mode: "none", visibility: null, blur: null, customImage });
+  expect(native).toMatchObject({ mode: "none", visibility: null, blur: null, motion: "static", customImage });
   expect(await local.readPreferences()).toMatchObject({ chatWidthPercent: 90 });
   expect(denied).not.toHaveBeenCalled();
   expect(publish).toHaveBeenCalledOnce();
@@ -200,6 +200,16 @@ it("edits only the reviewed device wallpaper, fences a replaced image and keeps 
   await handler.handle(randomUuid());
   expect(reply).not.toHaveBeenCalled();
   expect(native.revision).toBe(7);
+  native = { ...native, motion: "dynamic", revision: 8 };
+  write = undefined;
+  const modern = (await invoke())!;
+  const legacyView = (value: object) => rendererValue("appearance",
+    Object.fromEntries(Object.entries(value).filter(([field]) => field !== "wallpaperMotion")));
+  const legacy = { ...modern, value: legacyView(modern.value), defaults: legacyView(modern.defaults) };
+  await prepare(legacy, true);
+  expect(await invoke()).toMatchObject({ wallpaperRevision: 9, value: legacy.defaults });
+  expect(set.mock.calls.at(-1)?.[0]).not.toHaveProperty("motion");
+  expect(native.motion).toBe("dynamic");
 });
 
 function consent(state: RendererSnapshot) {

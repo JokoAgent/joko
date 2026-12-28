@@ -305,8 +305,8 @@ describe("packaged Desktop Pi compaction", () => {
   packagedIt("reviews real Pi wallpaper edits and resets on the original packaged Desktop", { timeout: 150_000 }, async () => {
     const replies: { ok: boolean; data?: { revision?: string }; errorCode?: string }[] = [];
     const answer = "The desktop background settings were checked.";
-    const patch = { wallpaperVisibility: 0, wallpaperOverlay: 0.75, wallpaperBlur: 3 };
-    const defaults = { wallpaperId: "none", wallpaperVisibility: null, wallpaperOverlay: 0.2, wallpaperBlur: null };
+    const patch = { wallpaperVisibility: 0, wallpaperOverlay: 0.75, wallpaperBlur: 3, wallpaperMotion: "dynamic" };
+    const defaults = { wallpaperId: "none", wallpaperVisibility: null, wallpaperOverlay: 0.2, wallpaperBlur: null, wallpaperMotion: "static" };
     fixture = await RealPiSystemFixture.start({ keepRoot: true, workspaceTrusted: true, enableInternalServer: true,
       providerResponder: ({ request }) => {
         const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
@@ -341,7 +341,7 @@ describe("packaged Desktop Pi compaction", () => {
       await expect.poll(() => replies.length === count || replies.map(r => r.errorCode ?? r.ok), { timeout: 25_000 }).toBe(true);
       const decision = page.locator(".decision-options .decision-option").filter({ hasText: choice });
       await decision.waitFor({ timeout: 15_000 });
-      expect(await wallpaper()).toMatchObject(count === 4 ? { revision: 2, visibility: 0, maskOpacity: 0.75, blur: 3 }
+      expect(await wallpaper()).toMatchObject(count === 4 ? { revision: 2, visibility: 0, maskOpacity: 0.75, blur: 3, motion: "dynamic" }
         : { revision: 1, mode: "none", maskOpacity: 0.2 });
       await decision.click();
     }
@@ -355,7 +355,7 @@ describe("packaged Desktop Pi compaction", () => {
       { ok: true, data: { value: defaults } }
     ]);
     expect(JSON.stringify(replies)).not.toMatch(/customImage|joko-wallpaper:/u);
-    expect(await wallpaper()).toMatchObject({ revision: 3, mode: "none", visibility: null, maskOpacity: 0.2, blur: null });
+    expect(await wallpaper()).toMatchObject({ revision: 3, mode: "none", visibility: null, maskOpacity: 0.2, blur: null, motion: "static" });
   });
 
   packagedIt("saves a real portable task only after the original Desktop window confirms a destination", { timeout: 150_000 }, async () => {

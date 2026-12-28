@@ -23,8 +23,9 @@ export interface RendererWallpaper {
   wallpaperOverlay: number;
   wallpaperVisibility: number | null;
   wallpaperBlur: number | null;
+  wallpaperMotion?: "static" | "dynamic";
 }
-export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur"] as const;
+export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion"] as const;
 export interface RendererAppearance extends Partial<RendererWallpaper> {
   uiFamily: string;
   codeFamily: string;
@@ -69,7 +70,8 @@ export function rendererSectionName(section: RendererSettingsSection): RendererS
 export function rendererValue(section: RendererSection, raw: unknown): RendererValue {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
   const values = raw as Record<string, unknown>, fields = section === "appearance"
-    ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId") ? rendererWallpaperFields : [])] : preferenceFields(values);
+    ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId")
+      ? rendererWallpaperFields.filter(key => key !== "wallpaperMotion" || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -80,6 +82,8 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
       if (!allowed.includes(value)) throw invalid();
     } else if (key === "wallpaperId") {
       if (value !== "none" && value !== "custom") throw invalid();
+    } else if (key === "wallpaperMotion") {
+      if (value !== "static" && value !== "dynamic") throw invalid();
     } else if (key === "wallpaperBlur") {
       if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 20)) throw invalid();
     } else if (key === "wallpaperVisibility" || key === "wallpaperOverlay") {
@@ -98,11 +102,11 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
 export function rendererValueWire(section: RendererSection, values: RendererValue): RendererSettingsValue {
   const clean = rendererValue(section, values);
   if ("theme" in clean) return create(RendererSettingsValueSchema, { section: { case: "preferences", value: clean } });
-  const { terminalSize, wallpaperId, wallpaperOverlay, wallpaperVisibility, wallpaperBlur, ...rest } = clean;
+  const { terminalSize, wallpaperId, wallpaperOverlay, wallpaperVisibility, wallpaperBlur, wallpaperMotion, ...rest } = clean;
   return create(RendererSettingsValueSchema, { section: { case: "appearance",
     value: { ...rest, ...(terminalSize !== null && { terminalSize }),
       ...(wallpaperId && { wallpaper: { mode: wallpaperId, overlay: wallpaperOverlay,
-        visibility: wallpaperVisibility ?? undefined, blur: wallpaperBlur ?? undefined } }) } } });
+        visibility: wallpaperVisibility ?? undefined, blur: wallpaperBlur ?? undefined, motion: wallpaperMotion } }) } } });
 }
 
 export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
@@ -113,7 +117,8 @@ export function rendererValueFromWire(section: RendererSection, input?: Renderer
   return rendererValue(section, { ...Object.fromEntries(fields.map(field =>
     [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])), ...(wallpaper && {
       wallpaperId: wallpaper.mode, wallpaperOverlay: wallpaper.overlay,
-      wallpaperVisibility: wallpaper.visibility ?? null, wallpaperBlur: wallpaper.blur ?? null
+      wallpaperVisibility: wallpaper.visibility ?? null, wallpaperBlur: wallpaper.blur ?? null,
+      ...(wallpaper.motion !== undefined && { wallpaperMotion: wallpaper.motion })
     }) });
 }
 
@@ -140,8 +145,11 @@ export function rendererSettingsReview(section: RendererSection, current: Render
   const subject = "wallpaperId" in current ? zh ? "字体、缩放与本机壁纸" : "Fonts, zoom and device wallpaper"
     : section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
   const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
-    ...(wallpaperRevision !== undefined ? [zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除图片。`
-      : `Device wallpaper revision ${wallpaperRevision}. The image stays on this device.`] : []),
+    ...(wallpaperRevision !== undefined ? ["wallpaperMotion" in current
+      ? zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除壁纸文件。`
+        : `Device wallpaper revision ${wallpaperRevision}. The wallpaper file stays on this device.`
+      : zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除图片。`
+        : `Device wallpaper revision ${wallpaperRevision}. The image stays on this device.`] : []),
     ...("worktreeModelNaming" in requested && requested.worktreeModelNaming
       && !("worktreeModelNaming" in current && current.worktreeModelNaming)
       ? [zh ? "新建工作树时，辅助文本模型将收到首条消息的前 2,000 个字符。生成的分支名会显示在 Git 中。"
