@@ -345,7 +345,7 @@ import { PartnerImportCommandTools } from "./partner-import-command-tools.js";
 import { partnerPackageOpening, partnerPackageOpeningText, partnerPackageStarterAvailable } from "./partner-package-opening.js";
 import { PartnerImportStorage } from "./partner-import-storage.js";
 import { PartnerImportRuntime } from "./partner-import-runtime.js";
-import { adoptPartnerImportSettings, createPartnerImportEffects, isSavedPackageMissingDefault, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
+import { adoptPartnerImportSettings, createPartnerImportEffects, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { ExtensionRoutineRuntime } from "./extension-routine-runtime.js";
 import { ExtensionCardRuntime } from "./extension-cards/runtime.js";
 import { githubAskpassRecovery } from "./input-handoff/askpass/github-recovery.js";
@@ -3211,7 +3211,6 @@ export async function createOrchestratorApplication(
       await partnerImports?.activatePackage(partnerId);
       await partnerRoutines?.ensureNightlyLearning(partnerId);
     },
-    isSavedPackageMissingDefault: (profile, assertCurrent) => isSavedPackageMissingDefault(profile, partnerImportStorage, assertCurrent),
     routineModel: (partnerId, key) => partnerRoutines?.engine.list(partnerId).find(routine =>
       key === `routine:${routine.id}` || key.startsWith(`routine:${routine.id}:`))?.modelOverride ?? undefined,
     onRoutineLifecycle: async (partnerId, state) => { await partnerRoutines?.lifecycle(partnerId, state); await partnerGroups?.partnerLifecycle(partnerId, state); await partnerMessaging?.lifecycle(partnerId, state); },

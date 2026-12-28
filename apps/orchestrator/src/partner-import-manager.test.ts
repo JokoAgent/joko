@@ -22,7 +22,7 @@ import { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { PartnerImportManager } from "./partner-import-manager.js";
 import { PartnerImportRuntime } from "./partner-import-runtime.js";
 import { PartnerImportStorage } from "./partner-import-storage.js";
-import { adoptPartnerImportSettings, createPartnerImportEffects, importedPartnerId, isSavedPackageMissingDefault, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
+import { adoptPartnerImportSettings, createPartnerImportEffects, importedPartnerId, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { createPartnerImportConnectService } from "./partner-import-connect-service.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { SessionHost } from "./session-host.js";
@@ -59,7 +59,6 @@ async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolea
   let imports: PartnerImportManager; let routines: PartnerRoutineManager;
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host, homesRoot: join(root, "homes"),
     workspaceService: { register: async input => input, unregister: () => undefined },
-    isSavedPackageMissingDefault: (profile, assertCurrent) => isSavedPackageMissingDefault(profile, storage, assertCurrent),
     onRoutineLifecycle: (id, lifecycle) => routines.lifecycle(id, lifecycle), prepareImportDeletion: id => imports.prepareDeletion(id), onReady: async id => { await imports?.activatePackage(id); } });
   routines = new PartnerRoutineManager({ partners, store, scheduler, storage: new PartnerRoutineStore(join(root, "routines")) });
   if (!options.noDefaults) profiles.setDirectoryDefaults(profiles.directoryState().revision, { modelChain: [{ backendId: PI_LIKE_PROFILE.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }], permissionMode: options.probePlan === undefined ? "ask" : "bypassPermissions", planMode: options.planMode ?? false });
@@ -579,7 +578,7 @@ describe("native import service and owning effects", () => {
     );
   }, 20_000);
 
-  it.each([false, true])("projects a saved package after model selection with a legacy null binding of %s", async (legacy) => {
+  it("projects a saved package once a model has been selected", async () => {
     const f = await fixture({ resourceFiles: 20, noDefaults: true }); const signal = new AbortController().signal;
     const entry = (await f.api.packages!("en", signal)).find(row => row.packageId === "engineer-bot")!;
     const admitted = await f.api.invitePackage!(entry, "en", signal);
@@ -596,11 +595,6 @@ describe("native import service and owning effects", () => {
     expect(f.resources.list({ targetId: pending.homeTargetId })).toHaveLength(0);
     expect(f.store.listSessions({ targetId: pending.homeTargetId })).toHaveLength(0);
     expect(f.storage.readReceipt(saved.requestId)?.checkpointCleared).toBe(false);
-    if (legacy) {
-      const receipt = f.storage.readReceipt(saved.requestId)!;
-      receipt.result.canonicalSessionId = undefined;
-      f.storage.saveReceipt(receipt);
-    }
     expect(f.storage.readReceipt(saved.requestId)?.result.canonicalSessionId).toBeUndefined();
     await expect(f.partners.createPartner({ requestId: "manual_empty_model_request", expectedDirectoryRevision: f.partners.directory().state.revision,
       displayName: "Manual", templateId: "general", avatar: "mint-crane", identitySource: "Manual identity", usesDirectoryDefaults: false,
@@ -621,32 +615,28 @@ describe("native import service and owning effects", () => {
     expect(f.profiles.listPartners()).toHaveLength(1);
   }, 20_000);
 
-  it("adopts a previously saved v1 package on the directory default while leaving a changed package alone", async () => {
+  it("applies directory defaults only to waiting packages that still follow them", async () => {
     const f = await fixture({ resourceFiles: 20, noDefaults: true });
-    // Recreate the old writer's durable profile and import fingerprint without changing the package or receipt.
-    const createImportedPartner = f.profiles.createImportedPartner.bind(f.profiles);
-    const oldWriter = vi.spyOn(f.profiles, "createImportedPartner").mockImplementation(input =>
-      createImportedPartner({ ...input, usesDirectoryDefaults: false }));
     const signal = new AbortController().signal;
     const catalog = await f.api.packages!("en", signal);
     const first = await f.api.invitePackage!(catalog.find(row => row.packageId === "engineer-bot")!, "en", signal);
     const second = await f.api.invitePackage!(catalog.find(row => row.packageId === "nightly-audit-engineer")!, "en", signal);
     const saved = await f.imports.waitForRequest(first.requestId);
     const changedImport = await f.imports.waitForRequest(second.requestId);
-    oldWriter.mockRestore();
     const pending = f.partners.getPartner(saved.partnerId);
-    expect(pending).toMatchObject({ usesDirectoryDefaults: false, initializationErrorCode: "model_unavailable" });
+    expect(pending).toMatchObject({ usesDirectoryDefaults: true, initializationErrorCode: "model_unavailable" });
     const changed = f.partners.getPartner(changedImport.partnerId);
-    const edited = await f.partners.updatePartner(changed.id, changed.revision, { displayName: "A separately edited Partner" });
     const defaults = { modelChain: [{ backendId: PI_LIKE_PROFILE.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false }],
       permissionMode: "ask" as const, planMode: false, inputHandoff: true };
-
+    const edited = await f.partners.updatePartner(changed.id, changed.revision, { usesDirectoryDefaults: false,
+      capabilities: { ...defaults, planMode: true } });
+    expect(edited).toMatchObject({ initializationState: "ready", usesDirectoryDefaults: false, capabilities: { planMode: true } });
     const [ready] = await f.partners.updateDirectoryDefaults(f.partners.directory().state.revision, defaults);
     expect(ready).toMatchObject({ id: pending.id, usesDirectoryDefaults: true, initializationState: "ready", canonicalSessionId: expect.any(String) });
     expect(f.storage.readReceipt(saved.requestId)).toMatchObject({ checkpointCleared: true,
       result: { partnerId: pending.id, canonicalSessionId: ready!.canonicalSessionId, status: "complete" } });
     expect(f.partners.getPartner(edited.id)).toEqual(edited);
-    expect(f.storage.readReceipt(changedImport.requestId)?.checkpointCleared).toBe(false);
+    expect(f.storage.readReceipt(changedImport.requestId)?.checkpointCleared).toBe(true);
   }, 20_000);
 
   it.each(["startup", "status", "missing checkpoint"] as const)("settles an interrupted first import through %s", async entry => {
@@ -869,11 +859,12 @@ describe("native import service and owning effects", () => {
     f.storage.saveReceipt({ ...receipt, nativePackage: differentContent });
     await expect(f.api.invitePackage!(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(differentContent);
-    const legacy = { ...receipt.nativePackage!, packageVersion: "0.1.1",
-      packageHash: "dfb8576916c72509bce20ce1b6284cf3381b5f85fa0d9e193b89f96187743f8b" };
-    f.storage.saveReceipt({ ...receipt, nativePackage: legacy });
-    expect(await f.api.invitePackage!(entry, "en", signal)).toMatchObject({ requestId: result.requestId, partnerId: profile.id });
-    expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(legacy);
+    const differentVersion = { ...receipt.nativePackage!, packageVersion: "0.1.1" };
+    f.storage.saveReceipt({ ...receipt, nativePackage: differentVersion });
+    expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
+    await expect(f.api.invitePackage!(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(differentVersion);
+    f.storage.saveReceipt(receipt);
     const deletion = await f.partners.deletePartner({ requestId: "package_install_delete_0001", partnerId: profile.id, expectedRevision: profile.revision, confirmName: profile.displayName });
     expect(deletion.phase).toBe("completed");
     expect((await f.api.packages!("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();

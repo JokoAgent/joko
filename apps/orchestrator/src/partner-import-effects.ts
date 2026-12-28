@@ -42,27 +42,6 @@ export function preparePartnerImportCreation(partners: PartnerManager, selection
     ?? { modelChain: [], permissionMode: "ask", planMode: false, inputHandoff: true } } satisfies CreationDraft);
 }
 
-/** Match an installed v1 package that was saved before missing models could follow directory defaults. */
-export async function isSavedPackageMissingDefault(profile: PartnerProfileRecord, storage: PartnerImportStorage, assertCurrent: () => void): Promise<boolean> {
-  if (profile.lifecycle !== "active" || profile.usesDirectoryDefaults || profile.canonicalSessionId !== undefined
-    || profile.initializationState !== "error" || profile.initializationErrorCode !== "model_unavailable"
-    || profile.capabilities.modelChain.length !== 0) return false;
-  const receipt = storage.listReceipts().find(row => row.result.partnerId === profile.id && row.nativePackage
-    && row.result.saved && row.partnerCreated && row.environmentSaved && row.checkpointSaved && !row.checkpointCleared
-    && !row.cancelled && !row.creationRejected);
-  if (!receipt?.nativePackage || receipt.result.canonicalSessionId !== undefined || importedPartnerId(receipt.result.requestId) !== profile.id) return false;
-  const environment = await storage.environment.read(profile.id, assertCurrent).catch(error => {
-    assertCurrent();
-    if (error instanceof AgentImportError && error.code === "CREDENTIAL_STORAGE_INVALID") return null;
-    throw error;
-  });
-  const owner = environment?.packageOwner;
-  return environment?.source.kind === "package" && environment.source.agentId === receipt.nativePackage.packageId
-    && environment.pendingImport?.selection.requestId === receipt.result.requestId && owner !== undefined
-    && owner.revision === profile.revision.toString() && owner.profileVersion === profile.profileVersion
-    && owner.profileFingerprint === importProfileFingerprint(profile);
-}
-
 /** Explicit model/policy mapping can adopt those fields, but cannot adopt edits to imported identity or a different task. */
 export async function adoptPartnerImportSettings(partners: PartnerManager, store: OperationalStore, storage: PartnerImportStorage, partnerId: string, assertOwner: () => void): Promise<void> {
   const environment = await storage.environment.read(partnerId, assertOwner); assertOwner();
@@ -241,7 +220,7 @@ export async function createPartnerImportEffects(options: {
       if (created.lifecycle === "active" && created.initializationState === "error" && !packagePending(created)) created = await partners.retryInitialization(partnerId, created.revision);
       if (created.initializationState !== "ready" && !packagePending(created)) throw new AgentImportError("IMPORT_PARTNER_SETUP_REQUIRED");
       if (!stamp && !packageStamp && (created.profileVersion !== 1 || created.displayName !== redact(input.name).trim() || created.templateId !== "general"
-        || created.identitySource !== PARTNER_TEMPLATES[0].identitySource || (created.usesDirectoryDefaults && !waitForDefault)
+        || created.identitySource !== PARTNER_TEMPLATES[0].identitySource || created.usesDirectoryDefaults !== waitForDefault
         || (!created.usesDirectoryDefaults && fingerprint(created.capabilities) !== fingerprint(draft.capabilities)) || created.homeTargetId !== `partner:${partnerId}`
         || fingerprint(created.avatar) !== fingerprint(typeof avatar === "string" ? avatar : decodePartnerAvatar(avatar.base64).image))) throw new AgentImportError("IMPORT_OWNER_CHANGED");
       owner = created; assertPartner(partnerId);

@@ -19,6 +19,9 @@ import { importedPartnerId } from "./partner-import-effects.js";
 import { PARTNER_PACKAGE_IDS, applyNativeLocale, readNativePartnerPackage } from "./partner-package-reader.js";
 import { localizedPartnerPackageEntry, type PartnerPackageEntry, type PartnerPackageIdentity } from "./partner-package-types.js";
 
+function samePackage(a: PartnerPackageIdentity | undefined, b: PartnerPackageIdentity): boolean {
+  return a?.packageId === b.packageId && a.packageVersion === b.packageVersion && a.packageHash === b.packageHash;
+}
 /** Controller identity is authenticated by the service, independent of model-supplied arguments. */
 export interface PartnerImportController {
   readonly ownerKey: string;
@@ -99,7 +102,7 @@ export class PartnerImportManager {
     const entries: PartnerPackageEntry[] = [];
     for (const id of PARTNER_PACKAGE_IDS) {
       const pkg = await readNativePartnerPackage(this.options.home, id); assertOwner();
-      const installation = receipts.find(receipt => receipt.nativePackage?.packageId === id)?.result;
+      const installation = receipts.find(receipt => samePackage(receipt.nativePackage, pkg.identity))?.result;
       entries.push({ ...localizedPartnerPackageEntry(pkg.entry, locale), ...(installation ? { installation: this.#present(installation) } : {}) });
     }
     return entries;
@@ -108,17 +111,16 @@ export class PartnerImportManager {
   async invitePackage(identity: PartnerPackageIdentity, locale: string, scope: PartnerImportController): Promise<AgentImportResult> {
     const assertOwner = this.#controller(scope); assertOwner();
     const pkg = await readNativePartnerPackage(this.options.home, identity.packageId); assertOwner();
-    if (pkg.identity.packageVersion !== identity.packageVersion || pkg.identity.packageHash !== identity.packageHash) throw new AgentImportError("SELECTION_CHANGED");
+    if (!samePackage(pkg.identity, identity)) throw new AgentImportError("SELECTION_CHANGED");
     const predecessor = this.#packageLanes.get(identity.packageId);
     const job = (predecessor ?? Promise.resolve()).catch(() => {}).then(async () => {
       assertOwner();
       const existing = this.options.storage.listReceipts().find(receipt => receipt.nativePackage?.packageId === identity.packageId && !receipt.cancelled && !receipt.creationRejected);
       if (existing) {
-        if (existing.nativePackage?.packageVersion === identity.packageVersion && existing.nativePackage.packageHash !== identity.packageHash) throw new AgentImportError("SELECTION_CHANGED");
+        if (!samePackage(existing.nativePackage, identity)) throw new AgentImportError("SELECTION_CHANGED");
         if (existing.result.status === "complete") return await this.activatePackage(existing.result.partnerId) ?? existing.result;
         const pending = await this.options.storage.environment.read(existing.result.partnerId, assertOwner); assertOwner();
         if (pending?.pendingImport) return this.retry(existing.result.requestId, scope);
-        if (existing.nativePackage?.packageVersion !== identity.packageVersion) return existing.result;
       }
       const requestId = existing?.result.requestId ?? randomUUID();
       const id = `package_${requestId}`; const invitationLocale = existing?.nativePackage?.locale ?? locale;

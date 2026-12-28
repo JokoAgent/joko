@@ -154,7 +154,6 @@ export interface PartnerManagerOptions {
   readonly onGroupMemberPresentationChanged?: (partnerId: string) => void;
   readonly routineModel?: (partnerId: string, key: string) => PartnerModelRouteRecord | undefined;
   readonly prepareImportDeletion?: (partnerId: string) => Promise<void>;
-  readonly isSavedPackageMissingDefault?: (profile: PartnerProfileRecord, assertCurrent: () => void) => Promise<boolean>;
   readonly onReady?: (partnerId: string) => Promise<void>;
   readonly homeChanging?: (partnerId: string) => boolean;
   readonly remoteHomeModelAvailable?: (targetId: string, route: PartnerModelRouteRecord) => boolean;
@@ -205,7 +204,6 @@ export class PartnerManager {
   readonly #homeChanging: (partnerId: string) => boolean;
   readonly #remoteHomeModelAvailable: NonNullable<PartnerManagerOptions["remoteHomeModelAvailable"]>;
   readonly #prepareImportDeletion: PartnerManagerOptions["prepareImportDeletion"];
-  readonly #isSavedPackageMissingDefault: PartnerManagerOptions["isSavedPackageMissingDefault"];
   readonly #optionsOnReady: PartnerManagerOptions["onReady"];
   readonly #store: PartnerStore;
   readonly #operationalStore: OperationalStore;
@@ -246,7 +244,6 @@ export class PartnerManager {
     this.#onGroupMemberPresentationChanged = options.onGroupMemberPresentationChanged;
     this.#routineModel = options.routineModel;
     this.#prepareImportDeletion = options.prepareImportDeletion;
-    this.#isSavedPackageMissingDefault = options.isSavedPackageMissingDefault;
     this.#optionsOnReady = options.onReady;
     this.#prepareAvatar = options.prepareAvatar ?? (async ({ partner, homePath }) => {
       const file = typeof partner.avatar === "string" ? "AVATAR.svg"
@@ -1260,31 +1257,10 @@ export class PartnerManager {
         this.#assertFullAccessTarget(profile);
       }
     }
-    const isSavedPackageMissingDefault = this.#isSavedPackageMissingDefault;
-    const pendingPackages = isSavedPackageMissingDefault ? this.#store.listPartners({ lifecycle: "active" }).filter(profile =>
-      !profile.usesDirectoryDefaults && profile.canonicalSessionId === undefined && profile.initializationErrorCode === "model_unavailable"
-      && profile.capabilities.modelChain.length === 0 && !this.#homeChanging(profile.id)) : [];
     const affected = this.#store.setDirectoryDefaults(expectedDirectoryRevision, capabilities);
-    const configuration = this.#store.directoryState().defaultCapabilities;
     const reconciled: PartnerProfileRecord[] = [];
     for (const partner of affected) {
       reconciled.push(await this.#serialized(partner.id, () => this.#initializeCurrent(partner.id)));
-    }
-    if (!isSavedPackageMissingDefault) return reconciled;
-    for (const candidate of pendingPackages) {
-      if (this.#homeChanging(candidate.id)) continue;
-      const adopted = await this.#serialized(candidate.id, async () => {
-        assertCurrent();
-        const current = this.#store.getPartner(candidate.id);
-        if (!await isSavedPackageMissingDefault(current, assertCurrent)) return undefined;
-        assertCurrent();
-        const latest = this.#store.getPartner(candidate.id);
-        const defaults = this.#store.directoryState().defaultCapabilities;
-        if (latest.revision !== current.revision || defaults === undefined || JSON.stringify(defaults) !== JSON.stringify(configuration)) return undefined;
-        const updated = this.#store.updatePartner(current.id, current.revision, { usesDirectoryDefaults: true }, defaults);
-        return this.#initializeCurrent(updated.id);
-      });
-      if (adopted) reconciled.push(adopted);
     }
     return reconciled;
   }
