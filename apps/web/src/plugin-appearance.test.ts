@@ -61,3 +61,44 @@ it("does not commit after withdrawal or over another document's newer appearance
   expect((await other.readRendererSettings("appearance", () => {})).value).toMatchObject({ uiSize: 18 });
   expect(publish).not.toHaveBeenCalled();
 });
+
+it("limits wallpaper to local Desktop controls, uses the native revision and resets without deleting the user's image", async () => {
+  const local = await LocalState.open();
+  const id = "c".repeat(64), customImage = { id, url: `joko-wallpaper://image/${id}.webp`, width: 18, height: 22 };
+  let native: JokoDesktopWallpaperSettings = {
+    version: 1, revision: 3, mode: "custom", maskOpacity: 0.2, customImage, appIcon: "night"
+  };
+  const set = vi.fn(async ({ expectedRevision, ...patch }: JokoDesktopWallpaperSettingsChange) => {
+    if (expectedRevision !== native.revision) throw new Error("changed");
+    native = { ...native, ...patch, revision: expectedRevision + 1 };
+    return native;
+  });
+  const denied = vi.fn(), publish = vi.fn();
+  const wallpaper = { get: vi.fn(async () => native), set, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", "appearance.wallpaperPresets"], wallpaper } });
+  const execute = (command: unknown, managed = true) => executePluginAppearance(local, publish,
+    ["wallpaper", "uiFont"], command, async () => true, () => true, managed);
+  expect(await execute({ patch: { wallpaper: { mode: "ember" } } }, false)).toMatchObject({ ok: false });
+  expect(wallpaper.get).not.toHaveBeenCalled();
+  const original = await execute({});
+  if (!("result" in original)) throw new Error("Missing controls.");
+  const { revision } = original.result;
+  expect(original.result.values.wallpaper).toEqual({ mode: "custom", maskOpacity: 0.2, motion: "static", blur: null, visibility: null });
+  expect(JSON.stringify(original)).not.toContain(id);
+  for (const patch of [{ wallpaper: { appIcon: "default" } }, { wallpaperId: "unknown" }, { wallpaper: { motion: null } },
+    { uiSize: 20, wallpaperOverlay: 1.1 }, { wallpaper: { visibility: -1 } }, { wallpaper: { blur: 20.5 } },
+    { wallpaper: { mode: "none", path: "C:/users/other" } }]) expect(await execute({ patch })).toMatchObject({ ok: false });
+  expect(set).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+  expect(await execute({ patch: { wallpaper: { motion: "dynamic", blur: 6, visibility: 0.65 } }, ifRevision: revision }))
+    .toMatchObject({ ok: true, result: { values: { wallpaper: { mode: "custom", blur: 6, visibility: 0.65 } } } });
+  expect(set).toHaveBeenLastCalledWith({ expectedRevision: 3, motion: "dynamic", blur: 6, visibility: 0.65 });
+  expect(await execute({ reset: ["wallpaper"], ifRevision: revision })).toEqual({ ok: false, errorCode: "APPEARANCE_CHANGED" });
+  expect(await execute({ patch: { wallpaperId: "ember", uiSize: 18 } })).toMatchObject({ ok: true });
+  expect(native.mode).toBe("ember");
+  expect(await execute({ reset: ["wallpaper"] })).toMatchObject({ ok: true, result: { values: { uiFont: { size: 18 } } } });
+  expect(native).toMatchObject({ mode: "none", maskOpacity: 0.2, motion: "static", visibility: null, blur: null, appIcon: "night", customImage });
+  expect(denied).not.toHaveBeenCalled();
+  set.mockRejectedValueOnce(new Error("lost acknowledgement"));
+  expect(await execute({ patch: { wallpaperBlur: 9 } })).toEqual({ ok: false, errorCode: "OUTCOME_UNKNOWN" });
+});

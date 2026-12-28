@@ -1295,17 +1295,23 @@ export function useAppController(): AppController {
       }
     });
   }, [enqueuePreferenceOperation, systemLocale]);
+  const pendingPluginAppearance = useRef(0);
   const runPluginAppearance = useCallback<PluginAppearanceRequest>((fields, command, authorize, current) => {
     const local = localRef.current;
     const gateway = gatewayRef.current;
     const generation = gatewayGenerationRef.current;
     if (!local || !gateway) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
+    if (pendingPluginAppearance.current >= 2) return Promise.resolve({ ok: false, errorCode: "BUSY" });
+    pendingPluginAppearance.current++;
+    const until = performance.now() + 15_000;
     return enqueuePreferenceOperation(() => executePluginAppearance(local, settings => {
       if (localRef.current !== local) return;
       preferencesRef.current = settings;
       setState(previous => withControllerPreferences(previous, settings, systemLocale));
     }, fields, command, authorize, () => localRef.current === local && gatewayRef.current === gateway
-      && gatewayGenerationRef.current === generation && connectionStateRef.current === "connected" && current()));
+      && gatewayGenerationRef.current === generation && connectionStateRef.current === "connected"
+      && performance.now() < until && current(), activeProfileRef.current?.managedLocal === true))
+      .finally(() => { pendingPluginAppearance.current--; });
   }, [enqueuePreferenceOperation, systemLocale]);
   const setUiFamily = useCallback<AppController["setUiFamily"]>(
     (uiFamily) => updatePreferences({ uiFamily: normalizeFontFamily(uiFamily) }),

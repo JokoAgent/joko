@@ -1050,8 +1050,11 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
     }] : []),
     ...(hostUi.appearance?.fields ?? []).map(field => ({
       id: extensionAppearancePermission(field),
-      label: field === "uiFont" ? "Interface font · 界面字体" : "Code font · 代码字体",
-      description: field === "uiFont"
+      label: field === "wallpaper" ? "Desktop wallpaper · 桌面壁纸"
+        : field === "uiFont" ? "Interface font · 界面字体" : "Code font · 代码字体",
+      description: field === "wallpaper"
+        ? "Read, adjust or reset wallpaper controls on the local Desktop. · 读取、调整或重置本机桌面壁纸设置。"
+        : field === "uiFont"
         ? "Read, change or reset the interface font and size on this device. · 读取、修改或重置本机的界面字体和字号。"
         : "Read, change or reset the code font and size on this device. · 读取、修改或重置本机的代码字体和字号。",
       kind: "confirmation" as const, required: false
