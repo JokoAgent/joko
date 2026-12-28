@@ -28,6 +28,30 @@ afterEach(async () => {
 });
 
 describe("ExternalSessionImportPanel", () => {
+  it("restores a newer batch on re-entry without letting an older or still-running read replace its final result", async () => {
+    const make = (requestId: string, startedAtMs: bigint, status = "done") => create(ExternalSessionImportJobSchema, {
+      requestId, startedAtMs, status, items: [{ key: "pi:" + requestId, title: "History " + requestId, status: "ready", sessionId: requestId }]
+    });
+    let latest = make("initial", 100n);
+    const client: ExternalSessionImportClient = { scan: vi.fn(), start: vi.fn(), getJob: async () => latest,
+      cancel: vi.fn(), relocate: vi.fn(), async *watch() {} };
+    const container = document.createElement("div"), root = createRoot(container);
+    roots.push(root);
+    const render = async () => act(async () => root.render(
+      <ExternalSessionImportPanel getClient={() => client} locale="en" onOpenSession={() => undefined} />));
+    await render();
+    expect(container.textContent).toContain("History initial");
+    latest = make("next", 200n);
+    await render();
+    expect(container.textContent).toContain("History next");
+    latest = make("late", 150n);
+    await render();
+    expect(container.textContent).toContain("History next");
+    latest = make("next", 200n, "running");
+    await render();
+    expect(container.textContent).toContain("Import finished");
+  });
+
   it("recovers a completed batch without waiting for a scan, retries only a recoverable row and scopes dismissal to the editor", async () => {
     const stored = "joko.sessionImport.dismissedJob.one";
     localStorage.removeItem(stored);
@@ -181,7 +205,7 @@ describe("ExternalSessionImportPanel", () => {
     expect(start).toHaveBeenCalledWith(["claude:7"]);
   });
 
-  it("scans 21-source candidates, imports selected batches, watches progress, opens ready tasks, and relocates missing folders", async () => {
+  it.each([false, true])("scans 21-source candidates, watches progress, opens ready tasks, and relocates missing folders (lost response %s)", async lost => {
     const scanResponse = create(ScanExternalSessionsResponseSchema, {
       candidates: [
         create(ExternalSessionImportCandidateSchema, {
@@ -262,7 +286,10 @@ describe("ExternalSessionImportPanel", () => {
     const scan = vi.fn(async () => scanResponse);
     const start = vi.fn(async () => runningJob);
     const getJob = vi.fn(async (id?: string) => (id ? relocatedJob : undefined));
-    const relocate = vi.fn(async () => ({ sessionId: "imp-u1", targetId: "target-new", workingDir: "/repo/new" }));
+    const relocate = vi.fn(async () => {
+      if (lost) throw new Error("Lost relocation response");
+      return { sessionId: "imp-u1", targetId: "target-new", workingDir: "/repo/another" };
+    });
     const client: ExternalSessionImportClient = {
       scan,
       start,
@@ -317,8 +344,20 @@ describe("ExternalSessionImportPanel", () => {
       dirInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const relocateBtn = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Relocate folder"))!;
+    const trust = container.querySelector<HTMLButtonElement>('button[aria-label="Trust this new project"]')!;
+    expect(trust.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { trust.click(); });
+    expect(trust.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(dirInput, "/repo/another");
+      dirInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(trust.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { trust.click(); });
     await act(async () => { relocateBtn.click(); });
-    expect(relocate).toHaveBeenCalledWith("imp-u1", "/repo/new");
-    expect(container.textContent).toContain("Folder updated and task is ready.");
+    expect(relocate).toHaveBeenCalledExactlyOnceWith("imp-u1", "/repo/another", true);
+    expect(container.textContent).toContain("Import finished: 2 ready · 0 need folder · 0 failed");
+    expect(container.textContent).not.toContain("Lost relocation response");
+    if (!lost) expect(container.textContent).toContain("Folder updated and task is ready.");
   });
 });

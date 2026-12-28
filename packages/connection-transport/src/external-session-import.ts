@@ -16,7 +16,7 @@ export interface ExternalSessionImportClient {
   start(keys: readonly string[], signal?: AbortSignal): Promise<ExternalSessionImportJob>;
   getJob(requestId?: string, signal?: AbortSignal): Promise<ExternalSessionImportJob | undefined>;
   cancel(requestId: string, signal?: AbortSignal): Promise<{ readonly cancelled: boolean; readonly job?: ExternalSessionImportJob }>;
-  relocate(sessionId: string, workingDir: string, signal?: AbortSignal): Promise<{ readonly sessionId: string; readonly targetId: string; readonly workingDir: string }>;
+  relocate(sessionId: string, workingDir: string, trustNewProject: boolean, signal?: AbortSignal): Promise<{ readonly sessionId: string; readonly targetId: string; readonly workingDir: string }>;
   watch(requestId: string, signal?: AbortSignal): AsyncIterable<ExternalSessionImportJob>;
 }
 
@@ -181,12 +181,14 @@ export function createExternalSessionImportClient(
         ...(response.job ? { job: response.job } : {})
       };
     },
-    async relocate(sessionId, workingDir, signal) {
+    async relocate(sessionId, workingDir, trustNewProject, signal) {
       const combined = combine(signal);
       combined?.throwIfAborted();
-      const response = await client.relocateExternalImportedSession({ sessionId, workingDir }, { signal: combined });
+      const requestId = await newRequestId();
       combined?.throwIfAborted();
-      if (response.sessionId !== sessionId || !response.targetId || !response.workingDir) {
+      const response = await client.relocateExternalImportedSession({ sessionId, workingDir, trustNewProject, requestId }, { signal: combined });
+      combined?.throwIfAborted();
+      if (response.requestId !== requestId || response.sessionId !== sessionId || !response.targetId || !response.workingDir) {
         throw new ConnectError("The folder update did not identify the original imported task.", Code.DataLoss);
       }
       return {

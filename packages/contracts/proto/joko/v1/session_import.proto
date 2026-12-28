@@ -115,12 +115,17 @@ message CancelExternalSessionImportResponse {
 message RelocateExternalImportedSessionRequest {
   string session_id = 1;
   string working_dir = 2;
+  // Reuse only for the same task, directory and trust decision.
+  string request_id = 3;
+  // Explicit approval for this new canonical project only. Never changes an existing grant.
+  bool trust_new_project = 4;
 }
 
 message RelocateExternalImportedSessionResponse {
   string session_id = 1;
   string target_id = 2;
   string working_dir = 3;
+  string request_id = 4;
 }
 
 message WatchExternalSessionImportRequest {

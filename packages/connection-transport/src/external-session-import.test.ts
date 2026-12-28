@@ -75,6 +75,22 @@ it.each(["get", "cancel", "watch", "relocate"] as const)("rejects an unrelated %
   }));
   const client = createExternalSessionImportClient(transport);
   const reply = action === "get" ? client.getJob(requestId) : action === "cancel" ? client.cancel(requestId)
-    : action === "watch" ? client.watch(requestId)[Symbol.asyncIterator]().next() : client.relocate("mine", "/new");
+    : action === "watch" ? client.watch(requestId)[Symbol.asyncIterator]().next() : client.relocate("mine", "/new", false);
   await expect(reply).rejects.toMatchObject({ code: Code.DataLoss });
+});
+
+it("ties an explicit new project approval to exactly one folder and operation", async () => {
+  const submitted = vi.fn();
+  const client = createExternalSessionImportClient(createRouterTransport(router => router.service(ExternalSessionImportService, {
+    relocateExternalImportedSession(request) {
+      submitted(request);
+      return { sessionId: request.sessionId, requestId: request.trustNewProject ? request.requestId : "other",
+        workingDir: request.workingDir, targetId: "destination" };
+    }
+  })), undefined, () => requestId);
+  await expect(client.relocate("history", "/project", true)).resolves.toMatchObject({ targetId: "destination" });
+  expect(submitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sessionId: "history", requestId, workingDir: "/project", trustNewProject: true
+  }));
+  await expect(client.relocate("history", "/project", false)).rejects.toMatchObject({ code: Code.DataLoss });
 });

@@ -1234,12 +1234,14 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     const matrix = [
       { id: "original-native", text: "The original native transcript discusses basalt.", mode: "native", dialogue: false, invalidRow: "" },
       { id: "original-dialogue", text: "The original dialogue discusses granite.", mode: "native", dialogue: true, invalidRow: "" },
+      { id: "original-relocated", text: "The original relocated transcript discusses pumice.", mode: "native", dialogue: false, invalidRow: "" },
       { id: "original-fallback", text: "The original fallback transcript discusses quartz.", mode: "handoff", dialogue: false, invalidRow: "invalid JSON\n" }
     ] as const;
     const upstreamBytes = new Map<string, string>();
     const markdown = "# AGENTS.md instructions\n\nCompare the release notes.";
     for (const example of matrix) {
-      const cwd = example.dialogue ? join(root, "Documents", "Codex", "2026-03-01", "chat") : fixture.workspaceDirectory;
+      const cwd = example.dialogue ? join(root, "Documents", "Codex", "2026-03-01", "chat")
+        : example.id === "original-relocated" ? join(root, "missing-project") : fixture.workspaceDirectory;
       const bytes = [JSON.stringify({ type: "session", version: 3, id: example.id, timestamp, cwd }),
         JSON.stringify({ type: "message", id: "original-user", parentId: null, timestamp,
           message: { role: "user", content: example.text, timestamp: Date.parse(timestamp) } }),
@@ -1260,10 +1262,19 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     expect(bindings()).toHaveLength(matrix.length);
     expect(fixture.providerRequests).toHaveLength(0);
     for (const example of matrix) {
-      const item = job!.items.find(row => row.key === `pi:${example.id}`)!;
-      expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 2 });
+      let item = job!.items.find(row => row.key === `pi:${example.id}`)!;
       const sessionId = item.sessionId;
       if (!sessionId) throw new Error("The imported Pi history returned no task ID.");
+      if (example.id === "original-relocated") {
+        expect(item).toMatchObject({ status: "action", mode: "handoff", issue: "missing-dir" });
+        const relocation = { sessionId, requestId: randomUUID(), workingDir: fixture.workspaceDirectory };
+        const receipt = await clients.externalSessionImport.relocateExternalImportedSession(relocation);
+        expect(await clients.externalSessionImport.relocateExternalImportedSession(relocation)).toEqual(receipt);
+        const updated = await clients.externalSessionImport.getExternalSessionImportJob({ requestId: started.requestId });
+        item = updated.job!.items.find(row => row.sessionId === sessionId)!;
+        expect(store.getSession(sessionId).descriptor.binding.generation).toBe(2);
+      }
+      expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 2 });
       const { binding, targetId } = store.getSession(sessionId).descriptor;
       const target = store.getTarget(targetId).descriptor;
       if (example.dialogue) {

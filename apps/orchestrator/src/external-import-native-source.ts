@@ -16,8 +16,9 @@ export interface ExternalNativeImportRequest {
   readonly sessionId: string;
   readonly originalNativeId: string;
   readonly backendGeneration: number;
+  readonly generation: number;
   readonly target: TargetDescriptor;
-  /** A newly prepared dialogue must remain unpublished through staging. */
+  /** A newly prepared workspace must remain unpublished through staging. */
   readonly targetRevision: bigint | undefined;
   readonly bytes: Uint8Array;
   readonly localSidecars?: readonly LocalNativeImportSidecar[];

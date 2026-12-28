@@ -53,6 +53,8 @@ interface Copy {
   readonly openTask: string;
   readonly relocatePlaceholder: string;
   readonly relocateButton: string;
+  readonly trustNewProject: string;
+  readonly trustWarning: string;
   readonly relocated: string;
   readonly hiddenNote: (imported: number, joko: number, temp: number) => string;
   readonly statusQueued: string;
@@ -106,6 +108,8 @@ function externalImportCopy(locale: string): Copy {
       openTask: "打开任务",
       relocatePlaceholder: "输入本机已存在的绝对目录路径",
       relocateButton: "重定位目录",
+      trustNewProject: "信任这个新项目",
+      trustWarning: "仅当你了解此目录的内容并允许在其中运行工具时勾选。已有项目请在项目设置中管理信任。",
       relocated: "目录已重新绑定并就绪。",
       hiddenNote: (imported, joko, temp) => `默认已隐藏：已导入 ${imported} · Joko 运行 ${joko} · 临时目录 ${temp}`,
       statusQueued: "排队中",
@@ -157,6 +161,8 @@ function externalImportCopy(locale: string): Copy {
     openTask: "Open task",
     relocatePlaceholder: "Enter an existing local directory path",
     relocateButton: "Relocate folder",
+    trustNewProject: "Trust this new project",
+    trustWarning: "Only approve a folder you trust to run tools in. Manage trust for existing projects in Projects.",
     relocated: "Folder updated and task is ready.",
     hiddenNote: (imported, joko, temp) => `Hidden by default: ${imported} imported · ${joko} Joko-run · ${temp} temp`,
     statusQueued: "Queued",
@@ -209,6 +215,9 @@ export function ExternalSessionImportPanel({
   const [confirming, setConfirming] = useState(false);
   const [relocateInputs, setRelocateInputs] = useState<Readonly<Record<string, string>>>({});
   const [relocatingId, setRelocatingId] = useState<string>();
+  const [approval, setApproval] = useState<{ jobId: string; sessionId: string; path: string }>();
+  const approvesFolder = (sessionId: string) => !!approval && approval.jobId === job?.requestId
+    && approval.sessionId === sessionId && approval.path === relocateInputs[sessionId]?.trim();
   const alive = useRef(true);
   const scanRequest = useRef<AbortController | undefined>(undefined);
   const startingFlight = useRef(false);
@@ -234,6 +243,13 @@ export function ExternalSessionImportPanel({
     return () => { alive.current = false; scanRequest.current?.abort(); };
   }, []);
 
+  const restore = (latest: ExternalSessionImportJob) => setJob(current => {
+    if (!current) return latest;
+    if (current.requestId !== latest.requestId) return latest.startedAtMs > current.startedAtMs ? latest : current;
+    // The live stream may already have published progress or a terminal frame.
+    return latest.status === "running" ? current : latest;
+  });
+
   const runScan = useCallback(async (force: boolean) => {
     if (startingFlight.current) return;
     scanRequest.current?.abort();
@@ -254,7 +270,7 @@ export function ExternalSessionImportPanel({
       catch { /* The in-memory dismissal remains valid. */ }
       const requested = latest && (requestId === undefined ? latest.requestId !== ignored : latest.requestId === requestId);
       if (latest && requested && projectDirectory === undefined) {
-        setJob(current => current ?? latest);
+        restore(latest);
         if (latest.status !== "running") void onRefreshSessions?.();
         return;
       }
@@ -265,7 +281,7 @@ export function ExternalSessionImportPanel({
         const scoped = includeHidden ? result : await client.scan({ ...scope, includeHidden: true });
         if (!isCurrent()) return;
         const keys = new Set(scoped.candidates.map(item => item.key));
-        if (latest.items.length && latest.items.every(item => keys.has(item.key))) setJob(current => current ?? latest);
+        if (latest.items.length && latest.items.every(item => keys.has(item.key))) restore(latest);
       }
       setScan(result);
       const validKeys = new Set(result.candidates.map(c => c.key));
@@ -291,7 +307,7 @@ export function ExternalSessionImportPanel({
     if (!client) return;
     setStopFailed(false);
     cancelCurrent.current = followExternalSessionImport(client, job.requestId, abort.signal, next => {
-      setJob(next);
+      setJob(current => current?.requestId === next.requestId && current.status === "running" ? next : current);
       if (next.status !== "running") {
         setStopFailed(false);
         void onRefreshSessions?.();
@@ -397,24 +413,32 @@ export function ExternalSessionImportPanel({
     setNotice(undefined);
     setReadyOpen(false);
     setRelocateInputs({});
+    setApproval(undefined);
     void runScan(true);
   };
 
   const handleRelocate = async (sessionId: string) => {
     const dir = (relocateInputs[sessionId] ?? "").trim();
     const client = getClient();
-    if (!client || !dir) return;
+    if (!client || !dir || !job || relocatingId) return;
     setRelocatingId(sessionId);
     setError(undefined);
     setNotice(undefined);
     try {
-      await client.relocate(sessionId, dir);
+      // Resolve an ambiguous response from the original batch without resending the grant.
+      let failed: unknown;
+      try { await client.relocate(sessionId, dir, approvesFolder(sessionId)); }
+      catch (error) { failed = error; }
       if (!alive.current) return;
-      setNotice(copy.relocated);
-      if (job) {
-        const refreshed = await client.getJob(job.requestId).catch(() => undefined);
-        if (alive.current && refreshed?.requestId === job.requestId && refreshed.status !== "running") setJob(refreshed);
+      const refreshed = await client.getJob(job.requestId).catch(() => undefined);
+      if (!alive.current) return;
+      if (refreshed?.requestId !== job.requestId || refreshed.status === "running"
+        || !refreshed.items.some(item => item.sessionId === sessionId && item.status === "ready")) {
+        throw failed ?? new Error(copy.jobUnavailable);
       }
+      setJob(current => current?.requestId === job.requestId ? refreshed : current);
+      setNotice(failed ? undefined : copy.relocated);
+      setApproval(undefined);
       void onRefreshSessions?.();
     } catch (err) {
       if (alive.current) setError(err instanceof Error ? err.message : String(err));
@@ -505,14 +529,19 @@ export function ExternalSessionImportPanel({
                             : copy.statusFailed(item.issue ?? "read-failed")}
                 </small>
                 {job.status !== "running" && item.status === "action" && item.sessionId && (
-                  <div style={{ display: "flex", gap: 6 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                     <input
                       type="text"
                       className="task-import-search"
                       aria-label={copy.relocatePlaceholder}
                       placeholder={copy.relocatePlaceholder}
                       value={relocateInputs[item.sessionId] ?? ""}
-                      onChange={e => setRelocateInputs(prev => ({ ...prev, [item.sessionId!]: e.target.value }))}
+                      disabled={!!relocatingId}
+                      onChange={e => {
+                        const path = e.currentTarget.value;
+                        setApproval(undefined);
+                        setRelocateInputs(prev => ({ ...prev, [item.sessionId!]: path }));
+                      }}
                     />
                     <Button
                       disabled={starting || !!relocatingId || !(relocateInputs[item.sessionId] ?? "").trim()}
@@ -521,6 +550,14 @@ export function ExternalSessionImportPanel({
                       <FolderOpen size={14} aria-hidden="true" />
                       {copy.relocateButton}
                     </Button>
+                    <label style={{ flexBasis: "100%", display: "flex", alignItems: "center", gap: 6 }}>
+                      <CheckboxControl aria-label={copy.trustNewProject} checked={approvesFolder(item.sessionId)}
+                        disabled={!!relocatingId || !relocateInputs[item.sessionId]?.trim()}
+                        onChange={e => setApproval(e.target.checked ? { jobId: job.requestId, sessionId: item.sessionId!,
+                          path: relocateInputs[item.sessionId!]!.trim() } : undefined)} />
+                      <span>{copy.trustNewProject}</span>
+                    </label>
+                    <small>{copy.trustWarning}</small>
                   </div>
                 )}
               </li>

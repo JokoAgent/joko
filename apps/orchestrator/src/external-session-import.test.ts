@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient, createContextValues, createHandlerContext, createRouterTransport } from "@connectrpc/connect";
 import { defaultClassifyEnv, type NormalizedMessage, type SourceAdapter } from "@joko/agent-import";
+import { PiSessionStore } from "@joko/adapter-pi";
 import { EventSchema, ExternalSessionImportService, WatchExternalSessionImportRequestSchema } from "@joko/contracts";
-import { OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
+import { EXTERNAL_IMPORT_NATIVE_PREFIX, OperationalStore, SESSION_RUNTIME_HANDOFF_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ArtifactStore } from "./artifact-store.js";
@@ -770,6 +771,117 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       } finally { manager.close(); store.close(); }
     });
 
+  it.each(["adopted", "source-changed", "receipt-failed", "revoked", "replaced", "used"] as const)(
+    "rebuilds the verified original Pi history only with its relocation receipt (%s)", async scenario => {
+      const home = await realpath(await makeTempDir()), dataDirectory = join(home, "data");
+      const sessions = join(home, ".pi", "agent", "sessions"), destination = join(home, "destination");
+      await mkdir(sessions, { recursive: true });
+      await mkdir(destination);
+      const sourceId = randomUUID(), key = "pi:" + sourceId, source = join(sessions, sourceId + ".jsonl");
+      const timestamp = new Date().toISOString();
+      const bytes = JSON.stringify({ type: "session", version: 3, id: sourceId, timestamp, cwd: join(home, "gone") }) + "\n"
+        + JSON.stringify({ type: "message", id: "original", parentId: null, timestamp, message: {
+          role: "user", content: "Remember the waterfall.", timestamp: Date.parse(timestamp)
+        } }) + "\n";
+      await writeFile(source, bytes);
+      const store = new OperationalStore(join(home, "database"));
+      registerLocalBackends(store);
+      const connections = new ConnectionManager(store);
+      const device = { kind: "web" as const, defaultName: "Web" };
+      const pairing = connections.issuePairing("web", device);
+      const owner = connections.completePairing({ challengeId: pairing.id, code: pairing.code, device, connectionName: "web" });
+      const auth = { headers: { authorization: "Bearer " + owner.authKey } };
+      const destinations = destinationServices(dataDirectory);
+      const releases: boolean[] = [];
+      const pi = new PiSessionStore(join(dataDirectory, "pi"));
+      let nativeCopy: string | undefined;
+      const manager = new ExternalSessionImportManager({ store, dataDirectory, destinations, homeDir: home, env: {},
+        stageNativeHistory: async input => {
+          expect(input.originalNativeId).toBe(sourceId);
+          expect(input.target.workspaceRoot).toBe(destination);
+          expect(destinations.workspaces().listRegistrations().find(row => row.root === destination)?.trusted).toBe(false);
+          expect(Buffer.from(input.bytes).toString()).toBe(bytes);
+          if (scenario === "revoked") connections.revokeDevice(owner.connection.deviceId);
+          if (scenario === "replaced") {
+            await rename(destination, destination + "-previous");
+            await mkdir(destination);
+          }
+          const { importedEntryIds, ...binding } = await pi.importPortableSession(input.bytes, {
+            workspaceRoot: input.target.workspaceRoot, generation: input.generation,
+            nativeSessionId: "owned", reportImportedEntryIds: true
+          });
+          nativeCopy = binding.opaqueRef;
+          return { binding, entryIds: importedEntryIds!, assertCurrent() {}, async release(adopted) {
+            releases.push(adopted);
+            if (!adopted) await pi.moveToTrash(binding.opaqueRef);
+          } };
+        }
+      });
+      const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
+        router.service(ExternalSessionImportService, createExternalSessionImportService({ manager, connections, store }))));
+      try {
+        const job = await manager.start([key]);
+        const original = (await manager.waitForJob(job.requestId))!;
+        expect(original.items[0]).toMatchObject({ status: "action", mode: "handoff", issue: "missing-dir" });
+        const sessionId = original.items[0]!.sessionId!;
+        const duplicate = await manager.start([key]);
+        const request = { sessionId, requestId: randomUUID(), workingDir: destination, trustNewProject: true };
+        const beforeTargets = store.listTargets();
+        const handoff = () => store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
+        if (scenario === "used") store.deleteSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
+        const originalHandoff = handoff();
+        const before = store.getSession(sessionId);
+        if (scenario === "source-changed") await writeFile(source, bytes.replace("waterfall", "different"));
+        if (scenario === "receipt-failed") {
+          const set = store.setSetting.bind(store);
+          vi.spyOn(store, "setSetting").mockImplementation((...args) => {
+            if (args[1] === "external-session-import-jobs") throw new Error("Cannot write the import receipt");
+            return set(...args);
+          });
+        }
+        const move = () => client.relocateExternalImportedSession(request, auth);
+        if (scenario === "adopted") {
+          const receipt = await move();
+          expect(await move()).toEqual(receipt);
+          expect(releases).toEqual([true]);
+          expect(store.getOperation(request.requestId)).toMatchObject({ status: "completed", connectionId: owner.connection.id });
+          const binding = store.getSession(sessionId).descriptor.binding;
+          expect(binding).toMatchObject({ generation: 2, opaqueRef: nativeCopy, nativeSessionId: "owned" });
+          expect(store.getSession(sessionId).descriptor.targetId).toBe(receipt.targetId);
+          const copy = await readFile(binding.opaqueRef, "utf8");
+          expect(JSON.parse(copy.split("\n")[0]!)).toMatchObject({ id: "owned", cwd: destination });
+          expect(copy.split("\n").slice(1)).toEqual(bytes.split("\n").slice(1));
+          const history = store.listEvents({ sessionId, activeNativeTimeline: true });
+          expect(history.filter(event => event.payload.type === "external_history_import_boundary").map(event => event.payload))
+            .toMatchObject([{ finished: false, nativeSession: true }, { finished: true, nativeSession: true }]);
+          expect(history.filter(event => event.metadata?.namespace === "joko.external_import")).toMatchObject([
+            { metadata: { fields: { mode: "native" } } }
+          ]);
+          expect(store.findSetting("session", sessionId, EXTERNAL_IMPORT_NATIVE_PREFIX)?.value).toMatchObject({ entryIds: ["original"] });
+          expect(handoff()).toBeUndefined();
+          expect(await readFile(source, "utf8")).toBe(bytes);
+          for (const id of [job.requestId, duplicate.requestId]) {
+            expect(manager.getJob(id)?.items[0]).toMatchObject({ status: "ready", mode: "native", issue: null });
+            expect(store.findSetting("service", "external-session-import-jobs", id)?.value)
+              .toMatchObject({ view: { items: [{ status: "ready", mode: "native", issue: null }] } });
+          }
+          expect(destinations.workspaces().listRegistrations()).toMatchObject([{ root: destination, trusted: true }]);
+          await expect(client.relocateExternalImportedSession({ ...request, requestId: randomUUID(), workingDir: home }, auth)).rejects.toThrow();
+          expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+        } else {
+          await expect(move()).rejects.toThrow();
+          expect(store.getSession(sessionId)).toEqual(before);
+          expect(store.listTargets()).toEqual(beforeTargets);
+          expect(handoff()).toEqual(originalHandoff);
+          expect(manager.getJob(job.requestId)).toEqual(original);
+          expect(destinations.workspaces().listRegistrations()).toHaveLength(1);
+          expect(releases).toEqual(["source-changed", "used"].includes(scenario) ? [] : [false]);
+          if (nativeCopy) await expect(lstat(nativeCopy)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } finally { manager.close(); store.close(); }
+    }
+  );
+
   it("keeps an unconfirmed folder distinct over RPC and rechecks the owner before rebinding its handoff", async () => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");
@@ -794,10 +906,25 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const sessionId = item.sessionId!;
       expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
       await expect(manager.relocateImportedSession(sessionId, root, {
+        connection: owner.connection, trustNewProject: true, requestId: randomUUID(),
         signal: new AbortController().signal, assertCurrent: () => { throw new Error("owner retired"); }
       })).rejects.toThrow("owner retired");
       expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
-      await client.relocateExternalImportedSession({ sessionId, workingDir: root }, auth);
+      await expect(client.relocateExternalImportedSession({ sessionId, requestId: randomUUID(), workingDir: root }, auth))
+        .rejects.toMatchObject({ code: Code.PermissionDenied });
+      const current = store.getSession(sessionId).descriptor;
+      const privateFile = join(store.getTarget(current.targetId).descriptor.workspaceRoot, "keep.txt");
+      await writeFile(privateFile, "user files must survive");
+      const blocked = join(await realpath(root), "not-approved");
+      await mkdir(blocked);
+      const untrusted = store.upsertTarget({ id: "revoked", backendId: current.backendId, managed: false,
+        trusted: false, displayName: "Not approved", workspaceRoot: blocked });
+      await expect(client.relocateExternalImportedSession({
+        sessionId, requestId: randomUUID(), workingDir: blocked, trustNewProject: true
+      }, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(store.getTarget("revoked")).toEqual(untrusted);
+      await client.relocateExternalImportedSession({ sessionId, requestId: randomUUID(), workingDir: await realpath(root), trustNewProject: true }, auth);
+      expect(await readFile(privateFile, "utf8")).toBe("user files must survive");
       expect(store.getSession(sessionId).descriptor.binding.generation).toBe(2);
       const updated = await client.getExternalSessionImportJob({ requestId: job!.requestId }, auth);
       expect(updated.job?.items[0]).toMatchObject({ status: "ready", sessionId });
@@ -872,9 +999,13 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       expect(rescan.hiddenCounts?.imported).toBe(2);
 
       // Relocating missing-dir session rebinds Target, advances generation, and transitions item action -> ready.
-      await expect(client.relocateExternalImportedSession({ sessionId: cursorItem.sessionId!, workingDir: missingDir }, auth))
+      await expect(client.relocateExternalImportedSession({ sessionId: cursorItem.sessionId!, requestId: randomUUID(), workingDir: missingDir }, auth))
         .rejects.toMatchObject({ code: Code.InvalidArgument });
-      const relocated = await client.relocateExternalImportedSession({ sessionId: cursorItem.sessionId!, workingDir: relocatedDir }, auth);
+      const moveRequest = { sessionId: cursorItem.sessionId!, requestId: randomUUID(), workingDir: await realpath(relocatedDir), trustNewProject: true };
+      const relocated = await client.relocateExternalImportedSession(moveRequest, auth);
+      expect(await client.relocateExternalImportedSession(moveRequest, auth)).toEqual(relocated);
+      await expect(client.relocateExternalImportedSession({ ...moveRequest, workingDir: projectDir }, auth)).rejects.toThrow();
+      await expect(client.relocateExternalImportedSession({ ...moveRequest, sessionId: claudeItem.sessionId!, requestId: randomUUID() }, auth)).rejects.toThrow();
       expect(relocated.sessionId).toBe(cursorItem.sessionId);
       expect(store.getSession(cursorItem.sessionId!).descriptor.binding.generation).toBe(2);
 
@@ -1153,7 +1284,12 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
 
       // Relocating a missing-directory handoff import bumps generation and must keep its imported messages visible.
       const cursorOriginals = store.listEvents({ sessionId: cursorId! }).map(event => event.id);
-      await manager.relocateImportedSession(cursorId!, relocated);
+      const connections = new ConnectionManager(store);
+      const device = { kind: "web" as const, defaultName: "Web" };
+      const pairing = connections.issuePairing("web", device);
+      const owner = connections.completePairing({ challengeId: pairing.id, code: pairing.code, device, connectionName: "web" });
+      await manager.relocateImportedSession(cursorId!, relocated, { requestId: randomUUID(), connection: owner.connection,
+        trustNewProject: true, signal: new AbortController().signal, assertCurrent: () => connections.authenticate("Bearer " + owner.authKey) });
       expect(store.listEvents({ sessionId: cursorId!, activeNativeTimeline: true }).map(event => event.id))
         .toEqual(expect.arrayContaining(cursorOriginals));
     } finally { manager.close(); store.close(); }

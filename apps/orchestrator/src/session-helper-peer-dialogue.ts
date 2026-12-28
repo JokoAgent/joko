@@ -80,7 +80,7 @@ export async function prepareManagedDialogue(store: OperationalStore, services: 
     registered = true;
     await workspaces.register({ id: workspaceId, root: workspaceRoot, displayName: target.displayName, trusted: true });
     await verify();
-    return { descriptor: target, verify, discard, commit() {
+    return { descriptor: target, workspaceId, directory, verify, discard, commit() {
       assertCurrent();
       stored = store.upsertTarget(target, { workspaceId });
       return stored;

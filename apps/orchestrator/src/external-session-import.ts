@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, posix, relative, sep, win32 } from "node:path";
 
@@ -53,6 +54,7 @@ import {
   OperationalStore,
   SESSION_RUNTIME_HANDOFF_SCOPE,
   readRuntimeHandoffRecord,
+  type ConnectionRecord,
   type StoredBackend,
   type StoredTarget
 } from "@joko/store";
@@ -64,12 +66,14 @@ import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import type { WorkspaceService } from "./workspace-service.js";
 import { captureExternalNativeSource, type ExternalNativeImportRequest,
   type StagedExternalNativeImport } from "./external-import-native-source.js";
+import { assertCanonicalDirectory, moveManagedWorkspaceToTrash, sameDirectory } from "./managed-workspace-trash.js";
 import { prepareManagedDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
 import type { SessionHost } from "./session-host.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 
 const IMPORT_RECORDS_OWNER = "external-session-import-records";
 const IMPORT_JOBS_OWNER = "external-session-import-jobs";
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const IMPORT_CONCURRENCY = 2;
 const IMPORT_MAX_KEYS = 500;
 const IMPORT_JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -84,7 +88,20 @@ interface StagedImportImage {
   readonly assertProjectCurrent?: () => void;
 }
 
+interface ImportRelocation {
+  readonly sessionId: string;
+  readonly requestId: string;
+  readonly targetId: string;
+  readonly workingDir: string;
+}
+
 interface StoredImportRecord {
+  readonly waitingWorkspace?: {
+    readonly targetId: string;
+    readonly workspaceId: string;
+    readonly directory: Awaited<ReturnType<typeof assertCanonicalDirectory>>;
+    readonly piTranscriptSha256?: string;
+  };
   readonly key: string;
   readonly underlyingNativeKey?: string;
   readonly sessionId: string;
@@ -115,7 +132,7 @@ export interface ExternalSessionImportManagerOptions {
   readonly store: OperationalStore;
   readonly dataDirectory: string;
   readonly destinations: Omit<ManagedDialogues, "workspaces"> & {
-    readonly workspaces: () => Pick<WorkspaceService, "register" | "unregister" | "registerImportedProject"> | undefined;
+    readonly workspaces: () => Pick<WorkspaceService, "register" | "unregister" | "registerImportedProject" | "prepareTrustChange"> | undefined;
     readonly validate: SessionHost["validateTarget"];
   };
   readonly homeDir?: string;
@@ -264,6 +281,7 @@ export class ExternalSessionImportManager {
   readonly #jobs = new Map<string, ActiveJob>();
   readonly #reservedKeys = new Set<string>();
   readonly #pendingRequests = new Set<string>();
+  readonly #relocating = new Set<string>();
   readonly #listeners = new Map<string, Set<(view: ImportJobView) => void>>();
   #recovered = false;
   #disposed = false;
@@ -515,7 +533,7 @@ export class ExternalSessionImportManager {
 
     const request = admission.request;
     if (request) {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(request.id)) {
+      if (!REQUEST_ID.test(request.id)) {
         throw new ConnectError("An import request ID must be a version 4 UUID.", Code.InvalidArgument);
       }
       const original = this.#jobs.get(request.id)
@@ -674,91 +692,202 @@ export class ExternalSessionImportManager {
     return { cancelled: true, job: cloneJobView(job.view) };
   }
 
-  async relocateImportedSession(sessionId: string, rawWorkingDir: string, options?: {
+  async relocateImportedSession(sessionId: string, rawWorkingDir: string, options: {
+    readonly connection: ConnectionRecord;
+    readonly requestId: string;
+    readonly trustNewProject: boolean;
     readonly signal: AbortSignal;
     readonly assertCurrent: () => void;
-  }): Promise<{
-    readonly sessionId: string;
-    readonly targetId: string;
-    readonly workingDir: string;
-  }> {
+  }): Promise<ImportRelocation> {
+    const { requestId, connection, trustNewProject, signal } = options;
     const trimmed = rawWorkingDir.trim();
-    if (!trimmed || trimmed.includes("\0") || !isAbsolute(trimmed)) {
-      throw new Error("A valid absolute local directory path is required.");
+    if (!REQUEST_ID.test(requestId) || !trimmed || trimmed.includes("\0") || !isAbsolute(trimmed)) {
+      throw new ConnectError("An original request ID and absolute local directory are required.", Code.InvalidArgument);
     }
-    const directory = await resolveImportDirectory(trimmed, options?.signal);
-    options?.signal.throwIfAborted();
-    options?.assertCurrent();
-    if (this.#disposed) throw new Error("The import manager is no longer available.");
-    if (directory.exists === false) throw new Error("The selected directory does not exist on this computer.");
-    if (!directory.path) throw new Error("The selected directory could not be verified on this computer.");
-    const realDir = normalizeWorkingDirForStorage(directory.path) ?? directory.path;
-    const record = this.#findImportRecordBySession(sessionId);
-    if (!record) {
-      throw new Error("The specified task is not an imported external session.");
-    }
-    const session = this.#store.findSession(sessionId);
-    if (!session || session.descriptor.deletedAt !== undefined) {
-      throw new Error("The imported task is no longer available.");
-    }
-    const destTarget = this.#ensureProjectTarget(session.descriptor.backendId, realDir);
-    const nextGeneration = session.descriptor.binding.generation + 1;
-    const nextBinding: NativeSessionBinding = {
-      ...session.descriptor.binding,
-      generation: nextGeneration
+    const guard = () => {
+      signal.throwIfAborted();
+      options.assertCurrent();
+      if (this.#disposed) throw new ConnectError("Import is unavailable.", Code.Unavailable);
     };
-    if (session.descriptor.targetId !== destTarget.descriptor.id) {
-      this.#store.relocateSessionTarget({
-        sessionId,
-        expectedRevision: session.revision,
-        expectedGeneration: session.descriptor.binding.generation,
-        targetId: destTarget.descriptor.id,
-        projectId: destTarget.descriptor.id,
-        binding: nextBinding,
-        movedAt: this.#now()
-      });
-      const existingHandoff = this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.value;
-      if (existingHandoff !== undefined) {
-        try {
-          const parsed = readRuntimeHandoffRecord(existingHandoff);
-          if (parsed.injection) {
-            this.#store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
-              ...parsed,
-              generation: nextGeneration,
-              injection: { ...parsed.injection, generation: nextGeneration, binding: nextBinding }
-            }, this.#now());
-          }
-        } catch {
-          // Leave malformed handoff untouched.
-        }
+    guard();
+    if (this.#relocating.has(sessionId)) throw new ConnectError("This task is already changing folders.", Code.Aborted);
+    const claim = this.#store.claimAuthorizedDeferredEffectOperation<ImportRelocation>(connection.id, connection.authKeyDigest, {
+      id: requestId, kind: "relocate_external_import", body: { sessionId, workingDir: trimmed, trustNewProject }
+    });
+    if (!claim.claimed) return claim.value;
+    this.#relocating.add(sessionId);
+    let staged: StagedExternalNativeImport | undefined;
+    let discardRegistration: (() => void) | undefined;
+    let committed = false;
+    try {
+      const record = this.#findImportRecordBySession(sessionId);
+      if (!record) throw new ConnectError("The specified task is not an imported external session.", Code.NotFound);
+      const session = this.#store.getSession(sessionId);
+      const { backendId, binding, targetId } = session.descriptor;
+      const waiting = record.waitingWorkspace;
+      const handoff = this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
+      if (record.status !== "action" || record.mode !== "handoff" || !waiting || waiting.targetId !== targetId
+        || session.descriptor.deletedAt !== undefined || session.descriptor.archived || session.descriptor.hidden
+        || binding.opaqueRef !== "import:" + sessionId || !handoff
+        || this.#store.listRuns({ sessionId, limit: 1 }).length || this.#store.sessionTargetRelocationBlocker(sessionId)) {
+        throw new ConnectError("Only an unused import awaiting a folder can be relocated.", Code.FailedPrecondition);
       }
-    }
-    const updatedRecord: StoredImportRecord = {
-      ...record,
-      originalCwd: realDir,
-      status: "ready",
-      issue: null
-    };
-    this.#store.setSetting("service", IMPORT_RECORDS_OWNER, record.key, updatedRecord, this.#now());
-    for (const job of this.#jobs.values()) {
-      const item = job.view.items.find(i => i.sessionId === sessionId);
-      if (item) {
-        item.status = "ready";
-        item.issue = null;
-        this.#persistJob(job);
+      const parsed = readRuntimeHandoffRecord(handoff.value);
+      const injection = parsed.injection;
+      if (!injection || parsed.pending || parsed.parked.length || injection.prepared || injection.queueItemId
+        || injection.binding.opaqueRef !== binding.opaqueRef || injection.generation !== binding.generation) {
+        throw new ConnectError("The imported history has already changed.", Code.FailedPrecondition);
+      }
+      const original = this.#store.getTarget(targetId);
+      const backendGeneration = this.#store.getBackend(backendId).descriptor.instanceGeneration;
+      const checkTask = () => {
+        guard();
+        const backend = this.#store.getBackend(backendId);
+        if (!isLocalUsableBackend(backend, this.#isBackendEnabled) || backend.descriptor.instanceGeneration !== backendGeneration
+          || this.#store.getSession(sessionId).revision !== session.revision
+          || this.#store.getTarget(targetId).revision !== original.revision
+          || this.#store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.revision !== handoff.revision
+          || this.#liveImport(record.key)?.sessionId !== sessionId) {
+          throw new ConnectError("The imported task or Backend changed.", Code.FailedPrecondition);
+        }
+      };
+      checkTask();
+      const resolved = await resolveImportDirectory(trimmed, signal);
+      checkTask();
+      const path = resolved.path;
+      if (!path) throw new ConnectError("The selected directory could not be verified on this computer.", Code.InvalidArgument);
+      const workingDir = normalizeWorkingDirForStorage(path)!;
+      const project = this.#findProject(backendId, workingDir);
+      if (project ? !project.descriptor.trusted : !trustNewProject) {
+        throw new ConnectError("Review project trust before choosing this folder.", Code.PermissionDenied);
+      }
+      if (!project && (!isWithin(trimmed, path) || !isWithin(path, trimmed))) {
+        throw new ConnectError("Confirm the project's canonical directory without a link or alias.", Code.InvalidArgument);
+      }
+      const target = project?.descriptor ?? { id: importedTargetId(backendId, workingDir), backendId,
+        displayName: basename(path) || path, workspaceRoot: path, managed: false, trusted: true };
+      const workspaces = this.#destinations.workspaces();
+      if (!workspaces) throw new ConnectError("The workspace service is unavailable.", Code.Unavailable);
+      const checkTarget = () => {
+        checkTask();
+        if (this.#destinations.workspaces() !== workspaces || this.#findProject(backendId, workingDir)?.revision !== project?.revision) {
+          throw new ConnectError("The selected project changed.", Code.FailedPrecondition);
+        }
+      };
+      const identity = await assertCanonicalDirectory(path, "Import destination");
+      const verifyTarget = async () => {
+        if (!sameDirectory(identity, await assertCanonicalDirectory(path, "Import destination"))) {
+          throw new ConnectError("The selected directory changed during import.", Code.FailedPrecondition);
+        }
+        checkTarget();
+      };
+      checkTarget();
+      const workspaceId = "workspace-" + randomUUID();
+      let publish = <T>(commit: () => T): T => commit();
+      if (!project) {
+        await this.#destinations.validate(target);
+        await verifyTarget();
+        discardRegistration = () => workspaces.unregister(workspaceId);
+        const registration = await workspaces.register({ id: workspaceId, root: path, displayName: target.displayName, trusted: false });
+        if (registration.root !== path) throw new Error("The new project directory changed.");
+        publish = await workspaces.prepareTrustChange(registration, true);
+        checkTarget();
+      }
+      const generation = binding.generation + 1;
+      if (waiting.piTranscriptSha256) {
+        const adapter = this.#adapters?.find(a => a.id === "pi") ?? adapterFor("pi");
+        if (!adapter || !this.#stageNativeHistory) throw new Error("Pi history import is unavailable.");
+        const found = await adapter.scan({ homeDir: this.#homeDir, env: this.#env, platform: this.#platform,
+          jokoPaths: this.#jokoPaths, signal });
+        checkTarget();
+        const matches = found.sessions.filter(s => s.source === "pi" && s.sourceSessionId === record.sourceSessionId);
+        const source = matches.length === 1 ? await captureExternalNativeSource(matches[0]!, signal) : undefined;
+        const transcript = await source?.read();
+        if (!source || !transcript || createHash("sha256").update(transcript.bytes).digest("hex") !== waiting.piTranscriptSha256) {
+          throw new ConnectError("The original Pi history changed or is no longer available.", Code.FailedPrecondition);
+        }
+        await verifyTarget();
+        staged = await this.#stageNativeHistory({ sessionId, generation, backendGeneration, originalNativeId: record.sourceSessionId,
+          target, targetRevision: project?.revision, ...transcript, signal });
+        if (!staged || staged.binding.generation !== generation) throw new Error("Pi did not confirm the relocated history.");
+        await source.assertCurrent();
+      }
+      const oldRoot = original.descriptor.workspaceRoot;
+      const retireEmpty = original.descriptor.managed
+        && (original.metadata as { workspaceId?: unknown })?.workspaceId === waiting.workspaceId
+        && await assertCanonicalDirectory(oldRoot, "Temporary import workspace").then(async current =>
+          sameDirectory(current, waiting.directory) && !(await readdir(oldRoot)).length).catch(() => false);
+      await verifyTarget();
+      const mode = staged ? "native" : "handoff";
+      const nextBinding = staged?.binding ?? { ...binding, generation };
+      const notify: ActiveJob[] = [];
+      let retired = false;
+      const movedAt = this.#now();
+      const completion = publish(() => this.#store.completeAuthorizedDeferredEffectOperation<ImportRelocation>(
+        connection.id, connection.authKeyDigest, requestId, claim.operation.bodyHash, store => {
+          checkTarget();
+          staged?.assertCurrent();
+          if (!project) store.upsertTarget(target, { workspaceId }, movedAt);
+          store.relocateSessionTarget({ sessionId, expectedRevision: session.revision, expectedGeneration: binding.generation,
+            targetId: target.id, projectId: target.id, binding: nextBinding, movedAt,
+            ...(staged ? { externalImportEntryIds: staged.entryIds } : {}) });
+          if (staged) {
+            store.deleteSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
+          } else {
+            store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, {
+              ...parsed, generation, injection: { ...injection, generation, binding: nextBinding }
+            }, movedAt);
+          }
+          if (retireEmpty && !store.listSessions({ targetId, includeArchived: true, includeDeleted: true, excludeHidden: false }).length) {
+            store.upsertTarget({ ...original.descriptor, trusted: false }, { workspaceId: waiting.workspaceId,
+              state: "archived", deletedAt: movedAt, deletionOperationId: requestId, deletionReason: "Import folder selected" });
+            retired = true;
+          }
+          const updated: StoredImportRecord = { ...record, waitingWorkspace: undefined, originalCwd: workingDir,
+            mode, status: "ready", issue: null };
+          store.setSetting("service", IMPORT_RECORDS_OWNER, record.key, updated, movedAt);
+          // Update every receipt, including duplicates and batches restored after restart.
+          for (const saved of this.#readPersistedJobs()) {
+            const active = this.#jobs.get(saved.view.requestId);
+            const view = cloneJobView(active?.view ?? saved.view);
+            const item = view.items.find(row => row.sessionId === sessionId);
+            if (!item) continue;
+            Object.assign(item, { status: "ready", issue: null, mode });
+            this.#persistJob({ ...saved, view }, true);
+            if (active) notify.push(active);
+          }
+          return { sessionId, requestId, targetId: target.id, workingDir };
+        }));
+      committed = true;
+      for (const job of notify) {
+        const item = job.view.items.find(row => row.sessionId === sessionId);
+        if (item) Object.assign(item, { status: "ready", issue: null, mode });
         this.#emit(job.view);
       }
-    }
-    for (const saved of this.#readPersistedJobs()) {
-      if (this.#jobs.has(saved.view.requestId)) continue;
-      const item = saved.view.items.find(i => i.sessionId === sessionId);
-      if (item && (item.status !== "ready" || item.issue !== null)) {
-        item.status = "ready";
-        item.issue = null;
-        this.#persistJob(saved);
+      if (retired) {
+        workspaces.unregister(waiting.workspaceId);
+        try {
+          await moveManagedWorkspaceToTrash({ managedRoot: this.#destinations.root, workspaceRoot: oldRoot,
+            targetId, operationId: requestId, beforeMove: current => {
+              const metadata = this.#store.getTarget(targetId).metadata as { deletionOperationId?: unknown };
+              if (!sameDirectory(current, waiting.directory) || metadata.deletionOperationId !== requestId) {
+                throw new Error("The temporary import workspace changed.");
+              }
+            } });
+        } catch {
+          this.#store.appendDiagnostic({ severity: "warning", component: "workspace", code: "IMPORT_WORKSPACE_RETIRED",
+            message: "The retired import workspace could not be moved to trash.", details: { targetId } });
+        }
       }
+      return completion.value;
+    } catch (error) {
+      if (!committed) this.#store.failEffectOperation(requestId, claim.operation.bodyHash, error);
+      throw error;
+    } finally {
+      if (!committed) discardRegistration?.();
+      this.#relocating.delete(sessionId);
+      await staged?.release(committed);
     }
-    return { sessionId, targetId: destTarget.descriptor.id, workingDir: realDir };
   }
 
   #launchJob(
@@ -894,22 +1023,6 @@ export class ExternalSessionImportManager {
       throw new Error("The project directory is unavailable or ambiguous.");
     }
     return active[0];
-  }
-
-  #ensureProjectTarget(backendId: string, workspaceRoot: string): StoredTarget {
-    const existing = this.#findProject(backendId, workspaceRoot);
-    if (existing) return existing;
-    const now = this.#now();
-    const id = importedTargetId(backendId, workspaceRoot);
-    const displayName = basename(workspaceRoot) || workspaceRoot;
-    return this.#store.upsertTarget({
-      id,
-      backendId,
-      displayName,
-      workspaceRoot,
-      managed: false,
-      trusted: true
-    }, {}, now);
   }
 
   async #stageImportImage(image: NormalizedImage, target: StoredTarget | undefined, index: string, signal: AbortSignal,
@@ -1107,6 +1220,9 @@ export class ExternalSessionImportManager {
         throw new Error("The imported image project changed.");
       }
       const needsDirectory = !dialogue && sourceRoot === undefined;
+      // A later directory choice may re-materialize only the bytes parsed for this task.
+      const piTranscriptSha256 = needsDirectory && source.source === "pi" && nativeSource
+        ? createHash("sha256").update((await nativeSource.read()).bytes).digest("hex") : undefined;
 
       assertBackend();
       let project: StoredTarget | undefined;
@@ -1143,7 +1259,7 @@ export class ExternalSessionImportManager {
           const transcript = await nativeSource.read();
           await prepared?.verify();
           assertTarget();
-          stagedNative = await this.#stageNativeHistory({ sessionId, originalNativeId: source.sourceSessionId,
+          stagedNative = await this.#stageNativeHistory({ sessionId, generation: 1, originalNativeId: source.sourceSessionId,
             backendGeneration: route.backend.descriptor.instanceGeneration, target, targetRevision: project?.revision, ...transcript, signal,
             ...(firstModel ? { modelSelection: { providerId: firstModel.providerId, modelId: firstModel.modelId } } : {}) });
           await nativeSource.assertCurrent();
@@ -1277,6 +1393,8 @@ export class ExternalSessionImportManager {
           source: source.source,
           sourceSessionId: source.sourceSessionId,
           originalCwd: normalizedCwd,
+          ...(needsDirectory && prepared ? { waitingWorkspace: { targetId: target.id,
+            workspaceId: prepared.workspaceId, directory: prepared.directory, piTranscriptSha256 } } : {}),
           mode,
           harness: route.harness,
           harnessLabel: route.harnessLabel,
@@ -1351,17 +1469,18 @@ export function createExternalSessionImportService(
       throw new ConnectError("An active paired editor is required.", Code.PermissionDenied);
     }
   };
-  const authenticate = (context: HandlerContext): string => {
+  const authorize = (context: HandlerContext) => {
     context.signal.throwIfAborted();
     try {
       const actor = dependencies.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       assertActiveEditor(actor.deviceId);
-      return actor.deviceId;
+      return actor;
     } catch (error) {
       if (error instanceof ConnectionAuthenticationError) throw new ConnectError("An active connection is required.", Code.Unauthenticated);
       throw error;
     }
   };
+  const authenticate = (context: HandlerContext) => authorize(context).deviceId;
   return {
     async scanExternalSessions(request, context) {
       authenticate(context);
@@ -1438,15 +1557,15 @@ export function createExternalSessionImportService(
       });
     },
     async relocateExternalImportedSession(request, context) {
-      const deviceId = authenticate(context);
+      const connection = authorize(context);
       if (!request.sessionId.trim() || !request.workingDir.trim()) {
         throw new ConnectError("session_id and working_dir are required.", Code.InvalidArgument);
       }
       try {
         const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir.trim(), {
-          signal: context.signal,
+          connection, signal: context.signal, requestId: request.requestId, trustNewProject: request.trustNewProject,
           assertCurrent: () => {
-            if (authenticate(context) !== deviceId) throw new ConnectError("The importing device changed.", Code.PermissionDenied);
+            if (authorize(context).id !== connection.id) throw new ConnectError("The importing connection changed.", Code.PermissionDenied);
           }
         });
         return create(RelocateExternalImportedSessionResponseSchema, result);

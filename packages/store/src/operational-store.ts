@@ -10733,6 +10733,8 @@ export class OperationalStore {
     readonly targetId: string;
     readonly projectId: string;
     readonly binding: NativeSessionBinding;
+    /** Verified native entries replacing an unresolved external import handoff. */
+    readonly externalImportEntryIds?: readonly string[];
     readonly movedAt?: number;
   }): StoredSession {
     return this.write(() => {
@@ -10860,6 +10862,30 @@ export class OperationalStore {
         if (!relocated.includes(descriptor.targetId)) {
           this.setSetting("session", input.sessionId, "session_relocated_target_ids", [...relocated, descriptor.targetId], movedAt);
         }
+      }
+      if (input.externalImportEntryIds !== undefined) {
+        if (descriptor.binding.opaqueRef !== "import:" + input.sessionId || !input.binding.nativeSessionId
+          || oldFingerprint === newFingerprint || !input.externalImportEntryIds.length
+          || this.findSetting("session", input.sessionId, RETAINED_CONTEXT_EVENTS_KEY) === undefined) {
+          throw new StoreError("A native history can only replace the original retained import handoff.");
+        }
+        // Keep the original cursors and messages. Both timeline boundaries must
+        // describe the continuation actually selected by this relocation.
+        const boundaries = this.database.prepare(`
+          UPDATE events SET payload_json = json_set(payload_json, '$.payload.nativeSession', json('true'))
+          WHERE session_id = ? AND id IN (?, ?)
+            AND json_extract(payload_json, '$.payload.type') = 'external_history_import_boundary'
+            AND json_extract(payload_json, '$.payload.nativeSession') = 0
+        `).run(input.sessionId, `imp-${input.sessionId}-start`, `imp-${input.sessionId}-end`);
+        if (boundaries.changes !== 2) throw new StoreError("The original imported history is no longer intact.");
+        this.database.prepare(`
+          UPDATE events SET metadata_json = json_set(metadata_json, '$.mode', 'native')
+          WHERE session_id = ? AND namespace = 'joko.external_import' AND json_extract(metadata_json, '$.mode') = 'handoff'
+        `).run(input.sessionId);
+        this.setSetting("session", input.sessionId, EXTERNAL_IMPORT_NATIVE_PREFIX, {
+          bindingFingerprint: newFingerprint, entryIds: input.externalImportEntryIds
+        }, movedAt);
+        this.deleteSetting("session", input.sessionId, RETAINED_CONTEXT_EVENTS_KEY);
       }
       this.recordNativeBindingAdoption(input.sessionId, descriptor.backendId, input.binding, movedAt);
       const updated = this.getSession(input.sessionId);
