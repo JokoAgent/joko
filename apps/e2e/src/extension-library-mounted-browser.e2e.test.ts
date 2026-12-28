@@ -9,7 +9,7 @@ import {
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
-  TaskModelGroupSchema, TaskModelGroupStrategy
+  PermissionMode, readPluginSettingSnapshot, TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 
@@ -640,30 +640,102 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
+  async function installPiHostViews(pi: RealPiSystemFixture) {
+    const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
+    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true });
+    const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
+    const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
+      const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
+      expect(operation.state).toBe(OperationState.SUCCEEDED);
+    };
+    const plugin = async () => (await owner.clients.extension.getExtension({ extensionId })).extension!;
+    await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision } });
+    const attemptId = (await plugin()).setup?.attemptId;
+    if (!attemptId) throw new Error("Missing the Pi package setup.");
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
+      EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
+      await mutate({ case: "submitExtensionSetupInteraction", value: {
+        extensionId, expectedRevision: (await plugin()).revision, attemptId, fieldId, value: { case: "confirmed", value: true } } });
+    }
+    await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision, attemptId } });
+    const binding = await plugin();
+    return { owner, binding, extensionId, attemptId, mutate };
+  }
+
+  mountedIt("mounts approved host views with settings that real Pi can discover, change and reset only with approval", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), answer = "Plugin preferences verified.";
+    const replies: { ok: boolean; data?: { revision?: string }; errorCode?: string }[] = [];
+    const defaults = { labels: false, scale: 1, prefix: "", placement: "before" };
+    const patch = { labels: true, scale: 1.5, prefix: "Reviewed", placement: "after" };
+    let section: string;
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: ({ request }) => {
+        const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+        if (last?.role === "tool") replies.push(JSON.parse(last.content));
+        const call = (name: string, args: Record<string, unknown>) => ({ kind: "tool" as const,
+          name: "mcp__joko_session_helper__call_tool", arguments: { name, args }, callId: "plugin-setting-" + replies.length });
+        switch (replies.length) {
+          case 0: return call("list_app_settings", { query: "plugins." });
+          case 1: case 4: case 7: return call("get_app_settings", { section });
+          case 2: case 3: case 5: return call("update_app_settings", { section, expectedRevision: replies[1]?.data?.revision, patch });
+          case 6: return call("reset_app_settings", { section, expectedRevision: replies[4]?.data?.revision });
+          default: return { kind: "text", text: answer };
+        }
+      } });
+    try {
+      const { owner, binding, extensionId } = await installPiHostViews(pi);
+      section = "plugins." + extensionId;
+      const installedSettings = async () => readPluginSettingSnapshot(await owner.clients.extension.getExtensionHostSettings({
+        extensionId, expectedRevision: binding.revision
+      }), extensionId, binding.revision!.value);
+      const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        displayName: "Original plugin preferences", permissionMode: PermissionMode.BYPASS_PERMISSIONS, effortId: "off"
+      })));
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      await pairLibraryBrowser(page, pi, "#/tasks/" + sessionId);
+      await page.locator(".composer-rich-editor__content[contenteditable=true]").fill("Review plugin preferences, then restore the defaults.");
+      await page.locator(".composer__send").getByRole("button", { name: "Send", exact: true }).click();
+      for (const [count, choice] of [[2, "Deny"], [3, "Allow once"], [6, "Allow once"]] as const) {
+        await expect.poll(() => replies.length === count || replies.map(r => r.errorCode ?? r.ok), { timeout: 25_000 }).toBe(true);
+        const decision = page.locator(".decision-options .decision-option").filter({ hasText: choice });
+        await decision.waitFor({ timeout: 15_000 });
+        expect((await installedSettings()).value).toEqual(count === 6 ? patch : defaults);
+        await decision.click();
+      }
+      await page.getByText(answer, { exact: true }).first().waitFor({ timeout: 25_000 });
+      expect(replies).toMatchObject([
+        { ok: true, data: { sections: [{ section, scope: "local_node", requiresOwnerApproval: true }] } },
+        { ok: true, data: { section, value: defaults, patchSchema: { properties: { scale: { minimum: 0.25, maximum: 2 } } } } },
+        { ok: false, errorCode: "PERMISSION_DENIED" },
+        { ok: true, data: { approved: true, revision: replies[4]?.data?.revision, value: patch } },
+        { ok: true, data: { section, value: patch } },
+        { ok: false, errorCode: "PRECONDITION_FAILED" },
+        { ok: true, data: { approved: true, revision: replies[7]?.data?.revision } },
+        { ok: true, data: { section, value: defaults, customizedKeys: [] } }
+      ]);
+      expect((await installedSettings()).value).toEqual(defaults);
+      await page.goto(pi.baseUrl + "/#/settings/tools");
+      const panel = page.locator(".extension-host-settings");
+      await panel.locator("summary").click();
+      expect(await panel.getByRole("textbox", { name: "Label prefix" }).inputValue()).toBe("");
+      expect(await panel.getByRole("checkbox", { name: "Show labels" }).isChecked()).toBe(false);
+    } finally {
+      await browser?.close();
+      browser = undefined;
+      await pi.close();
+    }
+  }, 150_000);
+
   mountedIt("mounts approved host views over a real Pi answer and cancels pending composer approval on task change and withdrawal", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), answer = "Original Pi plugin evidence";
     const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
       webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
       providerResponder: () => ({ kind: "text", text: answer }) });
     try {
-      const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
-      await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true });
-      const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
-      const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
-        const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
-        expect(operation.state).toBe(OperationState.SUCCEEDED);
-      };
-      const plugin = async () => (await owner.clients.extension.getExtension({ extensionId })).extension!;
-      await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision } });
-      const attemptId = (await plugin()).setup?.attemptId;
-      if (!attemptId) throw new Error("Missing the Pi package setup.");
-      for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
-        EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
-        await mutate({ case: "submitExtensionSetupInteraction", value: {
-          extensionId, expectedRevision: (await plugin()).revision, attemptId, fieldId, value: { case: "confirmed", value: true } } });
-      }
-      await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision, attemptId } });
-      const binding = await plugin();
+      const { owner, binding, extensionId, attemptId, mutate } = await installPiHostViews(pi);
       const createTask = async (displayName: string) => {
         const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
           backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
