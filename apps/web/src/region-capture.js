@@ -32,13 +32,14 @@ const chinese = {
   choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
   undo: "撤销", redo: "重做", copy: "复制", save: "保存", pin: "置顶", attach: "附加到新任务", cancel: "关闭",
-  taskActions: "分析截图", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
+  languageFailed: "无法保存截图翻译语言，请重试。", languageUnavailable: "无法读取截图翻译语言。", taskActions: "分析截图", translationLanguage: "翻译语言", translate: "翻译", explain: "解释", extract: "提取文字",
   unavailable: "无法完成截图操作。", noWindows: "没有可截取的窗口。", select: "选择窗口", closed: "操作未完成。",
   scroll: "滚动截图", video: "录制视频", audio: "音频", microphone: "麦克风", systemAudio: "电脑声音",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
 };
 const english = {
+  languageFailed: "Could not save the translation language. Try again.", languageUnavailable: "Screenshot translation language unavailable.",
   unavailable: "Screen capture could not complete.", noWindows: "No capturable windows are available.",
   select: "Choose a window", closed: "The action did not complete.",
   pause: "Pause", resume: "Resume", scrolling: "Scroll within the selected area", joining: "Scroll a shorter distance to align the frames",
@@ -321,6 +322,37 @@ const handleEditorKey = (event) => {
 };
 window.addEventListener("keydown", handleEditorKey);
 
+const languagePicker = element("translation-language");
+const translate = element("translate");
+let translation, savingLanguage = false;
+function showTranslation(menu) {
+  if (pageHidden || !menu || !Number.isSafeInteger(menu.revision) || menu.revision <= (translation?.revision ?? -1)) return;
+  translation = menu;
+  languagePicker.replaceChildren(...menu.choices.map(({ id, label }) => new Option(label, id)));
+  languagePicker.value = menu.preference;
+  languagePicker.disabled = translate.disabled = savingLanguage;
+}
+languagePicker.disabled = translate.disabled = true;
+languagePicker.addEventListener("change", async () => {
+  if (busy || savingLanguage || !translation) {
+    languagePicker.value = translation?.preference ?? "";
+    return;
+  }
+  const value = languagePicker.value;
+  savingLanguage = languagePicker.disabled = translate.disabled = true;
+  notice("");
+  try {
+    const saved = await bridge.setTranslation(value);
+    if (saved?.preference !== value) throw new Error("Unconfirmed language");
+    showTranslation(saved);
+  } catch {
+    if (!pageHidden) notice(copy.languageFailed);
+  } finally {
+    languagePicker.value = translation.preference;
+    savingLanguage = languagePicker.disabled = translate.disabled = false;
+  }
+});
+
 for (const action of ["copy", "save", "pin", "attach", "translate", "explain", "extract"]) {
   element(action).addEventListener("click", async () => {
     if (busy || mode !== "edit" || heldPointer !== undefined) return;
@@ -329,7 +361,7 @@ for (const action of ["copy", "save", "pin", "attach", "translate", "explain", "
     try {
       paint();
       const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-      const language = action === "translate" ? element("translation-language").value : undefined;
+      const language = action === "translate" ? translation?.language : undefined;
       if (!png || !(await bridge.action(action, new Uint8Array(await png.arrayBuffer()), language))) notice(copy.closed);
     } catch { notice(copy.unavailable); }
     finally { busy = false; }
@@ -439,10 +471,12 @@ for (const action of ["copy", "save"]) {
     finally { busy = false; }
   });
 }
+const clearTranslation = bridge?.onTranslationChanged?.(showTranslation);
 const clearShortcut = bridge?.onShortcutStop(() => { void finishRecording(); });
 window.addEventListener("pagehide", () => {
   pageHidden = true;
   clearShortcut?.();
+  clearTranslation?.();
   toolbarObserver.disconnect();
   window.removeEventListener("keydown", handleEditorKey);
   if (pendingPaint) cancelAnimationFrame(pendingPaint);
@@ -464,11 +498,8 @@ try {
   element("window-choices").setAttribute("aria-label", copy.select);
   element("attach").hidden = !initial.attachAvailable;
   element("capture-task-actions").hidden = !initial.attachAvailable;
-  const languages = new Intl.DisplayNames([document.documentElement.lang], { type: "language" });
-  const languagePicker = element("translation-language");
-  languagePicker.replaceChildren(...["en", "zh-CN", "de", "es", "fr", "it", "ja", "ko", "pt", "ru"]
-    .map(language => new Option(languages.of(language) ?? language, language)));
-  languagePicker.value = document.documentElement.lang;
+  showTranslation(initial.translation);
+  if (!translation && initial.attachAvailable) notice(copy.languageUnavailable);
   await showImage(initial);
   changeMode(initial.mode);
 } catch {

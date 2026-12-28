@@ -49,6 +49,9 @@ nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #audio[open] label, #capture-task-actions[open] label { display: inline-flex; align-items: center; }
 #audio summary, #capture-task-actions summary { cursor: pointer; }
 #capture-task-actions[open] summary { margin-bottom: 6px; }
+#capture-task-actions { max-width: 100%; }
+#capture-task-actions[open] label { max-width: 100%; flex-wrap: wrap; gap: 4px; }
+#translation-language { max-width: min(250px, 100%); }
 button, select, #annotation-text {
   color: inherit;
   background: var(--surface);

@@ -1,3 +1,4 @@
+import { screenshotTranslationMenu } from "@joko/contracts";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
@@ -19,7 +20,7 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });
   const page = await browser.newPage();
-  await page.addInitScript(() => {
+  await page.addInitScript(menus => {
     const source = document.createElement("canvas");
     const width = source.width = 160, height = source.height = 90;
     const context = source.getContext("2d")!;
@@ -33,9 +34,20 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
     context.putImageData(pixels, 0, 0);
     const png = () => new Promise<Blob | null>(resolve => source.toBlob(resolve, "image/png"));
     const results: { action: string; language?: string; signature: string; pixels: number[][] }[] = [];
+    let revision = 1;
+    const saved = (value: string) => {
+      const current = menus.find(menu => menu.preference === value);
+      if (!current) throw new Error("Write failed");
+      return { ...current, revision: ++revision };
+    };
     Object.assign(window, { redactionTestResults: results, jokoRegionCapture: {
       read: async () => ({ png: new Uint8Array(await (await png())!.arrayBuffer()), width, height,
-        mode: "edit", locale: "en", dark: false, attachAvailable: true }),
+        mode: "edit", locale: "en", dark: false, attachAvailable: true, translation: saved("pt-BR") }),
+      setTranslation: async (value: string) => saved(value),
+      onTranslationChanged: (listener: (menu: ReturnType<typeof saved>) => void) => {
+        Object.assign(window, { importedScreenshotTarget: () => { listener(saved("zh-TW")); listener({ ...saved("de"), revision: 1 }); } });
+        return () => {};
+      },
       action: async (action: string, bytes: Uint8Array, language?: string) => {
         const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
         context.drawImage(image, 0, 0);
@@ -48,7 +60,7 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
       },
       onShortcutStop: () => () => {}
     } });
-  });
+  }, (["ui", "pt-BR", "de", "zh-TW"] as const).map(value => screenshotTranslationMenu(value, "en")));
   await page.goto(`${fixture.baseUrl}/region-capture.html`);
   const evidence = () => page.evaluate(() => Reflect.get(window, "redactionTestResults") as { action: string; language?: string; signature: string; pixels: number[][] }[]);
   const exportPng = async (name: string, count: number) => {
@@ -98,7 +110,19 @@ mounted("applies mosaic and blur to the PNG sent for copy or attach and restores
   await page.getByRole("button", { name: "Redo", exact: true }).click();
   expect((await exportPng("Save", ++count)).signature).toBe(signature);
   await page.getByText("Analyze screenshot", { exact: true }).click();
-  await page.getByRole("combobox", { name: "Translation language" }).selectOption("de");
+  const language = page.getByRole("combobox", { name: "Translation language" });
+  expect(await language.locator("option").count()).toBe(33);
+  expect(await language.inputValue()).toBe("pt-BR");
+  expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "pt-BR", signature });
+  await language.selectOption("ar");
+  await page.getByText("Could not save the translation language. Try again.", { exact: true }).waitFor();
+  expect(await language.inputValue()).toBe("pt-BR");
+  await page.evaluate(() => (Reflect.get(window, "importedScreenshotTarget") as () => void)());
+  expect(await language.inputValue()).toBe("zh-TW");
+  expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "zh-TW", signature });
+  await language.selectOption("ui");
+  expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "en", signature });
+  await language.selectOption("de");
   expect(await exportPng("Translate", ++count)).toMatchObject({ action: "translate", language: "de", signature });
   expect(await exportPng("Explain", ++count)).toMatchObject({ action: "explain", signature });
   expect(await exportPng("Extract text", ++count)).toMatchObject({ action: "extract", signature });

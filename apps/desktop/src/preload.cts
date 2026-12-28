@@ -485,7 +485,7 @@ const desktopApi = Object.freeze({
         if (!exactRecord(value, ["documentOccurrence", "owner", "id", "name", "bytes", "action", "language"]) || value["documentOccurrence"] !== mainDocumentOccurrence
           || typeof value["owner"] !== "string" || typeof value["id"] !== "string" || typeof value["name"] !== "string"
           || (value["action"] !== "attach" && value["action"] !== "translate" && value["action"] !== "explain" && value["action"] !== "extract")
-          || typeof value["language"] !== "string" || (value["action"] === "translate" ? !/^(?:[a-z]{2}|zh-CN)$/u.test(value["language"]) : value["language"] !== "")
+          || typeof value["language"] !== "string" || (value["action"] === "translate" ? !/^(?:[a-z]{2}|zh-(?:CN|TW)|pt-(?:PT|BR))$/u.test(value["language"]) : value["language"] !== "")
           || !(value["bytes"] instanceof Uint8Array) || value["bytes"].byteLength < 33 || value["bytes"].byteLength > 24 * 1024 * 1024) return;
         listener({ id: value["id"], owner: value["owner"], name: value["name"], bytes: value["bytes"], action: value["action"], language: value["language"] });
       };

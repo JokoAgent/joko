@@ -270,6 +270,7 @@ import {
 } from "./window-close-settings.js";
 import { DesktopWallpaperStore } from "./wallpaper-store.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
+import { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.js";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
@@ -9389,6 +9390,7 @@ function initializeRegionCapture(): void {
   desktopRegionCapture = new DesktopRegionCapture({
     entryUrl: () => new URL("./region-capture.html", navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL).href,
     preload: join(sourceDirectory, "region-capture-preload.cjs"),
+    translations: new ScreenshotTranslationStore(join(app.getPath("userData"), "screenshot-translation.json")),
     locale: () => applicationMenuLocale === "zh-CN" ? "zh-CN" : "en",
     dark: () => nativeTheme.shouldUseDarkColors,
     canStopByShortcut: () => registeredRegionCaptureShortcut !== undefined,
@@ -9813,6 +9815,7 @@ function registerIpc(): void {
       managedExtensionHostLocale = locale;
       syncManagedExtensionHostLocale();
     }
+    if (localeChanged) desktopRegionCapture?.refreshTranslationLocale();
     if (localeChanged) desktopRemoteDesktopViewers.refreshLocale();
     if (localeChanged) refreshDesktopRemoteDesktopLocalNotices();
     const overlayContents = getLiveWebContents(globalVoiceOverlayWindow);

@@ -2,6 +2,8 @@ import { BrowserWindow, clipboard, desktopCapturer, dialog, nativeImage, powerMo
   type DesktopCapturerSource, type Display, type IpcMain, type IpcMainInvokeEvent, type NativeImage, type Rectangle, type Session } from "electron";
 import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { isScreenshotLanguage, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
+import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 
 const MAX_IMAGE_PIXELS = 36_000_000;
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
@@ -17,11 +19,11 @@ export type RegionCaptureNode = {
 };
 
 type CaptureTaskAction = "attach" | "translate" | "explain" | "extract";
-const TRANSLATION_LANGUAGES = new Set(["en", "zh-CN", "de", "es", "fr", "it", "ja", "ko", "pt", "ru"]);
 
 interface CaptureOptions {
   readonly entryUrl: () => string;
   readonly preload: string;
+  readonly translations: ScreenshotTranslationStore;
   readonly locale: () => "en" | "zh-CN";
   readonly dark: () => boolean;
   readonly node: () => RegionCaptureNode | undefined;
@@ -47,6 +49,7 @@ interface CaptureSurface {
 }
 
 export const REGION_CAPTURE_IPC = {
+  setTranslation: "joko:region-capture:translation:set", translationChanged: "joko:region-capture:translation:changed",
   read: "joko:region-capture:read", select: "joko:region-capture:select", listWindows: "joko:region-capture:list-windows",
   selectWindow: "joko:region-capture:select-window", action: "joko:region-capture:action", cancel: "joko:region-capture:cancel",
   startLive: "joko:region-capture:live:start", showLive: "joko:region-capture:live:show", endLive: "joko:region-capture:live:end",
@@ -100,13 +103,51 @@ export class DesktopRegionCapture {
   #actionPending = false;
   #live: RegionLiveCapture | undefined;
 
-  constructor(options: CaptureOptions) { this.#options = options; }
+  readonly #stopTranslation: () => void;
+  #translationRevision = 0;
+  constructor(options: CaptureOptions) {
+    this.#options = options;
+    this.#stopTranslation = options.translations.subscribe(value => this.#sendTranslation(value));
+  }
+
+  get translations() { return this.#options.translations; }
+  #menu(value: ScreenshotTranslation) {
+    return { ...screenshotTranslationMenu(value, this.#options.locale()), revision: ++this.#translationRevision };
+  }
+  #sendTranslation(value: ScreenshotTranslation) {
+    if (this.#disposed || !this.#ownedNode()) return;
+    const menu = this.#menu(value);
+    for (const surface of this.#surfaces.values()) {
+      if (surface.mode !== "screen" || surface.window.isDestroyed()) continue;
+      const contents = surface.window.webContents;
+      if (!contents.isDestroyed() && contents.getURL() === this.#options.entryUrl()) {
+        try { contents.send(REGION_CAPTURE_IPC.translationChanged, menu); } catch { /* Closing screen. */ }
+      }
+    }
+  }
+  refreshTranslationLocale(): void {
+    if (this.#ownedNode()) void this.translations.read().then(value => this.#sendTranslation(value)).catch(() => undefined);
+  }
 
   register(ipc: IpcMain): void {
-    ipc.handle(REGION_CAPTURE_IPC.read, event => {
+    ipc.handle(REGION_CAPTURE_IPC.read, async event => {
       const surface = this.#requireSurface(event);
+      const value = surface.mode === "screen" && this.#ownedNode() ? await this.translations.read().catch(() => undefined) : undefined;
+      if (this.#requireSurface(event) !== surface) throw new Error("The capture window changed.");
+      const attachAvailable = surface.mode === "screen" && this.#ownedNode() !== undefined;
       return { ...captureImage(surface.image), mode: surface.mode, locale: this.#options.locale(), dark: this.#options.dark(),
-        attachAvailable: surface.mode === "screen" && this.#ownedNode() !== undefined };
+        attachAvailable, translation: attachAvailable && value ? this.#menu(value) : undefined };
+    });
+    ipc.handle(REGION_CAPTURE_IPC.setTranslation, async (event, value: unknown) => {
+      const surface = this.#requireScreen(event), generation = this.#generation;
+      const current = () => {
+        if (generation !== this.#generation || !this.#ownedNode() || this.#live || this.#actionPending
+          || this.#selected !== surface || this.#requireScreen(event) !== surface) throw new Error("The screenshot selection changed.");
+      };
+      current();
+      const saved = await this.translations.set(value, current);
+      current();
+      return this.#menu(saved);
     });
     ipc.handle(REGION_CAPTURE_IPC.select, (event, rectangle: unknown) => {
       const surface = this.#requireScreen(event);
@@ -218,6 +259,7 @@ export class DesktopRegionCapture {
 
   dispose(): void {
     this.#disposed = true;
+    this.#stopTranslation();
     this.#retireAll();
     powerMonitor.off("lock-screen", this.#retireAll);
     screen.off("display-added", this.#retireAll);
@@ -334,12 +376,18 @@ export class DesktopRegionCapture {
         if (generation !== this.#generation || target.canceled || !target.filePath) return false;
         await writeFile(target.filePath, image.png);
       } else if (action === "attach" || action === "translate" || action === "explain" || action === "extract") {
-        if (action === "translate" && (typeof language !== "string" || !TRANSLATION_LANGUAGES.has(language))) {
-          throw new TypeError("The screenshot translation language is invalid.");
+        let target = "";
+        if (action === "translate") {
+          if (!isScreenshotLanguage(language)) throw new TypeError("The screenshot translation language is invalid.");
+          const preference = await this.translations.read();
+          if (generation !== this.#generation || this.#selected !== surface || surface.window.isDestroyed()
+            || !surface.window.isFocused() || surface.window.webContents.getURL() !== this.#options.entryUrl()) return false;
+          target = preference === "ui" ? this.#options.locale() : preference;
+          if (language !== target) { this.#sendTranslation(preference); return false; }
         }
         const owner = this.#ownedNode();
         if (owner === undefined || !this.#options.deliver(owner, { id: randomUUID(), bytes: image.png, name, action,
-          language: action === "translate" && typeof language === "string" ? language : "" })) return false;
+          language: target })) return false;
       } else if (action === "pin") {
         if ([...this.#surfaces.values()].filter(item => item.mode === "pin").length >= MAX_PINS) return false;
         const display = surface.display ?? screen.getPrimaryDisplay();

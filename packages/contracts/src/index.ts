@@ -265,3 +265,4 @@ export * from "./task-settings-link.js";
 export * from "./auxiliary-text-source.js";
 export * from "./gen/joko/v1/renderer_settings_pb.js";
 export * from "./renderer-settings.js";
+export * from "./screenshot-translation.js";

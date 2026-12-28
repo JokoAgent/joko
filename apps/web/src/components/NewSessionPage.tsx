@@ -7,7 +7,7 @@ import { extensionSettingsProfileKey } from "../extension-settings-operation.js"
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import type { WorktreeSparseProfileSelection } from "../model.js";
-import { resolveSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
+import { isScreenshotLanguage, resolveSparseProfile, screenshotLanguageLabel, sparseProfileUnavailable } from "@joko/contracts";
 import { WorktreeDefaults } from "./WorktreeDefaults.js";
 import { WorktreeProfileField } from "./WorktreeProfileField.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
@@ -2482,10 +2482,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       || regionCaptureAttachment === undefined || consumedRegionCapture.current === regionCaptureAttachment.id) return;
     consumedRegionCapture.current = regionCaptureAttachment.id;
     const { action, file, language } = regionCaptureAttachment;
+    const translated = isScreenshotLanguage(language) ? screenshotLanguageLabel(language, controller.state.effectiveLocale) : undefined;
+    if (action === "translate" && !translated) {
+      setDraftError(t("common.unavailable"));
+      onRegionCaptureConsumed?.(regionCaptureAttachment.id);
+      return;
+    }
     if (action === "attach") addFiles([file]);
     else {
       const prompt = action === "translate" ? t("composer.screenshotTranslate", {
-        language: new Intl.DisplayNames([controller.state.effectiveLocale], { type: "language" }).of(language) ?? language
+        language: translated!
       })
         : action === "explain" ? t("composer.screenshotExplain") : t("composer.screenshotExtract");
       void submitRef.current(plainTextToComposerDocument(prompt), undefined, undefined, {

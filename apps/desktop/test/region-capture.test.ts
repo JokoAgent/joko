@@ -1,8 +1,75 @@
-import { expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { ScreenshotTranslationStore } from "../src/screenshot-translation-store.js";
 
-vi.mock("electron", () => ({}));
+const capture = vi.hoisted(() => {
+  const url = "joko://app/region-capture.html";
+  const png = Buffer.alloc(33);
+  png.set([137,80,78,71,13,10,26,10]); png.writeUInt32BE(13, 8); png.write("IHDR", 12);
+  png.writeUInt32BE(8, 16); png.writeUInt32BE(8, 20);
+  const image = { isEmpty: () => false, getSize: () => ({ width: 8, height: 8 }), toPNG: () => png, crop() { return this; } };
+  const display = { id: 2, bounds: { x: 0, y: 0, width: 8, height: 8 }, scaleFactor: 1 };
+  const send = vi.fn(), noop = () => {};
+  const frame = { url };
+  const contents = { id: 8, getURL: () => url, mainFrame: frame, send, isDestroyed: () => false, on: noop, once: noop, setWindowOpenHandler: noop };
+  const focused = vi.fn(() => true);
+  class Screen {
+    webContents = contents;
+    isDestroyed = () => false;
+    isFocused = focused;
+    setAlwaysOnTop = noop;
+    setVisibleOnAllWorkspaces = noop;
+    once = noop;
+    loadURL = async () => {};
+    destroy = noop;
+  }
+  return { send, png, focused, url, event: { sender: contents, senderFrame: frame }, electron: {
+    BrowserWindow: Screen, nativeImage: { createFromBuffer: () => image },
+    powerMonitor: { on: noop, off: noop },
+    screen: { on: noop, off: noop, getAllDisplays: () => [display], getCursorScreenPoint: noop, getDisplayNearestPoint: () => display },
+    session: { fromPartition: () => ({ on: noop, setPermissionCheckHandler: noop, setPermissionRequestHandler: noop, setDisplayMediaRequestHandler: noop }) },
+    desktopCapturer: { getSources: async () => [{ display_id: "2", thumbnail: image }] }
+  } };
+});
+vi.mock("electron", () => capture.electron);
 
-import { regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+import { DesktopRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+
+it("keeps translation in the focused capture and resolves its target from the Desktop owner at export", async () => {
+  const home = await mkdtemp(join(tmpdir(), "joko-capture-"));
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const translations = new ScreenshotTranslationStore(join(home, "target.json")), deliver = vi.fn(() => true);
+  let owner = { owner: "node", documentOccurrence: "window" };
+  const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
+    dark: () => false, node: () => owner, installResources: () => {}, canStopByShortcut: () => false, translations, deliver });
+  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
+  host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
+  const call = async (name: keyof typeof REGION_CAPTURE_IPC, ...args: unknown[]) => handlers.get(REGION_CAPTURE_IPC[name])!(capture.event, ...args);
+  await host.begin();
+  expect(await call("read")).toMatchObject({ attachAvailable: true, translation: { preference: "ui", language: "en" } });
+  await expect(call("setTranslation", "zh-TW")).rejects.toThrow();
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  capture.focused.mockReturnValueOnce(false);
+  await expect(call("setTranslation", "pt-BR")).rejects.toThrow();
+  await expect(call("setTranslation", "xx")).rejects.toThrow();
+  expect(await translations.read()).toBe("ui");
+  await call("setTranslation", "pt-BR");
+  expect(capture.send).toHaveBeenCalledWith(REGION_CAPTURE_IPC.translationChanged, expect.objectContaining({ language: "pt-BR" }));
+  expect(await call("action", "translate", capture.png, "de")).toBe(false);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(await call("action", "translate", capture.png, "pt-BR")).toBe(true);
+  expect(deliver).toHaveBeenCalledWith(owner, expect.objectContaining({ action: "translate", language: "pt-BR" }));
+  await expect(call("setTranslation", "de")).rejects.toThrow();
+  await host.begin();
+  expect(await call("read")).toMatchObject({ translation: { preference: "pt-BR" } });
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  owner = { ...owner, documentOccurrence: "replacement" };
+  await expect(call("setTranslation", "de")).rejects.toThrow();
+  expect(await call("action", "translate", capture.png, "pt-BR")).toBe(false);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
 
 it("maps an exact dragged region using the captured display pixels and rejects out-of-bounds values", () => {
   const image = { width: 5095, height: 2871 };

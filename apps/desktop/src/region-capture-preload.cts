@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer } = require("electron") as typeof import("ele
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld("jokoRegionCapture", Object.freeze({
     read: () => ipcRenderer.invoke("joko:region-capture:read"),
+    setTranslation: (preference: string) => ipcRenderer.invoke("joko:region-capture:translation:set", preference),
+    onTranslationChanged: (listener: (menu: unknown) => void) => {
+      const changed = (_event: unknown, menu: unknown) => listener(menu);
+      ipcRenderer.on("joko:region-capture:translation:changed", changed);
+      return () => { ipcRenderer.removeListener("joko:region-capture:translation:changed", changed); };
+    },
     select: (rectangle: { left: number; top: number; right: number; bottom: number }) =>
       ipcRenderer.invoke("joko:region-capture:select", rectangle),
     listWindows: () => ipcRenderer.invoke("joko:region-capture:list-windows"),
