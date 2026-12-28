@@ -192,17 +192,9 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     },
     verifyDelivery: verifyImportedDelivery,
   };
-  readonly #hasLegacyMonitorApproval = (partnerId: string, routineId: string): boolean => this.options.storage.listReceipts().some(receipt => {
-    if (receipt.cancelled || receipt.result.partnerId !== partnerId) return false;
-    return receipt.result.checks.some(check => {
-      const routine = receipt.routines[check.entryId];
-      return routine?.id === routineId && (routine.phase === "complete" && check.status === "taken-over"
-        || routine.phase === "source-paused" && check.status === "verified");
-    });
-  });
   assertReady(partnerId: string, routineId: string, assertOwner: () => void) {
     return assertImportedAutomationReady(partnerId, routineId, assertOwner, { environment: this.options.storage.environment,
-      appendMessage: this.#append, hasLegacyMonitorApproval: this.#hasLegacyMonitorApproval });
+      appendMessage: this.#append });
   }
   ensureReady: NonNullable<PartnerImportedRoutineRuntime["ensureReady"]> = async (routine, expectedRevision, definition, assertOwner) => {
     assertOwner(); if (routine.revision !== expectedRevision) throw new AgentImportError("TARGET_AUTOMATION_CHANGED");
@@ -211,8 +203,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     if (!binding || binding.handover === "ready") {
       if (binding && environment && binding.issues.length === 0) {
         const url = importedMonitorUrl(binding.original.monitor_url);
-        if (url && approvedImportedMonitorAddress(url, binding.monitorApproval) === undefined
-          && (binding.monitorApproval !== undefined || !this.#hasLegacyMonitorApproval(routine.partnerId, routine.id))) {
+        if (url && approvedImportedMonitorAddress(url, binding.monitorApproval) === undefined) {
           const sessionId = await this.verification.canonicalSessionId(routine.partnerId);
           const approval = await approveImportedMonitor(url, environment, sessionId, assertOwner, this.verification.authorize);
           await this.options.storage.environment.update(routine.partnerId, assertOwner, value => {
@@ -248,7 +239,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
   };
   prepare: PartnerImportedRoutineRuntime["prepare"] = (routine, runId, signal, owner) => prepareImportedAutomation(routine, runId, signal, owner,
     { environment: this.options.storage.environment, appendMessage: this.#append,
-      hasLegacyMonitorApproval: this.#hasLegacyMonitorApproval, isPublicMonitorAddress: isPublicAddress,
+        isPublicMonitorAddress: isPublicAddress,
       createExecutionDirectory: (partnerId, assertOwner) => this.options.storage.createExecutionDirectory(partnerId, assertOwner) });
   finish: PartnerImportedRoutineRuntime["finish"] = (routine, sessionId, runId, content, direct, signal, owner) => finishImportedAutomation(routine, sessionId, runId, content, direct, signal, owner,
     { environment: this.options.storage.environment, appendMessage: this.#append });

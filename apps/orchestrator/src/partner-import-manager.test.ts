@@ -35,7 +35,7 @@ const backendProfile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.c
   ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability), { key: "permission.change", supported: true },
   { key: "runtime.resources", supported: true, options: ["skill", "prompt"] }] };
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolean; resourceFiles?: number; noDefaults?: boolean; observeImport?: (phase: string) => void; currentCanonicalSession?: () => string | undefined; probePlan?: string; planMode?: boolean } = {}) {
+async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolean; resourceFiles?: number; noDefaults?: boolean; observeImport?: (phase: string) => void; currentCanonicalSession?: () => string | undefined; probePlan?: string; planMode?: boolean; pauseSource?: () => Promise<void> } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-import-owner-")); const native = join(root, ".hermes");
   await mkdir(join(native, "skills", "reports"), { recursive: true }); await mkdir(join(native, "memories")); await mkdir(join(native, "cron"));
   await writeFile(join(native, "config.yaml"), "name: Analyst\n" + (options.nativeTools ? "tools:\n  allowed: [read]\n" : "")); await writeFile(join(native, ".env"), `ACCESS_TOKEN=${secret}\n`);
@@ -84,6 +84,7 @@ async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolea
       const pendingEffects = createPartnerImportEffects({ partners, routines, storage: importStorage, store, memory, resources, artifacts,
       verification: runtime?.verification ?? { readEnvironment: (id, owner) => importStorage.environment.read(id, owner), canonicalSessionId: async id => partners.getPartner(id).canonicalSessionId!,
         plan: async () => undefined, authorize: async () => { throw new Error("No external probe is authorized by this fixture"); }, verifyDelivery: async () => { throw new Error("No channel is authorized by this fixture"); } }, home: root, environment: {} }, context);
+      if (options.pauseSource) return pendingEffects.then(effects => ({ ...effects, pauseSource: options.pauseSource! }));
       if (!options.observeImport) return pendingEffects;
       const observe = options.observeImport;
       return pendingEffects.then(effects => {
@@ -122,7 +123,7 @@ async function fixture(options: { changeDefaults?: boolean; nativeTools?: boolea
   };
   cleanups.push(async () => { await imports.close(); await routines.stop(); await scheduler.stop(); await host.dispose(); memory.dispose(); profiles.close(); store.close();
     if (dirname(resolve(root)) !== resolve(tmpdir()) || !basename(root).startsWith("joko-import-owner-")) throw new Error("Unsafe fixture cleanup"); await rm(root, { recursive: true, force: true }); });
-  return { root, native, store, profiles, artifacts, host, storage, resources, memory, partners, routines, imports, service, api, context, manifest, reopenImports,
+  return { root, native, store, profiles, artifacts, host, storage, resources, memory, partners, routines, imports, service, api, context, manifest, reopenImports, makeRuntime,
     authenticate: (value: string) => { authenticated = value; } };
 }
 
@@ -773,8 +774,10 @@ describe("native import service and owning effects", () => {
     }
   }, 20_000);
 
-  it.each([true, false])("checks the source monitor before enabling an imported routine with Plan set to %s", async planMode => {
-    const f = await fixture({ planMode, probePlan: JSON.stringify({ reads: [] }) });
+  it.each([{ planMode: true, verified: false }, { planMode: false, verified: false }, { planMode: false, verified: true }])(
+    "checks the source monitor approval before enabling and running an import (plan $planMode, verified $verified)", async ({ planMode, verified }) => {
+    const pauseSource = vi.fn(async () => {});
+    const f = await fixture({ planMode, probePlan: JSON.stringify({ localReminder: verified, reads: [] }), pauseSource });
     const requests: Array<{ method: string | undefined; url: string | undefined }> = [];
     const server = createServer((request, response) => {
       requests.push({ method: request.method, url: request.url });
@@ -794,24 +797,47 @@ describe("native import service and owning effects", () => {
       const selected = preview.entries.find(item => item.category === PartnerImportCategory.AUTOMATIONS)!;
       const selection = {
         previewId: preview.id, requestId: "owner_import_monitor_0001", name: "Monitor takeover fixture",
-        entryIds: [selected.id], takeover: true, deferSetup: true
+      entryIds: [selected.id], takeover: true, deferSetup: !verified
       };
       await f.api.start(selection, signal);
       const imported = await f.imports.waitForRequest(selection.requestId);
-      expect(imported.checks).toContainEqual(expect.objectContaining({ message: "IMPORT_SETUP_DEFERRED" }));
+    if (!verified) expect(imported.checks).toContainEqual(expect.objectContaining({ message: "IMPORT_SETUP_DEFERRED" }));
       const partner = f.partners.getPartner(imported.partnerId);
       const session = f.store.getSession(partner.canonicalSessionId!).descriptor;
       expect(session).toMatchObject({ planMode, permissionMode: "bypassPermissions" });
       expect(partner.initializationState).toBe("ready");
       const routine = f.routines.list(partner.id)[0]!;
-      expect(routine.enabled).toBe(false);
+    if (verified) {
+      expect(imported.checks).toContainEqual(expect.objectContaining({ entryId: selected.id, status: "taken-over" }));
+      expect(routine.enabled).toBe(true);
+      expect(pauseSource).toHaveBeenCalledOnce();
+      const runtime = f.makeRuntime(f.storage);
+      const owner = () => {};
+      await runtime.assertReady(partner.id, routine.id, owner);
+      expect(requests).toEqual([{ method: "GET", url: "/original-monitor" }]);
+      await f.storage.environment.update(partner.id, owner, environment => {
+        const binding = environment.automations[routine.id]!;
+        expect(binding.monitorApproval?.address).toBe("127.0.0.1");
+        delete binding.monitorApproval;
+      });
+      const missing = { code: "AUTOMATION_READ_NOT_VERIFIED" };
+      await expect(runtime.assertReady(partner.id, routine.id, owner)).rejects.toMatchObject(missing);
+      await expect(runtime.prepare(routine, "missing-approval", signal, owner)).rejects.toMatchObject(missing);
+      expect(requests).toHaveLength(1);
+      await runtime.ensureReady(routine, routine.revision, undefined, owner);
+      await runtime.assertReady(partner.id, routine.id, owner);
+      expect(requests).toEqual(Array(2).fill({ method: "GET", url: "/original-monitor" }));
+      return;
+    }
+    expect(routine.enabled).toBe(false);
       expect(requests).toHaveLength(0);
       const enabled = f.routines.save({ partnerId: partner.id, partnerRevision: partner.revision,
         routineId: routine.id, revision: routine.revision, definition: { ...routine, enabled: true } });
       await expect(enabled).rejects.toMatchObject({ code: "AUTOMATION_HANDOVER_REQUIRED" });
-      expect(requests).toEqual(planMode ? [] : [{ method: "GET", url: "/original-monitor" }]);
-      const verified = await f.imports.waitForRequest(selection.requestId);
-      expect(verified.checks).toContainEqual(expect.objectContaining({
+      expect(pauseSource).not.toHaveBeenCalled();
+    expect(requests).toEqual(planMode ? [] : [{ method: "GET", url: "/original-monitor" }]);
+    const result = await f.imports.waitForRequest(selection.requestId);
+    expect(result.checks).toContainEqual(expect.objectContaining({
         message: planMode ? "AUTOMATION_DATA_READ_FAILED" : "AUTOMATION_READ_NOT_VERIFIED"
       }));
       expect(f.store.listInteractions({ sessionId: session.id })).toHaveLength(0);

@@ -18,7 +18,6 @@ export interface ImportedAutomationRoutine { id: string; partnerId: string; prom
 export interface ImportedAutomationRuntime {
   environment: ReturnType<typeof createImportedEnvironmentStore>;
   appendMessage(sessionId: string, requestId: string, content: string, assertOwner: () => void): Promise<void>;
-  hasLegacyMonitorApproval?(partnerId: string, routineId: string): boolean;
   isPublicMonitorAddress?(address: string): boolean;
 }
 type ImportedAutomationPreparation = ImportedAutomationRuntime & {
@@ -46,6 +45,13 @@ function repeatExhausted(binding: { original: Record<string, unknown>; completed
   return Number(repeat.times) > 0 && (binding.completed) >= Number(repeat.times);
 }
 
+function authorizedMonitor(binding: ImportedEnvironment['automations'][string]) {
+  const url = importedMonitorUrl(binding.original.monitor_url);
+  if (!url) return;
+  const address = approvedImportedMonitorAddress(url, binding.monitorApproval);
+  if (address === undefined) throw new AgentImportError('AUTOMATION_READ_NOT_VERIFIED');
+  return { url, address };
+}
 /** Shared management guard: UI, remote edits and manual runs cannot bypass takeover. */
 export async function assertImportedAutomationReady(partnerId: string, routineId: string, assertOwner: () => void, deps: ImportedAutomationRuntime) {
   const environment = await deps.environment.read(partnerId, assertOwner);
@@ -53,11 +59,7 @@ export async function assertImportedAutomationReady(partnerId: string, routineId
   if (!binding) return;
   if (binding.issues?.length) throw new AgentImportError(binding.issues[0]!);
   if (binding.handover !== 'ready') throw new AgentImportError('AUTOMATION_HANDOVER_REQUIRED');
-  const url = importedMonitorUrl(binding.original.monitor_url);
-  if (url && approvedImportedMonitorAddress(url, binding.monitorApproval) === undefined
-    && (binding.monitorApproval !== undefined || !deps.hasLegacyMonitorApproval?.(partnerId, routineId))) {
-    throw new AgentImportError('AUTOMATION_READ_NOT_VERIFIED');
-  }
+  authorizedMonitor(binding);
 }
 
 /** Source script bytes are encrypted at rest and materialized only in a private execution directory. */
@@ -72,12 +74,7 @@ export async function prepareImportedAutomation(routine: ImportedAutomationRouti
   // Keep that queued run deferred, including after restart, without executing it.
   if (binding.handover !== 'ready') return { runId, prompt: '', deferred: true as const };
   const job = binding.original;
-  const monitor = importedMonitorUrl(job.monitor_url);
-  const approvedAddress = monitor ? approvedImportedMonitorAddress(monitor, binding.monitorApproval) : undefined;
-  if (monitor && approvedAddress === undefined
-    && (binding.monitorApproval !== undefined || !deps.hasLegacyMonitorApproval?.(routine.partnerId, routine.id))) {
-    throw new AgentImportError('AUTOMATION_READ_NOT_VERIFIED');
-  }
+  const monitor = authorizedMonitor(binding);
   const command = binding.kind === 'openclaw' ? importedCommand(job) : undefined;
   // Also repair a crash between committing the last delivery and disabling the
   // routine. A stale prepared result must not bypass an exhausted counter.
@@ -119,18 +116,17 @@ export async function prepareImportedAutomation(routine: ImportedAutomationRouti
     if (job.monitor_script) monitorOutput = await runScript(string(job.monitor_script));
     if (monitor) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      const literalAddress = isIP(monitor.hostname.replace(/^\[|\]$/gu, '')) > 0;
-      let address = approvedAddress;
-      if (address === undefined || !literalAddress && deps.isPublicMonitorAddress?.(address)) {
-        const addresses = await resolveImportedMonitor(monitor, deadline).catch(() => { throw new AgentImportError('AUTOMATION_DATA_READ_FAILED'); });
-        if (!literalAddress && !addresses.every(candidate => deps.isPublicMonitorAddress?.(candidate) === true)) {
+      let address = monitor.address;
+      if (!isIP(monitor.url.hostname.replace(/^\[|\]$/gu, '')) && deps.isPublicMonitorAddress?.(address)) {
+        const addresses = await resolveImportedMonitor(monitor.url, deadline).catch(() => { throw new AgentImportError('AUTOMATION_DATA_READ_FAILED'); });
+        if (!addresses.every(candidate => deps.isPublicMonitorAddress?.(candidate) === true)) {
           throw new AgentImportError('AUTOMATION_READ_NOT_VERIFIED');
         }
+        if (!addresses[0]) throw new AgentImportError('AUTOMATION_DATA_READ_FAILED');
         address = addresses[0];
       }
-      if (address === undefined) throw new AgentImportError('AUTOMATION_DATA_READ_FAILED');
       assertOwner();
-      monitorOutput = redact(await readImportedMonitor(monitor, address, deadline));
+      monitorOutput = redact(await readImportedMonitor(monitor.url, address, deadline));
       assertOwner();
     }
     let monitorHash: string | undefined;
