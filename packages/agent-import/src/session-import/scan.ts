@@ -18,9 +18,6 @@ import type {
   SourceSession,
 } from './types.js';
 
-/** @deprecated Detailed session scans are never cached across requests. */
-export const SCAN_CACHE_TTL_MS = 0;
-
 export interface ExistingSessionKeys {
   readonly importedKeys?: ReadonlySet<string>;
   readonly nativeDeletedKeys?: ReadonlySet<string>;
@@ -44,11 +41,6 @@ export interface ScannedCandidateRecord {
 
 export interface DetailedImportScanResult extends ImportScanResult {
   readonly byKey: ReadonlyMap<string, ScannedCandidateRecord>;
-}
-
-/** @deprecated No process-wide scan state remains to invalidate. */
-export function invalidateSessionImportScanCache(): void {
-  // Kept for callers that invalidate after an import or deletion.
 }
 
 export function sessionImportKey(source: ImportSourceId, sourceSessionId: string): string {

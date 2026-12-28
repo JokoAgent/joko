@@ -456,92 +456,27 @@ export class ExternalSessionImportManager {
     if (this.#recovered || this.#disposed) return;
     this.#recovered = true;
     const now = this.#now();
-    const repaired = this.#repairLegacyNativeImports(now);
-    const records = new Map(this.#readImportRecords().map(record => [record.key, record]));
     for (const saved of this.#readPersistedJobs()) {
       if (this.#jobs.has(saved.view.requestId)) continue;
-      let updated = false;
-      for (const item of saved.view.items) {
-        if (item.sessionId && repaired.has(item.sessionId)) {
-          item.mode = "handoff";
-          item.issue = "native-unloadable";
-          updated = true;
-        }
-      }
       if (saved.view.status !== "running") {
         if (saved.view.finishedAt !== null && now - saved.view.finishedAt > IMPORT_JOB_RETENTION_MS) {
           this.#store.deleteSetting("service", IMPORT_JOBS_OWNER, saved.view.requestId);
-        } else if (updated) this.#persistJob(saved);
+        }
         continue;
       }
-      const resumedView: ImportJobView = {
-        ...saved.view,
-        items: saved.view.items.map(item => {
-          if (item.status !== "running" && item.status !== "queued") return { ...item };
-          const record = records.get(item.key);
-          const completed = record && this.#recoverCommittedItem(saved.view.requestId, item, record);
-          return completed ?? { ...item, status: "queued", step: null };
-        })
-      };
-      const resumed = { ...saved, view: resumedView };
+      // Each accepted item commits its receipt with its Session and events. Only
+      // unfinished work needs the source again, even if cleanup was interrupted.
+      const resumed = { ...saved, view: cloneJobView(saved.view) };
+      for (const item of resumed.view.items) {
+        if (item.status === "running") {
+          item.status = "queued";
+          item.step = null;
+          item.messagesWritten = 0;
+        }
+      }
       this.#persistJob(resumed);
       this.#launchJob(resumed);
     }
-  }
-
-  #recoverCommittedItem(requestId: string, item: ImportItemView, record: StoredImportRecord): ImportItemView | undefined {
-    const { sessionId } = record;
-    const eventId = `imp-${sessionId}`, traceId = `external-import:${requestId}`;
-    const start = this.#store.findEvent(`${eventId}-start`, { includeTombstoned: true });
-    const end = this.#store.findEvent(`${eventId}-end`, { includeTombstoned: true });
-    if (start?.sessionId !== sessionId || end?.sessionId !== sessionId || start.traceId !== traceId || end.traceId !== traceId
-      || start.payload.type !== "external_history_import_boundary" || start.payload.finished
-      || end.payload.type !== "external_history_import_boundary" || !end.payload.finished) return undefined;
-    // Older writers committed the timeline before persisting the job result. Its exact original markers own the receipt.
-    const messagesWritten = Number(end.sequence - start.sequence - 1n);
-    if (!Number.isSafeInteger(messagesWritten) || messagesWritten < 1) return undefined;
-    const last = this.#store.findEvent(`${eventId}-${messagesWritten - 1}`, { includeTombstoned: true });
-    const session = this.#store.findSession(sessionId)?.descriptor;
-    if (!session || last?.sessionId !== sessionId || last.sequence + 1n !== end.sequence
-      || last.traceId !== `${traceId}:${messagesWritten - 1}`) return undefined;
-    return { ...item, title: session.title, sessionId, status: record.status, mode: record.mode, harness: record.harness,
-      harnessLabel: record.harnessLabel, issue: record.issue, messagesWritten, step: null };
-  }
-
-  #repairLegacyNativeImports(now: number): Set<string> {
-    const repaired = new Set<string>();
-    for (const record of this.#readImportRecords()) {
-      if (record.mode !== "native" || !record.sourceSessionId) continue;
-      const current = this.#store.findSession(record.sessionId);
-      const session = current?.descriptor;
-      if (!current || !session || session.deletedAt !== undefined || session.binding.opaqueRef !== record.sourceSessionId
-        || session.binding.nativeSessionId !== record.sourceSessionId || this.#store.findSessionResetBoundary(session.id)
-        || this.#store.countRuns({ sessionId: session.id, includeCleared: true }) !== 0
-        || this.#store.countQueueItems({ sessionId: session.id, includeCleared: true }) !== 0) continue;
-      const history = this.#store.listEvents({ sessionId: session.id, order: "desc", messageCompleteOnly: true, limit: 400 });
-      const messages: NormalizedMessage[] = [];
-      for (const event of history.reverse()) {
-        const payload = event.payload;
-        if (payload.type !== "message_complete" || (payload.role !== "user" && payload.role !== "assistant")
-          || event.metadata?.namespace !== "joko.external_import" || event.metadata.fields.sourceSessionId !== record.sourceSessionId) continue;
-        const content = payload.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("\n");
-        if (content) messages.push({ key: event.id, role: payload.role, content, createdAt: event.emittedAt });
-      }
-      if (messages.length === 0) continue;
-      const context = buildSessionHandoffContext(messages, { sourceLabel: adapterFor(record.source)?.label ?? record.source,
-        title: session.title, cwd: record.originalCwd });
-      const binding = { opaqueRef: `import:${session.id}`, generation: session.binding.generation + 1 };
-      this.#store.transaction((store) => {
-        store.retainExternalImportHistory(session.id, now);
-        store.updateSession(session.id, { binding }, current.revision, session.updatedAt);
-        store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, session.id, {
-          format: 1, generation: binding.generation, parked: [], injection: { generation: binding.generation, binding, text: context }
-        }, now);
-        store.setSetting("service", IMPORT_RECORDS_OWNER, record.key, { ...record, mode: "handoff", issue: "native-unloadable" }, now);
-      });
-      repaired.add(session.id);
-    }
-    return repaired;
   }
 
   async start(rawKeys: readonly string[], admission: {
