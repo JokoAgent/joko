@@ -11,6 +11,7 @@ import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpAccountSelection, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
 import { ExtensionEngineAccountPool, taskEngineAccountBinding } from "./extension-engine-accounts.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
+import { engineId, readPluginEnginePreferences } from "./plugin-engine-preferences.js";
 import { openAcpWorkspaceMcp } from "./extension-acp-workspace.js";
 import type { HostedAgentBackendCreation, HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import type { CredentialManager } from "./credential-manager.js";
@@ -192,6 +193,7 @@ export class ExtensionAcpEngines {
             create: ({ generation }) => {
               const adapter = new ExtensionAcpAdapter({
                 id, generation, name: slot.name, approved: () => !this.closed && slot.approval !== undefined && current(slot.approval),
+                preferences: () => readPluginEnginePreferences(this.options.store, id).value,
                 accounts: () => slot.accounts,
                 openLocalMcp: this.options.localMcp?.openAcp.bind(this.options.localMcp),
                 ...(this.options.globalSkillDirs === undefined ? {} : { globalSkillDirs: this.options.globalSkillDirs }),
@@ -230,7 +232,8 @@ export class ExtensionAcpEngines {
           if (this.remoteWorkspace(slot)) {
             const descriptor = () => this.options.store.getBackend(id).descriptor;
             slot.unregisterHosted = this.options.hosted.registerTaskEngine({
-              backendId: id, displayName: slot.name, ordinaryTasksOnly: true, describe: descriptor,
+              backendId: id, get displayName() { return descriptor().displayName; }, ordinaryTasksOnly: true, describe: descriptor,
+              providerDisplayName: () => descriptor().displayName,
               version: () => descriptor().version, capabilities: () => new Map(descriptor().capabilities)
                 .set("tool.mcp", { key: "tool.mcp", supported: true })
                 .set("provider.engine_accounts", { key: "provider.engine_accounts", supported: false, reason: "not_implemented" })
@@ -516,10 +519,6 @@ export class ExtensionAcpEngines {
       message: "A plugin task engine could not finish updating its process authority."
     });
   }
-}
-
-function engineId(approval: ApprovedExtensionTaskEngine): string {
-  return `plugin-acp-${createHash("sha256").update(JSON.stringify([approval.extensionId, approval.engine.id])).digest("hex").slice(0, 32)}`;
 }
 
 function current(approval: ApprovedExtensionTaskEngine): boolean {

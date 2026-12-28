@@ -287,6 +287,36 @@ message BackendSettings {
   bool default_plan_mode = 4;
   bool enabled = 5;
   BackendModelAccessSettings model_access = 6;
+  // Present only for an installed and approved task engine on this node.
+  PluginEngineSettings plugin_engine = 7;
+}
+
+message PluginEngineModelEffort {
+  string model_id = 1;
+  // Empty only in an update, to restore the negotiated default.
+  string effort = 2;
+}
+
+message PluginEnginePreferences {
+  optional string name = 1;
+  bool hidden = 2;
+  repeated PluginEngineModelEffort model_efforts = 3;
+}
+
+message PluginEngineSettings {
+  string declared_name = 1;
+  string edit_token = 2;
+  PluginEnginePreferences preferences = 3;
+}
+
+message PluginEngineUpdate {
+  string edit_token = 1;
+  oneof change {
+    // An empty name restores the name declared by the installation.
+    string name = 2;
+    bool hidden = 3;
+    PluginEngineModelEffort model_effort = 4;
+  }
 }
 
 message BackendModelAccessSettings {
@@ -1917,6 +1947,7 @@ message BackendSettingsPatch {
   bool clear_default_model = 6;
   BackendModelAccessUpdate model_access_update = 7;
   ProviderFastPolicy provider_fast_policy = 8;
+  PluginEngineUpdate plugin_engine = 9;
 }
 
 message PiSettingsPatch {

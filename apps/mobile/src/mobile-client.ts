@@ -12606,6 +12606,7 @@ export class MobileClient {
   #selectableModelRoutes(ssh: boolean) {
     const owner = this.#state.owner;
     const models = owner?.backends.flatMap(backend => {
+      if (owner.settings?.backends.some(row => row.backendId === backend.backendId && row.pluginEngine?.preferences?.hidden)) return [];
       if (ssh && backend.capabilities?.capabilities.some(row => row.name === "model.remote_execution" && row.support === CapabilitySupport.SUPPORTED)) return [];
       const execution = resolveMobileNewTaskExecutionAuthority(owner, backend.backendId);
       return execution?.canSelectModel ? execution.models.map(route => ({ ...route,

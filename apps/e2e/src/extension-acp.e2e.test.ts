@@ -23,7 +23,7 @@ import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js"
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
 const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
-  "inline media live", "inline media cold", "inline media superseded"] as const;
+  "inline media live", "inline media cold", "inline media superseded", "engine preferences"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -75,7 +75,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
     ...(byok ? { providerApi: "anthropic-messages" as const, providerUsage: { promptTokens: 29, completionTokens: 8 },
       providerResponder: async () => ({ kind: "text" as const, text: "Original model response" }) } : {}),
-    webDirectory: scenario === "account windows" || scenario === "inline media browser" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
+    webDirectory: scenario === "account windows" || scenario === "inline media browser" || scenario === "engine preferences"
+      ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
     const { store, sessionHost } = fixture.application;
@@ -122,7 +123,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults"};\n` + ENGINE_SOURCE, "utf8");
+      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -229,7 +230,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const launches = join(fixture.workspaceDirectory, "acp-launches.txt");
     await expect(access(launches)).rejects.toMatchObject({ code: "ENOENT" });
     const createTask = () => submit(clients.operation, connectionId, createSessionMutation({
-      backendId, targetId, providerId: backendId, modelId: "default", displayName: "Task owned by the plugin engine"
+      backendId, targetId, providerId: backendId, modelId: "default", displayName: "Task owned by the plugin engine",
+      ...(scenario === "engine preferences" && { effortId: "" })
     }));
     if (scenario === "failed launch cleanup") {
       const resources = fixture.application.piResources!;
@@ -273,6 +275,56 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const models = async (id: string) => (await clients.session.getSession({ sessionId: id })).session?.modelCatalog?.models.map(model => model.key?.modelId);
     const switchModel = (id: string, model: string) => submit(clients.operation, connectionId, modelMutation(id, backendId, model, "", false));
     expect(await models(sessionId)).toEqual(["alpha", "beta"]);
+    if (scenario === "engine preferences") {
+      const settings = async () => (await clients.settings.getSettings({})).settings!.backends.find(row => row.backendId === backendId)!.pluginEngine!;
+      const edit = (editToken: string, change: MessageInitShape<typeof import("@joko/contracts").PluginEngineUpdateSchema>["change"]) =>
+        mutate({ case: "updateBackendSettings", value: { patch: { backendId, pluginEngine: { editToken, change } } } });
+      const alpha = async () => (await clients.backend.listModels({ backendId, page: { pageSize: 100 } })).models.find(row => row.key?.modelId === "alpha");
+      await waitFor(alpha, row => row?.defaultEffort === "high", "the negotiated alpha default");
+      const initial = await settings();
+      expect(initial).toMatchObject({ declaredName: "ACP fixture", preferences: { hidden: false, modelEfforts: [] } });
+      await expect(edit(initial.editToken, { case: "modelEffort", value: { modelId: "alpha", effort: "max" } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await edit(initial.editToken, { case: "name", value: "  Named engine  " })).state).toBe(OperationState.SUCCEEDED);
+      expect((await clients.backend.getBackend({ backendId })).backend?.displayName).toBe("Named engine");
+      expect((await clients.backend.listProviders({ backendId })).providers[0]?.displayName).toBe("Named engine");
+      await expect(edit(initial.editToken, { case: "hidden", value: true })).rejects.toMatchObject({ code: Code.Aborted });
+      expect((await edit((await settings()).editToken, { case: "hidden", value: true })).state).toBe(OperationState.SUCCEEDED);
+      expect((await edit((await settings()).editToken, { case: "modelEffort", value: { modelId: "alpha", effort: "medium" } })).state).toBe(OperationState.SUCCEEDED);
+      expect(await alpha()).toMatchObject({ defaultEffort: "medium" });
+      expect((await settings()).preferences).toMatchObject({ hidden: true, name: "Named engine" });
+      const next = await createTask();
+      expect(next.state, next.error?.message).toBe(OperationState.SUCCEEDED);
+      expect((await clients.session.getSession({ sessionId: sessionIdFrom(next) })).session?.model?.effortId).toBe("medium");
+      expect((await clients.session.getSession({ sessionId })).session?.model?.effortId).toBe("high");
+      expect((await edit((await settings()).editToken, { case: "modelEffort", value: { modelId: "alpha", effort: "" } })).state).toBe(OperationState.SUCCEEDED);
+      expect((await edit((await settings()).editToken, { case: "name", value: "" })).state).toBe(OperationState.SUCCEEDED);
+      expect(await alpha()).toMatchObject({ defaultEffort: "high" });
+      expect((await clients.backend.getBackend({ backendId })).backend?.displayName).toBe("ACP fixture");
+      if (process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim()) {
+        const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE, headless: true });
+        try {
+          const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+          await routeFixtureDiscovery(context, fixture.baseUrl);
+          const page = await context.newPage();
+          await page.goto(fixture.baseUrl + "/#/settings/providers");
+          await pairMountedNode(page, fixture, "Engine preferences");
+          await page.locator(".provider-master-row", { hasText: "ACP fixture" }).click();
+          const visible = page.getByRole("switch", { name: "Show in new task pickers" });
+          await visible.waitFor();
+          expect(await visible.isChecked()).toBe(false);
+          await visible.click();
+          await expect.poll(() => visible.isChecked()).toBe(true);
+          expect((await settings()).preferences?.hidden).toBe(false);
+          const input = page.getByRole("textbox", { name: "Engine name" });
+          await input.fill("Desk engine");
+          await page.locator("form").filter({ has: input }).getByRole("button", { name: "Save", exact: true }).click();
+          await page.locator(".provider-master-row", { hasText: "Desk engine" }).waitFor();
+          expect((await settings()).preferences?.name).toBe("Desk engine");
+        } finally { await browser.close(); }
+      }
+      await fixture.close();
+      return;
+    }
     if (scenario === "restricted default") {
       await waitFor(async () => (await clients.backend.listModels({ backendId, page: { pageSize: 100 } })).models.map(row => row.key?.modelId),
         ids => ["default", "alpha", "beta"].every(id => ids.includes(id)), "the installed engine's default and both concrete models");
@@ -939,7 +991,7 @@ function options() {
   const choice = value => ({ value, name: value, ...(engineRates ? { _meta: { joko: { referencePrice: {
     currency: "USD", inputPerMtok: 3, outputPerMtok: 7, cacheReadPerMtok: 0, cacheWritePerMtok: 4
   } } } } : {}) });
-  const choices = nativeId === "managed-acp-session" || mediaRecovery
+  const choices = nativeId === "managed-acp-session" || mediaRecovery || reportEffort
     ? [{ group: "general", name: "General", options: [choice("alpha")] }, { group: "special", name: "Special", options: [choice("beta"), choice("alpha")] }]
     : [choice("gamma"), choice("delta")];
   return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices },
@@ -1022,7 +1074,7 @@ input.on("line", line => {
     if (mode === "new" && existsSync(launches)) nativeId = "second-acp-session";
     if (mode === "new" && identity === "Backup identity") nativeId = "backup-acp-session-" + known.length;
     if (mode === "new" && savedSessions) appendFileSync(savedSessions, nativeId + "\\n");
-    model = nativeId === "managed-acp-session" || mediaRecovery ? "alpha" : "gamma";
+    model = nativeId === "managed-acp-session" || mediaRecovery || reportEffort ? "alpha" : "gamma";
     appendFileSync(launches, mode + "\\n");
     const snapshot = params._meta?.joko?.contextSnapshot;
     if (negotiateSnapshot) {

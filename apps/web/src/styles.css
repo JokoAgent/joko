@@ -4192,6 +4192,7 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .provider-vault-header > span { flex: 1; }
 .provider-detail__facts { min-height: 0; flex: 0 0 auto; margin: 0; padding: 9px 18px; }
 .provider-detail-section + .provider-detail-section { margin-top: 0; }
+.plugin-engine-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .provider-models { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .provider-model-toolbar { min-height: 52px; display: flex; align-items: center; flex: 0 0 auto; flex-wrap: wrap; gap: 8px 12px; border-bottom: 1px solid var(--line); padding: 10px 20px; }
 .provider-model-toolbar > strong { min-width: 120px; flex: 1 1 160px; color: var(--text-soft); font-size: var(--text-13); font-weight: 500; }

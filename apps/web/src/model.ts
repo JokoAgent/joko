@@ -5799,6 +5799,7 @@ export interface SettingsView {
   readonly voiceInput: VoiceInputServiceSettingsView;
   readonly backendSettings: readonly {
     readonly backendId: string;
+    readonly pluginEngine?: import("@joko/contracts").PluginEngineSettings;
     readonly enabled: boolean;
     readonly permissionMode: PermissionMode;
     readonly planMode: boolean;
@@ -5981,6 +5982,7 @@ export interface AppSnapshot {
 }
 
 export interface BackendSettingsUpdate {
+  readonly pluginEngine?: import("@bufbuild/protobuf").MessageInitShape<typeof import("@joko/contracts").PluginEngineUpdateSchema>;
   readonly providerFastPolicy?: { readonly providerId: string; readonly allowFast: boolean };
   readonly enabled?: boolean;
   readonly permissionMode?: PermissionMode;

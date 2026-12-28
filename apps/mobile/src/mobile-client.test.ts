@@ -16176,6 +16176,23 @@ describe("native current-task runtime controls", () => {
     }
   });
 
+  it("omits a hidden plugin engine from new-task choices without disabling its original session", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const base = runtimeControlProjection();
+    const owner = create(SnapshotSchema, { ...base, settings: { ...base.settings!, backends: [create(BackendSettingsSchema, {
+      backendId: "backend", enabled: true, modelAccess: {}, pluginEngine: { preferences: { hidden: true } }
+    })] } });
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    network.readSession = vi.fn(async () => runtimeControlProjection(runtimeSession, true));
+    const app = client(network, saved.storage);
+    await app.start();
+    expect(app.newTaskModels("target")).toEqual([]);
+    expect(app.state.owner?.settings?.backends[0]?.enabled).toBe(true);
+    expect(app.state.owner?.sessions[0]?.sessionId).toBe(runtimeSession.sessionId);
+    expect(network.submit).not.toHaveBeenCalled();
+    app.setForeground(false);
+  });
+
   it("saves a new-task source choice, restores it after restart, and freezes that exact configuration into creation", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
     const base = runtimeControlProjection();

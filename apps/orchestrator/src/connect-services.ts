@@ -451,6 +451,7 @@ import type { SkillLearningManager, SkillLearningRun as NativeSkillLearningRun }
 import { setupGlobalSkill } from "./setup-global-skills.js";
 import { setupExtensionPackages } from "./setup-extension-packages.js";
 import { applySetupPluginConcurrency, setupPluginConcurrency, setupPluginLocations } from "./setup-plugin-preferences.js";
+import { approvedPluginEngines, pluginEngineSettings, updatePluginEngine } from "./plugin-engine-preferences.js";
 import { setupExtensionGitSource } from "./setup-extension-git-source.js";
 import {
   SkillMarketError,
@@ -17403,6 +17404,7 @@ function setupSettingsOverrides(
 
 function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.SettingsSnapshot {
   reserveAllProviderCredentialSurfaces(dependencies);
+  const engines = approvedPluginEngines(dependencies.extensionCatalog);
   const health = dependencies.store.health();
   const read = <T>(key: string): T | undefined => dependencies.store.findSetting<T>("service", "orchestrator", key)?.value;
   const appearance = read<contract.AppearanceSettings>("settings.appearance");
@@ -17502,13 +17504,17 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     })),
     backends: dependencies.store.listBackends().map((item) => {
       const configured = read<contract.BackendSettingsPatch>(`settings.backend.${item.descriptor.id}`);
+      const grant = engines.get(item.descriptor.id);
       return create(contract.BackendSettingsSchema, {
         backendId: item.descriptor.id,
         defaultModel: configured?.defaultModel,
         defaultPermissionMode: configured?.defaultPermissionMode ?? contract.PermissionMode.ASK,
         defaultPlanMode: configured?.defaultPlanMode ?? false,
         enabled: configured?.enabled ?? backendInstallationAvailable(item.descriptor.installationState),
-        modelAccess: readBackendModelAccess(dependencies.store, item.descriptor.id)
+        modelAccess: readBackendModelAccess(dependencies.store, item.descriptor.id),
+        pluginEngine: grant && dependencies.extensionCatalog && item.descriptor.health !== "unavailable"
+          ? pluginEngineSettings(dependencies.store, item.descriptor, grant, dependencies.extensionCatalog.get(grant.extensionId).revision)
+          : undefined
       });
     }),
     providers: dependencies.providers?.listConfigurations().map(mapProviderConfiguration) ?? [],
@@ -24062,6 +24068,24 @@ async function dispatchMutation(
       if (patch === undefined) throw invalidArgument("update_backend_settings.patch is required");
       const backendId = nonBlankRequest(patch.backendId, "patch.backend_id");
       const fast = patch.providerFastPolicy;
+      const engine = patch.pluginEngine;
+      if (engine) {
+        if (fast || patch.modelAccessUpdate || patch.defaultModel || patch.defaultPermissionMode !== undefined
+          || patch.defaultPlanMode !== undefined || patch.enabled !== undefined || patch.clearDefaultModel) {
+          throw invalidArgument("Submit a plugin engine preference on its own.");
+        }
+        reconcileExtensionCatalog(dependencies);
+        const execution = await host.mutate({
+          operationId, connection, kind: payload.case, body: mutation,
+          commit: store => {
+            updatePluginEngine(store, dependencies.extensionCatalog, backendId, engine,
+              value => dependencies.credentials?.redactText(value) ?? value);
+            return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+          }
+        });
+        if (engine.change.case !== "hidden") await dependencies.refreshBackendDescriptor?.(backendId);
+        return presented(execution);
+      }
       if (fast) {
         if (fast.backendId !== backendId || fast.allowFast === undefined || patch.modelAccessUpdate !== undefined
           || patch.defaultModel !== undefined || patch.defaultPermissionMode !== undefined

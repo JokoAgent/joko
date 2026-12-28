@@ -17322,6 +17322,15 @@ export class SessionHost {
           }
           createdBinding = binding;
           contextForCleanup = { ...context, binding };
+          if (adapter instanceof ExtensionAcpAdapter && !attaching && routedInput.effort === undefined) {
+            // A native default can resolve to a model only after session/new.
+            // Freeze its negotiated effort on this task, never on the operation input.
+            const state = await adapter.inspectSession(binding, contextForCleanup);
+            const model = adapter.sessionModels(sessionId, binding)?.find(row => row.modelId === state.modelId);
+            if (state.effort && model?.thinkingLevels.includes(state.effort)) {
+              routedInput = { ...routedInput, effort: state.effort };
+            }
+          }
           if (assertCreationAdoption() === "active" && !attaching && input.planMode) {
             if (!onDemand) await adapter.setPlanMode(true, contextForCleanup);
             createdPlanMode = true;

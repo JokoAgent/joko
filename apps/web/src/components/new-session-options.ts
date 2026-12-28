@@ -153,5 +153,6 @@ function modelKeyFor(providerId: string, modelId: string): string {
 }
 
 function backendAcceptsNewTasks(backendId: string, settings: BackendNewTaskSettings): boolean {
-  return settings.find((setting) => setting.backendId === backendId)?.enabled ?? true;
+  const entry = settings.find(setting => setting.backendId === backendId);
+  return entry?.enabled !== false && !entry?.pluginEngine?.preferences?.hidden;
 }

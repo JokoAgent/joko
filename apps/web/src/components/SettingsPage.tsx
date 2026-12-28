@@ -80,6 +80,7 @@ import type { RunAction, Translator } from "./types.js";
 import { Button, ErrorBanner, IconButton, Modal, ModalBackButton, Pill, SegmentedControl, Spinner, StatusDot, Tip, cx, formatRelativeTime, CheckboxControl, SelectControl, SwitchControl } from "./ui.js";
 import { ProviderLoginDialog } from "./ProviderLoginDialog.js";
 import { PluginEngineAccounts } from "./PluginEngineAccounts.js";
+import { PluginEnginePreferencesPanel } from "./PluginEnginePreferencesPanel.js";
 import { ProviderAccountUsageDetails } from "./ProviderAccountUsage.js";
 import { ProviderSharingOwnerSettings } from "./ProviderSharingOwnerSettings.js";
 import { ProviderGroupOwnerSettings } from "./ProviderGroupOwnerSettings.js";
@@ -4852,6 +4853,12 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
           {connectionTestFeedback?.providerKey === selectedProviderEntry!.id && <div className={cx("provider-detail__banner", !connectionTestFeedback.ok && "provider-detail__banner--error")} role={connectionTestFeedback.ok ? "status" : "alert"}><span>{connectionTestFeedback.ok ? t("settings.connectionTestPassed", { ms: connectionTestFeedback.latencyMs }) : t("settings.connectionTestFailed", { code: connectionTestFeedback.code, detail: connectionTestFeedback.detail || connectionTestFeedback.code })}</span></div>}
           {selectedProviderEnabled && providerRuntime?.error !== undefined && <div className="provider-detail__banner provider-detail__banner--error" role="alert"><span>{providerRuntime.error}</span>{providerRuntime.supportsModelRefresh === true && <Button disabled={refreshingProviderKey !== undefined} onClick={() => void refreshModels(selectedProviderEntry!)}>{t("common.retry")}</Button>}</div>}
           {selectedProviderEnabled && <div className="provider-detail__scroll">
+            {relatedProviderRuntimes.filter(runtime => runtime.id === runtime.backendId).map(runtime => {
+              const engine = snapshot.settings.backendSettings.find(item => item.backendId === runtime.backendId)?.pluginEngine;
+              return engine?.editToken && <PluginEnginePreferencesPanel key={JSON.stringify([settingsConnectionKey(controller.state), runtime.backendId])}
+                backendId={runtime.backendId} engine={engine} models={snapshot.models} t={t}
+                update={pluginEngine => controller.updateBackendSettings(runtime.backendId, { pluginEngine })} />;
+            })}
             {relatedProviderRuntimes.filter(runtime => runtime.capabilities.has("provider.engine_accounts")).map(runtime => <section key={`engine:${runtime.backendId}`} className="provider-detail-section">
               <PluginEngineAccounts controller={controller} runtime={runtime} t={t} />
             </section>)}

@@ -87,6 +87,10 @@ export interface ExtensionAcpAdapterOptions {
   readonly name: string;
   readonly version?: string;
   readonly approved: () => boolean;
+  readonly preferences?: () => {
+    readonly name?: string;
+    readonly modelEfforts: readonly { readonly modelId: string; readonly effort: string }[];
+  };
   readonly remoteWorkspace?: () => { readonly toolsOnSource: true; readonly isolatedGuests: boolean; readonly hostToolsOnly?: boolean } | undefined;
   readonly hosted?: {
     readonly execution: HostedExecution;
@@ -239,6 +243,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   async describe(): Promise<BackendDescriptor> {
     const ready = !this.disposed && this.options.approved();
     const state = this.capabilityState;
+    const preferences = ready ? this.options.preferences?.() : undefined;
+    const displayName = preferences?.name ?? this.options.name;
+    const defaults = new Map(preferences?.modelEfforts.map(row => [row.modelId, row.effort]));
     const models = new Map(this.models.map(model => [model.modelId, model]));
     const providers = this.engineAccountPool?.providers() ?? [{ id: this.providerId, label: this.options.name }];
     for (const session of this.sessions.values()) {
@@ -248,15 +255,19 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     return {
       id: this.id, adapterKind: ACP_ENGINE_KIND, instanceGeneration: this.options.generation,
-      displayName: this.options.name, version: this.version,
+      displayName, version: this.version,
       health: ready ? "healthy" : "unavailable", installationState: "installed", authenticationState: ready ? "not_required" : "error",
-      models: ready ? providers.flatMap(provider => [models.get(DEFAULT_MODEL) ?? this.model(DEFAULT_MODEL, this.options.name, state.images),
-        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)].map(model => ({
-          ...model, providerId: provider.id,
-          ...(model.providerId !== provider.id && model.defaultEffort ? { defaultEffort: undefined, defaultEffortUnknown: true } : {})
-        }))) : [],
+      models: ready ? providers.flatMap(provider => [models.get(DEFAULT_MODEL) ?? this.model(DEFAULT_MODEL, displayName, state.images),
+        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)].map(model => {
+          const preferred = provider.id === this.providerId ? defaults.get(model.modelId) : undefined;
+          return {
+            ...model, providerId: provider.id,
+            ...(model.providerId !== provider.id && model.defaultEffort ? { defaultEffort: undefined, defaultEffortUnknown: true } : {}),
+            ...(preferred && model.thinkingLevels.includes(preferred) ? { defaultEffort: preferred, defaultEffortUnknown: false } : {})
+          };
+        })) : [],
       providers: ready ? providers.map(provider => ({
-        providerId: provider.id, displayName: provider.label, accessKind: "localKeyless" as const, api: "acp",
+        providerId: provider.id, displayName: provider.id === this.providerId ? displayName : provider.label, accessKind: "localKeyless" as const, api: "acp",
         authenticationState: "not_required" as const, loginMethods: [], supportsLogin: false, supportsLogout: false,
         supportsRefresh: false, supportsModelRefresh: false, providesModelPricing: false
       })) : [],
@@ -304,6 +315,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       input.assertNativeCreationCurrent?.();
       if (input.modelId !== undefined && input.modelId !== DEFAULT_MODEL) await this.configure(session, "model", input.modelId);
       if (input.effort !== undefined && input.effort !== "off") await this.configureEffort(session, input.effort);
+      else if (input.effort === undefined && session.providerId === this.providerId && !handoff) {
+        const modelId = config(session, "model")?.value;
+        const preferred = this.options.preferences?.().modelEfforts.find(row => row.modelId === modelId)?.effort;
+        const negotiated = config(session, "thought_level");
+        if (preferred && negotiated && negotiated.value.toLowerCase() !== preferred
+          && negotiated.choices.some(item => item.value.toLowerCase() === preferred)) {
+          await this.configureEffort(session, preferred);
+        }
+      }
       this.assertReportedModel(session);
       session.owner.assertCurrent();
       this.publish(session);

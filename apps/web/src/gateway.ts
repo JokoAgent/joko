@@ -10343,6 +10343,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async updateBackendSettings(backendId: string, patch: BackendSettingsUpdate): Promise<void> {
+    if (patch.pluginEngine && Object.entries(patch).some(([key, value]) => key !== "pluginEngine" && value !== undefined)) {
+      throw new GatewayError("Submit a plugin engine preference on its own.");
+    }
     if (patch.providerFastPolicy && (patch.modelAccessUpdate !== undefined || patch.enabled !== undefined
       || patch.permissionMode !== undefined || patch.planMode !== undefined || patch.defaultModel !== undefined || patch.clearDefaultModel)) {
       throw new GatewayError("Submit a subscription Fast preference on its own.");
@@ -10365,6 +10368,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         patch: {
           backendId,
           ...(patch.providerFastPolicy === undefined ? {} : { providerFastPolicy: { ...patch.providerFastPolicy, backendId } }),
+          ...(patch.pluginEngine === undefined ? {} : { pluginEngine: patch.pluginEngine }),
           ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
           ...(patch.permissionMode === undefined ? {} : { defaultPermissionMode: protoPermission(patch.permissionMode) }),
           ...(patch.planMode === undefined ? {} : { defaultPlanMode: patch.planMode }),
@@ -23925,6 +23929,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
         },
     backendSettings: (settings?.backends ?? []).map((backend) => ({
       backendId: backend.backendId,
+      ...(backend.pluginEngine && { pluginEngine: backend.pluginEngine }),
       enabled: backend.enabled,
       permissionMode: uiPermission(backend.defaultPermissionMode),
       planMode: backend.defaultPlanMode,

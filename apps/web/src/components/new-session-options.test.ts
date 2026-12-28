@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { ModelOutputModality, SnapshotSchema } from "@joko/contracts";
+import { GitSafetyMode, ManagedProcessPriority, ModelOutputModality, SnapshotSchema } from "@joko/contracts";
 import { mapSnapshot } from "../gateway.js";
 import type { BackendView, ModelView, TargetView } from "../model.js";
 import { defaultNewSessionSelection, dialogueBackends, newSessionSelectionValue, newSessionTargets, parseNewSessionSelection, resolveNewSessionExecutionOptions } from "./new-session-options.js";
@@ -26,6 +26,19 @@ describe("new-session target choices", () => {
   it("removes disabled Backends from every new-task entry point", () => {
     const settings = [{ backendId: "capable", enabled: false, permissionMode: "ask" as const, planMode: false }];
 
+    expect(newSessionTargets([target], settings)).toEqual([]);
+    expect(dialogueBackends([capable], settings)).toEqual([]);
+  });
+
+  it("keeps a hidden engine and its routes in the owner snapshot outside the fresh picker", () => {
+    const snapshot = mapSnapshot(create(SnapshotSchema, { settings: {
+      agentResource: { processPriority: ManagedProcessPriority.LOW }, collaboration: {},
+      gitSafety: { mode: GitSafetyMode.ALL_PROJECTS }, auxiliaryText: { revision: {} }, modelFavorites: { revision: {} },
+      backends: [{
+      backendId: capable.id, enabled: true, pluginEngine: { editToken: "original", preferences: { hidden: true } }
+    }] } }));
+    const settings = snapshot.settings.backendSettings;
+    expect(settings[0]).toMatchObject({ enabled: true, pluginEngine: { editToken: "original", preferences: { hidden: true } } });
     expect(newSessionTargets([target], settings)).toEqual([]);
     expect(dialogueBackends([capable], settings)).toEqual([]);
   });
