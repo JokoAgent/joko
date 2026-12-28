@@ -676,7 +676,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts|opens and shares images from a joined task|while the diagram owns gestures|separates inline Workspace PDF admission|previews an exact Workspace PDF Blob' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts|keeps the original Home open until shared draft ownership|opens and shares images from a joined task|while the diagram owns gestures|separates inline Workspace PDF admission|previews an exact Workspace PDF Blob' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'aborts an original PDF share|removes the current pager PDF lease|shares the visible original revision|aborts a pre-dispatch Workspace share'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-file-share.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/new-task-draft-store.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
@@ -685,7 +685,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'cancels an in-flight HTML snapshot read'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.runtime-resource-command.test.tsx -t 'original retained input retry|measured message focus|releases only the located home body|reads newer history at the end|uses the initial task tail'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'locates the selected body event|releases new-task draft replay|queues the offline first message|rechecks a closed draft at the node upgrade deadline' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'resumes interrupted joined draft cleanup' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/interaction-draft-store.test.ts src/MobileInteractionSheet.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/App.runtime-resource-command.test.tsx -t 'unavailable group service|denied group read|group access recovery|group behind settings|retired group viewport|group draft through settings|quotes a local group selection|follows the group tail|hands an accepted ordinary send|holds the measured long reply|preserves older reading until|follows the measured ordinary tail|releases an unmeasured reply anchor'
       - name: Verify remote Pi mirror limits and local publication

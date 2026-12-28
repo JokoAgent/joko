@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createMobileStorage,
+  profileFromCredential,
   type MobilePlainStorageDriver,
   type MobileSecureStorageDriver
 } from "./connection-storage";
@@ -9,7 +10,9 @@ import { usageComputerKey } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import { MobileTaskOutboxStore } from "./mobile-task-outbox";
-import { DeviceKind } from '@joko/contracts';
+import { MobileComposerDraftStore } from "./composer-draft-store";
+import { plainTextMobileComposerDraft } from "./mobile-composer-document";
+import { DeviceKind, PermissionMode, QueueDeliveryMode } from "@joko/contracts";
 import { rememberEndpointTransport, trustedEndpointTransport } from '@joko/connection-transport/trust';
 
 const first: PairedCredential = {
@@ -141,36 +144,46 @@ describe("current-v1 mobile connection storage", () => {
     expect(memory.plainValues.has(key)).toBe(false);
   });
 
-  it("recovers interrupted retirement of legacy joined drafts from their original pending receipt", async () => {
+  it("resumes interrupted joined draft cleanup only for the Home that opened it", async () => {
     const memory = drivers();
     const plain = { ...memory.plain, getAllKeys: async () => [...memory.plainValues.keys()] };
     const storage = createMobileStorage(plain, memory.secure);
-    for (const owner of [first, second]) await storage.saveConnection(owner);
-    const joinId = "older-joined-task";
-    const key = (owner: PairedCredential) => "joko.mobile.composer-draft.v1." +
-      mobileSharedTaskDraftProfileId(owner.profileId, owner.serverId, owner.origin, joinId) + ".session.operation-input.resume";
-    await plain.setItem(key(first), "older input");
-    await plain.setItem(key(second), "another Home");
-    const outboxKey = "joko.mobile.task-outbox.v1";
-    const olderOutbox = [first, second].map(owner => ({ id: owner.profileId, owner: { profileId: owner.profileId }, olderInput: owner.displayName }));
-    await plain.setItem(outboxKey, JSON.stringify({ format: 1, records: olderOutbox }));
-    await storage.savePending([{ connectionId: first.connectionId, operationId: "send", taskJoinId: joinId,
-      sessionId: "session", kind: "send", state: "unknown" }]);
+    const drafts = new MobileComposerDraftStore(plain);
+    const outbox = new MobileTaskOutboxStore(plain);
+    const joinId = "shared-task";
+    const identity = (owner: PairedCredential) => ({
+      profileId: mobileSharedTaskDraftProfileId(owner.profileId, owner.serverId, owner.origin, joinId), sessionId: "session"
+    });
+    for (const owner of [first, second]) {
+      await storage.saveConnection(owner);
+      await storage.rememberJoinedDraft(owner, joinId, () => undefined);
+      const input = plainTextMobileComposerDraft(owner.displayName);
+      await drafts.retainOperationInput(identity(owner), "resume", input);
+      await outbox.add({ id: owner.profileId, operationId: owner.connectionId, owner: profileFromCredential(owner),
+        sessionId: "session", backendId: "backend", targetId: "target", runtimeGeneration: "1", createdAt: 1_000,
+        deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: PermissionMode.ASK, planMode: false,
+        input, storageIds: [], state: "queued", attempted: false });
+    }
+    const unrelated = identity({ ...second, profileId: "separate-home" });
+    await drafts.retainOperationInput(unrelated, "resume", plainTextMobileComposerDraft("private"));
     const busy = { ...plain, async removeItem(name: string) {
-      if (name === key(first)) throw new Error("Draft storage is busy.");
+      if (name.includes(identity(first).profileId)) throw new Error("Draft storage is busy.");
       await plain.removeItem(name);
     } };
     const interrupted = createMobileStorage(busy, memory.secure, undefined, new MobileTaskOutboxStore(busy));
     await expect(interrupted.deleteConnection(first.profileId)).rejects.toThrow("Draft storage is busy.");
-    const restarted = createMobileStorage(plain, memory.secure, undefined, new MobileTaskOutboxStore(plain));
+    const pending = new MobileTaskOutboxStore(plain);
+    const restarted = createMobileStorage(plain, memory.secure, undefined, pending);
     expect((await restarted.loadConnectionIndex()).profiles.map(profile => profile.profileId)).toEqual([second.profileId]);
-    expect(JSON.parse((await plain.getItem(outboxKey))!)).toEqual({ format: 1, records: [olderOutbox[1]] });
-    expect(await plain.getItem(key(first))).toBeNull();
-    expect(await plain.getItem(key(second))).toBe("another Home");
-    await expect(restarted.rememberJoinedDrafts!(first, [joinId], () => undefined)).rejects.toThrow("Home connection");
+    expect(pending.records.map(record => record.owner.profileId)).toEqual([second.profileId]);
+    const cold = new MobileComposerDraftStore(plain);
+    expect(await cold.readOperationInput(identity(first), "resume")).toBeNull();
+    expect((await cold.readOperationInput(identity(second), "resume"))?.text).toBe(second.displayName);
+    await expect(restarted.rememberJoinedDraft(first, joinId, () => undefined)).rejects.toThrow("Home connection");
     await restarted.deleteConnection(second.profileId);
-    expect(await plain.getItem(key(second))).toBeNull();
-    expect(JSON.parse((await plain.getItem(outboxKey))!)).toEqual({ format: 1, records: [] });
+    expect(await cold.readOperationInput(identity(second), "resume")).toBeNull();
+    expect(pending.records).toEqual([]);
+    expect((await cold.readOperationInput(unrelated, "resume"))?.text).toBe("private");
   });
   it('restores the selected HTTP CONNECT locator from protected storage without publishing it in the profile', async () => {
     const memory = drivers(), storage = createMobileStorage(memory.plain, memory.secure);

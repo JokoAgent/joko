@@ -7432,21 +7432,7 @@ export class MobileClient {
     if (!credential || !this.#foreground || this.#state.owner?.server?.serverId !== credential.serverId) return undefined;
     const current = () => !this.#disposed && this.#foreground && this.#credential === credential
       && this.#state.activeProfileId === credential.profileId && this.#state.owner?.server?.serverId === credential.serverId;
-    const api = mobileTaskSharingApi(credential, current);
-    const observed = new Set<string>();
-    return { ...api, list: async signal => {
-      const catalog = await api.list(signal);
-      const unseen = catalog.joined.map(joined => joined.joinId).filter(id => !observed.has(id));
-      if (unseen.length && this.storage.rememberJoinedDrafts) {
-        const assertCurrent = () => { signal.throwIfAborted(); if (!current()) throw new Error("The shared task Home changed."); };
-        try {
-          await this.storage.rememberJoinedDrafts(credential, unseen, assertCurrent);
-          for (const id of unseen) observed.add(id);
-        } catch { /* Retry indexing older local drafts on the next catalog read. */ }
-        assertCurrent();
-      }
-      return catalog;
-    } };
+    return mobileTaskSharingApi(credential, current);
   }
 
   taskSharingOwnerKey(): string | undefined {
@@ -7610,14 +7596,12 @@ export class MobileClient {
   async openJoinedTask(joined: JoinedTaskShare): Promise<void> {
     const credential = this.#ready(), api = this.taskSharingApi();
     if (!api || !joined.share || !joined.member || !["active", "disconnected"].includes(joined.status)) throw new Error("Reconnect to the Home node before opening this shared task.");
-    if (this.storage.rememberJoinedDrafts) {
-      const epoch = this.#epoch;
-      const assertCurrent = () => {
-        if (!this.#current(epoch) || this.#credential !== credential || this.#state.status !== "connected") throw new Error("The shared task Home changed.");
-      };
-      await this.storage.rememberJoinedDrafts(credential, [joined.joinId], assertCurrent);
-      assertCurrent();
-    }
+    const epoch = this.#epoch;
+    const assertCurrent = () => {
+      if (!this.#current(epoch) || this.#credential !== credential || this.#state.status !== "connected") throw new Error("The shared task Home changed.");
+    };
+    await this.storage.rememberJoinedDraft(credential, joined.joinId, assertCurrent);
+    assertCurrent();
     this.leaveTask();
     this.#joinedTask?.lifetime.abort();
     const lifetime = new AbortController();

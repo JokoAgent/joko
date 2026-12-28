@@ -34,14 +34,13 @@ async function readJoinedProfiles(driver: MobilePlainStorageDriver, profileId: s
 }
 
 // The connection store serializes these updates with credential retirement.
-export async function rememberMobileJoinedDrafts(driver: MobilePlainStorageDriver, owner: MobileConnectionProfile,
-  joinIds: readonly string[], assertCurrent: () => void): Promise<void> {
-  if (joinIds.length === 0) return;
+export async function rememberMobileJoinedDraft(driver: MobilePlainStorageDriver, owner: MobileConnectionProfile,
+  joinId: string, assertCurrent: () => void): Promise<void> {
   const profiles = await readJoinedProfiles(driver, owner.profileId);
-  const previous = profiles.size;
-  for (const joinId of joinIds) profiles.add(mobileSharedTaskDraftProfileId(owner.profileId, owner.serverId, owner.origin, joinId));
   assertCurrent();
-  if (profiles.size !== previous) await driver.setItem(indexPrefix + owner.profileId, JSON.stringify([...profiles]));
+  const scope = mobileSharedTaskDraftProfileId(owner.profileId, owner.serverId, owner.origin, joinId);
+  if (profiles.has(scope)) return;
+  await driver.setItem(indexPrefix + owner.profileId, JSON.stringify([...profiles, scope]));
 }
 
 function draftProfile(key: string): string | undefined {
@@ -60,22 +59,11 @@ function receiptProfile(key: string): string | undefined {
 }
 
 export async function clearMobileProfileDrafts(driver: MobilePlainStorageDriver, owner: MobileConnectionProfile,
-  savedProfiles: readonly MobileConnectionProfile[], knownJoinIds: readonly string[],
-  live?: MobileProfileDraftStores): Promise<void> {
+  savedProfiles: readonly MobileConnectionProfile[], live?: MobileProfileDraftStores): Promise<void> {
   const { profileId } = owner;
   const scopes = await readJoinedProfiles(driver, profileId);
-  const indexed = scopes.size > 0;
-  for (const joinId of knownJoinIds) scopes.add(mobileSharedTaskDraftProfileId(profileId, owner.serverId, owner.origin, joinId));
   const keys = await driver.getAllKeys?.() ?? [];
-  const otherProfiles = savedProfiles.filter(profile => profile.profileId !== profileId);
-  if (otherProfiles.length === 0) {
-    // Older stores retained only the joined hash. No other saved Home can still own these drafts.
-    for (const key of keys) {
-      const id = draftProfile(key);
-      if (id && joinedProfile.test(id)) scopes.add(id);
-    }
-  }
-  for (const other of otherProfiles) scopes.delete(other.profileId);
+  for (const saved of savedProfiles) scopes.delete(saved.profileId);
   scopes.add(profileId);
   await (live?.newTask ?? new MobileNewTaskDraftStore(driver)).clear({ profileId }, true);
   if (live) {
@@ -91,5 +79,5 @@ export async function clearMobileProfileDrafts(driver: MobilePlainStorageDriver,
       await driver.removeItem(key);
     }
   }
-  if (indexed || keys.includes(indexPrefix + profileId)) await driver.removeItem(indexPrefix + profileId);
+  await driver.removeItem(indexPrefix + profileId);
 }

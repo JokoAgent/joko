@@ -3,7 +3,7 @@ import { readUsageChoice, type UsageChoice } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { ScheduleRunViewJournal, scheduleRunViewProfilePrefix, ViewedPartnerReplyJournal, viewedPartnerReplyProfilePrefix,
   ViewedPartnerConversationJournal, viewedPartnerConversationProfilePrefix, ViewedTaskAttentionJournal, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
-import { clearMobileProfileDrafts, rememberMobileJoinedDrafts, type MobileProfileDraftStores } from "./mobile-profile-drafts";
+import { clearMobileProfileDrafts, rememberMobileJoinedDraft, type MobileProfileDraftStores } from "./mobile-profile-drafts";
 import type { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { pairedOwnerDigest, validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
@@ -108,7 +108,7 @@ export interface MobileStorage {
   readonly profileDrafts?: MobileProfileDraftStores;
   /** Shared with the credential deletion journal so a restart finishes outbox cleanup. */
   readonly taskOutbox?: MobileTaskOutboxStore;
-  rememberJoinedDrafts?(owner: PairedCredential, joinIds: readonly string[], assertCurrent: () => void): Promise<void>;
+  rememberJoinedDraft(owner: PairedCredential, joinId: string, assertCurrent: () => void): Promise<void>;
   readConnectionEntries?(profile: MobileConnectionProfile): Promise<SavedConnectionEntries | undefined>;
   writeConnectionEntries?(profile: MobileConnectionProfile, entries: SavedConnectionEntries): Promise<void>;
   readDeviceAuthorization?(): Promise<DeviceAuthorizationDraft | undefined>;
@@ -325,13 +325,12 @@ export function createMobileStorage(
     return new ViewedPartnerConversationJournal(driver, ownerKey, lock);
   };
 
-  const readPending = async (allowDamaged = false): Promise<PendingOperation[]> => {
+  const readPending = async (): Promise<PendingOperation[]> => {
     const raw = await plain.getItem(pendingKey);
     if (raw === null) return [];
     let value: unknown;
     try { value = JSON.parse(raw); } catch { /* handled below */ }
     if (Array.isArray(value)) return value.filter(isPending);
-    if (allowDamaged) return [];
     throw new Error("The local operation receipt index is invalid.");
   };
 
@@ -392,10 +391,8 @@ export function createMobileStorage(
             try { remove = !!readUsageChoice(JSON.parse(choice), [owner]); } catch { /* discard a damaged preference */ }
             if (remove) await secure.removeItem(usageChoiceKey);
           }
-          const joined = (await readPending(true)).flatMap(operation =>
-            operation.connectionId === owner.connectionId && operation.taskJoinId ? [operation.taskJoinId] : []);
           await taskOutbox?.clearProfile(owner.profileId);
-          await clearMobileProfileDrafts(plain, owner, profiles, joined, profileDrafts);
+          await clearMobileProfileDrafts(plain, owner, profiles, profileDrafts);
         }
         if (intent.kind === "delete-connection") {
           await writeProfiles(profiles.filter((profile) => profile.profileId !== intent.profileId));
@@ -460,7 +457,7 @@ export function createMobileStorage(
         else rows[index] = { ownerDigest, viewDigest: ticket.viewDigest, createdAt: ticket.createdAt };
       })
     },
-    rememberJoinedDrafts: (owner, joinIds, assertCurrent) => serialized(async () => {
+    rememberJoinedDraft: (owner, joinId, assertCurrent) => serialized(async () => {
       assertCurrent();
       const credential = await readCredential(owner.profileId);
       if (!credential || credential.authKey !== owner.authKey || credential.serverId !== owner.serverId
@@ -468,7 +465,7 @@ export function createMobileStorage(
         || credential.endpointPublicKey !== owner.endpointPublicKey) {
         throw new Error("The Home connection for these shared task drafts changed.");
       }
-      await rememberMobileJoinedDrafts(plain, owner, joinIds, assertCurrent);
+      await rememberMobileJoinedDraft(plain, owner, joinId, assertCurrent);
     }),
     readConnectionEntries: profile => serialized(async () => {
       const owner = entryOwner(profile);
@@ -612,7 +609,7 @@ export function createMobileStorage(
       await plain.setItem(automaticTargetKey, profileId);
     }),
 
-    loadPending: () => readPending(),
+    loadPending: readPending,
 
     savePending: (items) => serialized(async () => {
       await plain.setItem(pendingKey, JSON.stringify(items));

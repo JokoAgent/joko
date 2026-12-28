@@ -955,6 +955,7 @@ function memoryStorage(saved?: PairedCredential | readonly PairedCredential[], a
   let pending: PendingOperation[] = [];
   const selections = new Map(initial.map((item) => [item.profileId, "session"]));
   const storage: MobileStorage = {
+    rememberJoinedDraft: vi.fn(async (_owner, _joinId, assertCurrent) => { assertCurrent(); }),
     loadConnectionIndex: vi.fn(async () => ({ profiles: [...profiles], ...(automaticProfileId ? { automaticProfileId } : {}) })),
     loadCredential: vi.fn(async (profileId) => keys.get(profileId)),
     saveConnection: vi.fn(async (value) => {
@@ -2956,6 +2957,21 @@ describe("shared task source on the native task client", () => {
     return { joined, detail, snapshotRead, events, invoke,
       api: { snapshot: snapshotRead, events, invoke } as unknown as TaskSharingApi };
   }
+  it("keeps the original Home open until shared draft ownership is recorded", async () => {
+    const value = sharedFixture(), { storage } = memoryStorage(credential);
+    const instance = client(fakeNetwork(), storage);
+    await instance.start();
+    vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);
+    vi.mocked(storage.rememberJoinedDraft).mockRejectedValueOnce(new Error("Cannot save the draft owner."));
+    await expect(instance.openJoinedTask(value.joined)).rejects.toThrow("Cannot save the draft owner.");
+    expect(value.snapshotRead).not.toHaveBeenCalled();
+    expect(instance.taskDraftProfileId()).toBe(credential.profileId);
+    await instance.openJoinedTask(value.joined);
+    expect(storage.rememberJoinedDraft).toHaveBeenLastCalledWith(credential, value.joined.joinId, expect.any(Function));
+    expect(instance.taskDraftProfileId()).toBe(mobileSharedTaskDraftProfileId(credential.profileId,
+      credential.serverId, credential.origin, value.joined.joinId));
+  });
+
   it("keeps Home ownership and a colliding remote Session separate, including retained drafts and denied controls", async () => {
     const value = sharedFixture(), network = fakeNetwork(), instance = client(network, memoryStorage(credential).storage);
     network.inputHandoffApi = vi.fn();
