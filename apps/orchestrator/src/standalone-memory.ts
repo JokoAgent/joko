@@ -6,9 +6,7 @@ import type { StandaloneTaskConnection } from "./standalone-task-connection.js";
 
 export interface StandaloneMemory { makerMemory: boolean; nativeMemory: boolean }
 
-export function standaloneMemorySelection(makerMemory: boolean | undefined, nativeMemory: boolean | undefined, backendId: string): StandaloneMemory | undefined {
-  if (makerMemory === undefined && nativeMemory === undefined) return undefined;
-  if (makerMemory === undefined || nativeMemory === undefined) throw new Error("Declare makerMemory and nativeMemory together in the deployment profile.");
+export function standaloneMemorySelection(makerMemory: boolean, nativeMemory: boolean, backendId: string): StandaloneMemory {
   if (makerMemory && nativeMemory && standaloneUsesOneMemoryOwner(backendId)) throw new Error("Maker Memory and Backend-native memory are mutually exclusive on Codex and Claude Code.");
   return { makerMemory, nativeMemory };
 }
@@ -28,10 +26,9 @@ export async function saveStandaloneMemory(input: StandaloneMemory, backendId: s
 export async function readStandaloneSettings(
   read: (signal: AbortSignal) => Promise<SettingsSnapshot | undefined>,
   signal: AbortSignal,
-  memoryBackendId?: string
+  memoryBackendId: string
 ): Promise<SettingsSnapshot | undefined> {
   let settings = await read(signal);
-  if (!memoryBackendId) return settings;
 
   // The settings mutation can settle while the native Backend is still restarting.
   const deadline = AbortSignal.timeout(10_000);

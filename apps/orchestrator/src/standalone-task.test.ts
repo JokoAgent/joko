@@ -67,12 +67,16 @@ it("preserves the headless per-turn deadline and gives external deadlines to the
   expect(() => standaloneTimeout("unknown")).toThrow("--timeout-owner");
 });
 
+const hostInstructionsDigest = createHash("sha256").update(answerDeliveryPrompt(undefined)).digest("hex");
+const memoryRule = { type: "mutuallyExclusive", features: ["makerMemory", "nativeMemory"], harnesses: ["codex", "claude-code"] };
+const disabledMemory = { makerMemory: false, nativeMemory: false };
+
 it("keeps the manifest's chosen executable version through parsing and rejects a different installed Pi version", { timeout: 60_000 }, async () => {
   const { agentVersion } = await verifyStandaloneRuntime("pi");
   const staleVersion = agentVersion === "0.0.0" ? "0.0.1" : "0.0.0";
   const harness = { backend: "pi", transport: standaloneTransports.pi, adapterSupported: true, features: [] };
-  const manifest = (version?: string) => ({ schemaVersion: 1, platform: "linux-x64", capabilityCatalog: {
-    schemaVersion: 1, contractVersion: 1, features: {}, harnesses: [{ ...harness, ...(version === undefined ? {} : { agentVersion: version }) }]
+  const manifest = (version?: string) => ({ schemaVersion: 1, platform: "linux-x64", hostInstructionsDigest, capabilityCatalog: {
+    schemaVersion: 1, contractVersion: 1, constraints: [], features: {}, harnesses: [{ ...harness, ...(version === undefined ? {} : { agentVersion: version }) }]
   } });
   const options = { backend: "pi", provider: "local", model: "custom-model", "base-url": "https://example.invalid", api: "openai-completions",
     "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384", "max-output-tokens": "1024" };
@@ -84,14 +88,11 @@ it("keeps the manifest's chosen executable version through parsing and rejects a
     const pinned = await read(generated);
     expect(pinned.expectedAgentVersion).toBe(agentVersion);
     expect((await verifyStandaloneRuntime(pinned.backendId, pinned.expectedAgentVersion)).agentVersion).toBe(agentVersion);
-    const legacy = await read(generateFromPackage(manifest(), options));
-    expect(legacy.expectedAgentVersion).toBeUndefined();
-    expect(legacy.profileDigest).not.toBe(pinned.profileDigest);
-    const hostDigest = createHash("sha256").update(answerDeliveryPrompt(undefined)).digest("hex");
-    const withHost = generateFromPackage({ ...manifest(agentVersion), hostInstructionsDigest: hostDigest }, options);
-    expect(withHost.expectedHostInstructionsDigest).toBe(hostDigest);
-    expect((await read(withHost)).profileDigest).not.toBe(pinned.profileDigest);
-    await expect(read({ ...withHost, expectedHostInstructionsDigest: "0".repeat(64) })).rejects.toThrow("installed host instructions");
+    expect(() => generateFromPackage(manifest(), options)).toThrow("manifest");
+    expect(() => generateFromPackage({ ...manifest(agentVersion), hostInstructionsDigest: undefined }, options)).toThrow("manifest");
+    expect(generated.expectedHostInstructionsDigest).toBe(hostInstructionsDigest);
+    expect((await read({ ...generated, expectedHostInstructionsDigest: undefined })).profileDigest).not.toBe(pinned.profileDigest);
+    await expect(read({ ...generated, expectedHostInstructionsDigest: "0".repeat(64) })).rejects.toThrow("installed host instructions");
     const stale = await read(generateFromPackage(manifest(staleVersion), options));
     expect(stale.profileDigest).not.toBe(pinned.profileDigest);
     await expect(verifyStandaloneRuntime(stale.backendId, stale.expectedAgentVersion)).rejects.toThrow("version pinned");
@@ -109,7 +110,7 @@ it("reads the operator's prompt relative to its own profile or explicit bundle a
     keyless: true, apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
     models: [{ modelId: "local", contextWindowTokens: "8192", maximumOutputTokens: "512" }] }] };
   const read = async (systemPromptFile?: string, expectedSystemPromptDigest?: string, bundleRoot?: string, path = profile) => {
-    await writeFile(path, JSON.stringify({ schemaVersion: 1, provider, systemPromptFile, expectedSystemPromptDigest }));
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, ...disabledMemory, provider, systemPromptFile, expectedSystemPromptDigest }));
     return readStandaloneProfile(path, undefined, "", undefined, bundleRoot);
   };
   try {
@@ -155,8 +156,8 @@ it("reads the operator's prompt relative to its own profile or explicit bundle a
 
 it("generates and validates standalone effort against each managed native Backend and its model mappings", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-effort-")), path = join(root, "profile.json");
-  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: {},
-    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [], adapterSupported: true })) } };
+  const manifest = { schemaVersion: 1, platform: "linux-x64", hostInstructionsDigest, capabilityCatalog: { schemaVersion: 1, contractVersion: 1, constraints: [], features: {},
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, agentVersion: "1.2.3", features: [], adapterSupported: true })) } };
   const generate = (backend: string, effort: string) => generateFromPackage(manifest, { backend, effort, provider: "custom", model: "custom-model",
     "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
     "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384",
@@ -206,8 +207,8 @@ it("applies standalone native compaction threshold overrides for Codex profiles"
   try {
     expect(standaloneCompactionThreshold({ enabled: true, thresholdPct: 75.4 }, "codex")).toBe(75);
     expect(standaloneCompactionThreshold({ enabled: false, thresholdPct: 75 }, "codex")).toBeUndefined();
-    const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: {},
-      harnesses: [{ backend: "codex", transport: standaloneTransports.codex, features: [], adapterSupported: true }] } };
+    const manifest = { schemaVersion: 1, platform: "linux-x64", hostInstructionsDigest, capabilityCatalog: { schemaVersion: 1, contractVersion: 1, constraints: [], features: {},
+      harnesses: [{ backend: "codex", transport: standaloneTransports.codex, agentVersion: "1.2.3", features: [], adapterSupported: true }] } };
     const generated = generateFromPackage(manifest, {
       backend: "codex",
       effort: "medium",
@@ -267,23 +268,22 @@ it("applies standalone native compaction threshold overrides for Codex profiles"
   }
 });
 
-it("keeps historical deployment digests stable and limits opted-in project Skills to the declared Pi harness", async () => {
+it("binds the project Skill selection and explicit roots to the declared Pi harness", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-project-skills-")), path = join(root, "profile.json");
-  const features = { projectContext: false, inputPolicy: defaultInputPolicy };
-  const historicalFeatures = (backend: string) => backend === "pi" ? ["attachments", "projectContext", "piProjectSkills"] : ["attachments", "projectContext"];
-  const catalogFeatures = Object.fromEntries(historicalFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
-  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features: catalogFeatures,
-    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: historicalFeatures(backend), adapterSupported: true })) } };
+  const features = { projectContext: false, inputPolicy: defaultInputPolicy, ...disabledMemory };
+  const catalogFeatures = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
+  const manifest = { schemaVersion: 1, platform: "linux-x64", hostInstructionsDigest, capabilityCatalog: { schemaVersion: 1, contractVersion: 1, constraints: [memoryRule], features: catalogFeatures,
+    harnesses: Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: standaloneBackendFeatures(backend), agentVersion: "1.2.3", adapterSupported: true })) } };
   const generate = (backend: string, selected: string) => generateFromPackage(manifest, { backend, features: selected, provider: "custom", model: "custom-model",
     "base-url": "https://example.invalid", api: "openai-completions", "api-key-env-var": "STANDALONE_FIXTURE_KEY", "context-limit": "16384",
     ...(backend === "codex" ? {} : { "max-output-tokens": "1024" }) });
   const read = async (document: unknown) => { await writeFile(path, JSON.stringify(document)); return readStandaloneProfile(path); };
   try {
-    const legacy = generate("pi", "");
-    const historical = await read(legacy);
-    expect(await read({ ...legacy, piProjectSkills: false })).toMatchObject({ profileDigest: historical.profileDigest, features });
+    const base = generate("pi", "");
+    const unselected = await read(base);
+    expect(await read({ ...base, piProjectSkills: false })).toMatchObject({ profileDigest: unselected.profileDigest, features });
     const enabled = await read(generate("pi", "piProjectSkills"));
-    expect(enabled.profileDigest).not.toBe(historical.profileDigest);
+    expect(enabled.profileDigest).not.toBe(unselected.profileDigest);
     expect(selectStandaloneFeatures("", enabled.features)).toEqual(features);
     expect(enabled.features.piProjectSkills).toBe(true);
     const deployment = generate("pi", "piProjectSkills");
@@ -294,7 +294,7 @@ it("keeps historical deployment digests stable and limits opted-in project Skill
     expect(selectStandaloneFeatures("", selected.features)).toMatchObject({ piProjectSkillRoots: roots });
     expect(selectStandaloneFeatures("piProjectSkills", selected.features)).toMatchObject({ piProjectSkills: true, piProjectSkillRoots: roots });
     await expect(read({ ...deployment, piProjectSkillRoots: [] })).rejects.toThrow("at least one");
-    expect((await read({ ...legacy, piProjectSkillRoots: [] })).features.piProjectSkillRoots).toEqual([]);
+    expect((await read({ ...base, piProjectSkillRoots: [] })).features.piProjectSkillRoots).toEqual([]);
     for (const unsafe of ["../skills", "repo/../skills", "/skills", "\\\\host\\share", "C:\\skills", "x\0y"]) {
       await expect(read({ ...deployment, piProjectSkillRoots: [unsafe] })).rejects.toThrow("relative project Skill roots");
     }
@@ -302,7 +302,7 @@ it("keeps historical deployment digests stable and limits opted-in project Skill
     await expect(read({ ...generate("codex", ""), piProjectSkills: true })).rejects.toThrow("require the Pi Backend");
     await expect(read({ ...generate("codex", ""), piProjectSkillRoots: roots })).rejects.toThrow("require the Pi Backend");
     const wrong = { ...manifest.capabilityCatalog.harnesses[1]!, features: ["piProjectSkills"] };
-    expect(discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, harnesses: [wrong] } }).harnesses[0]?.status)
+    expect(discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, constraints: [], harnesses: [wrong] } }).harnesses[0]?.status)
       .toBe("DETECTED_BUT_UNSUPPORTED");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -382,18 +382,21 @@ it("maps explicit Skill roots in a Git checkout including ancestor .agents/skill
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("retains old memory defaults and selects only a memory owner declared by the actual package harness", async () => {
+it("requires the declared memory policy and enforces each Backend's selection", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-memory-")), profile = join(root, "profile.json");
   const features = Object.fromEntries(standaloneBackendFeatures("pi").map(name => [name, { type: "boolean", control: "profile", default: false }]));
-  const harnesses = Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, features: [...standaloneBackendFeatures(backend)], adapterSupported: true }));
-  const manifest = { schemaVersion: 1, platform: "linux-x64", capabilityCatalog: { schemaVersion: 1, contractVersion: 1, features, harnesses } };
+  const harnesses = Object.entries(standaloneTransports).map(([backend, transport]) => ({ backend, transport, agentVersion: "1.2.3", features: [...standaloneBackendFeatures(backend)], adapterSupported: true }));
+  const manifest = { schemaVersion: 1, platform: "linux-x64", hostInstructionsDigest, capabilityCatalog: { schemaVersion: 1, contractVersion: 1, constraints: [memoryRule], features, harnesses } };
   const generate = (backend: string, selected: string, bundle: unknown = manifest) => generateFromPackage(bundle, { backend, features: selected, provider: "memory-profile", model: "custom",
     "base-url": "https://example.invalid", api: backend === "claude-code" ? "anthropic-messages" : "openai-completions",
     "api-key-env-var": "STANDALONE_FIXTURE_KEY", ...(backend === "pi" && { "context-limit": "16384", "max-output-tokens": "1024" }) });
   const read = async (value: unknown) => { await writeFile(profile, JSON.stringify(value)); return readStandaloneProfile(profile); };
   try {
-    const memoryRule = { type: "mutuallyExclusive", features: ["makerMemory", "nativeMemory"], harnesses: ["codex", "claude-code"] };
     expect(discoverStandaloneCatalog(manifest).constraints).toEqual([memoryRule]);
+    expect(() => discoverStandaloneCatalog({ ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, constraints: undefined } })).toThrow("manifest");
+    const noRules = { ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, constraints: [] } };
+    expect(discoverStandaloneCatalog(noRules).constraints).toEqual([]);
+    expect(() => generate("codex", "makerMemory,nativeMemory", noRules)).toThrow("mutually exclusive");
     const projectRule = { type: "mutuallyExclusive", features: ["attachments", "projectContext"], harnesses: ["pi"] };
     const bundle = { ...manifest, capabilityCatalog: { ...manifest.capabilityCatalog, constraints: [projectRule, memoryRule] } };
     expect(discoverStandaloneCatalog(bundle).constraints).toEqual([projectRule, memoryRule]);
@@ -405,10 +408,9 @@ it("retains old memory defaults and selects only a memory owner declared by the 
       const current = generate(backend, "");
       const disabled = await read(current);
       expect(disabled.memory).toEqual({ makerMemory: false, nativeMemory: false });
-      const legacy = await read({ ...current, makerMemory: undefined, nativeMemory: undefined });
-      expect(legacy.memory).toBeUndefined();
-      expect(legacy.profileDigest).not.toBe(disabled.profileDigest);
-      await expect(read({ ...current, makerMemory: undefined })).rejects.toThrow("together");
+      await expect(read({ ...current, makerMemory: undefined, nativeMemory: undefined })).rejects.toThrow("makerMemory and nativeMemory");
+      await expect(read({ ...current, makerMemory: undefined })).rejects.toThrow("makerMemory and nativeMemory");
+      await expect(read({ ...current, nativeMemory: undefined })).rejects.toThrow("makerMemory and nativeMemory");
       for (const name of ["makerMemory", "nativeMemory"]) {
         const selected = await read(generate(backend, name));
         expect(selected.memory).toEqual({ makerMemory: name === "makerMemory", nativeMemory: name === "nativeMemory" });
@@ -463,11 +465,11 @@ it("waits for the selected native memory owner to confirm its live policy", asyn
   expect(readCanceled).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the previous deployment default and binds explicit Plan mode to its native Backend", async () => {
+it("binds the operator's explicit Plan mode to its native Backend", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-plan-")), path = join(root, "profile.json");
   const read = async (backendId: string, planMode?: boolean) => {
     const apiCompatibility = backendId === "claude-code" ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS";
-    await writeFile(path, JSON.stringify({ schemaVersion: 1, planMode, provider: { providerId: "private-profile", displayName: "Local model",
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, ...disabledMemory, planMode, provider: { providerId: "private-profile", displayName: "Local model",
       runtimes: [{ backendId, endpoint: "http://127.0.0.1:1/v1", apiCompatibility, apiKeyEnvironment: "FIXTURE_KEY",
         models: [{ modelId: "local", ...(backendId === "pi" && { contextWindowTokens: "8192", maximumOutputTokens: "512" }) }] }] } }));
     return readStandaloneProfile(path);
@@ -525,7 +527,7 @@ it("resolves each Backend's saved default within its Provider and permits an exp
   const provider = { providerId, displayName: "Fixture", runtimes: [runtime("pi", "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS"),
     runtime("claude-code", "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES")] };
   const pi = { backendId: "pi", providerId, modelId: "second" }, claude = { backendId: "claude-code", providerId, modelId: "first" };
-  const save = (defaultModels: typeof pi[]) => writeFile(file, JSON.stringify({ schemaVersion: 1, provider, defaultModels }));
+  const save = (defaultModels: typeof pi[]) => writeFile(file, JSON.stringify({ schemaVersion: 1, ...disabledMemory, provider, defaultModels }));
   const read = (backend?: string, model?: string) => readStandaloneProfile(file, model, "", backend);
   try {
     await save([pi, claude]);
@@ -564,12 +566,12 @@ it("preserves the operator's declared parent and dimensions in the profile ident
   const provider = { providerId: "treatment", displayName: "Treatment", runtimes: [{ backendId: "pi",
     apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: "https://example.invalid/v1", apiKeyEnvironment: "FIXTURE_KEY", models: [{ modelId: "fixture" }] }] };
   const read = async (declaration: { parentProfile?: string; changedDimensions?: string[] }) => {
-    await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, ...declaration }));
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, ...disabledMemory, provider, ...declaration }));
     return readStandaloneProfile(file);
   };
   try {
     const original = await read({});
-    expect(original.profileDigest).toBe("a5ea8b1992ed2d34ae27a3c49c2002a6f0f81af0403d4aa1c404f39b7a0dae10");
+    expect(original.profileDigest).toBe("a1e97bb14d24988f6ef17edc80dd38cc3bbb650f27c88ba9265a0d79b441b497");
     expect(original.profileDerivation).toBeUndefined();
     expect((await read({ changedDimensions: [] })).profileDigest).toBe(original.profileDigest);
     const declaration = { parentProfile: "experiment baseline", changedDimensions: ["memoryMode", "systemPrompt"] };
@@ -591,7 +593,7 @@ it("resolves Pi experiment IDs only to chat models in the selected Provider and 
     models: [{ modelId: "wire", endpoint: endpoint + "/native" }, { modelId: "ordinary" }, { modelId: "voice", mode: "audio_speech" }] };
   const claude = { ...runtime, backendId: "claude-code", apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES", models: [{ modelId: "experiment-model" }] };
   const route = { modelId: "experiment-model", wireModelId: "wire" }, second = { modelId: "alternate", wireModelId: "wire" };
-  const save = (piModelRoutes: typeof route[], runtimes = [runtime, claude]) => writeFile(file, JSON.stringify({ schemaVersion: 1,
+  const save = (piModelRoutes: typeof route[], runtimes = [runtime, claude]) => writeFile(file, JSON.stringify({ schemaVersion: 1, ...disabledMemory,
     provider: { providerId, displayName: "Experiment", runtimes }, piModelRoutes,
     defaultModels: runtimes.map(({ backendId }) => ({ providerId, backendId, modelId: route.modelId })) }));
   const read = (model?: string, backend = "pi") => readStandaloneProfile(file, model, "", backend);
@@ -632,9 +634,9 @@ it("binds scored native trial receipts to the original manifest, model, pair and
   expect(() => evaluationReport(manifest, [{ ...rows[0], cellId: rows[1]!.cellId }])).toThrow("trial identity");
   expect(() => pairedSummary([{ ...rows[0], pairId: "unrelated" }])).toThrow("trial identity");
   expect(() => pairedSummary([rows[0], { ...rows[1], manifestDigest: "f".repeat(64) }])).toThrow("different evaluation manifest");
-  const legacy = { taskId: "addition", modelId: "m", variantId: "plain", repetition: 1, reward: 0 };
-  expect(evaluationReport(manifest, [legacy])).toMatchObject({ trialCount: 1, paired: { incompletePairCount: 1 } });
-  const alpha = { ...legacy, variantId: "alpha", reward: 1 }, beta = { ...legacy, variantId: "Beta" };
+  const unpaired = { taskId: "addition", modelId: "m", variantId: "plain", repetition: 1, reward: 0 };
+  expect(evaluationReport(manifest, [unpaired])).toMatchObject({ trialCount: 1, paired: { incompletePairCount: 1 } });
+  const alpha = { ...unpaired, variantId: "alpha", reward: 1 }, beta = { ...unpaired, variantId: "Beta" };
   for (const rows of [[alpha, beta], [beta, alpha]]) {
     expect(pairedSummary(rows)).toMatchObject({ firstArmOnlyPass: 1, secondArmOnlyPass: 0 });
     expect(evaluationReport({ ...manifest, variants: [beta, alpha].map(row => ({ id: row.variantId, supportedModelIds: ["m"] })) }, rows).paired)
@@ -1257,7 +1259,7 @@ it("accepts optional external-proxy throughputCap in deployment profiles and inc
     }]
   };
   const read = async (extra: Record<string, unknown> = {}) => {
-    await writeFile(path, JSON.stringify({ schemaVersion: 1, provider, ...extra }));
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, ...disabledMemory, provider, ...extra }));
     return readStandaloneProfile(path);
   };
   try {
@@ -1285,7 +1287,7 @@ it("validates standalone permissionMode, sandbox safety gates, and retry lineage
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-permission-mode-"));
   const path = join(root, "profile.json");
   const makeProfile = (backendId: "pi" | "codex" | "claude-code", extra: Record<string, unknown> = {}) => ({
-    schemaVersion: 1,
+    schemaVersion: 1, ...disabledMemory,
     provider: {
       providerId: "perm-profile",
       displayName: "Local model",
@@ -1493,7 +1495,10 @@ it("settles early and runtime standalone failures into sanitized result and trac
       createRouterTransport((router) => {
         router.service(SettingsService, {
           getSettings: () => ({
-            settings: create(SettingsSnapshotSchema, { providers: opts.includeProvider ? [profile] : [] })
+            settings: create(SettingsSnapshotSchema, { providers: opts.includeProvider ? [profile] : [],
+            memory: { makerEnabled: false, makerSupport: CapabilitySupport.SUPPORTED, backends: [
+              { backendId: "pi", kind: BackendMemoryKind.COMPACTION_DIGEST, enabled: false, support: CapabilitySupport.SUPPORTED }
+            ] } })
           })
         });
         router.service(TargetService, {
@@ -1540,7 +1545,7 @@ it("settles early and runtime standalone failures into sanitized result and trac
           turns: [{ text: "hello", attachments: [] }],
           maximumBytes: 1024,
           prompt: undefined,
-          piProjectSkills: false,
+          piProjectSkills: false, memory: disabledMemory,
           trial: undefined,
           profileDigest: "a".repeat(64),
           projectContext: { status: "disabled" },
@@ -1555,7 +1560,8 @@ it("settles early and runtime standalone failures into sanitized result and trac
           transport: makeTransport({ includeProvider: false }),
           options: {},
           installCredential: async () => undefined,
-          submit: async () => undefined
+          submit: async (command: { payload?: { case?: string } }) => command.payload?.case === "updateMemorySettings"
+            ? { case: "acknowledgement", value: { accepted: true } } : undefined
         } as unknown as Parameters<typeof executeStandaloneTask>[9]
       )
     ).rejects.toThrow("was not confirmed");
@@ -1573,7 +1579,7 @@ it("settles early and runtime standalone failures into sanitized result and trac
         turns: [{ text: "hello", attachments: [] }],
         maximumBytes: 1024,
         prompt: undefined,
-        piProjectSkills: false,
+        piProjectSkills: false, memory: disabledMemory,
         trial: undefined,
         profileDigest: "a".repeat(64),
         projectContext: { status: "disabled" },
@@ -1589,6 +1595,7 @@ it("settles early and runtime standalone failures into sanitized result and trac
         options: {},
         installCredential: async () => undefined,
         submit: async (command: { payload?: { case?: string } }) => {
+          if (command.payload?.case === "updateMemorySettings") return { case: "acknowledgement", value: { accepted: true } };
           if (command.payload?.case === "createSession") throw new Error(`native boot error ${secret}`);
           return undefined;
         }
@@ -1625,7 +1632,7 @@ it("settles early and runtime standalone failures into sanitized result and trac
         turns: [{ text: "hello", attachments: [] }],
         maximumBytes: 1024,
         prompt: undefined,
-        piProjectSkills: false,
+        piProjectSkills: false, memory: disabledMemory,
         trial: undefined,
         profileDigest: "a".repeat(64),
         projectContext: { status: "disabled" },
@@ -1641,6 +1648,7 @@ it("settles early and runtime standalone failures into sanitized result and trac
         options: {},
         installCredential: async () => undefined,
         submit: async (command: { payload?: { case?: string } }, _signal?: AbortSignal, operationId?: string) => {
+          if (command.payload?.case === "updateMemorySettings") return { case: "acknowledgement", value: { accepted: true } };
           if (command.payload?.case === "createSession") {
             const { createSessionIdForOperation } = await import("./connect-services.js");
             expectedId = createSessionIdForOperation(operationId!);

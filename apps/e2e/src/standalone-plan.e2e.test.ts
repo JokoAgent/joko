@@ -21,13 +21,13 @@ it("preserves the original Claude Plan review and ends before submitting the fol
   try {
     const backendId = "claude-code", workspace = fixture.application.config.workspace, targetId = workspace.id + ":" + backendId;
     const path = join(fixture.rootDirectory, "planning.json");
-    await writeFile(path, JSON.stringify({ schemaVersion: 1, planMode: true, provider: { providerId: "plan-provider", displayName: "Plan model",
+    await writeFile(path, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, planMode: true, provider: { providerId: "plan-provider", displayName: "Plan model",
       runtimes: [{ backendId, endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`, apiKeyEnvironment: "FIXTURE_INFERENCE_KEY",
         apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES", models: [{ modelId: REAL_PI_MODEL_ID }] }] } }));
     const selected = await readStandaloneProfile(path, REAL_PI_MODEL_ID, "cred_plan_test");
     const { result } = await executeStandaloneTask(fixture.application, targetId, selected.profile, REAL_PI_MODEL_ID, "test-plan-credential", {
       turns: [{ text: first, attachments: [] }, { text: following, attachments: [] }], maximumBytes: 1024, prompt: undefined,
-      piProjectSkills: false, planMode: selected.planMode, trial: undefined, profileDigest: selected.profileDigest,
+      piProjectSkills: false, memory: selected.memory, planMode: selected.planMode, trial: undefined, profileDigest: selected.profileDigest,
       projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
     }, 40_000, new AbortController().signal, JSON.stringify);
     expect(repliedWithTool).toBe(true);

@@ -27,13 +27,13 @@ const distinctIds = z.array(id).refine(values => new Set(values).size === values
 const featureConstraint = z.object({ type: z.literal("mutuallyExclusive"), features: distinctIds.min(2), harnesses: distinctIds.min(1).optional() });
 const catalogSchema = z.object({
   schemaVersion: z.literal(1), contractVersion: z.literal(1),
-  features: z.record(id, feature), constraints: z.array(featureConstraint).default([]),
-  harnesses: z.array(z.object({ backend: id, transport: id, features: z.array(id), adapterSupported: z.boolean(), agentVersion: standaloneAgentVersion.optional() })).min(1)
+  features: z.record(id, feature), constraints: z.array(featureConstraint),
+  harnesses: z.array(z.object({ backend: id, transport: id, features: z.array(id), adapterSupported: z.boolean(), agentVersion: standaloneAgentVersion })).min(1)
 });
 
 export function discoverStandaloneCatalog(manifest: unknown) {
   const parsed = z.object({ schemaVersion: z.literal(1), platform: z.literal("linux-x64"), capabilityCatalog: catalogSchema,
-    hostInstructionsDigest: standaloneSha256.optional() }).safeParse(manifest);
+    hostInstructionsDigest: standaloneSha256 }).safeParse(manifest);
   if (!parsed.success) throw new Error("Choose a Linux x64 standalone package manifest with a v1 capability catalog.");
   const catalog = parsed.data.capabilityCatalog;
   const features = Object.fromEntries(Object.entries(catalog.features).map(([name, description]) => [name, {
@@ -55,11 +55,8 @@ export function discoverStandaloneCatalog(manifest: unknown) {
       throw new Error("The package feature constraint refers to an undeclared feature or Backend.");
     }
   }
-  // Older packages declared the two owners individually. Their native selection rule still applies.
-  const implicit = harnesses.filter(harness => harness.adapterSupported && memoryOwners.every(name => harness.features.includes(name))
-    && !catalog.constraints.some(rule => (!rule.harnesses || rule.harnesses.includes(harness.backend)) && memoryOwners.every(name => rule.features.includes(name))));
-  const constraints = [...catalog.constraints, ...standaloneMemoryConstraints(implicit.map(harness => harness.backend))];
-  return { schemaVersion: 1, contractVersion: 1, platform: parsed.data.platform, harnesses, features, constraints, hostInstructionsDigest: parsed.data.hostInstructionsDigest };
+  return { schemaVersion: 1, contractVersion: 1, platform: parsed.data.platform, harnesses, features,
+    constraints: catalog.constraints, hostInstructionsDigest: parsed.data.hostInstructionsDigest };
 }
 
 if (import.meta.main) {

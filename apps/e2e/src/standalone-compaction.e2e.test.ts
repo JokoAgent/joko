@@ -49,23 +49,23 @@ it.each(["pi", "claude-code"])("adopts the standalone profile threshold in the a
         systemPromptFile: "instructions.md", expectedSystemPromptDigest: systemPromptDigest }));
       return readStandaloneProfile(file, REAL_PI_MODEL_ID, "cred_standalone_threshold");
     };
-    const legacy = await read(), disabled = await read({ enabled: false });
-    expect(legacy.compaction).toBeUndefined();
+    const unconfigured = await read(), disabled = await read({ enabled: false });
+    expect(unconfigured.compaction).toBeUndefined();
     expect(disabled.compaction).toEqual({ enabled: false });
     for (const thresholdPct of [49, 96, ...(isPi ? [62.5] : [])]) await expect(read({ enabled: true, thresholdPct })).rejects.toThrow();
     if (isPi) {
       const codex = { ...provider, runtimes: [{ ...provider.runtimes[0], backendId: "codex", models: [{ modelId: REAL_PI_MODEL_ID }] }] };
-      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: true, thresholdPct: 80 } }));
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: codex, compaction: { enabled: true, thresholdPct: 80 } }));
       expect((await readStandaloneProfile(file)).compaction).toEqual({ enabled: true, thresholdPct: 80 });
-      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: true, thresholdPct: 62.5 } }));
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: codex, compaction: { enabled: true, thresholdPct: 62.5 } }));
       expect((await readStandaloneProfile(file)).compaction).toEqual({ enabled: true, thresholdPct: 62.5 });
-      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: true, thresholdPct: 95.1 } }));
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: codex, compaction: { enabled: true, thresholdPct: 95.1 } }));
       await expect(readStandaloneProfile(file)).rejects.toThrow();
-      await writeFile(file, JSON.stringify({ schemaVersion: 1, provider: codex, compaction: { enabled: false } }));
+      await writeFile(file, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: codex, compaction: { enabled: false } }));
       expect((await readStandaloneProfile(file)).backendId).toBe("codex");
     }
     const selected = await read({ enabled: true, thresholdPct: percent });
-    expect(selected.profileDigest).not.toBe(legacy.profileDigest);
+    expect(selected.profileDigest).not.toBe(unconfigured.profileDigest);
     expect(selected.profileDigest).not.toBe(disabled.profileDigest);
     const workspace = fixture.application.config.workspace;
     const approvals: { sessionId: string; runId: string; attemptId: string; serverId: string; toolName: string }[] = [];

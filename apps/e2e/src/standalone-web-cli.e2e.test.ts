@@ -115,10 +115,10 @@ it("keeps the original standalone Pi turn when the supervisor interrupts from th
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`,
       apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
     }] }));
-    const { profile } = await readStandaloneProfile(path, REAL_PI_MODEL_ID, "cred_standalone_interrupt");
+    const { profile, memory } = await readStandaloneProfile(path, REAL_PI_MODEL_ID, "cred_standalone_interrupt");
     const answer = await executeStandaloneTask(fixture.application, fixture.application.config.workspace.id, profile, REAL_PI_MODEL_ID, "private-fixture-key", {
       turns: ["Hold the first turn", "Never submit this turn"].map(text => ({ text, attachments: [] })),
-      maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined, profileDigest: "", projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
+      maximumBytes: 1024, prompt: undefined, piProjectSkills: false, memory, trial: undefined, profileDigest: "", projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
     }, null, stop.signal, JSON.stringify);
     expect(answer.result).toMatchObject({ status: "interrupted", turns: [{ runId: expect.any(String), queueItemId: expect.any(String), state: "interrupted" }] });
     expect(answer.trace).toContain(answer.result.turns[0].runId);
@@ -147,9 +147,9 @@ it.each(["native silence", "active deadline", "external supervision"] as const)(
         backendId: "pi", keyless: true, apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${fixture.providerPort}/v1`,
         models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
       }] }));
-      const { profile, profileDigest } = await readStandaloneProfile(file);
+      const { profile, memory, profileDigest } = await readStandaloneProfile(file);
       const { result, trace } = await executeStandaloneTask(fixture.application, fixture.application.config.workspace.id, profile, REAL_PI_MODEL_ID, undefined, {
-        turns: [{ text: "Answer from the original turn.", attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false,
+        turns: [{ text: "Answer from the original turn.", attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false, memory,
         trial: undefined, profileDigest, projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
       }, limits.timeoutMs, new AbortController().signal, JSON.stringify);
       const turn = result.turns[0];
@@ -193,11 +193,11 @@ it("records the admitted trial inputs while the native Pi read tool uses the liv
     const modelEndpoint = `http://127.0.0.1:${fixture.providerPort}/v1`;
     const comparison = { parentProfile: "original-tree", changedDimensions: ["projectContext", "modelRoute"] };
     const route = { modelId: "frozen-tree-model", wireModelId: REAL_PI_MODEL_ID };
-    await writeFile(profilePath, JSON.stringify({ schemaVersion: 1, ...comparison, piModelRoutes: [route], provider: { providerId: "working-tree", displayName: "Trial workspace", runtimes: [{
+    await writeFile(profilePath, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, ...comparison, piModelRoutes: [route], provider: { providerId: "working-tree", displayName: "Trial workspace", runtimes: [{
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: modelEndpoint + "/unused",
       apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, endpoint: modelEndpoint, contextWindowTokens: "16384", maximumOutputTokens: "1024" }]
     }] } }));
-    const { profile, profileDigest, configuredRoute, profileDerivation, wireModelId, selectedModelId } = await readStandaloneProfile(profilePath, route.modelId, "cred_standalone_working_tree");
+    const { profile, memory, profileDigest, configuredRoute, profileDerivation, wireModelId, selectedModelId } = await readStandaloneProfile(profilePath, route.modelId, "cred_standalone_working_tree");
     const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "tree", revision: "operator-v1", taskIds: ["read"] },
       variants: [{ id: "pi", supportedModelIds: [route.modelId] }], modelIds: [route.modelId], repetitions: 1, seed: 1 };
     const trial = frozenTrialDefinition(manifest, evaluationPlan(manifest, "plain").cells[0].cellId);
@@ -207,7 +207,7 @@ it("records the admitted trial inputs while the native Pi read tool uses the liv
     const turns = await inspectStandaloneTurns(fixture.application.workspaces, ws.id,
       [{ text: prompt, attachments: [{ type: "file", path: "attached.txt" }] }], 1024, false, signal);
     const { result } = await executeStandaloneTask(fixture.application, ws.id, profile, wireModelId, "private-fixture-key", {
-      turns, maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial, profileDigest, profileDerivation,
+      turns, maximumBytes: 1024, prompt: undefined, piProjectSkills: false, memory, trial, profileDigest, profileDerivation,
       piModelRoute: { modelId: selectedModelId, wireModelId }, projectContext: { status: "disabled" },
       agentVersion: "fixture", openOutput: async () => {
         await writeFile(join(ws.root, "attached.txt"), "Changed after the attachment was materialized.");
@@ -291,15 +291,15 @@ it.each(standaloneMcpBackends)("fences an external standalone MCP tool to its na
       apiCompatibility: anthropic ? "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES" : "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS",
       endpoint: `http://127.0.0.1:${fixture.providerPort}` + (anthropic ? "" : "/v1"), apiKeyEnvironment: "FIXTURE_KEY",
       models: [model] }] };
-    await writeFile(file, JSON.stringify({ schemaVersion: 1, provider, mcpServers: [remote.entry] }));
-    const { mcpServers, profile } = await readStandaloneProfile(file, model.modelId, "cred_mcp_standalone");
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider, mcpServers: [remote.entry] }));
+    const { mcpServers, profile, memory } = await readStandaloneProfile(file, model.modelId, "cred_mcp_standalone");
     const signal = new AbortController().signal, owner = connectStandaloneTask(fixture.application, signal);
     const mcp = await provisionStandaloneMcp(owner, standaloneMcpBindings(mcpServers, remote.environment), backendId);
     const prompts: string[] = [];
     try {
       const targetId = fixture.application.config.workspace.id + (backendId === "pi" ? "" : ":" + backendId);
       const { result, trace } = await executeStandaloneTask(fixture.application, targetId, profile, model.modelId, "separate-inference-key",
-        { turns: [{ text: "Use the marker tool.", attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined,
+        { turns: [{ text: "Use the marker tool.", attachments: [] }], maximumBytes: 1024, prompt: undefined, piProjectSkills: false, memory, trial: undefined,
           profileDigest: "", projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}, mcp,
           askMcp: async (request: string, choices: string[]) => {
             prompts.push(request);
@@ -531,7 +531,7 @@ taskIt("checks installed standalone profiles, command identities and frozen inpu
     const frozenDirectory = join(root, "frozen"), frozenProfile = join(frozenDirectory, "profile.json");
     const frozenPrompt = join(frozenDirectory, "prompt.md"), frozenLock = join(frozenDirectory, "profile.lock.json");
     const prompt = "Follow the frozen prompt.";
-    const frozenDocument = JSON.stringify({ schemaVersion: 1, systemPromptFile: "prompt.md", provider: { ...input, runtimes: [
+    const frozenDocument = JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, systemPromptFile: "prompt.md", provider: { ...input, runtimes: [
       input.runtimes[0], { ...input.runtimes[0], backendId: "claude-code", apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES",
         models: [{ modelId: "text-model" }] }
     ] } });
@@ -795,7 +795,7 @@ taskIt("plans and reports paired standalone trials from two completed native tas
     const profile = join(root, "provider.json"), endpoint = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
     const comparison = { parentProfile: "paired-baseline", changedDimensions: ["modelRoute"] };
     const piRoute = { modelId: REAL_PI_MODEL_ID, wireModelId: "pi-fixture-wire-model" };
-    await writeFile(profile, JSON.stringify({ schemaVersion: 1, ...comparison, piModelRoutes: [piRoute], defaultModels: manifest.variants.map(({ id: backendId }) =>
+    await writeFile(profile, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, ...comparison, piModelRoutes: [piRoute], defaultModels: manifest.variants.map(({ id: backendId }) =>
       ({ backendId, providerId: "paired-local", modelId: "ordinary-default" })),
     provider: { providerId: "paired-local", displayName: "Local trial Provider", runtimes: manifest.variants.map(({ id }) => ({
       backendId: id, apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES", endpoint, apiKeyEnvironment: "JOKO_PAIRED_FIXTURE_KEY",
@@ -1055,7 +1055,7 @@ syncBuiltinESMExports();
     await writeFile(join(unselected, "SKILL.md"), "---\nname: unselected-pi-rule\ndescription: Unselected project rule description.\n---\n");
     await writeFile(turns, JSON.stringify(["First owned standalone prompt",
       { text: "Second owned standalone prompt", attachments: [{ type: "image", path: "pixel.png", mimeType: "image/png" }] }]));
-    await writeFile(profile, JSON.stringify({ schemaVersion: 1, piProjectSkills: true, piProjectSkillRoots: [".agents/skills"], compaction: { enabled: true, thresholdPct: 78 },
+    await writeFile(profile, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, piProjectSkills: true, piProjectSkillRoots: [".agents/skills"], compaction: { enabled: true, thresholdPct: 78 },
       inputPolicy: { attachments: true, workspaceOnly: true }, provider: {
       providerId: "standalone-fixture", displayName: "Standalone fixture", runtimes: [{
       backendId: "pi", apiCompatibility: "PROVIDER_API_COMPATIBILITY_OPENAI_COMPLETIONS", endpoint: `http://127.0.0.1:${address.port}/v1`,
@@ -1154,7 +1154,7 @@ taskIt("records external SIGTERM against the original standalone turn and replac
         apiKeyEnvironment: "JOKO_FIXTURE_KEY", models: [{ modelId: REAL_PI_MODEL_ID, contextWindowTokens: "16384", maximumOutputTokens: "1024",
           inputCostMicrosPerMillion: "10000000", outputCostMicrosPerMillion: "20000000" }] }
     ] };
-    await writeFile(join(root, "profile.json"), JSON.stringify({ schemaVersion: 1, provider: providerProfile, throughputCap }));
+    await writeFile(join(root, "profile.json"), JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: providerProfile, throughputCap }));
     await writeFile(join(root, "turns.json"), JSON.stringify(["Hold the first turn", "Must remain unsent"]));
     const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
     const loader = staged ? [] : ["--import", import.meta.resolve("tsx"), standaloneCliEntry];
@@ -1207,7 +1207,7 @@ taskIt("records external SIGTERM against the original standalone turn and replac
     await expect(stat(join(root, "unlocked"))).rejects.toMatchObject({ code: "ENOENT" });
     await mkdir(join(root, "different-throughput"));
     const changedProfile = "different-throughput/profile.json";
-    await writeFile(join(root, changedProfile), JSON.stringify({ schemaVersion: 1, provider: providerProfile,
+    await writeFile(join(root, changedProfile), JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: providerProfile,
       throughputCap: { ...throughputCap, outputTokensPerSecond: 60 } }));
     const changedCap = JSON.parse((await invoke("profile", "freeze", "--profile", changedProfile)).stdout);
     expect(changedCap.profileDigest).not.toBe(frozen.profileDigest);

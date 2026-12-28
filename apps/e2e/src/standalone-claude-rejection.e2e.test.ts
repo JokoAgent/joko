@@ -22,20 +22,20 @@ it("preserves the original rejected Claude trial after admitting a frozen worksp
     await writeFile(join(workspace.root, file), note);
     const profileFile = join(fixture.rootDirectory, "deployment.json");
     const backendId = "claude-code", providerId = "standalone-local", endpoint = "http://127.0.0.1:" + fixture.providerPort;
-    await writeFile(profileFile, JSON.stringify({ schemaVersion: 1, provider: { providerId, displayName: "Standalone", runtimes: [{ backendId,
+    await writeFile(profileFile, JSON.stringify({ schemaVersion: 1, makerMemory: false, nativeMemory: false, provider: { providerId, displayName: "Standalone", runtimes: [{ backendId,
       endpoint: endpoint + "/unused-runtime", apiKeyEnvironment: "JOKO_NATIVE_FIXTURE_KEY", apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES",
       models: [{ modelId: REAL_PI_MODEL_ID, endpoint }, { modelId: "other-model" }] }] },
       defaultModels: [{ providerId, backendId, modelId: REAL_PI_MODEL_ID }], projectContext: true, inputPolicy: { attachments: true, workspaceOnly: true } }));
     const manifest = { schemaVersion: 1, board: "same-model-harness", dataset: { name: "native", revision: "1", taskIds: ["task"] },
       variants: [{ id: backendId, supportedModelIds: [REAL_PI_MODEL_ID] }], modelIds: [REAL_PI_MODEL_ID], repetitions: 1, seed: 1, retry: { agent: 0, infra: 1 } };
     const trial = frozenTrialDefinition(manifest, evaluationPlan(manifest, "plain").cells[0].cellId);
-    const { features, profile, profileDigest } = await readStandaloneProfile(profileFile, trial.cell.modelId, "cred_native_trial", backendId);
+    const { features, profile, memory, profileDigest } = await readStandaloneProfile(profileFile, trial.cell.modelId, "cred_native_trial", backendId);
     const turns = await inspectStandaloneTurns(fixture.application.workspaces, workspace.id, [{ text, attachments: [{ type: "file", path: file }] }],
       features.inputPolicy.maxFileBytes, false, signal);
     const { prompt, ...projectContext } = await standaloneProjectContext(fixture.application.workspaces, workspace, true, signal);
     let outputOpened = false;
     const { result, trace } = await executeStandaloneTask(fixture.application, workspace.id + ":" + backendId, profile, trial.cell.modelId, "standalone-native-private-key",
-      { turns, maximumBytes: features.inputPolicy.maxFileBytes, prompt, piProjectSkills: false, trial, profileDigest, projectContext,
+      { turns, maximumBytes: features.inputPolicy.maxFileBytes, prompt, piProjectSkills: false, memory, trial, profileDigest, projectContext,
         agentVersion: "fixture", openOutput: async () => { outputOpened = true; } }, 45_000, signal, JSON.stringify);
     expect(outputOpened).toBe(true);
     expect(fixture.providerRequests.some(request => request.body.model === REAL_PI_MODEL_ID && JSON.stringify(request.body.messages).includes(file))).toBe(true);

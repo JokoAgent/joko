@@ -393,7 +393,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     systemPromptDigest?: string;
     profileDerivation?: StandaloneProfileDerivation | undefined;
     piModelRoute?: StandalonePiModelRoute | undefined;
-    memory?: StandaloneMemory | undefined;
+    memory: StandaloneMemory;
     permissionMode?: StandalonePermissionMode | undefined;
     containerSandbox?: boolean | undefined;
     unsafeAllowUnsandboxedBypass?: boolean | undefined;
@@ -430,11 +430,11 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     await connection.installCredential(profile.providerId, runtime.credentialReferenceId, "Standalone task API key", contract.CredentialKind.API_KEY, key);
   }
   await submit({ payload: { case: "upsertProvider", value: { provider: profile } } });
-  if (input.memory) await saveStandaloneMemory(input.memory, backendId, connection);
+  await saveStandaloneMemory(input.memory, backendId, connection);
   const settingsService = createClient(contract.SettingsService, transport);
   const settings = await readStandaloneSettings(async readSignal => (await settingsService.getSettings({}, { ...options, signal: readSignal })).settings,
-    signal, input.memory ? backendId : undefined);
-  const memory = input.memory && standaloneMemoryReceipt(input.memory, backendId, settings?.memory);
+    signal, backendId);
+  const memory = standaloneMemoryReceipt(input.memory, backendId, settings?.memory);
   const savedProvider = settings?.providers.find(provider => provider.providerId === profile.providerId);
   const savedRuntime = savedProvider && providerEntryFromProto(savedProvider).runtimes.find(candidate => candidate.backendId === backendId);
   if (!savedRuntime) throw new Error("The standalone Provider was not confirmed for the selected Backend.");
@@ -592,7 +592,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
       ...(input.profileDerivation && { profileDerivation: input.profileDerivation }),
       ...standaloneTrialUsage(results, status), ...grading, ...trialReceipt,
       ...(input.systemPromptDigest && { systemPromptDigest: input.systemPromptDigest }),
-      ...(memory && { memory }),
+      memory,
       ...(compaction && { compaction }),
       ...(input.throughputCap && { throughputCap: input.throughputCap }),
       ...((input.permissionMode !== undefined || input.planMode !== undefined) && { permissionMode: effectivePermissionMode }),

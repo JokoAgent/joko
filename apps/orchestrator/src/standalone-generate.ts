@@ -1,6 +1,6 @@
 import { CODEX_RESPONSES_EFFORTS } from "@joko/adapter-codex/cli-version";
 import { discoverStandaloneCatalog } from "./standalone-catalog.js";
-import { defaultInputPolicy, selectStandaloneFeatures } from "./standalone-deployment.js";
+import { defaultStandaloneFeatures, selectStandaloneFeatures } from "./standalone-deployment.js";
 import { standaloneMemorySelection } from "./standalone-memory.js";
 
 export interface StandaloneRouteOptions {
@@ -25,9 +25,7 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
     throw new Error("The selected Backend or package feature is unavailable to this profile generator.");
   }
   const requested = options.features ?? harness.features.filter(name => catalog.features[name]!.default === true).join(",");
-  const declaresMemory = harness.features.includes("makerMemory") || harness.features.includes("nativeMemory");
-  const settings = selectStandaloneFeatures(requested, { projectContext: false, inputPolicy: defaultInputPolicy,
-    ...(declaresMemory && { makerMemory: false, nativeMemory: false }) });
+  const settings = selectStandaloneFeatures(requested, defaultStandaloneFeatures);
   if ((settings.projectContext && !harness.features.includes("projectContext")) || (settings.inputPolicy.attachments && !harness.features.includes("attachments"))
     || (settings.piProjectSkills && !harness.features.includes("piProjectSkills"))
     || (settings.makerMemory && !harness.features.includes("makerMemory")) || (settings.nativeMemory && !harness.features.includes("nativeMemory"))) {
@@ -71,6 +69,6 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
       ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),
       ...(options["max-output-tokens"] ? { maximumOutputTokens: options["max-output-tokens"] } : {}) }]
   }] };
-  return { schemaVersion: 1, provider, ...settings, ...(harness.agentVersion ? { expectedAgentVersion: harness.agentVersion } : {}),
-    ...(catalog.hostInstructionsDigest ? { expectedHostInstructionsDigest: catalog.hostInstructionsDigest } : {}) };
+  return { schemaVersion: 1, provider, ...settings, expectedAgentVersion: harness.agentVersion,
+    expectedHostInstructionsDigest: catalog.hostInstructionsDigest };
 }

@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readFile, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
+import { ZodError } from "zod";
 import { create, fromJson, toBinary, toJson, type JsonValue } from "@bufbuild/protobuf";
 import { EntityVersionSchema, ModelInputModality, ProviderConfigurationSchema, ProviderKind, type ProviderConfiguration } from "@joko/contracts";
 import { isManagedChatModel, PI_MANAGED_PROVIDER_SUPPORT, PUBLISHED_PI_LOCAL_CLI, PUBLISHED_PI_PACKAGE_NAME, PUBLISHED_PI_PACKAGE_ROOT, supportedPiThinkingLevels, validatePiManagedProvider } from "@joko/adapter-pi";
@@ -22,7 +23,7 @@ import { assertStandaloneProfileLock, freezeStandaloneProfileLock, readStandalon
 import { readStandaloneProfilePrompt, rebaseStandalonePromptFile } from "./standalone-profile-prompt.js";
 import { publicProfileDerivation, readProfileDerivation } from "./standalone-profile-derivation.js";
 import { standaloneChatModel, standalonePiModelChoices } from "./standalone-pi-model-routes.js";
-import { defaultInputPolicy, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures, type StandalonePermissionMode, type StandaloneThroughputCap } from "./standalone-deployment.js";
+import { defaultStandaloneFeatures, selectStandaloneFeatures, standaloneBackendFeatures, standaloneDeployment, type StandaloneFeatures, type StandalonePermissionMode, type StandaloneThroughputCap } from "./standalone-deployment.js";
 import { assertSafeStandaloneBypassPolicy, standalonePermissionMode, standaloneSecuritySummary, standaloneSupportedPermissionModes, validateStandalonePermissionConfig } from "./standalone-permission.js";
 import { assertStandalonePlanMode } from "./standalone-plan.js";
 import { standaloneTurnLimit } from "./standalone-input.js";
@@ -108,7 +109,7 @@ async function profileLockEvidence(selected: Awaited<ReturnType<typeof resolveSt
 
 function resolveStandaloneProfile(document: JsonValue, model?: string, credentialReferenceId = "", backend?: string) {
   let input: ProviderConfiguration;
-  let features: StandaloneFeatures = { projectContext: false, inputPolicy: defaultInputPolicy };
+  let features: StandaloneFeatures = defaultStandaloneFeatures;
   let defaults: NonNullable<ReturnType<typeof standaloneDeployment.parse>["defaultModels"]> = [];
   let mcpServers: StandaloneMcpServer[] | undefined;
   let expectedAgentVersion: string | undefined;
@@ -140,11 +141,16 @@ function resolveStandaloneProfile(document: JsonValue, model?: string, credentia
       mcpServers = settings.mcpServers;
       features = { projectContext: settings.projectContext, inputPolicy: settings.inputPolicy, ...(settings.piProjectSkills ? { piProjectSkills: true } : {}),
         ...(settings.piProjectSkillRoots !== undefined && { piProjectSkillRoots: settings.piProjectSkillRoots }),
-        ...(settings.makerMemory !== undefined && { makerMemory: settings.makerMemory }), ...(settings.nativeMemory !== undefined && { nativeMemory: settings.nativeMemory }) };
+        makerMemory: settings.makerMemory, nativeMemory: settings.nativeMemory };
     } else {
       input = fromJson(ProviderConfigurationSchema, document);
     }
-  } catch { throw new Error("Choose a valid v1 standalone deployment profile or ProviderConfiguration."); }
+  } catch (error) {
+    if (error instanceof ZodError && error.issues.some(issue => issue.path[0] === "makerMemory" || issue.path[0] === "nativeMemory")) {
+      throw new Error("Declare makerMemory and nativeMemory as booleans in the deployment profile.");
+    }
+    throw new Error("Choose a valid v1 standalone deployment profile or ProviderConfiguration.");
+  }
   const profileDerivation = readProfileDerivation(deployment?.parentProfile, deployment?.changedDimensions);
   if (expectedAgentVersion !== undefined && input.runtimes.length !== 1) throw new Error("A pinned agent version requires exactly one Backend in the deployment profile.");
   if (new Set(input.runtimes.map(runtime => runtime.backendId)).size !== input.runtimes.length) throw new Error("Duplicate Backend in provider profile.");
@@ -337,7 +343,7 @@ export async function runStandaloneProfileCommand(command: StandaloneProfileComm
     + "\nA deployment can declare its parentProfile label and a nonempty changedDimensions list. They identify the operator's declared comparison."
     + '\nA Pi deployment can declare piModelRoutes with modelId (the experiment selection) and wireModelId (a chat model in its Pi Provider configuration).'
     + "\nDeployment profiles may declare systemPromptFile beside the profile or as an absolute path, and optionally expectedSystemPromptDigest (SHA-256). A bundle: resource requires --bundle-dir <directory>."
-    + "\nChoose makerMemory or nativeMemory with --features, or declare both booleans in a deployment. Codex and Claude support one memory owner at a time. On Pi, nativeMemory controls compaction digests when Maker Memory is enabled. These settings belong to this task's private service."
+    + "\nChoose makerMemory or nativeMemory with --features. Deployment profiles require both booleans. Codex and Claude support one memory owner at a time. On Pi, nativeMemory controls compaction digests when Maker Memory is enabled. These settings belong to this task's private service."
     + '\nA Pi deployment can set piProjectSkillRoots, for example [".agents/skills","experiments/skills"]. Custom roots are relative to the Git checkout. Only SKILL.md packages inside the registered working directory can be approved. The .pi/skills and .agents/skills selectors use that working directory.'
     + '\nA deployment can declare permissionMode (ask, auto, bypassPermissions, and acceptEdits on Claude Code). Full-access bypassPermissions requires --trust-workspace and containerSandbox=true (or explicit unsafeAllowUnsandboxedBypass=true / JOKO_STANDALONE_ALLOW_UNSANDBOXED_BYPASS=1 in a controlled environment).'
     + '\nA Codex or Claude Code deployment can set planMode to true to start its native Session in Plan mode with the ASK permission policy.'

@@ -37,7 +37,7 @@ it("runs the explicit standalone keyless Pi Provider through its original owner 
     expect(standaloneApiKey(selected.profile)).toBeUndefined();
     const workspace = fixture.application.config.workspace;
     const { result } = await executeStandaloneTask(fixture.application, workspace.id, selected.profile, REAL_PI_MODEL_ID, undefined, {
-      turns: [text, "Confirm the same local route is still selected."].map(text => ({ text, attachments: [] })), maximumBytes: 1024, prompt: undefined, piProjectSkills: false, trial: undefined,
+      turns: [text, "Confirm the same local route is still selected."].map(text => ({ text, attachments: [] })), maximumBytes: 1024, prompt: undefined, piProjectSkills: false, memory: selected.memory, trial: undefined,
       profileDigest: selected.profileDigest, projectContext: { status: "disabled" }, agentVersion: "", openOutput: async () => {}
     }, 40_000, new AbortController().signal, JSON.stringify);
     expect(result).toMatchObject({ backendId: "pi", status: "completed", inputTokens: 2000, outputTokens: 500, cacheTokens: 0,
