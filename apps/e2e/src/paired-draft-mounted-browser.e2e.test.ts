@@ -1,7 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { Code } from "@connectrpc/connect";
 import { DeviceKind } from "@joko/contracts";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it } from "vitest";
@@ -65,7 +64,12 @@ mounted("keeps consecutive paired revisions, clears and structured route referen
         .toMatchObject({ revision: 4n, draft: { spans: [{ value: { case: "text", value: text } }] } });
 
       const routes = await mobileEditor.writeRoutes(4n, "docs");
-      await expect(mobileClients.composerDraft.getComposerDraft({ ...scope, includeDraft: true })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(routes.revision).toBe(5n);
+      for (const client of [mobileClients, manager.clients]) {
+        const { state } = await client.composerDraft.getComposerDraft({ ...scope, includeDraft: true });
+        expect(state?.revision).toBe(routes.revision);
+        expect(state?.draft).toEqual(routes.draft);
+      }
       const references = routes.draft.spans.flatMap(span => span.value.case === "routeReference" ? [span.value.value] : []);
       for (const reference of references) {
         const chip = editor.locator(`.composer-route-reference-chip[data-kind="${reference.kind}"]`);
