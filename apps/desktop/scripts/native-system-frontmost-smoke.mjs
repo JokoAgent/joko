@@ -268,7 +268,8 @@ async function runNativeFrontmostSmoke(configuration) {
       const index = windows.findIndex(containsInput);
       assert.ok(index >= 0 && hasInput(windows[index]), "Missing the foreground text control in the native window stack.");
       const [hit] = await windows.elements(index, x, y);
-      assert.ok(hit && hasInput(hit), "The foreground UI Automation hit did not include the text control.");
+      assert.ok(hit, "The original foreground window was unavailable to UI Automation.");
+      assert.ok(hasInput(hit), `UI Automation returned ${hit.length / 4 - 1} descendants without the exact text control.`);
       const target = input.runner.captureTarget();
       assert.equal(target.nativeId, ready.first.nativeId);
       assert.equal(target.processId, child.pid);

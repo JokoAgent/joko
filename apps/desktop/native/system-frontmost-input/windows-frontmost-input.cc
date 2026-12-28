@@ -77,21 +77,30 @@ void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, d
   using Clock = std::chrono::steady_clock;
   if (!MatchesFrame(owner) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
   struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-  ComPtr<IUIAutomation2> automation;
-  if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation))) ||
-      FAILED(automation->put_ConnectionTimeout(100)) || FAILED(automation->put_TransactionTimeout(100))) return;
+  ComPtr<IUIAutomation> automation;
+  ComPtr<IUIAutomation2> modern;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&modern)))) {
+    // Older providers need not implement both timeout setters.
+    modern->put_ConnectionTimeout(100);
+    modern->put_TransactionTimeout(100);
+    automation = modern;
+  } else if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation)))) {
+    return;
+  }
   ComPtr<IUIAutomationElement> current;
   ComPtr<IUIAutomationCondition> controls;
   ComPtr<IUIAutomationCacheRequest> cache;
-  if (FAILED(automation->ElementFromHandle(reinterpret_cast<HWND>(owner.window), &current)) || !current ||
-      FAILED(automation->get_ControlViewCondition(&controls)) || !controls ||
+  if (FAILED(automation->get_ControlViewCondition(&controls)) || !controls ||
       FAILED(automation->CreateCacheRequest(&cache)) || !cache ||
+      FAILED(cache->put_TreeFilter(controls.Get())) ||
       FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId)) || FAILED(cache->AddProperty(UIA_ControlTypePropertyId))) return;
-  layout.add(false, owner.x, owner.y, owner.width, owner.height);
+  const HWND root = reinterpret_cast<HWND>(owner.window);
+  if (!layout.add(false, owner.x, owner.y, owner.width, owner.height)) return;
   RECT preferred{};
   const auto deadline = Clock::now() + std::chrono::milliseconds(125);
   // Query this window's tree directly. ElementFromPoint would hit our overlay.
-  for (int depth = 0; depth < 24 && Clock::now() < deadline; ++depth) {
+  if (FAILED(automation->ElementFromHandle(root, &current))) current.Reset();
+  for (int depth = 0; current && depth < 24 && Clock::now() < deadline; ++depth) {
     ComPtr<IUIAutomationElementArray> children;
     int count = 0;
     if (FAILED(current->FindAllBuildCache(TreeScope_Children, controls.Get(), cache.Get(), &children)) ||
@@ -116,6 +125,29 @@ void SampleElements(CaptureLayout& layout, const LayoutOwner& owner, double x, d
     if (IsRectEmpty(&preferred) && SUCCEEDED(next->get_CachedControlType(&type)) && type == UIA_DocumentControlTypeId)
       preferred = candidate;
     current = next;
+  }
+  // A Win32 child can expose its own UIA provider without appearing in
+  // the parent's control view. Query it through UIA, never substitute the
+  // cached HWND bounds for an accessibility result.
+  if (layout.windows.front().size() == 4 && MatchesFrame(owner)) {
+    HWND child = root;
+    for (int depth = 0; depth < 6; ++depth) {
+      POINT local{static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y))};
+      if (!ScreenToClient(child, &local)) break;
+      HWND next = ChildWindowFromPointEx(child, local, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+      DWORD pid = 0;
+      if (!next || next == child || GetAncestor(next, GA_ROOT) != root ||
+          !GetWindowThreadProcessId(next, &pid) || pid != owner.pid) break;
+      child = next;
+    }
+    ComPtr<IUIAutomationElement> element;
+    RECT rect{};
+    if (child != root && SUCCEEDED(automation->ElementFromHandleBuildCache(child, cache.Get(), &element)) &&
+        element && SUCCEEDED(element->get_CachedBoundingRectangle(&rect)) &&
+        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom &&
+        GetAncestor(child, GA_ROOT) == root) {
+      layout.add(true, rect.left, rect.top, double(rect.right) - rect.left, double(rect.bottom) - rect.top);
+    }
   }
   if (!IsRectEmpty(&preferred))
     layout.add(false, preferred.left, preferred.top, preferred.right - preferred.left, preferred.bottom - preferred.top);
