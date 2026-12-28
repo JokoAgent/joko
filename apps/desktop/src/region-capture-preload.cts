@@ -31,6 +31,7 @@ if (process.isMainFrame) {
     endLive: (keepOutput: boolean, bytes?: Uint8Array) => ipcRenderer.invoke("joko:region-capture:live:end", keepOutput, bytes),
     recordingAction: (name: "copy" | "save") => ipcRenderer.invoke("joko:region-capture:recording:action", name),
     minimizeRecording: () => ipcRenderer.invoke("joko:region-capture:recording:minimize"),
+    minimizeEditor: () => ipcRenderer.invoke("joko:region-capture:editor:minimize"),
     onShortcutStop: (listener: () => void) => {
       const receive = () => listener();
       ipcRenderer.on("joko:region-capture:live:stop", receive);

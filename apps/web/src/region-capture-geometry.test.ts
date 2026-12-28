@@ -1,9 +1,20 @@
 import { expect, it, vi } from "vitest";
 import { WindowSelection } from "./region-capture-window.js";
+import { imageScale } from "./region-capture-viewport.js";
 import { adjustRegion, normalizedRegion, nudgeRegion, pixelRegion, regionHit, remapRegionPoint, type RegionHandle } from "./region-capture-geometry.js";
 
 const display = { width: 5095, height: 2871 }, viewport = { width: 2547.5, height: 1435.5 };
 const selection = { left: 200, top: 100, right: 520, bottom: 320 };
+
+it("fits long screenshots by width or by both axes without enlarging small images", () => {
+  const stage = { clientWidth: 832, clientHeight: 512 };
+  expect(imageScale("width", 1600, 16000, stage)).toBe(0.5);
+  expect(imageScale("fit", 1600, 16000, stage)).toBe(0.03);
+  expect(imageScale("fit", 160, 90, stage)).toBe(1);
+  expect(imageScale(1, 1600, 16000, stage)).toBe(1);
+  expect(imageScale(8, 1600, 16000, stage)).toBe(4);
+  expect(imageScale(0, 1600, 16000, stage)).toBe(0.01);
+});
 
 it("passes through both X11 holes and limits wheel choices to the topmost accepting subtree", () => {
   const back = { left: 0, top: 0, right: 0.98, bottom: 1 };

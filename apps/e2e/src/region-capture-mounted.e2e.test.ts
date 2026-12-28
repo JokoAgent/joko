@@ -469,6 +469,9 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
       },
       showLive: async () => {}, endLive: async (keep: boolean, bytes?: Uint8Array) => {
         preview = keep ? bytes : undefined;
+        if (keep && evidence.modes.at(-1) === "scroll" && (!bytes || new DataView(bytes.buffer).getUint32(20) !== 114)) {
+          throw new Error("Missing composed scrolling PNG");
+        }
       }, onShortcutStop: () => () => {}
     } });
   });
@@ -488,6 +491,30 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.evaluate(() => Reflect.get(window, "regionTest").draw(24));
   await page.getByText("Scroll within the selected area · 114 px").waitFor();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await page.getByText("160 × 114", { exact: true }).waitFor();
+  const editor = page.locator("#capture");
+  const zoom = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  expect(await page.locator("#fit-width").getAttribute("aria-pressed")).toBe("true");
+  await zoom("Zoom in");
+  expect(await editor.evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(192);
+  await zoom("Zoom out");
+  await zoom("Fit image");
+  expect(await page.locator("#fit-image").getAttribute("aria-pressed")).toBe("true");
+  await zoom("Actual size");
+  expect(await editor.evaluate(canvas => canvas.getBoundingClientRect().width)).toBe(160);
+  await page.setViewportSize({ width: 800, height: 440 });
+  for (let step = 0; step < 8; step++) await zoom("Zoom in");
+  await expect.poll(() => page.locator("#stage").evaluate(stage => stage.scrollHeight > stage.clientHeight)).toBe(true);
+  await page.locator("#stage").evaluate(stage => { stage.scrollTop = 90; });
+  const anchored = () => editor.evaluate(canvas => {
+    const bounds = canvas.getBoundingClientRect();
+    return (300 - bounds.top) / bounds.height;
+  });
+  const anchor = await anchored();
+  await editor.evaluate(canvas => canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, clientX: 400, clientY: 300, deltaY: 100, bubbles: true })));
+  expect(await anchored()).toBeCloseTo(anchor, 2);
+  expect(await page.locator("#editor-scale").textContent()).toBe("364%");
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("button", { name: "Attach to draft", exact: true }).click();
   await expect.poll(async () => (await evidence()).actions.at(-1)?.action).toBe("attach");
   expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(20)).toBe(114);

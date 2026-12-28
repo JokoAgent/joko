@@ -25,6 +25,7 @@ const capture = vi.hoisted(() => {
     setSkipTaskbar = noop;
     setMovable = noop;
     setResizable = noop;
+    setMinimumSize = noop;
     setContentProtection = noop;
     show = noop;
     minimize = noop;
@@ -185,6 +186,46 @@ it("keeps translation in the focused capture and resolves its target from the De
   owner = { ...owner, owner: "other" };
   expect(await call("action", "copy", capture.png)).toBe(false);
   expect(deliver).toHaveBeenCalledTimes(3);
+});
+
+it("detaches only a validated long image and keeps the editor bound to its original draft and dimensions", async () => {
+  const home = await mkdtemp(join(tmpdir(), "joko-scroll-"));
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const original = { owner: "node", documentOccurrence: "original" };
+  let node = original;
+  const deliver = vi.fn(() => true);
+  const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
+    dark: () => false, node: () => node, installResources: () => {}, canStopByShortcut: () => true,
+    translations: new ScreenshotTranslationStore(join(home, "target.json")), deliver,
+    fileClipboard: () => { throw new Error("No file transfer expected."); } });
+  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
+  host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
+  const call = async (name: keyof typeof REGION_CAPTURE_IPC, ...args: unknown[]) => handlers.get(REGION_CAPTURE_IPC[name])!(capture.event, ...args);
+  expect(await host.begin({ owner: original.owner, draftKey: "retained" })).toBe(true);
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  await expect(call("minimizeEditor")).rejects.toThrow();
+  await call("startLive", "scroll", false, false);
+  await expect(call("endLive", true)).rejects.toThrow();
+  const wrongHeight = Buffer.from(capture.png);
+  wrongHeight.writeUInt32BE(9, 20);
+  await expect(call("endLive", true, wrongHeight)).rejects.toThrow();
+  await call("endLive", true, capture.png);
+  host.retireSelection();
+  await expect(call("read")).rejects.toThrow();
+  await expect(call("listWindows")).rejects.toThrow();
+  await expect(call("startLive", "scroll", false, false)).rejects.toThrow();
+  await expect(call("action", "copy", wrongHeight)).rejects.toThrow();
+  capture.focused.mockReturnValueOnce(false);
+  await expect(call("minimizeEditor")).rejects.toThrow();
+  await call("minimizeEditor");
+  await call("setTranslation", "pt-PT");
+  node = { ...original, documentOccurrence: "other" };
+  expect(await call("action", "attach", capture.png)).toBe(false);
+  expect(deliver).not.toHaveBeenCalled();
+  node = original;
+  expect(await call("action", "attach", capture.png)).toBe(true);
+  expect(deliver).toHaveBeenCalledWith(original, expect.objectContaining({ action: "attach", draftKey: "retained" }));
+  await expect(call("action", "attach", capture.png)).rejects.toThrow();
 });
 
 it("detaches a validated recording from the screen and only copies the frozen preview until retirement", async () => {

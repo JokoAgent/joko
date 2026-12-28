@@ -40,6 +40,16 @@
         <button id="windows" data-label="windows" type="button">Choose a window</button>
         <select id="window-choices" aria-label="Choose a window" hidden></select>
       </div>
+      <div id="viewport-actions" hidden>
+        <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+        <output id="editor-scale" aria-live="polite"></output>
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+        <button id="fit-width" data-label="fitWidth" type="button">Fit width</button>
+        <button id="fit-image" data-label="fit" type="button">Fit image</button>
+        <button id="actual-size" data-label="actual" type="button">Actual size</button>
+        <span id="editor-dimensions"></span>
+        <button id="minimize-editor" data-label="minimize" type="button" hidden>Minimize</button>
+      </div>
       <div id="edit-actions" hidden>
         <button id="reselect" data-label="reselect" type="button" hidden>Reselect</button>
         <button id="pen" aria-pressed="false" data-label="pen" type="button">Draw</button>

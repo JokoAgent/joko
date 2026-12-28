@@ -1,4 +1,5 @@
 import { createRegionFrame } from "./region-capture-frame.js";
+import { mountImageViewport } from "./region-capture-viewport.js";
 import { WindowSelection } from "./region-capture-window.js";
 import { createCaptureInk } from "./region-capture-ink.js";
 import { markSize } from "./region-capture-annotations.js";
@@ -25,6 +26,7 @@ let hover = new WindowSelection();
 let busy = false;
 let frozen = false;
 let scrollingResult = false;
+let releaseViewport;
 let pendingPaint = 0;
 let activeRecording;
 let recordedBlob;
@@ -76,6 +78,7 @@ const chinese = {
   unavailable: "无法完成截图操作。", noWindows: "没有可截取的窗口。", select: "选择窗口", closed: "操作未完成。",
   scroll: "滚动截图", video: "录制视频", audio: "音频", microphone: "麦克风", systemAudio: "电脑声音",
   videoFormat: "视频格式", replay: "重新播放", minimize: "最小化", saved: "已保存", copied: "已复制",
+  fitWidth: "适应宽度", fit: "适应窗口", actual: "原始大小",
   playbackFailed: "无法预览录制内容，仍可保存文件。", videoFailed: "无法录制 MP4，请检查权限或尝试 WebM。",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
@@ -510,14 +513,28 @@ async function finishRecording() {
       const png = new Uint8Array(await result.arrayBuffer());
       if (pageHidden) return;
       const head = new DataView(png.buffer);
-      ink.clear();
-      await showImage({ png, width: head.getUint32(16), height: head.getUint32(20) });
-      await bridge.endLive(true);
+      const previous = picture;
+      try {
+        await showImage({ png, width: head.getUint32(16), height: head.getUint32(20) });
+        await bridge.endLive(true, png);
+      } catch (error) {
+        picture = previous;
+        canvas.width = previous.naturalWidth;
+        canvas.height = previous.naturalHeight;
+        throw error;
+      }
       if (pageHidden) return;
       canRecord = false;
+      frozen = false;
+      region.dispose();
+      ink.clear();
+      hover = new WindowSelection();
       scrollingResult = true;
+      view.toggleAttribute("data-long-image", true);
+      element("minimize-editor").hidden = !bridge.minimizeEditor;
       changeMode("edit");
-      element("copy").focus();
+      releaseViewport = mountImageViewport(stage, canvas, ink.updatePlacement);
+      element("copy").focus({ preventScroll: true });
     } else {
       const bytes = new Uint8Array(await result.arrayBuffer());
       if (pageHidden) return;
@@ -566,6 +583,9 @@ element("replay-recording").addEventListener("click", () => {
   playbackUrl = URL.createObjectURL(recordedBlob);
   element("animation").src = playbackUrl;
 });
+element("minimize-editor").addEventListener("click", () => {
+  if (mode === "edit" && scrollingResult && !busy) void bridge.minimizeEditor?.().catch(() => notice(copy.unavailable));
+});
 element("minimize-recording").addEventListener("click", () => {
   if (mode === "recording" && !busy) void bridge.minimizeRecording?.().catch(() => notice(copy.unavailable));
 });
@@ -598,6 +618,7 @@ window.addEventListener("pagehide", () => {
   clearShortcut?.();
   clearTranslation?.();
   clearPin?.();
+  releaseViewport?.();
   region.dispose();
   ink.dispose();
   clearTimeout(noticeTimer);
@@ -620,7 +641,11 @@ try {
   for (const item of document.querySelectorAll("[data-label]")) {
     if (local && chinese[item.dataset.label]) item.textContent = chinese[item.dataset.label];
   }
-  if (local) element("mark-editor").setAttribute("aria-label", "编辑标注");
+  if (local) {
+    element("mark-editor").setAttribute("aria-label", "编辑标注");
+    element("zoom-in").setAttribute("aria-label", "放大");
+    element("zoom-out").setAttribute("aria-label", "缩小");
+  }
   element("window-choices").setAttribute("aria-label", copy.select);
   lastRegion = initial.lastRegion;
   hover = new WindowSelection(initial.windows, initial.inspectElements ? bridge.elements : undefined, paintOnFrame);

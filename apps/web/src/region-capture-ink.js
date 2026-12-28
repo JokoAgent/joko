@@ -213,7 +213,7 @@ export function createCaptureInk({ canvas, position, paint, enabled }) {
   window.addEventListener("resize", updatePlacement);
 
   return {
-    begin, move, end, finishText,
+    begin, move, end, finishText, updatePlacement,
     get editing() { return !!editing; },
     dispose() { observer.disconnect(); window.removeEventListener("resize", updatePlacement); },
     movable(event) { return !editing && !tool && !(event.target === canvas && targetAt(event)); },
