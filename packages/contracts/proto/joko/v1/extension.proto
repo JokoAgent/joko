@@ -729,6 +729,9 @@ message ExtensionMainViewSurface {
   bool draft_enabled = 19;
   // Only for the approved plugin UI in its owning window.
   bool visibility_enabled = 20;
+  // Only the declared fields independently approved for this host view.
+  // Empty on older clients and on passive message/tool displays.
+  repeated string appearance_fields = 21;
 }
 
 message ExtensionFormOption {

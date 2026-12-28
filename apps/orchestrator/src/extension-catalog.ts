@@ -3,7 +3,7 @@ import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-m
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
-import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_APPEARANCE_FIELDS, extensionAppearancePermission, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
@@ -898,6 +898,7 @@ export class ExtensionCatalogManager {
             && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
           : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
             || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_HOST_UI_CONTEXT_PERMISSION
+            || EXTENSION_APPEARANCE_FIELDS.some(field => permission.id === extensionAppearancePermission(field))
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
@@ -1047,6 +1048,14 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
         : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false
     }] : []),
+    ...(hostUi.appearance?.fields ?? []).map(field => ({
+      id: extensionAppearancePermission(field),
+      label: field === "uiFont" ? "Interface font · 界面字体" : "Code font · 代码字体",
+      description: field === "uiFont"
+        ? "Read, change or reset the interface font and size on this device. · 读取、修改或重置本机的界面字体和字号。"
+        : "Read, change or reset the code font and size on this device. · 读取、修改或重置本机的代码字体和字号。",
+      kind: "confirmation" as const, required: false
+    })),
     ...(hostUi.capabilities?.includes("visibility") ? [{
       id: EXTENSION_HOST_UI_VISIBILITY_PERMISSION, label: "Show or hide the workspace · 显示或隐藏工作台",
       description: "Allow this plugin to show or hide parts of the workspace and its local desktop window. You can restore the interface at any time. · 允许插件显示或隐藏工作台区域及所在的本机桌面窗口。你可以随时恢复界面。",

@@ -1,5 +1,6 @@
 import { extname, posix } from "node:path";
 import {
+  EXTENSION_APPEARANCE_FIELDS, type ExtensionAppearanceField,
   isExtensionComposerAccept, type ExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
   type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration, parsePluginSettingFields, type PluginSettingField
 } from "@joko/contracts";
@@ -73,7 +74,8 @@ export interface ExtensionComposerPet {
 
 export interface ExtensionHostUiDescriptor {
   readonly settings?: readonly PluginSettingField[];
-  readonly capabilities?: readonly ("context" | "draft" | "visibility")[];
+  readonly capabilities?: readonly ("context" | "draft" | "visibility" | "appearance")[];
+  readonly appearance?: { readonly fields: readonly ExtensionAppearanceField[] };
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
   readonly commands?: readonly ExtensionHostUiCommand[];
@@ -687,11 +689,23 @@ export function acceptsAssistantSelection(item: ExtensionHostUiContribution) {
 
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
   const raw = requirePlainObject(value, "Extension host UI");
-  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings"], [], "Extension host UI");
+  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings", "appearance"], [], "Extension host UI");
   const settings = raw.settings === undefined ? [] : parsePluginSettingFields(raw.settings);
   if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || !raw.capabilities.length
-    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft" && item !== "visibility")))
+    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft" && item !== "visibility" && item !== "appearance")))
     throw new Error("Invalid extension host capabilities.");
+  let appearance: ExtensionHostUiDescriptor["appearance"];
+  if (raw.appearance !== undefined) {
+    const declaration = requirePlainObject(raw.appearance, "Extension appearance");
+    requireExactKeys(declaration, ["fields"], ["fields"], "Extension appearance");
+    const fields = declaration.fields;
+    if (!Array.isArray(fields) || !fields.length || fields.length > EXTENSION_APPEARANCE_FIELDS.length
+      || new Set(fields).size !== fields.length || !fields.every(item => EXTENSION_APPEARANCE_FIELDS.includes(item)))
+      throw new Error("Invalid extension appearance fields.");
+    appearance = { fields };
+  } else if (raw.capabilities?.includes("appearance")) {
+    appearance = { fields: [...EXTENSION_APPEARANCE_FIELDS] };
+  }
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
     requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");
     if (!isExtensionHostUiId(item.id) || item.scope !== undefined && item.scope !== "global" && item.scope !== "task") {
@@ -795,6 +809,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
     throw new Error("Extension host UI must declare a contribution, command, settings, task page or composer pet.");
   }
   return { views, contributions, ...(settings.length ? { settings } : {}), ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),
+    ...(appearance && { appearance }),
     ...(raw.capabilities === undefined ? {} : { capabilities: raw.capabilities }) };
 }
 

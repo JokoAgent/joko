@@ -55,6 +55,7 @@ export interface ExtensionMainViewAuthority {
     readonly contextEnabled?: true;
     readonly draftEnabled?: true;
     readonly visibilityEnabled?: true;
+    readonly appearanceFields?: readonly string[];
   };
   readonly settings?: ExtensionSettingsDescriptor;
   readonly mobileSettings?: true;
@@ -572,7 +573,9 @@ export class ExtensionMainViewManager {
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
       const lifecycleScript = surface.authority.mobileSettings ? MOBILE_SETTINGS_LIFECYCLE_SCRIPT
-        : surface.authority.hostUi?.visibilityEnabled ? hostViewLifecycleScript(surface.id, surface.authority.hostUi.hasSettings === true)
+        : surface.authority.hostUi?.visibilityEnabled || surface.authority.hostUi?.appearanceFields?.length
+          ? hostViewLifecycleScript(surface.id, surface.authority.hostUi.hasSettings === true,
+            !!surface.authority.hostUi.visibilityEnabled, !!surface.authority.hostUi.appearanceFields?.length)
         : surface.authority.hostUi?.hasSettings ? HOST_SETTINGS_LIFECYCLE_SCRIPT : EXTENSION_VIEW_LIFECYCLE_SCRIPT;
       const inlineStyle = input.method === "POST" && input.materializeAsset === "style" && input.inlineStyle !== undefined;
       if (input.method !== "GET" && input.method !== "HEAD" && !inlineStyle) throw new ExtensionMainViewError(405, "Extension main views allow only read requests.");

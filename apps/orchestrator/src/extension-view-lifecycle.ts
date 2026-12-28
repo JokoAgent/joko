@@ -1,9 +1,10 @@
 export const EXTENSION_VIEW_LIFECYCLE_ASSET = "__joko_extension_view__.js";
-export function hostViewLifecycleScript(surfaceId: string, hostSettings: boolean) {
-  return lifecycleScript(false, hostSettings, surfaceId);
+export function hostViewLifecycleScript(surfaceId: string, hostSettings: boolean, visibility: boolean, appearance: boolean) {
+  return lifecycleScript(false, hostSettings, { surfaceId, visibility, appearance });
 }
 
-function lifecycleScript(mobileSettings: boolean, hostSettings = false, visibilitySurface?: string): Buffer {
+function lifecycleScript(mobileSettings: boolean, hostSettings = false,
+  host?: { surfaceId: string; visibility: boolean; appearance: boolean }): Buffer {
   return Buffer.from(String.raw`(() => {
   "use strict";
   const guards = new Set();
@@ -12,18 +13,18 @@ function lifecycleScript(mobileSettings: boolean, hostSettings = false, visibili
   const unavailable = () => ({ ok: false, errorCode: "UNAVAILABLE" });
   const cancelled = () => ({ ok: true, outcome: "cancel" });
   let pending = false;
+  const request = (type, command) => new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    const finish = result => { clearTimeout(timer); port1.close(); resolve(result); };
+    const timer = setTimeout(() => finish(unavailable()), 15000);
+    port1.onmessage = event => finish(event.data);
+    try { parent.postMessage({ type, version: 1,
+      surfaceId: ${JSON.stringify(host?.surfaceId)}, command }, "*", [port2]); }
+    catch { finish({ ok: false, errorCode: "INVALID_REQUEST" }); }
+  });
   Object.defineProperty(window, "jokoView", { value: Object.freeze({
-    ...(${visibilitySurface !== undefined} ? { visibility(command = {}) {
-      return new Promise(resolve => {
-        const {port1, port2} = new MessageChannel();
-        const finish = result => { clearTimeout(timer); port1.close(); resolve(result); };
-        const timer = setTimeout(() => finish(unavailable()), 15000);
-        port1.onmessage = event => finish(event.data);
-        try { parent.postMessage({ type: "joko:host-visibility", version: 1,
-          surfaceId: ${JSON.stringify(visibilitySurface)}, command }, "*", [port2]); }
-        catch { finish({ ok: false, errorCode: "INVALID_REQUEST" }); }
-      });
-    } } : {}),
+    ...(${!!host?.visibility} ? { visibility: (command = {}) => request("joko:host-visibility", command) } : {}),
+    ...(${!!host?.appearance} ? { appearance: (command = {}) => request("joko:host-appearance", command) } : {}),
     ...(${hostSettings} ? { settings(command = { operation: "get" }) {
       if (settings.size >= 8) return Promise.resolve({ ok: false, errorCode: "BUSY" });
       const id = "settings_" + Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("");

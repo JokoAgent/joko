@@ -4887,6 +4887,7 @@ export interface ExtensionMainViewSurfaceView {
   readonly hostUi?: ExtensionHostUiOpenView;
   readonly draftEnabled?: true;
   readonly visibilityEnabled?: true;
+  readonly appearanceFields?: readonly string[];
   readonly taskSessionId?: string;
   readonly mobileSettings?: true;
 }

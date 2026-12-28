@@ -165,6 +165,7 @@ import {
   windowZoomAfterIntent,
   type WindowZoomIntent
 } from "./appearance-settings.js";
+import { executePluginAppearance, type PluginAppearanceRequest } from "./plugin-appearance.js";
 import { subscribeAppearancePreferencesChange, withAppearanceProjection } from "./appearance-preference-sync.js";
 import {
   subscribeAppShortcutPreferencesChange,
@@ -456,6 +457,7 @@ export interface AppController extends OperationApi {
   }): void;
   setLocale(locale: LocalePreference): Promise<void>;
   setTheme(theme: Theme): Promise<void>;
+  runPluginAppearance: PluginAppearanceRequest;
   setUiFamily(family: string): Promise<void>;
   setCodeFamily(family: string): Promise<void>;
   setTerminalFamily(family: string): Promise<void>;
@@ -1292,6 +1294,18 @@ export function useAppController(): AppController {
         if (themeChanged) await window.jokoDesktop?.window?.mirrorTheme?.(settings.theme).catch(() => undefined);
       }
     });
+  }, [enqueuePreferenceOperation, systemLocale]);
+  const runPluginAppearance = useCallback<PluginAppearanceRequest>((fields, command, authorize, current) => {
+    const local = localRef.current;
+    const gateway = gatewayRef.current;
+    const generation = gatewayGenerationRef.current;
+    if (!local || !gateway) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
+    return enqueuePreferenceOperation(() => executePluginAppearance(local, settings => {
+      if (localRef.current !== local) return;
+      preferencesRef.current = settings;
+      setState(previous => withControllerPreferences(previous, settings, systemLocale));
+    }, fields, command, authorize, () => localRef.current === local && gatewayRef.current === gateway
+      && gatewayGenerationRef.current === generation && connectionStateRef.current === "connected" && current()));
   }, [enqueuePreferenceOperation, systemLocale]);
   const setUiFamily = useCallback<AppController["setUiFamily"]>(
     (uiFamily) => updatePreferences({ uiFamily: normalizeFontFamily(uiFamily) }),
@@ -5748,6 +5762,7 @@ export function useAppController(): AppController {
     navigate,
     setLocale,
     setTheme,
+    runPluginAppearance,
     setUiFamily,
     setChatLayout: (chatLayout, chatWidthPercent) => updatePreferences({ chatLayout, chatWidthPercent }),
     setCodeFamily,
@@ -6751,7 +6766,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, pairedSsh, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, requireRemoteMachineGateway, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, pairedSsh, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, requireRemoteMachineGateway, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, runPluginAppearance, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

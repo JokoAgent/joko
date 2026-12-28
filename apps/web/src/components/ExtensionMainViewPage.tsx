@@ -130,7 +130,7 @@ export function ExtensionMainViewPage({
   const application = useRef(liveController);
   application.current = liveController;
   useEffect(() => {
-    if (state.phase !== "ready" || !state.surface.visibilityEnabled || !state.surface.hostUi
+    if (state.phase !== "ready" || !(state.surface.visibilityEnabled || state.surface.appearanceFields?.length) || !state.surface.hostUi
       || state.extension.revision !== hostRevision || state.surface.taskSessionId !== taskSessionId) return;
     const target = ownerDocument.defaultView;
     const expected = state.surface;
@@ -139,7 +139,9 @@ export function ExtensionMainViewPage({
     const abort = new AbortController();
     const receive = (event: MessageEvent) => {
       const frame = frameRef.current?.contentWindow;
-      if (!frame || event.origin !== "null" || event.source !== frame || event.data?.type !== "joko:host-visibility"
+      const appearance = event.data?.type === "joko:host-appearance" && !!expected.appearanceFields?.length;
+      const visibility = event.data?.type === "joko:host-visibility" && expected.visibilityEnabled;
+      if (!frame || event.origin !== "null" || event.source !== frame || !(appearance || visibility)
         || event.data.version !== 1 || event.data.surfaceId !== expected.id || event.ports.length !== 1) return;
       const port = event.ports[0]!;
       const current = () => {
@@ -149,10 +151,13 @@ export function ExtensionMainViewPage({
         return !!entry && visibilityOwner(application.current, entry) === owner;
       };
       const native = application.current.state.activeProfile?.managedLocal === true ? target.jokoDesktop?.window.pluginVisibility : undefined;
-      void windowVisibility(ownerDocument).apply(owner, event.data.command,
-        async () => current() && sameExtensionMainViewSurface(expected,
-          await controller.getExtensionMainViewSurface(expected.id, abort.signal)), current, native)
-        .then(result => { if (!abort.signal.aborted) port.postMessage(result); }).finally(() => port.close());
+      const authorize = async () => current() && sameExtensionMainViewSurface(expected,
+        await controller.getExtensionMainViewSurface(expected.id, abort.signal));
+      const response = appearance
+        ? application.current.runPluginAppearance(expected.appearanceFields!, event.data.command, authorize, current)
+        : windowVisibility(ownerDocument).apply(owner, event.data.command, authorize, current, native);
+      void response.then(result => { if (current()) port.postMessage(result); },
+        () => { if (current()) port.postMessage({ ok: false, errorCode: "UNAVAILABLE" }); }).finally(() => port.close());
     };
     target.addEventListener("message", receive);
     return () => { abort.abort(); target.removeEventListener("message", receive); };
@@ -1009,6 +1014,7 @@ export function sameExtensionMainViewSurface(left: ExtensionMainViewSurfaceView,
     && left.title === right.title && left.icon === right.icon
     && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings && left.taskSessionId === right.taskSessionId
     && left.draftEnabled === right.draftEnabled && left.visibilityEnabled === right.visibilityEnabled
+    && JSON.stringify(left.appearanceFields) === JSON.stringify(right.appearanceFields)
     && sameHostUiPlacement(left.hostUi, right.hostUi);
 }
 

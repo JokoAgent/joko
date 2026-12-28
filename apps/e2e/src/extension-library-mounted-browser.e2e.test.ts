@@ -4,7 +4,7 @@ import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
-  EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
+  extensionAppearancePermission, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
@@ -45,8 +45,8 @@ describe("mounted Extension Library main-view bridge", () => {
     fixture = undefined;
   });
 
-  const mountPlugin = async (targetCase: "views" | "pages" | "composer" | "review" | "visibility") => {
-    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+  const mountPlugin = async (targetCase: "views" | "pages" | "composer" | "review" | "visibility" | "appearance") => {
+    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, hostAppearance: targetCase === "appearance", webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
       externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE") });
     const owner = await fixture.pair("Plugin control owner");
     const installed = await installLibraryExtension(fixture, owner);
@@ -117,6 +117,7 @@ describe("mounted Extension Library main-view bridge", () => {
       await waitFor(() => task.textContent(), text => text === sessionId, "the current task after enabling only plugin controls");
       expect(await task.evaluate(() => "draft" in Reflect.get(window, "joko").taskContext)).toBe(false);
       expect(await task.evaluate(() => "visibility" in Reflect.get(window, "jokoView"))).toBe(false);
+      expect(await task.evaluate(() => "appearance" in Reflect.get(window, "jokoView"))).toBe(false);
       await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: approved.revision, attemptId,
         decision: { case: "enabled", value: false } } });
       await control.waitFor({ state: "detached" });
@@ -131,6 +132,7 @@ describe("mounted Extension Library main-view bridge", () => {
       return;
     }
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
+      ...(targetCase === "appearance" ? [extensionAppearancePermission("uiFont")] : []),
       EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: binding.revision, attemptId, fieldId, value: { case: "confirmed", value: true }
@@ -248,6 +250,26 @@ describe("mounted Extension Library main-view bridge", () => {
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
     expect(await task.evaluate(() => "presentation" in Reflect.get(window, "joko").taskContext)).toBe(false);
+    if (targetCase === "appearance") {
+      const appearance = (request: Record<string, unknown> = {}) => task.evaluate((_, input) =>
+        Reflect.get(window, "jokoView").appearance(input), request);
+      const size = () => page.evaluate(() => getComputedStyle(document.body).getPropertyValue("--app-ui-font-size").trim());
+      const initial = await appearance();
+      expect(initial.ok).toBe(true);
+      expect(initial.result.values).toEqual({ uiFont: { family: "", size: 14 } });
+      expect(await appearance({ patch: { uiFont: { size: 21 }, codeFont: { size: 19 } } }))
+        .toEqual({ ok: false, errorCode: "FIELD_NOT_DECLARED" });
+      expect(await size()).toBe("14px");
+      const changed = await appearance({ patch: { uiFont: { size: 16 } }, ifRevision: initial.result.revision });
+      expect(changed).toMatchObject({ ok: true, result: { values: { uiFont: { size: 16 } } } });
+      await waitFor(size, value => value === "16px", "approved font on the host document");
+      expect(await appearance({ reset: ["uiFont"], ifRevision: initial.result.revision }))
+        .toEqual({ ok: false, errorCode: "APPEARANCE_CHANGED" });
+      expect(await size()).toBe("16px");
+      expect(await appearance({ reset: ["uiFont"], ifRevision: changed.result.revision })).toMatchObject({ ok: true });
+      await waitFor(size, value => value === "14px", "restored font on the host document");
+      return;
+    }
     if (targetCase === "visibility") {
       const visibility = (input: Record<string, unknown> = {}) => task.evaluate((_, request) =>
         Reflect.get(window, "jokoView").visibility(request), input);
@@ -439,6 +461,8 @@ describe("mounted Extension Library main-view bridge", () => {
       .rejects.toMatchObject({ code: Code.PermissionDenied });
   };
 
+  mountedIt("mounts approved host views with independently authorized appearance changes and resets",
+    () => mountPlugin("appearance"), 60_000);
   mountedIt("mounts approved host views with reversible workspace visibility and restores hidden regions after disable",
     () => mountPlugin("visibility"), 60_000);
   mountedIt("mounts approved host views and the companion in the original task and retires them after disable",

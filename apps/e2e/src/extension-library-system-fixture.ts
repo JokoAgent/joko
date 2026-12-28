@@ -30,6 +30,7 @@ export const LIBRARY_EXTENSION_LABEL = "Library Surface";
 export interface ExtensionLibrarySystemFixtureOptions {
   readonly desktopForms?: boolean;
   readonly hostUi?: boolean;
+  readonly hostAppearance?: boolean;
   readonly liveScreens?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
@@ -297,7 +298,7 @@ export function requireInstalledLibraryExtension(catalog: {
 }
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
-  "desktopForms" | "hostUi" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
+  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
@@ -334,6 +335,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context", "draft", "visibility"],
+              ...(options.hostAppearance && { appearance: { fields: ["uiFont", "codeFont"] } }),
               settings: [
                 { id: "labels", title: "Show labels", type: "boolean", default: false },
                 { id: "scale", title: "Label scale", type: "number", min: 0.25, max: 2, default: 1 },
