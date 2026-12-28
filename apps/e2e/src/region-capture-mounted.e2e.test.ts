@@ -420,6 +420,10 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
         pixels.data[byte + 3] = 255;
       }
       writer.putImageData(pixels, 0, 0);
+      writer.fillStyle = "#ff0000";
+      writer.fillRect(0, 0, width, 10);
+      writer.fillStyle = "#0000ff";
+      writer.fillRect(0, height - 8, width, 8);
     };
     let frameOrigin = 0;
     draw(frameOrigin);
@@ -478,6 +482,24 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
         preview = keep ? bytes : undefined;
         if (keep && evidence.modes.at(-1) === "scroll" && (!bytes || new DataView(bytes.buffer).getUint32(20) !== 114)) {
           throw new Error("Missing composed scrolling PNG");
+        }
+        if (keep && evidence.modes.at(-1) === "scroll" && bytes) {
+          const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+          const output = new OffscreenCanvas(bitmap.width, bitmap.height);
+          const context = output.getContext("2d")!;
+          context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          const data = context.getImageData(0, 0, width, output.height).data;
+          for (let y = 0; y < output.height; y++) {
+            let difference = 0;
+            for (let x = 0; x < width; x++) {
+              const i = (y * width + x) * 4;
+              difference += data[i]! - data[i + 2]!;
+            }
+            if ((difference > 200 * width) !== (y < 10) || (difference < -200 * width) !== (y >= output.height - 8)) {
+              throw new Error(`Duplicated or missing fixed bar at row ${y}`);
+            }
+          }
         }
       }, onShortcutStop: () => () => {}
     } });

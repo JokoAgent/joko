@@ -2,7 +2,8 @@ import { BrowserWindow, clipboard, desktopCapturer, dialog, nativeImage, powerMo
   type DesktopCapturerSource, type Display, type IpcMain, type IpcMainInvokeEvent, type NativeImage, type Rectangle, type Session } from "electron";
 import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { REGION_RECORDING_MAX_BYTES, REGION_RECORDING_MAX_MS, isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
+import { REGION_IMAGE_MAX_PIXELS as MAX_IMAGE_PIXELS, REGION_SCROLL_MAX_EDGE, REGION_RECORDING_MAX_BYTES,
+  REGION_RECORDING_MAX_MS, isScreenshotLanguage, nativeFileActionRequestId, screenshotTranslationMenu, type ScreenshotTranslation } from "@joko/contracts";
 import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
@@ -15,7 +16,6 @@ export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) 
     && /^:\d{1,5}(?:\.\d{1,2})?$/u.test(env.DISPLAY ?? ""));
 }
 
-const MAX_IMAGE_PIXELS = 36_000_000;
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_PINS = 32;
 const FREEZE_TIMEOUT = 5_000;
@@ -87,6 +87,14 @@ export const REGION_CAPTURE_IPC = {
 
 type UnitRect = CaptureBounds;
 type LiveMode = "scroll" | "gif" | "video" | "mp4";
+
+export function regionOutputSize(mode: LiveMode, size: { width: number; height: number }) {
+  const edge = mode === "gif" ? 960 : mode === "scroll" ? REGION_SCROLL_MAX_EDGE : 1920;
+  const scale = Math.min(1, edge / Math.max(size.width, size.height));
+  const dimension = (n: number) => mode === "mp4" ? 2 * Math.max(1, Math.floor(n * scale / 2)) : Math.max(1, Math.round(n * scale));
+  return { width: dimension(size.width), height: dimension(size.height) };
+}
+
 interface RegionLiveCapture {
   readonly surface: CaptureSurface;
   readonly mode: LiveMode;
@@ -303,7 +311,7 @@ export class DesktopRegionCapture {
       if (keepOutput && live.mode === "scroll") {
         if (!output || !(bytes instanceof Uint8Array) || bytes.length < 33) throw new Error("Missing scrolling screenshot.");
         const height = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).readUInt32BE(20);
-        if (height < output.height || height > 16_000 || !validRegionPngHeader(bytes, { width: output.width, height })) {
+        if (height < output.height || height > REGION_SCROLL_MAX_EDGE || !validRegionPngHeader(bytes, { width: output.width, height })) {
           throw new Error("Invalid scrolling screenshot size.");
         }
         const image = nativeImage.createFromBuffer(Buffer.from(bytes)), size = image.getSize(1);
@@ -519,11 +527,7 @@ export class DesktopRegionCapture {
     const panel = mode === "scroll" ? scrollingPanelBounds(region, areas) : undefined;
     const controls = panel ?? regionCaptureControlBounds(region, areas);
     if (controls === undefined && !this.#options.canStopByShortcut()) throw new Error("The capture shortcut or room for recording controls is required.");
-    const size = selected.getSize(1);
-    const edge = mode === "gif" ? 960 : video ? 1920 : 1600;
-    const scale = Math.min(1, edge / Math.max(size.width, size.height));
-    const dimension = (n: number) => mode === "mp4" ? 2 * Math.max(1, Math.floor(n * scale / 2)) : Math.max(1, Math.round(n * scale));
-    const width = dimension(size.width), height = dimension(size.height);
+    const { width, height } = regionOutputSize(mode, selected.getSize(1));
     surface.output = { mode, width, height };
     const advance = mode === "scroll" && controls && (panel || controls.width >= 400) && width >= 32 && height >= 32
       ? surface.snapshot?.scrollTarget?.(selection) : undefined;

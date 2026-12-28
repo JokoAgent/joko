@@ -47,7 +47,8 @@ const capture = vi.hoisted(() => {
 });
 vi.mock("electron", () => capture.electron);
 
-import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
+import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop,
+  regionOutputSize, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
 import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame, scrollingPanelBounds } from "../src/region-capture-layout.js";
 
 it("binds automatic scroll exclusively to the matching private row at the selected display center", () => {
@@ -208,6 +209,14 @@ it("keeps translation in the focused capture and resolves its target from the De
   expect(deliver).toHaveBeenCalledTimes(3);
 });
 
+it("keeps the original selection resolution for long screenshots while fitting recording formats", () => {
+  const selection = { width: 3840, height: 2160 };
+  expect(regionOutputSize("scroll", selection)).toEqual(selection);
+  expect(regionOutputSize("gif", selection)).toEqual({ width: 960, height: 540 });
+  expect(regionOutputSize("mp4", selection)).toEqual({ width: 1920, height: 1080 });
+  expect(regionOutputSize("video", selection)).toEqual({ width: 1920, height: 1080 });
+});
+
 it("detaches only a validated long image and keeps the editor bound to its original draft and dimensions", async () => {
   const home = await mkdtemp(join(tmpdir(), "joko-scroll-"));
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -231,6 +240,9 @@ it("detaches only a validated long image and keeps the editor bound to its origi
   const wrongHeight = Buffer.from(capture.png);
   wrongHeight.writeUInt32BE(9, 20);
   await expect(call("endLive", true, wrongHeight)).rejects.toThrow();
+  const tooTall = Buffer.from(capture.png);
+  tooTall.writeUInt32BE(32_769, 20);
+  await expect(call("endLive", true, tooTall)).rejects.toThrow("Invalid scrolling screenshot size");
   await call("endLive", true, capture.png);
   host.retireSelection();
   await expect(call("read")).rejects.toThrow();

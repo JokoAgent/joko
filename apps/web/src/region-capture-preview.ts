@@ -1,3 +1,5 @@
+import type { ScrollFrame } from "./region-capture-scroll.js";
+
 /** The recorder owns the original strips. Only rasterize rows intersecting the
  * visible preview, and never feed the scaled preview back into an export. */
 export function mountScrollPreview(view: HTMLElement) {
@@ -9,7 +11,7 @@ export function mountScrollPreview(view: HTMLElement) {
   view.hidden = false;
   const events = new AbortController();
   const options = { signal: events.signal, passive: true };
-  let parts: readonly ImageData[] = [];
+  let parts: readonly ScrollFrame[] = [];
   let height = 0, scale = 1, frame = 0;
   let follow: "top" | "bottom" | undefined = "bottom";
 
@@ -27,7 +29,7 @@ export function mountScrollPreview(view: HTMLElement) {
     let offset = 0;
     for (const strip of parts) {
       if (offset >= end) break;
-      if (offset + strip.height > start) rows.putImageData(strip, 0, offset - start);
+      if (offset + strip.height > start) rows.putImageData(new ImageData(strip.data, strip.width, strip.height), 0, offset - start);
       offset += strip.height;
     }
     const density = Math.min(2, window.devicePixelRatio || 1);
@@ -59,7 +61,7 @@ export function mountScrollPreview(view: HTMLElement) {
   const resize = new ResizeObserver(() => layout());
   resize.observe(view);
   return {
-    update(strips: readonly ImageData[], rows: number, prepend: number) {
+    update(strips: readonly ScrollFrame[], rows: number, prepend: number) {
       parts = strips;
       height = rows;
       if (follow) follow = prepend ? "top" : "bottom";

@@ -1,4 +1,4 @@
-import { regionScrollOffset, regionScrollExtraRows } from "./region-capture-scroll.js";
+import { ScrollingRegion } from "./region-capture-scroll.js";
 import { finalizeRecordedWebm } from "./region-capture-webm.js";
 import { finalizeRecordedMp4 } from "./region-capture-mp4.js";
 import { RecordingInputs } from "./region-capture-inputs.js";
@@ -32,9 +32,7 @@ export async function beginRegionRecording(format, grant, options) {
   let byteCount = 0;
   let startedAt;
   let lastFrameAt;
-  let parts;
-  let previous;
-  let position = 0, firstRow = 0, afterLastRow = grant.height;
+  let scroll;
   let lastStatus = -1;
   let pausedAt;
   let pauseTime = 0;
@@ -131,7 +129,7 @@ export async function beginRegionRecording(format, grant, options) {
     const tick = () => {
       if (disposed || paused || options.signal.aborted) return;
       const now = performance.now(), seconds = Math.floor((now - startedAt - pauseTime) / 1000);
-      if (seconds !== lastStatus) { options.progress({ seconds, height: afterLastRow - firstRow }); lastStatus = seconds; }
+      if (seconds !== lastStatus) { options.progress({ seconds, height: scroll?.height ?? grant.height }); lastStatus = seconds; }
       if (now - startedAt - pauseTime >= (mode === "scroll" ? 160_000 : REGION_RECORDING_MAX_MS)) { options.finish(); return; }
       if (frameRequest !== undefined) return;
       try {
@@ -146,26 +144,16 @@ export async function beginRegionRecording(format, grant, options) {
           const delay = lastFrameAt === undefined ? 100 : now - lastFrameAt;
           lastFrameAt = now;
           worker.postMessage({ type: "frame", pixels: frame.data.buffer, delay }, [frame.data.buffer]);
-        } else if (previous === undefined) {
-          parts = [frame];
-          previous = frame;
-          options.preview?.update(parts, frame.height, 0);
+        } else if (!scroll) {
+          scroll = new ScrollingRegion(frame);
+          options.preview?.update(scroll.parts, frame.height, 0);
         } else {
-          const offset = regionScrollOffset(previous, frame);
-          if (offset === undefined) { options.sample?.(undefined); options.unmatched(); return; }
-          if (offset === 0) { options.sample?.(0); return; }
-          position += offset;
-          const before = Math.max(0, firstRow - position);
-          const after = Math.max(0, position + frame.height - afterLastRow);
-          if ((afterLastRow - firstRow + before + after) > Math.min(16_000, Math.floor(36_000_000 / canvas.width))) {
-            options.finish();
-            return;
-          }
-          if (before) { parts.unshift(regionScrollExtraRows(frame, -before)); firstRow = position; }
-          if (after) { parts.push(regionScrollExtraRows(frame, after)); afterLastRow = position + frame.height; }
-          previous = frame;
-          if (before || after) options.preview?.update(parts, afterLastRow - firstRow, before);
-          options.progress({ seconds, height: afterLastRow - firstRow });
+          const change = scroll.add(frame);
+          if (!change) { options.sample?.(undefined); options.unmatched(); return; }
+          if (change === "limit") { options.finish(); return; }
+          const { before, after, offset } = change;
+          if (before || after) options.preview?.update(scroll.parts, scroll.height, before);
+          if (offset) options.progress({ seconds, height: scroll.height });
           options.sample?.(offset);
         }
       } catch (error) { fail(error); }
@@ -232,10 +220,13 @@ export async function beginRegionRecording(format, grant, options) {
               worker.postMessage({ type: "finish" });
             });
           }
-          if (!parts?.length) throw new Error("No scrolling region was captured.");
-          canvas.height = afterLastRow - firstRow;
+          if (!scroll) throw new Error("No scrolling region was captured.");
+          canvas.height = scroll.height;
           let y = 0;
-          for (const strip of parts) { context.putImageData(strip, 0, y); y += strip.height; }
+          for (const strip of scroll.parts) {
+            context.putImageData(new ImageData(strip.data, strip.width, strip.height), 0, y);
+            y += strip.height;
+          }
           const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
           if (!png || png.size > 24 * 1024 * 1024) throw new Error("The scrolling capture exceeds the PNG size limit.");
           return png;
