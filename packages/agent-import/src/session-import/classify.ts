@@ -216,7 +216,8 @@ export function groupFor(
   env: ClassifyEnv,
   resolveWorktree: (cwd: string) => string | null,
 ): GroupInfo {
-  if (!cwd || sourceDialogue || isCodexDatedChatDir(cwd, env)) {
+  if (!cwd || sourceDialogue || isCodexDatedChatDir(cwd, env)
+    || env.jokoPaths.dataDirectories.some(root => root && isPathInside(cwd, path.join(root, 'managed-workspaces'), env.platform))) {
     return { groupKey: 'dialogue', groupLabel: '', groupName: '', groupPath: null, dialogue: true };
   }
   const root = resolveWorktree(cwd) ?? cwd;

@@ -5,9 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { portableClaudeTranscript } from "@joko/adapter-claude-code";
 import { readCodexPortableRollout } from "@joko/adapter-codex";
 import type { SourceSession } from "@joko/agent-import";
-import type { LocalNativeImportSidecar, NativeSessionBinding } from "@joko/core";
+import type { LocalNativeImportSidecar, NativeSessionBinding, TargetDescriptor } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
-import type { StoredTarget } from "@joko/store";
 
 const MAXIMUM_NATIVE_HISTORY_BYTES = 96 * 1024 * 1024;
 const MAXIMUM_CLAUDE_SIDECAR_ENTRIES = 512;
@@ -17,7 +16,9 @@ export interface ExternalNativeImportRequest {
   readonly sessionId: string;
   readonly originalNativeId: string;
   readonly backendGeneration: number;
-  readonly target: StoredTarget;
+  readonly target: TargetDescriptor;
+  /** A newly prepared dialogue must remain unpublished through staging. */
+  readonly targetRevision: bigint | undefined;
   readonly bytes: Uint8Array;
   readonly localSidecars?: readonly LocalNativeImportSidecar[];
   readonly modelSelection?: { readonly providerId: string; readonly modelId: string };

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,8 +19,16 @@ import { fromProtoEvent, toProtoEvent } from "./proto-mapper.js";
 import { WorkspaceService } from "./workspace-service.js";
 
 const tempDirs: string[] = [];
+const workspaceServices: WorkspaceService[] = [];
+
+function dialogueServices(dataDirectory: string) {
+  const service = new WorkspaceService();
+  workspaceServices.push(service);
+  return { root: join(dataDirectory, "managed-workspaces"), workspaces: () => service, validate: vi.fn(async () => {}) };
+}
 
 afterEach(async () => {
+  for (const service of workspaceServices.splice(0)) await service.close();
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
@@ -580,6 +588,100 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     }
   });
 
+  it("gives each imported dialogue and unresolved folder a separate registered workspace without adopting the source", async () => {
+    const home = await realpath(await makeTempDir());
+    const dataDirectory = join(home, "data"), root = join(dataDirectory, "managed-workspaces");
+    const previous = join(root, "target-" + randomUUID());
+    await mkdir(previous, { recursive: true });
+    await writeFile(join(previous, "private.txt"), "existing project");
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const [original] = syntheticAdapters(home, join(home, "missing"));
+    const dialogues = dialogueServices(dataDirectory);
+    const records = [
+      { sourceSessionId: "blank", cwd: null },
+      { sourceSessionId: "marked", cwd: home, dialogue: true },
+      { sourceSessionId: "managed", cwd: previous },
+      { sourceSessionId: "dated", cwd: join(home, "Documents", "Codex", "2026-01-03", "topic") },
+      { sourceSessionId: "missing", cwd: join(home, "missing") },
+    ];
+    const adapter: SourceAdapter = { ...original!, async scan(context) {
+      const result = await original!.scan(context);
+      return { ...result, sessions: records.map(record => ({ ...result.sessions[0]!, ...record })) };
+    } };
+    const manager = new ExternalSessionImportManager({ store, dataDirectory, dialogues, homeDir: home, adapters: [adapter] });
+    try {
+      const keys = records.map(record => "claude:" + record.sourceSessionId);
+      const job = await manager.start(keys);
+      const completed = await manager.waitForJob(job.requestId);
+      expect(completed?.items.map(item => item.status)).toEqual(["ready", "ready", "ready", "ready", "action"]);
+      const targets = completed!.items.map(item => {
+        const session = store.getSession(item.sessionId!).descriptor;
+        expect(session.projectId).toBe(session.targetId);
+        return store.getTarget(session.targetId);
+      });
+      expect(new Set(targets.map(t => t.descriptor.id)).size).toBe(records.length);
+      expect(new Set(targets.map(t => t.descriptor.workspaceRoot)).size).toBe(records.length);
+      expect(dialogues.validate).toHaveBeenCalledTimes(records.length);
+      for (const { descriptor, metadata } of targets) {
+        expect(descriptor).toMatchObject({ backendId: "claude-code", workspaceRoot: join(root, descriptor.id), trusted: true, managed: true });
+        expect(await readdir(descriptor.workspaceRoot)).toEqual([]);
+        expect(dialogues.workspaces().listRegistrations()).toContainEqual(expect.objectContaining({
+          root: descriptor.workspaceRoot, id: (metadata as { workspaceId: string }).workspaceId, trusted: true
+        }));
+      }
+      const replay = await manager.start(keys);
+      expect(replay.items.map(item => item.sessionId)).toEqual(completed?.items.map(item => item.sessionId));
+      expect(dialogues.workspaces().listRegistrations()).toHaveLength(records.length);
+      expect(await readFile(join(previous, "private.txt"), "utf8")).toBe("existing project");
+    } finally { manager.close(); store.close(); }
+  });
+
+  it.each(["changed", "cancelled", "disabled", "transaction"] as const)(
+    "releases only the uncommitted dialogue registration when an import is %s", async outcome => {
+      const home = await realpath(await makeTempDir()), dataDirectory = join(home, "data");
+      const store = new OperationalStore(":memory:");
+      registerLocalBackends(store);
+      const [original] = syntheticAdapters(home, join(home, "missing"));
+      const adapter: SourceAdapter = { ...original!, async scan(context) {
+        const result = await original!.scan(context);
+        return { ...result, sessions: result.sessions.map(session => ({ ...session, cwd: null })) };
+      } };
+      let enabled = true, replaced = "";
+      const dialogues = dialogueServices(dataDirectory);
+      const manager = new ExternalSessionImportManager({ store, dataDirectory, dialogues, homeDir: home,
+        adapters: [adapter], isBackendEnabled: () => enabled });
+      const registration = dialogues.workspaces().register.bind(dialogues.workspaces());
+      const register = vi.spyOn(dialogues.workspaces(), "register").mockImplementation(async input => {
+        const result = await registration(input);
+        if (outcome === "cancelled") manager.cancel(manager.getJob()!.requestId);
+        if (outcome === "disabled") enabled = false;
+        if (outcome === "changed") {
+          replaced = input.root;
+          await rename(replaced, replaced + "-original");
+          await mkdir(replaced);
+          await writeFile(join(replaced, "personal.txt"), "do not remove");
+        }
+        return result;
+      });
+      const createSession = store.createSession.bind(store);
+      if (outcome === "transaction") vi.spyOn(store, "createSession").mockImplementationOnce((...args) => {
+        createSession(...args);
+        throw new Error("Interrupted after creating the task.");
+      });
+      try {
+        const job = await manager.start(["claude:cl-1"]);
+        const completed = await manager.waitForJob(job.requestId);
+        expect(register).toHaveBeenCalledOnce();
+        expect(completed?.items[0]).toMatchObject({ status: outcome === "cancelled" ? "cancelled" : "failed", sessionId: null });
+        expect(dialogues.workspaces().listRegistrations()).toEqual([]);
+        expect(store.listTargets()).toEqual([]);
+        expect(store.listSessions({ includeDeleted: true, excludeHidden: false })).toEqual([]);
+        if (replaced) expect(await readFile(join(replaced, "personal.txt"), "utf8")).toBe("do not remove");
+        else expect((await readdir(join(dataDirectory, "managed-workspaces"))).filter(name => name !== ".trash")).toEqual([]);
+      } finally { manager.close(); store.close(); }
+    });
+
   it("keeps an unconfirmed folder distinct over RPC and rechecks the owner before rebinding its handoff", async () => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");
@@ -590,7 +692,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     const owner = connections.completePairing({ challengeId: challenge.id, code: challenge.code, device, connectionName: "web" });
     const auth = { headers: { authorization: `Bearer ${owner.authKey}` } };
     const manager = new ExternalSessionImportManager({
-      store, dataDirectory: join(root, "data"), homeDir: root, adapters: syntheticAdapters(root, "relative-location")
+      store, dialogues: dialogueServices(join(root, "data")), dataDirectory: join(root, "data"), homeDir: root, adapters: syntheticAdapters(root, "relative-location")
     });
     try {
       const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
@@ -638,6 +740,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
         dataDirectory: join(root, "data"),
         homeDir: root,
         classifyEnv,
+        dialogues: dialogueServices(join(root, "data")),
         adapters: syntheticAdapters(projectDir, missingDir)
       });
       const client = createClient(
@@ -931,6 +1034,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       store,
       dataDirectory: join(root, "data"),
       homeDir: root,
+      dialogues: dialogueServices(join(root, "data")),
       adapters: syntheticAdapters(project, missing),
       classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] }
     });

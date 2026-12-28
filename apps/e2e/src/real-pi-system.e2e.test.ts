@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
@@ -1232,13 +1232,15 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     await mkdir(upstream, { recursive: true });
     const timestamp = new Date().toISOString();
     const matrix = [
-      { id: "original-native", text: "The original native transcript discusses basalt.", mode: "native", invalidRow: "" },
-      { id: "original-fallback", text: "The original fallback transcript discusses quartz.", mode: "handoff", invalidRow: "invalid JSON\n" }
+      { id: "original-native", text: "The original native transcript discusses basalt.", mode: "native", dialogue: false, invalidRow: "" },
+      { id: "original-dialogue", text: "The original dialogue discusses granite.", mode: "native", dialogue: true, invalidRow: "" },
+      { id: "original-fallback", text: "The original fallback transcript discusses quartz.", mode: "handoff", dialogue: false, invalidRow: "invalid JSON\n" }
     ] as const;
     const upstreamBytes = new Map<string, string>();
     const markdown = "# AGENTS.md instructions\n\nCompare the release notes.";
     for (const example of matrix) {
-      const bytes = [JSON.stringify({ type: "session", version: 3, id: example.id, timestamp, cwd: fixture.workspaceDirectory }),
+      const cwd = example.dialogue ? join(root, "Documents", "Codex", "2026-03-01", "chat") : fixture.workspaceDirectory;
+      const bytes = [JSON.stringify({ type: "session", version: 3, id: example.id, timestamp, cwd }),
         JSON.stringify({ type: "message", id: "original-user", parentId: null, timestamp,
           message: { role: "user", content: example.text, timestamp: Date.parse(timestamp) } }),
         JSON.stringify({ type: "message", id: "markdown-user", parentId: "original-user", timestamp,
@@ -1255,20 +1257,28 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       result => result.job?.status === "done", "the original external import batch", 25_000);
     const store = fixture.application.store;
     const bindings = () => store.listSessions({ includeArchived: true }).map(row => row.descriptor.binding);
-    expect(bindings()).toHaveLength(2);
+    expect(bindings()).toHaveLength(matrix.length);
     expect(fixture.providerRequests).toHaveLength(0);
     for (const example of matrix) {
       const item = job!.items.find(row => row.key === `pi:${example.id}`)!;
       expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 2 });
       const sessionId = item.sessionId;
       if (!sessionId) throw new Error("The imported Pi history returned no task ID.");
-      const binding = store.getSession(sessionId).descriptor.binding;
+      const { binding, targetId } = store.getSession(sessionId).descriptor;
+      const target = store.getTarget(targetId).descriptor;
+      if (example.dialogue) {
+        expect(target).toMatchObject({ managed: true, trusted: true });
+        expect(target.workspaceRoot).toBe(await realpath(join(fixture.application.config.dataDirectory, "managed-workspaces", targetId)));
+      } else {
+        expect(await realpath(target.workspaceRoot)).toBe(await realpath(fixture.workspaceDirectory));
+      }
       if (example.mode === "native") {
         expect(binding.nativeSessionId).toBeTruthy();
         expect(binding.nativeSessionId).not.toBe(example.id);
         expect(binding.opaqueRef).not.toBe(join(upstream, `${example.id}.jsonl`));
         const copy = await readFile(binding.opaqueRef, "utf8");
         expect(copy).toContain(example.text);
+        expect(JSON.parse(copy.split("\n")[0]!)).toMatchObject({ id: binding.nativeSessionId, cwd: await realpath(target.workspaceRoot) });
         expect(copy.split("\n").slice(1)).toEqual(upstreamBytes.get(example.id)!.split("\n").slice(1));
       } else {
         expect(item.issue).toBe("native-unloadable");
@@ -1280,6 +1290,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
         `the first real Pi turn from ${example.mode} history`, 30_000);
       const body = JSON.stringify(fixture.providerRequests.at(-1)?.body);
       expect(body).toContain(example.text);
+      for (const other of matrix) if (other !== example) expect(body).not.toContain(other.text);
       expect(body).toContain("Compare the release notes.");
       expect(body.includes("Session handoff · internal context")).toBe(example.mode === "handoff");
       const timeline = await clients.session.listSessionTimeline({ sessionId });
@@ -1293,8 +1304,8 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
         && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === markdown))).toHaveLength(1);
       expect(await readFile(join(upstream, `${example.id}.jsonl`), "utf8")).toBe(upstreamBytes.get(example.id));
     }
-    expect(fixture.providerRequests).toHaveLength(2);
-    expect(bindings()).toHaveLength(2);
+    expect(fixture.providerRequests).toHaveLength(matrix.length);
+    expect(bindings()).toHaveLength(matrix.length);
   });
 
   it("asks before replacing the same Pi transcript in a separately encrypted package", { timeout: 90_000 }, async () => {

@@ -57,7 +57,7 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
-import { provisionPeerDialogue, type PeerDialogues } from "./session-helper-peer-dialogue.js";
+import { provisionPeerDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
 import { project as registeredProject } from "./session-helper-peer-create.js";
 import { baseResult, handoffBase, handoffBaseReceipt, worktreeFailed } from "./session-helper-worktree.js";
 import { presentProjects, projectPage, visibleProject } from "./session-helper-projects.js";
@@ -1066,7 +1066,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskDeletion?: () => HelperDeletionServices | undefined;
   readonly projectChanges?: () => HelperProjectChanges | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
-  readonly peerDialogues?: PeerDialogues;
+  readonly peerDialogues?: ManagedDialogues;
   readonly pairedLocations?: (controller: string) => ReadonlyMap<string, string>;
   readonly pairedModels?: (controller: string, deviceId: string) => HelperModelCatalog | undefined;
   readonly modelFacts?: HelperModelFacts;
@@ -1160,7 +1160,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #taskDeletion: SessionHelperToolProviderOptions["taskDeletion"];
   readonly #projectChanges: SessionHelperToolProviderOptions["projectChanges"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
-  readonly #peerDialogues: PeerDialogues | undefined;
+  readonly #peerDialogues: ManagedDialogues | undefined;
   readonly #pairedLocations: SessionHelperToolProviderOptions["pairedLocations"];
   readonly #pairedModels: SessionHelperToolProviderOptions["pairedModels"];
   readonly #modelFacts: HelperModelFacts | undefined;

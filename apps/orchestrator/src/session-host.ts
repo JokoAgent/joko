@@ -2191,7 +2191,7 @@ export class SessionHost {
   }
 
   async stageExternalNativeHistory(input: ExternalNativeImportRequest): Promise<StagedExternalNativeImport | undefined> {
-    const target = input.target.descriptor;
+    const target = input.target;
     if (!target.trusted || target.remoteWorkspace !== undefined) return undefined;
     const adapter = this.requireAdapter(target.backendId);
     if (adapter.importPortableNativeSession === undefined || adapter.supportsPortableNativeSession?.(target) !== true) return undefined;
@@ -2200,7 +2200,7 @@ export class SessionHost {
       input.signal.throwIfAborted();
       this.#assertOpen();
       this.assertCurrentAdapterGeneration(target.backendId, adapter, input.backendGeneration);
-      if (this.#store.getTarget(target.id).revision !== input.target.revision) throw new StoreError("The destination workspace changed during native import.");
+      if (this.#store.findTarget(target.id)?.revision !== input.targetRevision) throw new StoreError("The destination workspace changed during native import.");
     };
     let disposable: NativeSessionBinding | undefined;
     let rollbackCopy: (() => Promise<void>) | undefined;

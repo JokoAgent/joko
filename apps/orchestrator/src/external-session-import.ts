@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
+import { basename, isAbsolute, posix, relative, sep, win32 } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
@@ -65,6 +64,8 @@ import { sniffMediaMime } from "./extension-cards/media-sniff.js";
 import type { WorkspaceService } from "./workspace-service.js";
 import { captureExternalNativeSource, type ExternalNativeImportRequest,
   type StagedExternalNativeImport } from "./external-import-native-source.js";
+import { prepareManagedDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
+import type { SessionHost } from "./session-host.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 
 const IMPORT_RECORDS_OWNER = "external-session-import-records";
@@ -113,6 +114,7 @@ interface ActiveJob extends StoredImportJob {
 export interface ExternalSessionImportManagerOptions {
   readonly store: OperationalStore;
   readonly dataDirectory: string;
+  readonly dialogues?: ManagedDialogues & { readonly validate: SessionHost["validateTarget"] };
   readonly homeDir?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
@@ -245,7 +247,7 @@ function cloneJobView(view: ImportJobView): ImportJobView {
 
 export class ExternalSessionImportManager {
   readonly #store: OperationalStore;
-  readonly #dataDirectory: string;
+  readonly #dialogues?: ExternalSessionImportManagerOptions["dialogues"];
   readonly #homeDir: string;
   readonly #env: NodeJS.ProcessEnv;
   readonly #platform: NodeJS.Platform;
@@ -265,7 +267,7 @@ export class ExternalSessionImportManager {
 
   constructor(options: ExternalSessionImportManagerOptions) {
     this.#store = options.store;
-    this.#dataDirectory = options.dataDirectory;
+    this.#dialogues = options.dialogues;
     this.#homeDir = options.homeDir ?? homedir();
     this.#env = options.env ?? process.env;
     this.#platform = options.platform ?? process.platform;
@@ -696,7 +698,7 @@ export class ExternalSessionImportManager {
     if (!session || session.descriptor.deletedAt !== undefined) {
       throw new Error("The imported task is no longer available.");
     }
-    const destTarget = this.#ensureLocalTarget(session.descriptor.backendId, realDir, false);
+    const destTarget = this.#ensureProjectTarget(session.descriptor.backendId, realDir);
     const nextGeneration = session.descriptor.binding.generation + 1;
     const nextBinding: NativeSessionBinding = {
       ...session.descriptor.binding,
@@ -876,7 +878,7 @@ export class ExternalSessionImportManager {
     return { backend: fallback, harness, harnessLabel: fallback.descriptor.displayName, nativeMatch: false };
   }
 
-  #ensureLocalTarget(backendId: string, workspaceRoot: string, dialogue: boolean): StoredTarget {
+  #ensureProjectTarget(backendId: string, workspaceRoot: string): StoredTarget {
     const existing = this.#store.listTargets().find((t) => {
       const meta = t.metadata as Record<string, unknown> | undefined;
       const active = (meta?.["state"] === undefined || meta?.["state"] === "active") && meta?.["deletedAt"] === undefined;
@@ -886,15 +888,15 @@ export class ExternalSessionImportManager {
     if (existing) return existing;
     const now = this.#now();
     const id = importedTargetId(backendId, workspaceRoot);
-    const displayName = dialogue ? "Dialogue" : (basename(workspaceRoot) || workspaceRoot);
+    const displayName = basename(workspaceRoot) || workspaceRoot;
     return this.#store.upsertTarget({
       id,
       backendId,
       displayName,
       workspaceRoot,
-      managed: dialogue,
+      managed: false,
       trusted: true
-    }, dialogue ? { kind: "dialogue" } : {}, now);
+    }, {}, now);
   }
 
   async #stageImportImage(image: NormalizedImage, target: StoredTarget | undefined, index: string, signal: AbortSignal,
@@ -1007,6 +1009,15 @@ export class ExternalSessionImportManager {
       : baseSessionId;
     const stagedImages: StagedImportImage[] = [];
     let stagedNative: StagedExternalNativeImport | undefined;
+    let prepared: Awaited<ReturnType<typeof prepareManagedDialogue>> | undefined;
+    const assertBackend = () => {
+      signal.throwIfAborted();
+      const backend = this.#store.getBackend(route.backend.descriptor.id);
+      if (this.#disposed || !isLocalUsableBackend(backend, this.#isBackendEnabled)
+        || backend.descriptor.instanceGeneration !== route.backend.descriptor.instanceGeneration) {
+        throw new Error("The destination Backend changed during import.");
+      }
+    };
     let adopted = false;
 
     try {
@@ -1084,26 +1095,39 @@ export class ExternalSessionImportManager {
       }
       const needsDirectory = !dialogue && sourceRoot === undefined;
 
-      let targetWorkspaceRoot: string;
+      assertBackend();
+      let project: StoredTarget | undefined;
+      let target: StoredTarget["descriptor"];
       if (sourceRoot !== undefined) {
-        targetWorkspaceRoot = sourceRoot;
+        project = this.#ensureProjectTarget(route.backend.descriptor.id, sourceRoot);
+        target = project.descriptor;
       } else {
-        targetWorkspaceRoot = join(this.#dataDirectory, "imported-dialogue", route.backend.descriptor.id);
-        mkdirSync(targetWorkspaceRoot, { recursive: true });
+        const services = this.#dialogues;
+        if (!services) throw new Error("Managed dialogues are unavailable.");
+        prepared = await prepareManagedDialogue(this.#store, services, route.backend.descriptor.id,
+          job.view.requestId, services.validate, assertBackend);
+        target = prepared.descriptor;
       }
-      const target = this.#ensureLocalTarget(route.backend.descriptor.id, targetWorkspaceRoot, dialogue || needsDirectory);
-
+      const assertTarget = () => {
+        assertBackend();
+        if (this.#store.findTarget(target.id)?.revision !== project?.revision) {
+          throw new Error("The destination workspace changed during import.");
+        }
+      };
       const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
       const selectedNative = route.nativeMatch && !needsDirectory;
       if (selectedNative && nativeSource && this.#stageNativeHistory) {
         item.step = "copy";
         this.#emit(job.view);
         try {
+          const transcript = await nativeSource.read();
+          await prepared?.verify();
+          assertTarget();
           stagedNative = await this.#stageNativeHistory({ sessionId, originalNativeId: source.sourceSessionId,
-            backendGeneration: route.backend.descriptor.instanceGeneration, target, ...await nativeSource.read(), signal,
+            backendGeneration: route.backend.descriptor.instanceGeneration, target, targetRevision: project?.revision, ...transcript, signal,
             ...(firstModel ? { modelSelection: { providerId: firstModel.providerId, modelId: firstModel.modelId } } : {}) });
           await nativeSource.assertCurrent();
-          if (!this.#isBackendEnabled(route.backend.descriptor.id)) throw new Error("The destination Backend was disabled.");
+          assertTarget();
           stagedNative?.assertCurrent();
         } catch (error) {
           await stagedNative?.release(false);
@@ -1128,8 +1152,9 @@ export class ExternalSessionImportManager {
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
       if (attachedFiles && selectedNative && nativeSource) await verifyDirectory();
+      await prepared?.verify();
       const completion = this.#store.transaction((store) => {
-        signal.throwIfAborted();
+        assertTarget();
         const recordReceipt = (record: StoredImportRecord) => {
           const receipt = { ...item, title, sessionId: record.sessionId, mode: record.mode, messagesWritten: payloads.length,
             status: record.status, issue: record.issue, step: null };
@@ -1150,11 +1175,11 @@ export class ExternalSessionImportManager {
           if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
           image.assertProjectCurrent?.();
         }
+        prepared?.commit();
         store.createSession({
           id: sessionId,
           backendId: route.backend.descriptor.id,
-          targetId: target.descriptor.id,
-          ...(dialogue || needsDirectory ? {} : { projectId: target.descriptor.id }),
+          targetId: target.id,
           title,
           binding,
           pinned: false,
@@ -1166,7 +1191,7 @@ export class ExternalSessionImportManager {
           createdAt,
           updatedAt
         }, { importedHistoryArtifacts: stagedImages.map(image => image.blob) });
-        const eventOwner = { backendId: route.backend.descriptor.id, targetId: target.descriptor.id, sessionId, generation: binding.generation };
+        const eventOwner = { backendId: route.backend.descriptor.id, targetId: target.id, sessionId, generation: binding.generation };
         const appendBoundary = (finished: boolean) => store.appendEventIfAbsent({
           ...eventOwner, id: `imp-${sessionId}-${finished ? "end" : "start"}`,
           emittedAt: finished ? payloads.at(-1)!.emittedAt + 1 : Math.max(1, payloads[0]!.emittedAt - 1),
@@ -1242,6 +1267,13 @@ export class ExternalSessionImportManager {
       item.issue = cancelled ? null : /ENOSPC/u.test(message) ? "disk-full" : "read-failed";
     } finally {
       await stagedNative?.release(adopted);
+      if (prepared && !adopted) {
+        try { await prepared.discard(); }
+        catch {
+          this.#store.appendDiagnostic({ severity: "warning", component: "workspace", code: "IMPORT_DIALOGUE_CLEANUP_UNCONFIRMED",
+            message: "An uncommitted import workspace could not be retired.", details: { targetId: prepared.descriptor.id } });
+        }
+      }
       if (!adopted && stagedImages.length > 0) this.#store.releaseArtifactStaging(stagedImages.map(image => image.blob.id));
       this.#persistJob(job);
       this.#emit(job.view);

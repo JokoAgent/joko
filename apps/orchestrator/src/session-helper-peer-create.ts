@@ -6,7 +6,7 @@ import { historyScopeDigest } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperModelCatalog } from "./session-helper-models.js";
 import type { HelperModelFacts } from "./session-helper-model-directory.js";
-import { provisionPeerDialogue, type PeerDialogues } from "./session-helper-peer-dialogue.js";
+import { provisionPeerDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
 import { projectIdentity, visibleProject } from "./session-helper-projects.js";
 import { serviceSessionIdForOperation, type CreateServiceSessionInput, type SessionHost } from "./session-host.js";
 import { validNewTask } from "./task-control-models.js";
@@ -15,7 +15,7 @@ export interface PeerCreationServices {
   readonly catalog: () => HelperModelCatalog | undefined;
   readonly facts?: HelperModelFacts;
   readonly host: Pick<SessionHost, "createServiceSession"> & Partial<Pick<SessionHost, "validateTarget">>;
-  readonly dialogues?: PeerDialogues;
+  readonly dialogues?: ManagedDialogues;
 }
 
 const stale = () => new SessionHelperError("PRECONDITION_FAILED", "The task computer's project or model changed.");

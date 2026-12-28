@@ -1506,9 +1506,14 @@ export async function createOrchestratorApplication(
   let promptPredictionForHelperTools: PromptPredictionService | undefined;
   let workspaceServiceForExternalImport: WorkspaceService | undefined;
   let historyChangesForHelper: WorkspaceChangeSetService | undefined;
+  const managedDialogues = { root: resolve(config.dataDirectory, "managed-workspaces"), workspaces: () => workspaceServiceForExternalImport };
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
+    dialogues: { ...managedDialogues, validate: async target => {
+      if (!sessionHostForHelperTools) throw new Error("The import host is unavailable.");
+      await sessionHostForHelperTools.validateTarget(target);
+    } },
     images: { artifacts, readWorkspaceFile: (...args) => workspaceServiceForExternalImport?.readToolWorkspaceFile(...args)
       ?? Promise.reject(new Error("External import workspace reads are unavailable.")) },
     stageNativeHistory: request => sessionHostForHelperTools?.stageExternalNativeHistory(request) ?? Promise.resolve(undefined),
@@ -1697,7 +1702,7 @@ export async function createOrchestratorApplication(
         } finally { unlisten(); }
       }
     }),
-    peerDialogues: { root: resolve(config.dataDirectory, "managed-workspaces"), workspaces: () => workspaceServiceForExternalImport },
+    peerDialogues: managedDialogues,
     localModels: helperLocalModels,
     pairedLocations: controller => hostedAgentSources ? pairedHelperLocations({ hosted: hostedAgentSources, peers: devicePeers }, controller) : new Map(),
     pairedModels: (controller, device) => sessionHostForHelperTools && hostedAgentSources && pairedHelperModels({
