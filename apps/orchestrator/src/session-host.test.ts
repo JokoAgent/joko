@@ -7236,6 +7236,40 @@ describe("SessionHost", () => {
     expect(fixture.store.listEvents({ sessionId }).at(-1)?.payload.type).toBe("queue_update");
   });
 
+  it("attributes fast Pi replies to the exact run even when dispatch refresh sees their counters before settlement", async () => {
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const describe = adapter.describe.bind(adapter);
+    vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await describe(), adapterKind: "pi" }));
+    const inspect = adapter.inspectSession.bind(adapter);
+    let replies = 0;
+    vi.spyOn(adapter, "inspectSession").mockImplementation(async (binding, context) => ({
+      ...await inspect(binding, context),
+      usage: { inputTokens: 7 * replies, outputTokens: 3 * replies, totalTokens: 10 * replies, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 }
+    }));
+    vi.spyOn(adapter, "send").mockImplementation(async (_input, context) => {
+      replies++;
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "42" }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const fixture = await createFixture(adapter);
+    const { sessionId } = (await fixture.host.createSession({
+      operationId: "create-fast-pi", connection: fixture.connection, targetId: "target-one", title: "Two fast replies",
+      providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false
+    })).value;
+    for (const operationId of ["first-fast-pi", "second-fast-pi"]) {
+      const { runId } = fixture.host.enqueueInput({ operationId, connection: fixture.connection, sessionId,
+        prompt: { text: "37+5", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => fixture.store.getRun(runId).descriptor.state === "completed");
+      expect(fixture.store.getRun(runId).descriptor.usage).toMatchObject({
+        inputTokens: 7, outputTokens: 3, totalTokens: 10, tokensComplete: true
+      });
+    }
+    await fixture.host.inspect(sessionId);
+    expect(fixture.store.listUsageLedger({ ownerId: "orchestrator" })).toEqual([
+      expect.objectContaining({ sessionId, inputTokens: 14, outputTokens: 6, totalTokens: 20 })
+    ]);
+  });
+
   it.each([
     { inputs: [200_000], outputs: [1_000], remainderInput: 0, costMicros: 812_000 },
     { inputs: [100_000, 100_000], outputs: [500, 500], remainderInput: 0, costMicros: 406_000 },

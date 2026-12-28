@@ -23232,7 +23232,7 @@ export class SessionHost {
   private async refreshRuntimeUsage(
     sessionId: string,
     emitEvent: boolean,
-    scheduleRunId?: string
+    runId?: string
   ): Promise<boolean> {
     const active = this.#active.get(sessionId);
     if (active === undefined) return false;
@@ -23244,7 +23244,7 @@ export class SessionHost {
       emitEvent,
       state.providerId,
       state.modelId,
-      scheduleRunId
+      runId
     );
     // An ACP context-window update can refresh the task without establishing the cost of a scheduled run.
     return observed && (!(active.adapter instanceof ExtensionAcpAdapter) || state.usage?.nativeAccounting?.costComplete === true);
@@ -23257,7 +23257,7 @@ export class SessionHost {
     emitEvent: boolean,
     observedProviderId?: string,
     observedModelId?: string,
-    scheduleRunId?: string
+    runId?: string
   ): boolean {
     if (usage === undefined) return false;
     this.#store.transaction((store) => {
@@ -23268,18 +23268,14 @@ export class SessionHost {
       const existing = store.findSetting<unknown>("session", sessionId, SESSION_RUNTIME_STATE_SETTING_KEY)?.value;
       const previous = materializedSessionRuntimeState(existing);
       const at = Date.now();
-      this.recordUsageObservation(
-        store,
-        session,
-        generation,
-        usage,
-        at,
-        SESSION_RUNTIME_USAGE_SOURCE_ID,
-        observedProviderId,
-        observedModelId,
-        false,
-        scheduleRunUsageTarget(store, [scheduleRunId], "direct"), scheduleRunId
-      );
+      // Pi reports cumulative session counters. A live refresh may see a fast
+      // reply before the Run settles. Leave that delta for its owning Run.
+      const pendingPiUsage = runId === undefined && store.getBackend(session.descriptor.backendId).descriptor.adapterKind === "pi"
+        && store.listRuns({ sessionId, states: ["running", "waiting", "retrying"], limit: 1 }).length > 0;
+      if (!pendingPiUsage) {
+        this.recordUsageObservation(store, session, generation, usage, at, SESSION_RUNTIME_USAGE_SOURCE_ID,
+          observedProviderId, observedModelId, false, scheduleRunUsageTarget(store, [runId], "direct"), runId);
+      }
       if (sameUsageSnapshot(previous?.usage, usage)) return;
       store.setSetting(
         "session",
