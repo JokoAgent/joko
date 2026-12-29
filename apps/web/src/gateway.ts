@@ -7835,7 +7835,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const assertCurrent = (signal: AbortSignal) => {
       signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== owner || owner?.signal.aborted) throw new GatewayError("Task observation connection changed.");
     };
-    return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent,
+    return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent, newOperationId: randomUuid,
       nightlyLearning: partnerId => createPartnerNightlyLearningApi({
         rpc: createClient(PartnerRoutineService, transport), partnerId, ownerKey, newRequestId: randomUuid, assertCurrent
       }) });

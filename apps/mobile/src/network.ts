@@ -2309,7 +2309,7 @@ export const mobileNetwork: MobileNetwork = {
   partnerAutonomyApi(credential, ownerKey, newOperationId, assertCurrent) {
     const transport = credentialTransport(credential);
     const routineRpc = createClient(PartnerRoutineService, transport);
-    return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent,
+    return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent, newOperationId,
       nightlyLearning: partnerId => createPartnerNightlyLearningApi({
         rpc: routineRpc, partnerId, ownerKey, newRequestId: newOperationId, assertCurrent
       }),

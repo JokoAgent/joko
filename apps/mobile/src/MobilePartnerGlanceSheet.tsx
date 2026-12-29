@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { confirmPartnerGlanceFile, partnerGlanceFiles,
+import { confirmPartnerGlanceFile, partnerGlanceFiles, partnerGlanceTaskGroups,
   partnerMemoryMessages, partnerWorkspaceChannelLabel, partnerWorkspaceMessages, type PartnerMemoryEditor,
   confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance,
   partnerGlanceWorkspace, setPartnerGlanceRoutineEnabled, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRoutine,
@@ -13,6 +13,7 @@ import { partnerHomeMessages, type PartnerHomeApi, type ListPartnerHomeTargetsRe
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
+import { MobilePartnerChannelDetail } from "./MobilePartnerChannelDetail";
 
 export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, memoryFactory, onManageMemory, colors, locale, onClose, onOpenTask, onHomeSettings }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
@@ -28,6 +29,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; value: GetPartnerGlanceResponse }>();
   const [failed, setFailed] = useState(false), [linkFailed, setLinkFailed] = useState(false);
   const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
+  const [channel, setChannel] = useState<string>();
   const [taskNow, setTaskNow] = useState(Date.now);
   const [all, setAll] = useState(false), [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]);
   const [outputFailed, setOutputFailed] = useState(false), [refresh, setRefresh] = useState(0);
@@ -112,6 +114,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
     // Native dismissal may arrive after the same sheet has already reopened.
     if (visible) pending.current = undefined;
     setExpanded({});
+    setChannel(undefined);
     return () => taskFlight.current?.abort();
   }, [visible, foreground, api, partnerId]);
   useEffect(() => { if (visible && foreground) setTaskNow(Date.now()); }, [visible, foreground, page, snapshot]);
@@ -121,7 +124,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
     return () => clearTimeout(timer);
   }, [visible, foreground, nextWake, taskNow]);
   const headings = { inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
-    snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived"), silent: m.silent, recent: m.recent };
+    snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived"), silent: m.silent, channels: m.channels, recent: m.recent };
   const references = rows.flatMap(row => {
     const session = matched.get(row);
     if (!session) return [];
@@ -146,8 +149,16 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       if (taskFlight.current === request) taskFlight.current = undefined;
     }
   };
-  const openTask = (row: PartnerGlanceRow) => openVerifiedTask(
-    signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => setFailed(true));
+  const openTask = (row: PartnerGlanceRow) => {
+    if (row.channel) {
+      taskFlight.current?.abort();
+      const key = row.channel.bindingKey;
+      setChannel(current => current === key ? undefined : key);
+      return;
+    }
+    setChannel(undefined);
+    return openVerifiedTask(signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => setFailed(true));
+  };
   const files = partnerGlanceFiles(outputs);
   const openOutput = (source: PartnerTaskOutput, path: string) => openVerifiedTask(async signal => {
     confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
@@ -209,9 +220,17 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
             const open = expanded[section] === true;
             const toggle = open ? m.less : m.more;
             return <View key={section} style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>
-              {(foldable && !open ? tasks.slice(0, 5) : tasks).map(({ row, unread, canOpen }) =>
-                <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
-                  {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}</View>)}
+              {partnerGlanceTaskGroups(section, foldable && !open ? tasks.slice(0, 5) : tasks).map(group =>
+                <View key={group.key}>{!!group.title && <Text accessibilityRole="header" style={{ color: colors.muted }}>{group.title}</Text>}
+                  {group.tasks.map(({ row, unread, canOpen }) =>
+                    <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
+                      {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}
+                      {row.channel && section !== "channels" && <Text style={{ color: colors.muted }}>{row.channel.displayName}{row.channel.pinned && ` · ${m.pinned}`}</Text>}
+                      {visible && foreground && canOpen && row.channel && channel === row.channel.bindingKey && observation?.partnerRevision &&
+                        <MobilePartnerChannelDetail api={api} partnerId={partnerId} revision={observation.partnerRevision.value} row={row} locale={locale} colors={colors}
+                          onChanged={() => { setChannel(undefined); setRefresh(value => value + 1); }} />}
+                    </View>)}
+                </View>)}
               {foldable && <Pressable accessibilityRole="button" accessibilityLabel={`${headings[section]} · ${toggle}`} accessibilityState={{ expanded: open }}
                 onPress={() => setExpanded(current => ({ ...current, [section]: !current[section] }))}
                 style={[styles.action, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{toggle}</Text></Pressable>}

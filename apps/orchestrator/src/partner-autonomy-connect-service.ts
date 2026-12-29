@@ -8,9 +8,9 @@ import { toProtoGlanceWorkspace } from "./partner-workbench-connect-service.js";
 
 export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyManager | undefined,
   authenticate: (context: HandlerContext) => unknown, workbench?: Pick<PartnerWorkbenchManager, "readGlance">): Pick<ServiceImpl<typeof contract.PartnerService>,
-    "getPartnerAutonomySettings" | "updatePartnerAutonomySettings" | "getPartnerGlance"> {
+    "getPartnerAutonomySettings" | "updatePartnerAutonomySettings" | "getPartnerGlance" | "readPartnerChannel" | "setPartnerChannelPinned"> {
   const owner = () => { if (!manager) throw new ConnectError("Partner task observation is unavailable.", Code.Unimplemented); return manager; };
-  const current = (context: HandlerContext) => { context.signal.throwIfAborted(); authenticate(context); };
+  const current = (context: HandlerContext) => { context.signal.throwIfAborted(); return authenticate(context); };
   const retired = (_request: unknown, context: HandlerContext): never => {
     current(context);
     throw new ConnectError("Automatic Partner follow-up has been retired.", Code.Unimplemented);
@@ -18,6 +18,28 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
   return {
     getPartnerAutonomySettings: retired,
     updatePartnerAutonomySettings: retired,
+    readPartnerChannel: (request, context) => {
+      current(context);
+      const observer = owner(), selected = selection(request.selection);
+      let page;
+      try { page = observer.readChannel(selected, request.beforeCursor); }
+      catch { throw new ConnectError("The original channel is unavailable.", Code.FailedPrecondition); }
+      current(context);
+      return create(contract.ReadPartnerChannelResponseSchema, { selection: request.selection, nextBeforeCursor: page.nextBeforeCursor,
+        messages: page.messages.map(message => ({ ...message, sentAt: toProtoTimestamp(message.sentAt) })) });
+    },
+    setPartnerChannelPinned: (request, context) => {
+      const connection = current(context) as { id?: string } | undefined;
+      const observer = owner(), selected = selection(request.selection);
+      if (!connection?.id) throw new ConnectError("The original connection is unavailable.", Code.Unauthenticated);
+      if (!request.operationId.trim() || request.operationId.length > 256 || !request.expectedSessionRevision?.value) {
+        throw new ConnectError("The original task revision and operation are required.", Code.InvalidArgument);
+      }
+      try { observer.pinChannel(selected, request.operationId, connection.id, request.expectedSessionRevision.value, request.pinned); }
+      catch { throw new ConnectError("The original channel or task changed.", Code.FailedPrecondition); }
+      current(context);
+      return create(contract.SetPartnerChannelPinnedResponseSchema, { selection: request.selection });
+    },
     getPartnerGlance: async (request, context) => {
       current(context);
       const observer = owner();
@@ -42,10 +64,19 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
           generation: BigInt(row.generation), targetId: row.targetId, title: row.title, phase: phase(row.phase),
           phaseSince: toProtoTimestamp(row.phaseSince), ...(row.startedAt === undefined ? {} : { startedAt: toProtoTimestamp(row.startedAt) }),
           question: row.question, creatorPartnerId: row.creatorPartnerId,
+          channel: row.channel && { ...row.channel, sessionRevision: toProtoRevision(BigInt(row.channel.sessionRevision)),
+            activityAt: toProtoTimestamp(row.channel.activityAt) },
           group: row.group && { ...row.group, accessRevision: BigInt(row.group.accessRevision) },
           interactionId: row.interactionId, readOnly: row.readOnly, deviceId: row.deviceId, deviceName: row.deviceName, online: row.online })) });
     }
   };
+}
+function selection(value: contract.PartnerChannelSelection | undefined) {
+  if (!value?.partnerId || !value.partnerRevision?.value || !value.sessionId || !value.targetId || !value.generation || !value.bindingKey) {
+    throw new ConnectError("Select an observed Partner channel.", Code.InvalidArgument);
+  }
+  const { partnerId, partnerRevision, sessionId, targetId, generation, bindingKey } = value;
+  return { partnerId, partnerRevision: partnerRevision.value, sessionId, targetId, generation, bindingKey };
 }
 function phase(value: PartnerObservedTask["phase"]): contract.PartnerGlancePhase {
   switch (value) {

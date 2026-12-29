@@ -53,6 +53,7 @@ interface TaskReceipt {
   readonly operationId: string; readonly fingerprint: string; readonly sessionId?: string; readonly revoked?: boolean;
 }
 interface InputReceipt extends TaskReceipt {
+  readonly channelMessage?: { readonly start: number; readonly end: number; readonly bodyHash: string };
   readonly relay?: TaskRelay;
   readonly invocationId?: string;
   readonly followUps?: { readonly tasks: number; readonly until?: number };
@@ -267,6 +268,15 @@ export class ExtensionTasks {
     });
     if (options.imPartners) this.im = new ExtensionImLanes({
       ...options.imPartners, store: options.store, host: options.host, directory: join(options.rootDirectory, "im"),
+      channelInput: (sessionId, generation, runId) => {
+        const receipt = options.store.findSetting<InputReceipt>("service", INPUTS, runId)?.value;
+        if (!receipt?.channelMessage || receipt.revoked || receipt.runId !== runId || receipt.sessionId !== sessionId
+          || receipt.im?.target !== "channel" || receipt.im.generation !== generation) return undefined;
+        const queue = options.store.findQueueItemByRunId(sessionId, runId);
+        const { start, end, bodyHash } = receipt.channelMessage;
+        if (queue?.id !== receipt.queueItemId || start < 0 || end <= start || end > queue.body.text.length || hash([queue.body.text]) !== bodyHash) return undefined;
+        return options.redact(queue.body.text.slice(start, end));
+      },
       assertOwner: owner => this.#assert(owner), assertProject: (id, session) => options.projects?.assertEnabledForSession(id, session),
       approval: id => {
         const extension = options.catalog.get(id);
@@ -1482,6 +1492,7 @@ export class ExtensionTasks {
             const followUpOf = this.#pluginReply(store, owner, accepted.sessionId, im)?.runId;
             if (followUpOf !== parent?.runId) failure("STALE_REVISION", "The plugin follow-up changed before admission.");
             const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
+              ...(im?.target === "channel" && { channelMessage: { start: main.length - message.length, end: main.length, bodyHash: hash([body]) } }),
               ...(source && { relay: source }), ...(binding && { modelBinding: binding }),
               ...(followUpOf && { followUpOf }), ...((request.followUps === true || followUpOf) && { followUps: { tasks: 0 } }),
               ...(owner.invocation && { invocationId: owner.invocation.id }), ...(im && { im }), ...accepted };

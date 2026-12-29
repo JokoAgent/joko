@@ -4019,6 +4019,7 @@ export async function createOrchestratorApplication(
       return result.status === "ok" ? parsePlanDecision(result.text, input.mode, members) : null;
     } });
   const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
+    channels: partnerId => [...partnerMessaging!.glanceChannels(partnerId), ...extensionTasks.im?.glanceChannels(partnerId) ?? []],
     network: { serverId, rooms: () => [...networkHost.list(), ...networkHome.directory()], home: networkHome,
       localTasks: room => partnerNetwork?.localTasks(room) ?? [] },
     home: () => partnerHomeRuntime, peers: devicePeers });

@@ -14,6 +14,12 @@ import { CredentialVault } from './credential-vault.js';
 import { SessionHost } from './session-host.js';
 import { PartnerManager } from './partner-manager.js';
 import { PartnerSessionTaskManager } from './partner-session-tasks.js';
+import { PartnerAutonomyManager } from './partner-autonomy.js';
+import { createPartnerAutonomyConnectMethods } from './partner-autonomy-connect-service.js';
+import { create } from '@bufbuild/protobuf';
+import { GetPartnerGlanceRequestSchema, GetPartnerGlanceResponseSchema, ReadPartnerChannelRequestSchema,
+  ReadPartnerChannelResponseSchema, SetPartnerChannelPinnedRequestSchema } from '@joko/contracts';
+import type { HandlerContext } from '@connectrpc/connect';
 import { PartnerSessionTaskTools } from './partner-session-task-tools.js';
 import { PARTNER_TASK_RETURNS } from './partner-task-reply.js';
 import { WorkspaceService } from './workspace-service.js';
@@ -180,6 +186,60 @@ describe('Partner message routing', () => {
     expect(f.partners.listSessions(f.partner.id).some(row => row.link.role === 'channel')).toBe(false);
     expect(f.partners.listSessions(f.partner.id, true).filter(row => row.link.role === 'channel')).toHaveLength(4);
     expect(f.runtime!.lanes(a.connection.id)).toHaveLength(5);
+  });
+  it('observes only current hidden Partner channels and fences reading, pinning and paging on the original connection', async () => {
+    const f = await fixture(), a = await f.connect(), b = await f.connect();
+    const tasks = new PartnerSessionTaskManager(f.store, f.partners, f.host, { register: async input => input }, f.root);
+    const channels = (id: string) => f.runtime!.glanceChannels(id);
+    const manager = new PartnerAutonomyManager({ ...f, tasks, channels });
+    const api = createPartnerAutonomyConnectMethods(manager, () => f.owner);
+    const ctx = { signal: new AbortController().signal } as HandlerContext;
+    const partnerId = f.partner.id;
+    await f.resolve(f.event(a.connection.id));
+    const group = await f.resolve(f.event(a.connection.id, '-100', null, 'group'));
+    const topic = await f.resolve(f.event(a.connection.id, '-100', '7', 'group'));
+    const visitor = await f.resolve(f.event(b.connection.id, '654321', null, 'direct', false));
+    const session = f.store.getSession(group.sessionId!).descriptor;
+    const append = (payload: Parameters<OperationalStore['appendEvent']>[0]['payload']) => f.store.appendEvent({
+      backendId: session.backendId, sessionId: session.id, targetId: session.targetId, generation: session.binding.generation, traceId: 'im-page', payload });
+    const text = (value: string) => [{ kind: 'text' as const, text: value }];
+    append({ type: 'message_complete', role: 'assistant', blocks: text('first') });
+    for (let i = 0; i < 48; i++) append({ type: 'message_complete', role: 'user', blocks: text('private injected input') });
+    append({ type: 'message_complete', role: 'user', backgroundCommandContinuation: true, blocks: text('private job') });
+    append({ type: 'message_complete', role: 'assistant', blocks: text('last') });
+    const page = create(GetPartnerGlanceResponseSchema, await api.getPartnerGlance(create(GetPartnerGlanceRequestSchema, { partnerId }), ctx));
+    expect(new Set(page.rows.map(row => row.sessionId))).toEqual(new Set([group.sessionId, topic.sessionId, visitor.sessionId]));
+    const row = page.rows.find(item => item.sessionId === group.sessionId)!;
+    expect(row).toMatchObject({ readOnly: true, creatorPartnerId: partnerId, channel: { pinned: false } });
+    expect(row.channel!.connectionKey).toBe(page.rows.find(item => item.sessionId === topic.sessionId)!.channel!.connectionKey);
+    expect(row.channel!.connectionKey).not.toBe(page.rows.find(item => item.sessionId === visitor.sessionId)!.channel!.connectionKey);
+    expect(row.channel!.bindingKey).not.toBe(page.rows.find(item => item.sessionId === topic.sessionId)!.channel!.bindingKey);
+    expect(JSON.stringify(manager.glance(partnerId).rows)).not.toContain(a.connection.id);
+    const selection = { partnerId, partnerRevision: page.partnerRevision, sessionId: row.sessionId, generation: row.generation,
+      targetId: row.targetId, bindingKey: row.channel!.bindingKey };
+    const request = create(ReadPartnerChannelRequestSchema, { selection });
+    const recent = create(ReadPartnerChannelResponseSchema, await api.readPartnerChannel(request, ctx));
+    expect(recent.messages.map(message => message.text)).toEqual(['last']);
+    const older = create(ReadPartnerChannelResponseSchema, await api.readPartnerChannel(
+      create(ReadPartnerChannelRequestSchema, { selection, beforeCursor: recent.nextBeforeCursor }), ctx));
+    expect(older.messages.map(message => message.text)).toEqual(['first']);
+    expect(() => api.readPartnerChannel(create(ReadPartnerChannelRequestSchema, { selection: { ...selection, generation: row.generation + 1n } }), ctx)).toThrow('unavailable');
+    const pin = create(SetPartnerChannelPinnedRequestSchema, { selection, pinned: true, operationId: randomUUID(), expectedSessionRevision: row.channel!.sessionRevision });
+    await api.setPartnerChannelPinned(pin, ctx);
+    await api.setPartnerChannelPinned(pin, ctx);
+    expect(() => api.setPartnerChannelPinned({ ...pin, operationId: randomUUID(), pinned: false }, ctx)).toThrow('changed');
+    expect(f.store.getSession(session.id).descriptor).toMatchObject({ pinned: true, hidden: true });
+    const pinned = manager.glance(partnerId);
+    expect(pinned.rows.find(item => item.sessionId === row.sessionId)?.channel?.pinned).toBe(true);
+    const ambiguous = new PartnerAutonomyManager({ ...manager.options, channels: id => [...channels(id), ...channels(id)] });
+    expect(ambiguous.glance(partnerId).rows).toEqual([]);
+    const current = f.store.getMessagingConnection(a.connection.id);
+    f.store.replaceMessagingCredential({ connectionId: current.id, expectedRevision: current.revision, expectedGeneration: current.generation,
+      credentialReferenceId: current.credentialReferenceId!, credentialGeneration: 'b'.repeat(64), enable: true });
+    expect(manager.glance(partnerId).rows.map(item => item.sessionId)).toEqual([visitor.sessionId]);
+    expect(() => manager.glance(partnerId, pinned.snapshotToken, 1)).toThrow('expired');
+    expect(() => api.readPartnerChannel(request, ctx)).toThrow('unavailable');
+    expect(() => api.setPartnerChannelPinned(pin, ctx)).toThrow('changed');
   });
   it('keeps the binding save receipt and rejects source work after exact credential or binding retirement', async () => {
     const f = await fixture(), source = await f.connect();

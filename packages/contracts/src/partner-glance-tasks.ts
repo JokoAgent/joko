@@ -4,10 +4,10 @@ import { PartnerGlancePhase, type PartnerGlanceRow, type GetPartnerGlanceRespons
 import type { PartnerTaskGroup } from "./gen/joko/v1/partner_pb.js";
 import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
-import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
+import { partnerAutonomyMessages, validPartnerChannel, type PartnerAutonomyApi } from "./partner-autonomy.js";
 import { classifyTaskInbox, taskInboxWakeAt, taskSnoozeDeadline } from "./task-inbox.js";
 
-export const partnerGlanceSections = ["inbox", "working", "silent", "snoozed", "archived", "recent"] as const;
+export const partnerGlanceSections = ["inbox", "working", "silent", "channels", "snoozed", "archived", "recent"] as const;
 export type PartnerGlanceSection = typeof partnerGlanceSections[number];
 interface GlanceTask {
   readonly row: PartnerGlanceRow;
@@ -27,12 +27,22 @@ type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
 // A null result explicitly excludes a known non-task even from recent history.
 export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], sessions: readonly T[], id: (task: T) => string,
   facts: (task: T) => InboxFacts | null | undefined, now: number) {
-  const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], silent: [], snoozed: [], archived: [], recent: [] };
+  const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], silent: [], channels: [], snoozed: [], archived: [], recent: [] };
   const active: { row: PartnerGlanceRow; rank: number; activityAt: number }[] = [];
   const byId = new Map<string, T | undefined>(), matched = new Map<PartnerGlanceRow, T>();
   for (const task of sessions) byId.set(id(task), byId.has(id(task)) ? undefined : task);
   let nextWake = Infinity;
   for (const row of rows) {
+    if (row.channel) {
+      if (byId.has(row.sessionId) || !validPartnerChannel(row, row.creatorPartnerId ?? "")) continue;
+      const awaiting = row.phase === PartnerGlancePhase.WAITING_PERMISSION || row.phase === PartnerGlancePhase.WAITING_ANSWER
+        || row.phase === PartnerGlancePhase.ERRORED;
+      const running = row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT;
+      const section = awaiting ? "inbox" : running ? "working" : row.channel.pinned ? "inbox" : "channels";
+      grouped[section].push({ row, unread: false, deadline: 0, canOpen: row.online });
+      if (row.online && section !== "channels") active.push({ row, rank: awaiting ? 0 : running ? 1 : 3, activityAt: timestampMs(row.channel.activityAt!) });
+      continue;
+    }
     const task = byId.get(row.sessionId), local = task === undefined ? undefined : facts(task);
     if (local === null) continue;
     if (!row.sessionId || !row.targetId || row.generation < 1n || !local || task === undefined
@@ -58,9 +68,22 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
     }
   }
   grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
+  grouped.channels.sort((a, b) => timestampMs(b.row.channel!.activityAt!) - timestampMs(a.row.channel!.activityAt!));
   // A room may combine multiple owners' pages. Rank before truncating the sidebar preview.
   const sidebar = active.sort((a, b) => a.rank - b.rank || b.activityAt - a.activityAt).map(item => item.row);
   return { grouped, matched, sidebar, nextWake: Number.isFinite(nextWake) ? nextWake : undefined };
+}
+
+export function partnerGlanceTaskGroups(section: PartnerGlanceSection, tasks: readonly GlanceTask[]) {
+  if (section !== "channels") return [{ key: section, title: "", tasks }];
+  const connections = new Map<string, { key: string; title: string; tasks: GlanceTask[] }>();
+  for (const task of tasks) {
+    const channel = task.row.channel!;
+    const group = connections.get(channel.connectionKey) ?? { key: channel.connectionKey, title: channel.displayName, tasks: [] };
+    group.tasks.push(task);
+    connections.set(channel.connectionKey, group);
+  }
+  return [...connections.values()];
 }
 
 // A stale continuation must invalidate the entire observation. Mixing pages
@@ -73,7 +96,8 @@ export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: stri
   const readPage = async (page?: { token: string; offset: number }) => {
     const result = assistantGroup ? await api.glance("", signal, page, false, assistantGroup)
       : page ? await api.glance(partnerId, signal, page) : await api.glance(partnerId, signal, undefined, includeWorkspace);
-    if (!samePartnerTaskGroup(assistantGroup, result.assistantGroup) || assistantGroup && (result.partnerId || result.partnerRevision
+    if (result.rows.some(row => row.channel && (!validPartnerChannel(row, partnerId) || result.partnerId !== partnerId || !result.partnerRevision?.value))
+      || !samePartnerTaskGroup(assistantGroup, result.assistantGroup) || assistantGroup && (result.partnerId || result.partnerRevision
       || result.workspace || result.rows.some(row => row.creatorPartnerId !== undefined || !samePartnerTaskGroup(row.group, assistantGroup)))) {
       throw new Error("The group assistant task source changed.");
     }
@@ -98,6 +122,7 @@ export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: stri
 
 export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal,
   expectedPartnerRevision?: bigint) {
+  if (row.channel) throw new Error("Open this channel in Partner activity.");
   const group = row.group?.assistant ? row.group : undefined;
   const page = await readPartnerGlance(api, partnerId, signal, false, group);
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
@@ -113,6 +138,7 @@ export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerI
 export function samePartnerGlanceTask(left: PartnerGlanceRow, right: PartnerGlanceRow): boolean {
   return left.online && right.online && left.sessionId === right.sessionId && left.targetId === right.targetId
     && left.generation === right.generation && left.deviceId === right.deviceId
+    && left.channel?.connectionKey === right.channel?.connectionKey && left.channel?.bindingKey === right.channel?.bindingKey
     && samePartnerTaskGroup(left.group, right.group)
     && left.creatorPartnerId === right.creatorPartnerId && left.readOnly === right.readOnly;
 }

@@ -3582,7 +3582,7 @@ describe("paired Partner source roster", () => {
     const row = create(PartnerGlanceRowSchema, { sessionId, targetId: remoteTask.targetId, generation: 12n,
       title: remoteTask.displayName, creatorPartnerId: profilePartner.partnerId, online: true });
     const gaze = create(GetPartnerGlanceResponseSchema, { partnerId: profilePartner.partnerId, partnerRevision: { value: profilePartner.revision }, rows: [row] });
-    network.partnerAutonomyApi = vi.fn((_owner, ownerKey) => ({ ownerKey, glance: async () => gaze, outputs: async () => [] }));
+    network.partnerAutonomyApi = vi.fn((_owner, ownerKey) => ({ readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey, glance: async () => gaze, outputs: async () => [] }));
     const app = client(network, saved.storage);
     await app.start();
     const source = app.partnerRosterSources().find(item => item.profile.profileId === remote.profileId)!;

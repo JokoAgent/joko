@@ -426,6 +426,8 @@ service PartnerService {
   rpc GetPartnerAutonomySettings(GetPartnerAutonomySettingsRequest) returns (GetPartnerAutonomySettingsResponse);
   rpc UpdatePartnerAutonomySettings(UpdatePartnerAutonomySettingsRequest) returns (UpdatePartnerAutonomySettingsResponse);
   rpc GetPartnerGlance(GetPartnerGlanceRequest) returns (GetPartnerGlanceResponse);
+  rpc ReadPartnerChannel(ReadPartnerChannelRequest) returns (ReadPartnerChannelResponse);
+  rpc SetPartnerChannelPinned(SetPartnerChannelPinnedRequest) returns (SetPartnerChannelPinnedResponse);
   rpc ListPartnerTodos(ListPartnerTodosRequest) returns (ListPartnerTodosResponse);
   rpc UpdatePartnerTodo(UpdatePartnerTodoRequest) returns (UpdatePartnerTodoResponse);
   rpc ListPartnerMemories(ListPartnerMemoriesRequest) returns (ListPartnerMemoriesResponse);

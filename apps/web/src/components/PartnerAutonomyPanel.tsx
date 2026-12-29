@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance, type GetPartnerGlanceResponse,
+import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTaskGroups, readPartnerGlance, type GetPartnerGlanceResponse,
   partnerGlanceWorkspace, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRow, type PartnerGlanceSection } from "@joko/contracts";
 import { type liveInboxSources, webPartnerTasks } from "../task-inbox-sources.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { CodeHostPullRequestSummary } from "./CodeHostPullRequestSummary.js";
 import { PartnerGlanceContents } from "./PartnerGlanceContents.js";
+import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 
@@ -19,14 +20,16 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
   const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; value: GetPartnerGlanceResponse }>(), [failed, setFailed] = useState(false);
   const now = useTaskSnoozeClock(open ? snapshot?.sessions ?? [] : [], element.current?.ownerDocument);
   const opening = useRef<AbortController | undefined>(undefined);
+  const [channel, setChannel] = useState<string>();
   const [linkFailed, setLinkFailed] = useState(false), [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    setChannel(undefined);
     if (!open) return;
     const owner = element.current!.ownerDocument;
     let request: AbortController | undefined;
     const read = () => {
       request?.abort();
-      if (owner.hidden) { opening.current?.abort(); return; }
+      if (owner.hidden) { opening.current?.abort(); setPage(undefined); setChannel(undefined); return; }
       const scope = request = new AbortController();
       void readPartnerGlance(api, partnerId, scope.signal).then(value => {
         if (!scope.signal.aborted) { setPage({ api, partnerId, value }); setFailed(false); }
@@ -52,10 +55,19 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
     } catch { if (active()) onFailure(); }
     finally { if (opening.current === request) opening.current = undefined; }
   };
-  const openTask = (row: PartnerGlanceRow) => openVerified(async signal => {
-    const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value);
-    return () => onOpenTask(sessionId);
-  }, () => setFailed(true));
+  const openTask = (row: PartnerGlanceRow) => {
+    if (row.channel) {
+      opening.current?.abort();
+      const key = row.channel.bindingKey;
+      setChannel(current => current === key ? undefined : key);
+      return;
+    }
+    setChannel(undefined);
+    return openVerified(async signal => {
+      const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value);
+      return () => onOpenTask(sessionId);
+    }, () => setFailed(true));
+  };
   const references = rows.flatMap(row => {
     return (matched.get(row)?.codeHostPullRequests ?? []).map(ref => ({ ref, sessionId: row.sessionId }));
   });
@@ -78,11 +90,20 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
         const tasks = grouped[section];
         if (!tasks.length) return null;
         const fold = section !== "inbox" && section !== "working" && tasks.length > 5;
-        const showAll = expanded[section] === true, label = section === "recent" || section === "silent" ? m[section] : t(`inbox.section.${section}`);
-        return <section key={section}><h3>{label}</h3><ul>{(fold && !showAll ? tasks.slice(0, 5) : tasks).map(({ row, unread, canOpen }) =>
-          <li key={row.sessionId}><button type="button" disabled={!canOpen} onClick={() => void openTask(row)}>
-            {row.title}{unread && <small>{m.unread}</small>}
-          </button></li>)}</ul>{fold && <Button aria-expanded={showAll} aria-label={`${label} · ${showAll ? m.less : m.more}`}
+        const showAll = expanded[section] === true, label = section === "recent" || section === "silent" || section === "channels" ? m[section] : t(`inbox.section.${section}`);
+        return <section key={section}><h3>{label}</h3>
+          {partnerGlanceTaskGroups(section, fold && !showAll ? tasks.slice(0, 5) : tasks).map(group =>
+            <div key={group.key}>{group.title && <h4>{group.title}</h4>}<ul>{group.tasks.map(({ row, unread, canOpen }) =>
+              <li key={row.sessionId}><button type="button" disabled={!canOpen} onClick={() => void openTask(row)}
+                aria-expanded={row.channel && channel === row.channel.bindingKey}>
+                {row.title}{unread && <small>{m.unread}</small>}
+                {row.channel && section !== "channels" && <small>{row.channel.displayName}{row.channel.pinned && ` · ${m.pinned}`}</small>}
+              </button>
+              {canOpen && row.channel && channel === row.channel.bindingKey && observation?.partnerRevision &&
+                <PartnerChannelDetail api={api} partnerId={partnerId} revision={observation.partnerRevision.value} row={row} locale={locale}
+                  onChanged={() => { setChannel(undefined); setRefresh(value => value + 1); }} />}
+              </li>)}</ul></div>)}
+          {fold && <Button aria-expanded={showAll} aria-label={`${label} · ${showAll ? m.less : m.more}`}
             onClick={() => setExpanded(value => ({ ...value, [section]: !showAll }))}>{showAll ? m.less : m.more}</Button>}</section>;
       })}
       {unique.size > 0 && <section><h3>{m.requests}</h3><ul>{[...unique.values()].map(({ ref, sessionId }) => <li key={ref.key}>

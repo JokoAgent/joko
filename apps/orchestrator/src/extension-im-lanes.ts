@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { OperationalStore, PartnerProfileRecord, PartnerStore, StoredSession } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
+import type { PartnerChannelSource } from "./partner-glance-channel.js";
 import type { SessionHost } from "./session-host.js";
 import { ExtensionTaskFailure, type ExtensionTaskOwner, type ExtensionTaskRoute } from "./extension-tasks.js";
 import { sameTaskModel, type ExtensionModelAssignment, type ExtensionModelBinding, type ExtensionTaskModels } from "./extension-task-models.js";
@@ -79,6 +80,7 @@ export class ExtensionImLanes {
     readonly approval: (id: string) => string; readonly assertTarget: (extensionId: string, targetId: string) => void;
     readonly redact: (text: string) => string; readonly route: (input: unknown) => ExtensionTaskRoute;
     readonly models: ExtensionTaskModels;
+    readonly channelInput: (sessionId: string, generation: string, runId: string) => string | undefined;
   }) {}
 
   #get(owner: ExtensionTaskOwner, botId: string) {
@@ -181,6 +183,33 @@ export class ExtensionImLanes {
       || binding.owner.routeKey !== admission.routeKey) denied("The sender does not match the paired direct chat.");
   }
   restarting(sessionId: string): boolean { return !!this.options.store.findSetting("service", RESTARTS, sessionId); }
+  glanceChannels(partnerId: string): PartnerChannelSource[] {
+    const result: PartnerChannelSource[] = [];
+    for (const row of this.options.store.listSettings("service", BINDINGS)) {
+      const saved = row.value as Binding | null;
+      if (!saved?.enabled || saved.botId !== partnerId) continue;
+      const { extensionId, installation, resourceId } = saved;
+      let binding: Binding;
+      try {
+        binding = this.#binding({ extensionId, installation, resourceId, signal: new AbortController().signal, assertCurrent() {} }, partnerId);
+      } catch { continue; } // A retired installation or revoked permission invalidates only this connection.
+      if (binding.id !== saved.id || binding.generation !== saved.generation) continue;
+      const connectionKey = hash([extensionId, installation, resourceId, binding.id, binding.generation]);
+      for (const [index, lane] of binding.lanes.entries()) {
+        if (lane.botId !== partnerId || lane.target !== "channel" || this.restarting(lane.sessionId)) continue;
+        try {
+          const session = this.#task(binding, lane).descriptor;
+          if (!session.hidden || this.#public(lane).archived) continue;
+          const title = lane.title.includes(lane.routeKey) ? "" : this.options.redact(lane.title).trim();
+          result.push({ partnerId, sessionId: session.id, targetId: session.targetId, generation: session.binding.generation,
+            title: title || `${extensionId} · ${index + 1}`, displayName: extensionId, connectionKey,
+            bindingKey: hash([connectionKey, lane.routeKey, lane.revision, lane.sessionId]),
+            userText: runId => this.options.channelInput(session.id, binding.generation, runId) });
+        } catch { continue; } // Project access and the guest directory can change independently of the binding.
+      }
+    }
+    return result;
+  }
   #public(lane: Lane) {
     const { archivedAt, modelBinding: _binding, ...fields } = lane;
     const archived = archivedAt !== undefined && archivedAt === this.#lastMessage(lane.sessionId);

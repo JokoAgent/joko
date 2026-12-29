@@ -71,7 +71,7 @@ describe("mounted Partner conversation", () => {
     const outputs = vi.fn<PartnerAutonomyApi["outputs"]>().mockResolvedValue(rows);
     const home = controller().partnerHomeApi("home"), navigate = vi.fn();
     const app = controller({ navigate, partnerHomeApi: ownerKey => ({ ...home, ownerKey }),
-      partnerAutonomyApi: ownerKey => ({ ownerKey, outputs, glance: async () => create(GetPartnerGlanceResponseSchema) }) });
+      partnerAutonomyApi: ownerKey => ({ readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey, outputs, glance: async () => create(GetPartnerGlanceResponseSchema) }) });
     const render = async (connectionGeneration: number) => act(async () => {
       const current = { ...app, state: { ...app.state, connectionGeneration } };
       root.render(<PartnerConversationProvider controller={current} session={session} active t={key => key}>

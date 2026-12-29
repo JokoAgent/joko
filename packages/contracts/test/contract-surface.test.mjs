@@ -1028,7 +1028,8 @@ test("Partner task output metadata preserves execution, ordered Runs, typed stat
 
 test("Partners exposes revision-fenced durable profiles without private home or runtime authority", () => {
   assert.deepEqual([...methodNames(contract.PartnerService)], [
-    "getPartnerAutonomySettings", "updatePartnerAutonomySettings", "getPartnerGlance", "listPartnerTodos", "updatePartnerTodo",
+    "getPartnerAutonomySettings", "updatePartnerAutonomySettings", "getPartnerGlance", "readPartnerChannel", "setPartnerChannelPinned",
+    "listPartnerTodos", "updatePartnerTodo",
     "listPartnerMemories", "readPartnerMemory", "updatePartnerMemory", "deletePartnerMemory", "getPartnerMemoryPreferences", "updatePartnerMemoryPreferences",
     "getPartnerConnections", "updatePartnerConnections",
     "listPartnerSkills", "readPartnerSkill", "updatePartnerSkill", "deletePartnerSkill",
@@ -1118,6 +1119,20 @@ test("Partner activity exposes workspace labels and separate online snooze autho
   assert.equal(field(contract.PartnerTaskGroupSchema, "assistant").number, 8);
   assert.equal(field(contract.GetPartnerGlanceRequestSchema, "assistant_group").number, 5);
   assert.equal(field(contract.GetPartnerGlanceResponseSchema, "assistant_group").number, 13);
+  assert.equal(field(contract.PartnerGlanceRowSchema, "channel").number, 17);
+  const channel = roundTrip(contract.PartnerGlanceRowSchema, { channel: { connectionKey: "connection", bindingKey: "binding",
+    displayName: "Local plugin", pinned: true, sessionRevision: { value: 7n }, activityAt: { seconds: 123n } } }).channel;
+  assert.equal(channel.pinned, true);
+  const selection = { partnerId: "owner", partnerRevision: { value: 4n }, sessionId: "channel", targetId: "guest",
+    generation: 3n, bindingKey: channel.bindingKey };
+  const pin = roundTrip(contract.SetPartnerChannelPinnedRequestSchema,
+    { selection, expectedSessionRevision: channel.sessionRevision, pinned: false, operationId: "unpin" });
+  assert.equal(pin.expectedSessionRevision.value, 7n);
+  const history = roundTrip(contract.ReadPartnerChannelResponseSchema, {
+    selection, messages: [{ cursor: 9n, assistant: true, text: "Done" }], nextBeforeCursor: 8n });
+  assert.deepEqual(history.selection, pin.selection);
+  assert.equal(history.nextBeforeCursor, 8n);
+  assert.equal(history.messages[0].text, "Done");
   const assistantGroup = roundTrip(contract.GetPartnerGlanceRequestSchema, { assistantGroup: {
     hostServerId: "studio", roomId: "room", name: "Team", actorId: "assistant", assistant: true, accessRevision: 3n
   } }).assistantGroup;

@@ -161,6 +161,7 @@ export * from "./gen/joko/v1/partner_autonomy_pb.js";
 export * from "./gen/joko/v1/partner_todo_pb.js";
 export * from "./partner-autonomy.js";
 export * from "./partner-glance-tasks.js";
+export * from "./partner-channel-reader.js";
 export * from "./partner-glance-outputs.js";
 export * from "./partner-workspace-channels.js";
 export * from "./code-host-reference.js";

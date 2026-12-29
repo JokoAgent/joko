@@ -57,7 +57,48 @@ message PartnerGlanceRow {
   optional string device_name = 14;
   bool online = 15;
   PartnerTaskGroup group = 16;
+  PartnerGlanceChannel channel = 17;
 }
+// Opaque observations only. Provider routing and plugin admission stay local.
+message PartnerGlanceChannel {
+  string connection_key = 1;
+  string binding_key = 2;
+  string display_name = 3;
+  bool pinned = 4;
+  google.protobuf.Timestamp activity_at = 5;
+  Revision session_revision = 6;
+}
+message PartnerChannelSelection {
+  string partner_id = 1;
+  Revision partner_revision = 2;
+  string session_id = 3;
+  string target_id = 4;
+  uint64 generation = 5;
+  string binding_key = 6;
+}
+message ReadPartnerChannelRequest {
+  PartnerChannelSelection selection = 1;
+  optional uint64 before_cursor = 2;
+}
+message PartnerChannelMessage {
+  uint64 cursor = 1;
+  google.protobuf.Timestamp sent_at = 2;
+  bool assistant = 3;
+  string text = 4;
+  bool truncated = 5;
+}
+message ReadPartnerChannelResponse {
+  PartnerChannelSelection selection = 1;
+  repeated PartnerChannelMessage messages = 2;
+  optional uint64 next_before_cursor = 3;
+}
+message SetPartnerChannelPinnedRequest {
+  PartnerChannelSelection selection = 1;
+  string operation_id = 2;
+  Revision expected_session_revision = 3;
+  bool pinned = 4;
+}
+message SetPartnerChannelPinnedResponse { PartnerChannelSelection selection = 1; }
 message GetPartnerGlanceRequest {
   string partner_id = 1;
   string snapshot_token = 2;

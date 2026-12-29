@@ -10,6 +10,7 @@ import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import type { PartnerHomeRuntimeAdapter } from "./partner-home-runtime.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { readChannelMessages, type PartnerChannelSource } from "./partner-glance-channel.js";
 
 type GlancePhase = "running" | "waiting-permission" | "waiting-answer" | "errored" | "usage-limit" | "idle";
 interface TaskGroup {
@@ -23,12 +24,20 @@ export interface PartnerObservedTask {
   readonly creatorPartnerId?: string; readonly interactionId?: string; readonly readOnly: boolean;
   readonly online: boolean; readonly deviceId?: string; readonly deviceName?: string;
   readonly group?: TaskGroup;
+  readonly channel?: Pick<PartnerChannelSource, "connectionKey" | "bindingKey" | "displayName"> & {
+    readonly pinned: boolean; readonly activityAt: number; readonly sessionRevision: string;
+  };
+}
+
+interface ChannelSelection {
+  partnerId: string; partnerRevision: bigint; sessionId: string; targetId: string; generation: bigint; bindingKey: string;
 }
 
 /** Glance reads the original tasks on demand. Opening it never schedules work. */
 export class PartnerAutonomyManager {
   constructor(readonly options: { readonly store: OperationalStore; readonly profiles: PartnerStore; readonly partners: PartnerManager;
     readonly tasks: PartnerSessionTaskManager; readonly home?: () => PartnerHomeRuntimeAdapter | undefined;
+    readonly channels?: (partnerId: string) => readonly PartnerChannelSource[];
     readonly network?: { readonly serverId: string; rooms(): readonly PartnerNetworkRoom[];
       readonly home?: Pick<PartnerNetworkHome, "snapshot">; localTasks?(room: PartnerNetworkRoom): readonly PartnerNetworkLocalTask[] };
     readonly peers?: Pick<DevicePeerOwner, "captureBinding">; readonly now?: () => number }) {}
@@ -118,8 +127,8 @@ export class PartnerAutonomyManager {
     return { ...this.#page(rows, [group, room.selfId], token, offset), partnerId: "", partnerRevision: undefined, assistantGroup: group };
   }
 
-  glance(partnerId: string, token = "", offset = 0) {
-    const { store, profiles, partners, tasks } = this.options;
+  #home(partnerId: string) {
+    const { store, partners } = this.options;
     const partner = partners.getPartner(partnerId);
     if (partner.lifecycle === "deleted" || partner.lifecycle === "archived" || partner.initializationState !== "ready"
       || !partner.canonicalSessionId || partners.isHomeChanging(partnerId)) throw new Error("The Partner is unavailable.");
@@ -130,6 +139,55 @@ export class PartnerAutonomyManager {
       if (!runtime) throw new Error("The Partner's execution computer is unavailable.");
       runtime.assertDeviceHomeCurrent(partner, home, store.getTarget(home.targetId));
     }
+    return { partner, home };
+  }
+
+  #channels(partnerId: string, homeId: string) {
+    const { store, profiles } = this.options;
+    const channels = new Map<string, { source: PartnerChannelSource; session: SessionDescriptor; revision: bigint }>();
+    const seen = new Set<string>();
+    for (const source of this.options.channels?.(partnerId) ?? []) {
+      const id = source.sessionId;
+      if (seen.has(id)) { channels.delete(id); continue; }
+      seen.add(id);
+      const stored = store.findSession(id), session = stored?.descriptor;
+      if (id === homeId || !stored || !session?.hidden || source.partnerId !== partnerId || source.targetId !== session.targetId
+        || source.generation !== session.binding.generation || session.archived || session.deletedAt !== undefined
+        || profiles.isPartnerSessionRetiring(id) || profiles.isPartnerSessionRestarting(id) || store.findPendingSessionLifecycleCleanup(id)
+        || isCollaborationWorkerSession(store, id)) continue;
+      channels.set(id, { source, session, revision: stored.revision });
+    }
+    return channels;
+  }
+
+  #selected(selection: ChannelSelection) {
+    const { partner, home } = this.#home(selection.partnerId);
+    const channel = this.#channels(partner.id, home.id).get(selection.sessionId);
+    if (partner.revision !== selection.partnerRevision || !channel || channel.source.bindingKey !== selection.bindingKey
+      || channel.source.targetId !== selection.targetId || BigInt(channel.source.generation) !== selection.generation) {
+      throw new Error("The original channel changed.");
+    }
+    return channel;
+  }
+
+  readChannel(selection: ChannelSelection, beforeCursor?: bigint) {
+    return readChannelMessages(this.options.store, this.#selected(selection).source, beforeCursor);
+  }
+
+  pinChannel(selection: ChannelSelection, operationId: string, connectionId: string, revision: bigint, pinned: boolean) {
+    this.#selected(selection);
+    this.options.store.runOperation({ id: operationId, connectionId, kind: "partner_channel_pin",
+      body: { ...selection, partnerRevision: String(selection.partnerRevision), generation: String(selection.generation),
+        revision: String(revision), pinned } }, store => {
+      const channel = this.#selected(selection);
+      store.updateSession(channel.session.id, { pinned }, revision);
+      return { sessionId: channel.session.id, pinned };
+    });
+  }
+
+  glance(partnerId: string, token = "", offset = 0) {
+    const { store, profiles, tasks } = this.options;
+    const { partner, home } = this.#home(partnerId);
     const ids = new Set<string>();
     const creators = new Map<string, string>();
     for (const { descriptor } of store.listSessions({ targetId: partner.homeTargetId, includeArchived: true, excludeHidden: true })) ids.add(descriptor.id);
@@ -143,6 +201,7 @@ export class PartnerAutonomyManager {
       if (task.partnerId === partnerId) ids.add(task.sessionId);
       if (!creators.has(task.sessionId)) creators.set(task.sessionId, task.partnerId);
     }
+    const channels = this.#channels(partnerId, home.id);
     const sessions = [...ids].flatMap(id => {
       const session = store.findSession(id)?.descriptor;
       if (!session || id === home.id || session.deletedAt !== undefined || session.hidden || isCollaborationWorkerSession(store, id)) return [];
@@ -150,11 +209,21 @@ export class PartnerAutonomyManager {
       if (link && link.role !== "delegation" && link.role !== "routine") return [];
       if (link?.delegationId) creators.set(id, profiles.getDelegation(link.delegationId).requesterPartnerId);
       return [session];
-    }).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    });
+    for (const { session } of channels.values()) sessions.push(session);
+    sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     const groups = this.#groupTasks(new Set([partnerId]));
-    const rows = sessions.slice(0, 200).map(session => ({
-      ...this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)), group: groups.get(session.id)
-    }));
+    const rows = sessions.slice(0, 200).map(session => {
+      const channel = channels.get(session.id);
+      if (channel) {
+        const { connectionKey, bindingKey, displayName, title } = channel.source;
+        const last = store.listEvents({ sessionId: session.id, activeNativeTimeline: true, order: "desc", limit: 1 })[0];
+        return { ...this.#row(session, partnerId), title, readOnly: true, interactionId: undefined, question: undefined,
+          channel: { connectionKey, bindingKey, displayName, pinned: session.pinned, sessionRevision: String(channel.revision),
+            activityAt: last?.emittedAt ?? session.updatedAt } };
+      }
+      return { ...this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)), group: groups.get(session.id) };
+    });
     return { ...this.#page(rows, [partnerId, String(partner.revision)], token, offset), partnerId, partnerRevision: partner.revision, assistantGroup: undefined };
   }
 

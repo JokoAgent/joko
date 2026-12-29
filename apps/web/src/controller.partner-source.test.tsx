@@ -157,7 +157,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     return { connect: async () => { callbacks.onSnapshot?.(snapshot); callbacks.onState?.("connected"); }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
-      partnerAutonomyApi: (ownerKey: string) => ({ ownerKey, glance: async (id: string) => {
+      partnerAutonomyApi: (ownerKey: string) => ({ readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey, glance: async (id: string) => {
         taskReads.push((active ? "active:" : "source:") + value.serverId);
         const revision = drift && active && value.id === second.id ? 2n : 1n;
         if (id === "") {

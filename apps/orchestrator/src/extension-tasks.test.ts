@@ -437,6 +437,7 @@ it("keeps plugin IM channel creation, route override, model reset, archive and r
   await expect(request({ kind: "get", taskId: lane.sessionId })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
   await expect(request({ ...ensure, chatType: "direct" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   expect(await request({ kind: "archiveLane", ...ref, expectedRevision: 1 })).toMatchObject({ archived: true });
+  expect(f.tasks.im!.glanceChannels(botId)).toEqual([]);
   expect(await request({ kind: "listLanes", botId })).toMatchObject([{ ...ref, archived: true }]);
   expect(await request({ kind: "setLaneModel", ...ref, expectedRevision: 1, route: "plugin-default" })).toMatchObject({ revision: 2 });
   await expect(request({ kind: "resetLane", ...ref, expectedRevision: 1 })).rejects.toMatchObject({ code: "STALE_REVISION" });
@@ -455,6 +456,10 @@ it("keeps plugin IM channel creation, route override, model reset, archive and r
   expect(prompt).toContain('"chatType":"group"');
   expect(prompt).toContain('"isOwner":false');
   expect(prompt).toContain("unpaired sender");
+  const observed = f.tasks.im!.glanceChannels(botId);
+  expect(observed).toHaveLength(1);
+  expect(observed[0]!.userText(attributed.runId)).toBe("Group");
+  expect(observed[0]!.userText(runId)).toBe("Hello");
   expect(await request({ kind: "readMessages", taskId: session.id, lane: ref, limit: 100 })).toMatchObject({
     items: expect.arrayContaining([expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) })])
   });
@@ -470,12 +475,20 @@ it("keeps a plugin IM owner channel separate from its Partner's private task and
   expect(f.store.getSession(lane.sessionId).descriptor.targetId).toBe(f.profile.homeTargetId);
   const guest = { botId, routeKey: "guest" };
   await request({ kind: "ensureLane", ...guest, chatType: "group" });
+  const channels = f.tasks.im!.glanceChannels(botId);
+  expect(channels).toHaveLength(2);
+  expect(channels[0]!.connectionKey).toBe(channels[1]!.connectionKey);
+  expect(channels[0]!.bindingKey).not.toBe(channels[1]!.bindingKey);
+  expect(JSON.stringify(channels)).not.toContain(ref.routeKey);
   await expect(request({ kind: "readMessages", taskId: lane.sessionId, lane: guest })).rejects.toMatchObject({ code: "STALE_REVISION" });
   await expect(request({ kind: "setModel", taskId: lane.sessionId, lane: ref, route: f.route })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   const project = extensionProjectForTarget(f.store.getTarget(f.profile.homeTargetId).descriptor);
   f.projects.setEnabled(project.id, "connection", f.descriptor(), false, 0n);
   await expect(request({ kind: "readMessages", taskId: lane.sessionId, lane: ref })).rejects.toThrow("disabled");
   expect(await request({ kind: "listLanes", botId })).toMatchObject([{ ...guest }]);
+  expect(f.tasks.im!.glanceChannels(botId).map(row => row.sessionId)).toEqual([channels[1]!.sessionId]);
+  f.changePackage();
+  expect(f.tasks.im!.glanceChannels(botId)).toEqual([]);
 });
 it("requires the plugin IM owner to select a live candidate and restricts private calls to that exact direct sender", async () => {
   const f = await imFixture(), { request, botId } = f;
@@ -494,6 +507,7 @@ it("requires the plugin IM owner to select a live candidate and restricts privat
   await expect(request({ ...ensure, routeOverride: { route: f.route } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   const taskId = f.profile.canonicalSessionId!;
   expect(await request(ensure)).toMatchObject({ target: "canonical", sessionId: taskId, isOwnerLane: true });
+  expect(f.tasks.im!.glanceChannels(botId)).toEqual([]);
   for (const kind of ["resetLane", "archiveLane", "setLaneModel"]) {
     await expect(request({ kind, ...ref, expectedRevision: 1, ...(kind === "setLaneModel" && { route: f.route }) })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
   }

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerMemoryEditor, GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
-  PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema, TaskInboxPolicy,
+  PartnerGlancePhase, PartnerGlanceRowSchema, PartnerGlanceChannelSchema, PartnerRoutineSchema, RevisionSchema, TaskInboxPolicy, ReadPartnerChannelResponseSchema,
   PartnerTaskOutputReadiness, PartnerTaskOutputSchema, PartnerTaskOutputSourceKind, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
   type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +33,7 @@ afterEach(async () => { await act(async () => root?.unmount()); root = undefined
 async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
   page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }),
   snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"], memoryFactory?: () => PartnerMemoryEditor, onManageMemory?: () => void) {
-  const api: PartnerAutonomyApi = { ownerKey: "original-owner", routines, glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
+  const api: PartnerAutonomyApi = { readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey: "original-owner", routines, glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
@@ -52,6 +52,36 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
+  it("opens a hidden channel at its own connection and drops late text on suspension without selecting a public session", async () => {
+    const channel = (id: string, key: string, at: number) => ({
+      ...observed(id, PartnerGlancePhase.UNSPECIFIED), readOnly: true, creatorPartnerId: "partner", channel: create(PartnerGlanceChannelSchema, {
+        connectionKey: key, bindingKey: "binding-" + id, displayName: "IM " + key, activityAt: timestampFromMs(at),
+        sessionRevision: { value: 17n }, pinned: id === "pinned" }) });
+    const page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n }, rows: [
+      channel("older", "one", 1), channel("other", "two", 2), channel("newest", "one", 3), channel("pinned", "one", 4)] });
+    const f = await fixture(undefined, [], page);
+    expect(section("Channel tasks")).toEqual(["Observed newest", "Observed older", "Observed other"]);
+    expect(section("IM one")).toEqual(["Observed newest", "Observed older"]);
+    const read = vi.mocked(f.api.readChannel);
+    read.mockResolvedValueOnce(create(ReadPartnerChannelResponseSchema, { messages: [{ cursor: 9n, text: "Public reply", assistant: true }] }));
+    await act(async () => button("Observed pinned").click());
+    expect(document.body.textContent).toContain("Public reply");
+    vi.mocked(f.api.pinChannel).mockResolvedValueOnce(undefined);
+    await act(async () => button("Unpin").click());
+    expect(f.api.pinChannel).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "pinned", bindingKey: "binding-pinned" }), 17n, false, expect.anything());
+    let finish!: () => void;
+    read.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return create(ReadPartnerChannelResponseSchema, { messages: [{ cursor: 2n, text: "Late text" }] });
+    });
+    await act(async () => button("Observed newest").click());
+    const signal = read.mock.calls.at(-1)![1];
+    await act(async () => { native.state = "background"; for (const listener of native.listeners) listener("background"); finish(); });
+    expect(signal.aborted).toBe(true);
+    expect(document.body.textContent).not.toContain("Late text");
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.openTask).not.toHaveBeenCalled();
+  });
   const reportInput = {
     sourceId: "report", sessionId: "report-source", title: "Report", execution: 1n, sourceRevision: { value: 3n },
     sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sessionGeneration: 7n, completedAt: timestampFromMs(1000),
@@ -311,7 +341,7 @@ describe("native Partner glance", () => {
     expect(document.body.textContent).not.toContain("Snapshot only");
     await act(async () => button("Observed current").click());
     let release!: () => void;
-    const next: PartnerAutonomyApi = { ownerKey: "replacement-owner", outputs: async () => [], glance: async () => {
+    const next: PartnerAutonomyApi = { readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey: "replacement-owner", outputs: async () => [], glance: async () => {
       await new Promise<void>(resolve => { release = resolve; });
       return create(GetPartnerGlanceResponseSchema, { rows: [observed("replacement", PartnerGlancePhase.RUNNING)] });
     } };

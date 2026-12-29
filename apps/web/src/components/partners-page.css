@@ -161,6 +161,8 @@
 .partner-glance > summary { cursor: pointer; padding: .45rem; }
 .partner-glance__content { position: absolute; z-index: 35; right: 0; top: 100%; width: min(26rem, calc(100vw - 2rem)); max-height: min(36rem, 75dvh); overflow: auto; padding: .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow-float); }
 .partner-glance__content ul { list-style: none; padding: 0; }
+.partner-channel-detail { text-align: start; overflow-wrap: anywhere; }
+.partner-channel-detail p { white-space: pre-wrap; }
 .partner-glance__content li > button { display: grid; gap: .2rem; width: 100%; padding: .5rem; text-align: start; overflow-wrap: anywhere; }
 .partner-private-receipt > button { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 8px; background: transparent; color: var(--text-faint); font: inherit; font-size: var(--text-10); cursor: pointer; }
 .partner-private-receipt > button:disabled { cursor: default; }

@@ -5,6 +5,7 @@ import type { MessagingInboundEvent, MessagingInboundMessage } from '@joko/messa
 import { StoreError, NotFoundError, type ConnectionRecord, type MessagingConnectionRecord, type MessagingConversationRecord,
   type OperationalStore, type PartnerStore, type QueueItemRecord, type MessagingDeliveryRecord } from '@joko/store';
 import type { PartnerManager } from './partner-manager.js';
+import type { PartnerChannelSource } from './partner-glance-channel.js';
 import type { SessionHost } from './session-host.js';
 import type { MessagingManager } from './messaging-manager.js';
 import { taskReplyDigest, type PartnerTaskReplySource } from './partner-task-reply.js';
@@ -417,6 +418,41 @@ export class PartnerMessagingRuntime {
     if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return undefined;
     const source = this.options.store.getQueueItem(String((origin as Record<string, unknown>)['queueItemId'])).body.messagingOrigin;
     return source ? { connectionId: source.connectionId, generation: source.channelGeneration } : undefined;
+  }
+
+  glanceChannels(partnerId: string): PartnerChannelSource[] {
+    const { store, profiles, partners } = this.options;
+    const profile = partners.getPartner(partnerId);
+    if (profile.lifecycle !== 'active' || profile.initializationState !== 'ready' || profile.pauseCleanupPending) return [];
+    const result: PartnerChannelSource[] = [];
+    for (const connection of store.listMessagingConnections()) {
+      if (!connection.enabled || !connection.credentialReferenceId || !connection.credentialGeneration) continue;
+      const binding = this.binding(connection.id);
+      if (binding.partnerId !== partnerId || binding.connectionGeneration !== connection.generation) continue;
+      const connectionKey = digest([connection.channel, connection.id, binding.revision, connection.generation, connection.credentialGeneration]);
+      const displayName = [connection.channel, connection.providerUsername].filter(Boolean).join(' · ');
+      for (const item of store.listMessagingConversations({ connectionId: connection.id, statuses: ['active'] })) {
+        if (item.partnerId !== partnerId || item.partnerBindingRevision !== binding.revision || item.channelGeneration !== connection.generation
+          || !item.sessionId || item.sessionId === profile.canonicalSessionId || this.isRestarting(item.sessionId)) continue;
+        const link = profiles.getSessionLink(item.sessionId);
+        if (link?.role !== 'channel' || link.partnerId !== partnerId) continue;
+        const base = channelKey(connection, binding.revision, item.id);
+        if (connection.channel === 'telegram' && item.conversationKind === 'group'
+          ? !matchesChannelKey(link.channelKey, base) : link.channelKey !== base) continue;
+        const session = store.findSession(item.sessionId)?.descriptor;
+        if (!session?.hidden || session.archived || session.deletedAt !== undefined || session.targetId !== profile.homeTargetId
+          || item.targetId !== session.targetId || item.backendId !== session.backendId || item.sessionGeneration !== session.binding.generation) continue;
+        result.push({ partnerId, sessionId: session.id, generation: session.binding.generation, targetId: session.targetId,
+          title: session.title, displayName, connectionKey, bindingKey: digest([connectionKey, item.id, link.channelKey]),
+          userText: runId => {
+            const origin = store.findQueueItemByRunId(session.id, runId)?.body.messagingOrigin;
+            return origin?.partnerId === partnerId && origin.connectionId === connection.id && origin.conversationId === item.id
+              && origin.channelGeneration === connection.generation && origin.credentialGeneration === connection.credentialGeneration
+              && origin.bindingRevision === binding.revision ? origin.userText : undefined;
+          } });
+      }
+    }
+    return result;
   }
 
   lanes(connectionId: string): readonly PartnerMessagingLane[] {
