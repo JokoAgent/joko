@@ -122,7 +122,7 @@ describe("mobile Partner private HTTP product chain", () => {
       throw new Error(`${error instanceof Error ? error.message : String(error)} Provider trace: ${JSON.stringify(providerTrace)}`,
         { cause: error });
     });
-    expect(settled.run?.state).toBe(RunState.SUCCEEDED);
+    expect(settled.run?.state, settled.run?.error?.code).toBe(RunState.SUCCEEDED);
 
     const threads = await mobileNetwork.listPartnerPrivateThreads(credential, second.partnerId);
     expect(threads).toEqual([expect.objectContaining({
@@ -246,6 +246,13 @@ async function createPartner(
 
 function requiredPrivateToolName(request: CapturedProviderRequest): string {
   const tools = Array.isArray(request.body["tools"]) ? request.body["tools"] : [];
+  const declarations = tools.map(tool => asRecord(asRecord(tool)?.["function"]));
+  const loader = declarations.find(entry => entry?.["name"] === "joko_load_tool");
+  for (const name of ["mcp__joko_partner_routines__routine_save", "mcp__joko_partner_workbench__set_many_workbench",
+    "mcp__joko_partner_profile__update_partner_profile"]) {
+    expect(loader?.["description"]).toContain(name);
+    expect(declarations.some(entry => entry?.["name"] === name)).toBe(false);
+  }
   for (const tool of tools) {
     const name = asRecord(asRecord(tool)?.["function"])?.["name"];
     if (name === "mcp__joko_partners__send_private_message") return name;

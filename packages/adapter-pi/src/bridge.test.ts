@@ -86,6 +86,18 @@ describe("managed Pi bridge boundaries", () => {
     expect(loadout().hiddenDeclarations).toEqual(["schedule_list"]);
     ended({ willRetry: false });
     expect(loadout().hiddenDeclarations).toEqual(["schedule_list", "schedule_update"]);
+    const routines = "mcp__joko_partner_routines__routine_save";
+    const message = "mcp__joko_partners__send_private_message";
+    active.push(routines, message);
+    new Function("pi", "mcp", "Type", output)(pi, { tools: [
+      { serverId: "joko_partner_routines", name: "routine_save" },
+      { serverId: "joko_partners", name: "send_private_message" }
+    ] }, { Object, String });
+    expect(loadout().hiddenDeclarations).toEqual([routines]);
+    expect(loadout().descriptions.joko_load_tool).toContain(routines);
+    await loader.execute("partner", { name: routines });
+    expect(loadout().hiddenDeclarations).toEqual([]);
+    await expect(loader.execute("partner", { name: message })).rejects.toThrow("unavailable");
   });
 
   it("fits Chat, Responses, Messages and Gemini tool text without changing calls, images or original results", () => {

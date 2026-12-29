@@ -1466,7 +1466,8 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     // Pi projects hidden declarations out of both the prompt and the wire.
     const catalog = new Set<string>();
     const grouped = new Set(["joko-scheduler", "joko-document-tools", "joko-remote-host-tools",
-      "joko_plugin_authoring", "joko_plugin_market", "joko_lsp"]);
+      "joko_plugin_authoring", "joko_plugin_market", "joko_lsp",
+      "joko_partner_routines", "joko_partner_workbench", "joko_partner_profile"]);
     for (const descriptor of mcp.tools) {
       const toolName = descriptor.runtimeName ?? "mcp__" + descriptor.serverId + "__" + descriptor.name;
       if (toolName === "joko_load_tool") throw new Error("Reserved tool name");
