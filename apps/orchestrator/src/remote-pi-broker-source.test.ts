@@ -1607,11 +1607,13 @@ try {
       const path = join(fixture.managedRoot, `broker-${hash}.mjs`);
       await writeFile(path, source, { mode: 0o600 });
       const manager = spawn(process.execPath, [path, "daemon", fixture.managedRoot], {
-        env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: hash }, stdio: "ignore"
+        env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: hash }, stdio: ["ignore", "ignore", "ignore", "ipc"]
       });
+      const published = once(manager, "message");
       const target = await upstream();
       try {
-        await waitUntil(async () => await managerPid(fixture).catch(() => undefined) === manager.pid);
+        expect((await published)[0]).toEqual({ pid: manager.pid, sourceHash: hash });
+        expect(await managerPid(fixture)).toBe(manager.pid);
         const record = await managerMetadata(fixture);
         await writeFile(join(fixture.managedRoot, "broker.json"), JSON.stringify({ ...record, pid: 0 }));
         const request = bootstrap(fixture, 1, "private-manager-rejection-bearer-0000", target.port);

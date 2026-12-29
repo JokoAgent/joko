@@ -4780,6 +4780,42 @@ async function runDaemon(managedRoot) {
   };
   process.once("exit", release);
   markManagerReady(true);
+  process.send({ pid: process.pid, sourceHash: SOURCE_HASH }, () => {
+    if (process.connected) process.disconnect();
+  });
+}
+
+// A retired manager can leave its socket name behind. Only probe a newly
+// launched manager after that child publishes its private socket and record.
+async function launchManager(root) {
+  const child = spawn(process.execPath, [process.argv[1], "daemon", root], {
+    detached: true,
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: safeDaemonEnvironment()
+  });
+  try {
+    await new Promise((resolveReady, rejectReady) => {
+      const interrupted = () => finish(false);
+      const published = (value) => finish(value?.pid === child.pid && value?.sourceHash === SOURCE_HASH);
+      const finish = (ready) => {
+        clearTimeout(timer);
+        child.off("error", interrupted);
+        child.off("exit", interrupted);
+        child.off("disconnect", interrupted);
+        child.off("message", published);
+        if (ready) resolveReady();
+        else rejectReady(new Error("The new manager did not confirm startup."));
+      };
+      const timer = setTimeout(interrupted, START_TIMEOUT_MS);
+      child.once("error", interrupted);
+      child.once("exit", interrupted);
+      child.once("disconnect", interrupted);
+      child.once("message", published);
+    });
+  } finally {
+    if (child.connected) child.disconnect();
+    child.unref();
+  }
 }
 
 async function probeManager(root) {
@@ -4848,15 +4884,10 @@ async function connectManager(root, startup, recoveryAttempt = 0) {
       const current = await probeManager(root);
       if (current?.socket !== undefined) return current.socket;
       if (current !== undefined) await retireManager(root, current.sourceHash, startup);
-      startup.stage = "launch";
-      const child = spawn(process.execPath, [process.argv[1], "daemon", root], {
-        detached: true,
-        stdio: "ignore",
-        env: safeDaemonEnvironment()
-      });
-      child.unref();
+      startup.stage = "publish";
+      await launchManager(root);
     }
-    startup.stage = "await-ready";
+    startup.stage = ownsLock ? "published-probe" : "await-ready";
     const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
       const current = await probeManager(root);
