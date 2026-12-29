@@ -11,6 +11,26 @@ const owner = offlineInboxOwner("profile", "connection", "server", "device")!;
 const entry: OfflineInboxEntry = { sessionId: "task", backendId: "backend", targetId: "target", generation: "3",
   activityAt: 100, userInputAt: 90, operationId: "first", createdAt: 12_345, sent: false, choice: "indefinitely" };
 const anchor = { ...entry, archived: false, allowed: true };
+
+it("keeps live actions ahead of project mute and honors only the latest inbox policy", () => {
+  const task = { archived: false, subscribed: false, teammate: false, awaiting: false, running: false, unread: true,
+    projectMuted: true, activityAt: 120, lastUserInputAt: 100, inboxCompletion: { showCompleted: false } };
+  const classify = (change: Partial<Parameters<typeof classifyTaskInbox>[0]>) => classifyTaskInbox({ ...task, ...change }, 125);
+  expect(classify({})).toBeUndefined();
+  expect(classify({ awaiting: true })).toBe("inbox");
+  expect(classify({ running: true })).toBe("working");
+  expect(classify({ inboxPolicy: "notify", inboxAutoRunHoldUntil: 130 })).toBe("inbox");
+  expect(classify({ inboxPolicy: "silent", inboxAutoRunHoldUntil: 130 })).toBe("working");
+  expect(classify({ inboxPolicy: "silent", unread: false })).toBe("inbox");
+  for (const activityAt of [100, 99, NaN, undefined]) expect(classify({ inboxPolicy: "silent", activityAt })).toBeUndefined();
+  const handled = { inboxPolicy: "silent" as const, inboxCompletion: { showCompleted: true, handledAt: 125 } };
+  expect(classify(handled)).toBe("archived");
+  expect(classify({ ...handled, subscribed: true })).toBeUndefined();
+  expect(classify({ ...handled, running: true })).toBe("working");
+  expect(classify({ ...handled, teammate: true })).toBeUndefined();
+  expect(classify({ ...handled, snooze: {} })).toBe("snoozed");
+});
+
 function storage() {
   const values = new Map<string, string>();
   return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };

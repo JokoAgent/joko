@@ -128,6 +128,29 @@ describe("Partner glance", () => {
     expect(details.open).toBe(false);
   });
 
+  it("keeps handled silent tasks separate and reclassifies the same task after new activity", async () => {
+    const page = create(GetPartnerGlanceResponseSchema, { rows: [
+      { sessionId: "task", generation: 1n, title: "Check results", targetId: "home", online: true }
+    ] });
+    const task: SessionView = { id: "task", name: "Original", state: "idle", backendId: "backend", targetId: "home",
+      generation: 1n, updatedAt: 200, lastUserInputAt: 100, pinned: false, archived: false, permissionMode: "ask", planMode: false,
+      fastMode: false, inboxSnoozeAllowed: true,
+      taskActivity: { runId: "latest", completionNotification: "none", inboxPolicy: "silent", completedReplySummary: "" } };
+    const api: PartnerAutonomyApi = { ownerKey: "home", glance: async () => page, outputs: async () => [] };
+    const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    const render = (handledAt?: number) => act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" locale="zh-CN"
+      snapshot={{ sessions: [{ ...task, inboxCompletion: { handledAt, showCompleted: false, keepOpen: true, retentionKey: "original" } }],
+        schedules: [], interactions: [] }} t={key => key} onOpenTask={vi.fn()} />));
+    await render(250);
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    const headings = () => [...host.querySelectorAll("section")].filter(section => section.textContent?.includes("Check results"))
+      .map(section => section.querySelector("h3")?.textContent);
+    expect(headings()).toEqual(["静默任务"]);
+    await render();
+    expect(headings()).toEqual(["inbox.section.inbox"]);
+  });
+
   it("groups current observations, folds history separately and never opens a replaced task", async () => {
     const six = (prefix: string) => Array.from({ length: 6 }, (_, index) => prefix + index);
     const ids = [...six("live"), ...six("past"), ...six("later"), "waiting", "moved", "old", "duplicate", "worker", "released", "handled"];

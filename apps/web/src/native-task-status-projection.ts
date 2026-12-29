@@ -53,7 +53,7 @@ export function composeNativeTaskStatusProjection(input: {
       inputHandoffs: snapshot.inputHandoffs });
     const byId = new Map(base.sessions.map(session => [session.sessionId, session]));
     const observedCompletions = new Set<string>();
-    if (source) for (const session of eligible) if (!byId.has(session.id) && session.taskActivity?.silent && session.state === "idle") {
+    if (source) for (const session of eligible) if (!byId.has(session.id) && session.taskActivity?.inboxPolicy === "silent" && session.state === "idle") {
       observedCompletions.add(session.id);
       byId.set(session.id, { sessionId: session.id, title: session.name, detail: "", phase: "completed", activityLines: [], updatedAt: session.updatedAt });
     }
@@ -86,7 +86,7 @@ export function composeNativeTaskStatusProjection(input: {
         activityLines: projected.phase === "completed" ? line ? [{ id: "completed-reply", kind: "status", text: line }] : [] : projected.activityLines,
         remote: { sourceId: JSON.stringify([profile.id, profile.serverId, source.epoch, snapshot.generation.toString()]),
           runId: session.activeRunId ?? currentActivity?.runId ?? "", completionNotification: currentActivity?.completionNotification ?? "none",
-          silent: currentActivity?.silent === true,
+          silent: currentActivity?.inboxPolicy === "silent",
           ...(observedCompletions.has(session.id) ? { observedCompletionOnly: true } : {}),
           ...(partner ? { companion: { ...nativeTaskCompanion(partner), ...(source.artworkByPartnerId?.[partner.id] ? { artwork: source.artworkByPartnerId[partner.id] } : {}) } } : {}) } };
       (partner ? companions : tasks).push(value);

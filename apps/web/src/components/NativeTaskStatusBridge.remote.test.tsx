@@ -14,7 +14,7 @@ afterEach(async () => { await act(async () => root?.unmount()); root = undefined
 const profile = { id: "original-profile", serverId: "original-node", deviceId: "device", origin: "https://original.example", name: "Original computer" };
 const session = (phase: SessionView["state"]): SessionView => ({ id: "original-session", backendId: "backend", targetId: "target", name: "Task", state: phase, generation: 2n,
   pinned: false, archived: false, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1,
-  taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "none", silent: false } });
+  taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "none", inboxPolicy: "default" as const } });
 const partner = { id: "original-partner", displayName: "Companion", avatar: "nightfall", canonicalSessionId: "original-session", lifecycle: "active",
   activity: { unreadReplyCount: 0 } } as PartnerProfileView;
 

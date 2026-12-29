@@ -7,7 +7,8 @@ import type { OperationalStore, QueueItemRecord } from "@joko/store";
 import { isCollaborationWorkerSession } from "../paired-worker-binding.js";
 import { readProvisionalSession } from "../session-prewarm.js";
 import { sessionReferenceMessage } from "../session-reference-text.js";
-import { sessionTaskActivity } from "../session-task-activity.js";
+import { taskInboxActivity } from "../session-task-activity.js";
+import { taskInboxRetention } from "../task-inbox-completion.js";
 import type { RealtimeTaskControlHandler } from "./realtime-handoff.js";
 
 type Mutation = MessageInitShape<typeof OperationMutationSchema>;
@@ -75,7 +76,7 @@ export function createRealtimeTaskControls(options: {
         const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), awaiting, running,
           unread: task.attention?.unread === true || store.unreadScheduleRunsForSession(task.id, now).length > 0,
           subscribed: followed.has(task.id) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId),
-          teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate"
+          inboxCompletion: taskInboxRetention(store, task), ...taskInboxActivity(store, stored)
         }, now);
         if (request.view === "needs_attention" ? !awaiting : request.view !== "all" && request.view !== section) continue;
         tasks.push({ task_id: task.id, title: redactSecrets(task.title).slice(0, 256), state: run?.descriptor.state ?? "idle", section, awaiting });

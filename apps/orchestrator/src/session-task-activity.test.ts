@@ -1,10 +1,11 @@
 import { timestampMs } from "@bufbuild/protobuf/wkt";
+import { TaskInboxPolicy } from "@joko/contracts";
 import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
 import { sessionProjectionContext } from "./snapshot-projector.js";
 import { toProtoSession } from "./proto-mapper.js";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it } from "vitest";
-import { persistSessionTaskActivity, sessionTaskActivity } from "./session-task-activity.js";
+import { persistSessionTaskActivity, sessionTaskActivity, taskInboxActivity } from "./session-task-activity.js";
 const stores: OperationalStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 function fixture() {
@@ -31,12 +32,33 @@ it("summarizes only the last assistant text of the exact current turn and clears
 it("persists notification ownership before publication, rotates its Run fence and does not republish identical state", () => {
   const f = fixture(); f.run("run", 1); const events: string[] = [];
   const stop = f.store.subscribe(event => { if (event.payload.type === "session_changed") { events.push(event.id); expect(f.read()?.completionNotification).toBe("pending"); } });
-  persistSessionTaskActivity(f.store, "session", { runId: "run", completionNotification: "pending", silent: true });
-  persistSessionTaskActivity(f.store, "session", { runId: "run", completionNotification: "pending", silent: true });
+  persistSessionTaskActivity(f.store, "session", { runId: "run", completionNotification: "pending", inboxPolicy: "silent" });
+  persistSessionTaskActivity(f.store, "session", { runId: "run", completionNotification: "pending", inboxPolicy: "silent" });
   expect(events).toHaveLength(1); stop();
   persistSessionTaskActivity(f.store, "session", { runId: "run", completionNotification: "teammate" });
-  expect(f.read()).toMatchObject({ completionNotification: "teammate", silent: true });
-  f.run("next", 3); expect(f.read()).toMatchObject({ runId: "next", completionNotification: "none", silent: false });
+  expect(f.read()).toMatchObject({ completionNotification: "teammate", inboxPolicy: "silent" });
+  f.run("next", 3); expect(f.read()).toMatchObject({ runId: "next", completionNotification: "none", inboxPolicy: "default" });
+});
+
+it("projects silent tasks and explicit notices only for the current run in both inbox readers", () => {
+  const { store, run, message } = fixture();
+  run("first", 10);
+  message("first", "user", "Check");
+  message("first", "assistant", "Checked");
+  const wire = () => {
+    const task = store.getSession("session");
+    return toProtoSession(task, sessionProjectionContext(store, task, { inboxSnoozeAllowed: true })).taskActivity;
+  };
+  const local = () => taskInboxActivity(store, store.getSession("session"));
+  persistSessionTaskActivity(store, "session", { runId: "first", inboxPolicy: "silent" });
+  expect(wire()?.inboxPolicy).toBe(TaskInboxPolicy.SILENT);
+  expect(local()).toMatchObject({ inboxPolicy: "silent", lastUserInputAt: 1 });
+  persistSessionTaskActivity(store, "session", { runId: "first", inboxPolicy: "notify" });
+  expect(wire()?.inboxPolicy).toBe(TaskInboxPolicy.NOTIFY);
+  expect(local().inboxPolicy).toBe("notify");
+  run("second", 20);
+  expect(wire()?.inboxPolicy).toBe(TaskInboxPolicy.UNSPECIFIED);
+  expect(local().inboxPolicy).toBeUndefined();
 });
 
 it("keeps the current reply after a page of unrelated activity and clears it on a later user message", () => {
@@ -110,7 +132,7 @@ it("releases the timed follow-up for failures, requires a matching healthy check
   occurrence(5, "completed");
   expect(hold()).toBe(now + 120_000);
   run("owner", now + 6);
-  persistSessionTaskActivity(store, "session", { runId: "owner", explicitNotify: true });
+  persistSessionTaskActivity(store, "session", { runId: "owner", inboxPolicy: "notify" });
   expect(hold()).toBeUndefined();
   run("replacement", now + 7);
   expect(hold()).toBe(now + 120_000);

@@ -5,9 +5,9 @@ import type { PartnerTaskGroup } from "./gen/joko/v1/partner_pb.js";
 import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
 import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
-import { classifyTaskInbox, taskInboxSections, taskInboxWakeAt, taskSnoozeDeadline } from "./task-inbox.js";
+import { classifyTaskInbox, taskInboxWakeAt, taskSnoozeDeadline } from "./task-inbox.js";
 
-export const partnerGlanceSections = [...taskInboxSections, "recent"] as const;
+export const partnerGlanceSections = ["inbox", "working", "silent", "snoozed", "archived", "recent"] as const;
 export type PartnerGlanceSection = typeof partnerGlanceSections[number];
 interface GlanceTask {
   readonly row: PartnerGlanceRow;
@@ -27,7 +27,7 @@ type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
 // A null result explicitly excludes a known non-task even from recent history.
 export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], sessions: readonly T[], id: (task: T) => string,
   facts: (task: T) => InboxFacts | null | undefined, now: number) {
-  const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], snoozed: [], archived: [], recent: [] };
+  const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], silent: [], snoozed: [], archived: [], recent: [] };
   const active: { row: PartnerGlanceRow; rank: number; activityAt: number }[] = [];
   const byId = new Map<string, T | undefined>(), matched = new Map<PartnerGlanceRow, T>();
   for (const task of sessions) byId.set(id(task), byId.has(id(task)) ? undefined : task);
@@ -46,7 +46,10 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
     const awaiting = local.awaiting || row.phase === PartnerGlancePhase.WAITING_PERMISSION
       || row.phase === PartnerGlancePhase.WAITING_ANSWER || row.phase === PartnerGlancePhase.ERRORED;
     const running = row.online && (local.running || row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT);
-    const section = classifyTaskInbox({ ...local, awaiting, running, teammate: !row.group && local.teammate }, now) ?? "recent";
+    const teammate = !row.group && local.teammate;
+    const section = classifyTaskInbox({ ...local, awaiting, running, teammate }, now)
+      ?? (local.inboxPolicy === "silent" && !teammate && !local.projectMuted && !(local.pinned && local.inboxCompletion?.handledAt)
+        ? "silent" : "recent");
     const unread = section === "inbox" && !awaiting && !running && local.unreadDone;
     grouped[section].push({ row, deadline: taskSnoozeDeadline(local.snooze), canOpen: row.online, unread });
     if (row.online && (section === "inbox" || section === "working")) {

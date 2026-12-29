@@ -469,10 +469,10 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-task-activity.test.ts src/scheduler-tool-provider.test.ts -t 'timed follow-up|authenticated in-flight schedule run'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-task-activity.test.ts src/scheduler-tool-provider.test.ts -t 'timed follow-up|projects silent tasks|authenticated in-flight schedule run'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.features.test.ts -t 'returns and replays the exact typed SessionAttention|routes typed reset_session'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts src/MobilePartnerGlanceSheet.test.tsx -t 'timed follow-up'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx src/components/Sidebar.organizer.test.tsx -t 'timed follow-up|groups two original members|only moves matching visible Partner|keeps a second node|sidebar inbox dot|online Partner snooze|snooze action|rechecks the open task menu|shows a paired draft badge only on unopened active tasks'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx src/components/Sidebar.organizer.test.tsx -t 'timed follow-up|preserves silent tasks|groups two original members|only moves matching visible Partner|keeps a second node|sidebar inbox dot|online Partner snooze|snooze action|rechecks the open task menu|shows a paired draft badge only on unopened active tasks'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'wakes a Partner conversation online'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/partner-lifecycle.e2e.test.ts -t 'snoozes the original Partner'
 

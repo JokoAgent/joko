@@ -6,7 +6,7 @@ import type { OperationalStore } from "@joko/store";
 import { z } from "zod";
 import { incomingPairedWorker } from "./paired-worker-execution.js";
 import { sessionHandoffChildren } from "./session-handoff-links.js";
-import { sessionTaskActivity } from "./session-task-activity.js";
+import { taskInboxActivity } from "./session-task-activity.js";
 
 const id = z.string().trim().min(1).max(256).regex(/^[^\0]+$/u);
 const inputSchema = z.strictObject({
@@ -212,7 +212,7 @@ export function listHistoryTasks(
     const following = followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId);
     const inboxCompletion = taskInboxRetention(store, task);
     const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), inboxCompletion, awaiting: waiting || errored, running, unread, subscribed: following,
-      teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate" }, now) ?? null;
+      ...taskInboxActivity(store, stored) }, now) ?? null;
     if (section) counts[section]++;
     if (attention) counts.needsAttention++;
     if (view === "all" ? task.archived : view === "needs_attention" ? !attention : section !== view) continue;

@@ -78,7 +78,7 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
         const tasks = grouped[section];
         if (!tasks.length) return null;
         const fold = section !== "inbox" && section !== "working" && tasks.length > 5;
-        const showAll = expanded[section] === true, label = section === "recent" ? m.recent : t(`inbox.section.${section}`);
+        const showAll = expanded[section] === true, label = section === "recent" || section === "silent" ? m[section] : t(`inbox.section.${section}`);
         return <section key={section}><h3>{label}</h3><ul>{(fold && !showAll ? tasks.slice(0, 5) : tasks).map(({ row, unread, canOpen }) =>
           <li key={row.sessionId}><button type="button" disabled={!canOpen} onClick={() => void openTask(row)}>
             {row.title}{unread && <small>{m.unread}</small>}

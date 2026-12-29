@@ -12,13 +12,15 @@ export function webPartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Par
     if (!source || task.pairedWorkerOrigin) return null;
     return { targetId: task.targetId, generation: task.generation, activityAt: task.updatedAt, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
       inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: task.inboxAutoRunHoldUntil, subscribed: source.subscribed,
+      inboxPolicy: source.inboxPolicy, projectMuted: source.projectMuted, lastUserInputAt: task.lastUserInputAt,
       awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
-      teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
+      teammate: task.listOrigin?.partnerRoutine === true || source.teammate, unread: source.unread,
+      unreadDone: task.attention?.kind === "done" && task.attention.unread };
   }, now);
 }
 
-export function inboxSectionForSource({ session, awaiting, unread, subscribed, teammate }: InboxTaskSource, now: number): TaskInboxSection | undefined {
-  return classifyTaskInbox({ ...session, awaiting, unread, subscribed, teammate,
+export function inboxSectionForSource({ session, awaiting, unread, subscribed, teammate, inboxPolicy, projectMuted }: InboxTaskSource, now: number): TaskInboxSection | undefined {
+  return classifyTaskInbox({ ...session, awaiting, unread, subscribed, teammate, inboxPolicy, projectMuted, activityAt: session.updatedAt,
     running: session.state === "running" || session.state === "retrying" }, now);
 }
 
@@ -27,7 +29,9 @@ export function hasPartnerTaskIdentity(session: Pick<SessionView, "partnerSnooze
     || session.taskActivity?.completionNotification === "teammate";
 }
 
-export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "schedules" | "interactions" | "inputHandoffs">): InboxTaskSource<SessionView>[] {
+export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "schedules" | "interactions" | "inputHandoffs">
+  & Partial<Pick<AppSnapshot, "targets">>): InboxTaskSource<SessionView>[] {
+  const muted = new Set(snapshot.targets?.filter(target => target.projectNotificationsMuted).map(target => target.id));
   const enabled = snapshot.schedules.filter(schedule => schedule.enabled);
   const followed = new Set(enabled.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));
   const enabledIds = new Set(enabled.map(schedule => schedule.id));
@@ -46,6 +50,7 @@ export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "sched
       awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.unread === true && session.attention.kind === "error",
       unread: session.attention?.unread === true || unreadRunTimes.has(session.id),
       ...(unreadActivityAt > 0 ? { unreadActivityAt } : {}),
+      inboxPolicy: session.taskActivity?.inboxPolicy, projectMuted: !!session.projectId && muted.has(session.projectId),
       teammate: session.inboxSnoozeAllowed === false && !session.inboxCompletion || session.taskActivity?.completionNotification === "teammate" }];
   });
 }
@@ -64,6 +69,7 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
       state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
       lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed, inboxCompletion: inbox.completion,
       inboxAutoRunHoldUntil: inbox.inboxAutoRunHoldUntil, completionBlocked: inbox.completionBlocked },
+      inboxPolicy: inbox.inboxPolicy, projectMuted: inbox.projectMuted,
       subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
       unread: row.attentionUnread === true || inbox.unreadActivityAt !== undefined, unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];
   });

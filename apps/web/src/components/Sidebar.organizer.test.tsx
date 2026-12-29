@@ -402,7 +402,7 @@ describe("Sidebar organizer display controls", () => {
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
     const original = { ...session(), id: "same-task", state: "running" as const, generation: 1n,
       automationOrigin: { kind: "scheduler" as const, scheduleId: "same-schedule", scheduleName: "Local automation" },
-      taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "pending" as const, silent: false },
+      taskActivity: { runId: "run", completedReplySummary: "", completionNotification: "pending" as const, inboxPolicy: "default" as const },
       remoteWorkspace: { kind: "ssh" as const, hostId: "host", hostTargetId: "host-target", workspaceRoot: "/unpublished" } };
     const makeSnapshot = (project: string, backend: string, row: SessionView) => {
       const base = scheduleSnapshot([row]);

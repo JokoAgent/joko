@@ -49,7 +49,7 @@ const english = {
   projects: "Linked projects", automations: "Routines and schedules", running: "Running", queued: "Queued", disabled: "Disabled",
   enabled: "Enabled", workspaceFailed: "The workspace could not refresh.", openWorkspace: "Open workbench",
   glance: "At a glance", close: "Close", refresh: "Refresh", failed: "Recent activity could not refresh.", loading: "Loading…",
-  recent: "Recent tasks", more: "Show more", less: "Show less", unread: "Unread", requests: "Pull requests", openFailed: "The pull request could not be opened.",
+  silent: "Silent tasks", recent: "Recent tasks", more: "Show more", less: "Show less", unread: "Unread", requests: "Pull requests", openFailed: "The pull request could not be opened.",
   routineUpdateFailed: "The routine could not be updated. Check its current status before trying again.",
   computers: "Computer", outputs: "Outputs", here: "Home computer", online: "Online", offline: "Offline", offlineCount: "{count} offline computers", computersFailed: "Computers could not refresh. Retry."
 };
@@ -57,7 +57,7 @@ const chinese: typeof english = {
   projects: "绑定项目", automations: "例行与定时任务", running: "进行中", queued: "排队中", disabled: "已停用",
   enabled: "已启用", workspaceFailed: "工作台刷新失败。", openWorkspace: "打开工作台",
   glance: "近况", close: "关闭", refresh: "刷新", failed: "近期活动刷新失败。", loading: "加载中…",
-  recent: "近期任务", more: "查看更多", less: "收起", unread: "未读", requests: "合并请求", openFailed: "无法打开合并请求。",
+  silent: "静默任务", recent: "近期任务", more: "查看更多", less: "收起", unread: "未读", requests: "合并请求", openFailed: "无法打开合并请求。",
   routineUpdateFailed: "例行任务更新失败。请在重试前查看当前状态。",
   computers: "电脑", outputs: "输出内容", here: "主力电脑", online: "在线", offline: "离线", offlineCount: "{count} 台电脑离线", computersFailed: "无法读取电脑，请重试。"
 };

@@ -183,6 +183,28 @@ it("excludes active and archived collaboration Workers from live and paired inbo
   }
 });
 
+it("preserves silent tasks and explicit notification overrides in the original computer cache", () => {
+  const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
+  const sessions: SessionView[] = (["silent", "notify", "default"] as const).map(inboxPolicy => ({
+    id: inboxPolicy, name: inboxPolicy, state: "idle", backendId: "backend", targetId: "target", projectId: "project",
+    generation: 1n, updatedAt: 1200, lastUserInputAt: 1100, pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false,
+    taskActivity: { runId: "new", inboxPolicy, completionNotification: "none", completedReplySummary: "Private summary" },
+    inboxSnoozeAllowed: true, inboxAutoRunHoldUntil: 2000, inboxCompletion: { keepOpen: true, showCompleted: false,
+      handledAt: inboxPolicy === "silent" ? 1300 : undefined, retentionKey: "a".repeat(64) }
+  }));
+  const snapshot = { ...emptySnapshot(), generation: 1n, revision: 3n, sessions,
+    targets: [{ id: "project", projectNotificationsMuted: true, name: "Muted" } as import("./model.js").TargetView] };
+  const cache = machineCacheFromSnapshot(profile, snapshot);
+  expect(JSON.stringify(cache)).not.toContain("Private summary");
+  const restored = normalizeMachineCache(JSON.parse(JSON.stringify(cache)))!;
+  for (const sources of [liveInboxSources(snapshot), cachedInboxSources(profile, [restored])!]) {
+    expect(Object.fromEntries(sources.map(source => [source.session.id, inboxSectionForSource(source, 1500)])))
+      .toStrictEqual({ silent: undefined, notify: "inbox", default: undefined });
+  }
+  expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0],
+    inbox: { ...cache.sessions[0]!.inbox, inboxPolicy: "invented" } }] })).toBeUndefined();
+});
+
 it("binds a cached timed follow-up to the original device and retires only its temporary grouping", () => {
   const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
   const task: SessionView = { id: "task", name: "Bound", backendId: "backend", targetId: "target", generation: 1n,

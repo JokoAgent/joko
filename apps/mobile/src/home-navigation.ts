@@ -1,6 +1,6 @@
 import { matchesTaskCreator, RunState, ScheduleRunOutcome, taskBackendIds, type TaskBackendSelection, type TaskCreatorFilter,
   type TaskPluginFilter, activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
-  SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, partnerGlanceTasks,
+  SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, taskInboxPolicy, partnerGlanceTasks,
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 import { mobileSessionAttention } from "./mobile-session-attention";
@@ -251,6 +251,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
     const awaiting = new Set(snapshot.interactions.filter(item => item.state === InteractionState.PENDING).map(item => item.sessionId));
     const schedules = snapshot.schedules.filter(activeInboxSchedule);
     const unreadRunTimes = unreadInboxRunTimes(snapshot.schedules);
+    const policy = mobileInboxPolicies(snapshot);
     const subscribedSessions = new Set(schedules.map(schedule => schedule.sessionId));
     const activeScheduleIds = new Set(schedules.map(schedule => schedule.scheduleId));
     const now = options.now ?? Date.now();
@@ -259,7 +260,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       const session = item.session;
       const unreadRunAt = unreadRunTimes.get(session.sessionId);
       const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, inboxCompletion: session.inboxCompletion, snooze: mobileTaskSnooze(session),
-        inboxAutoRunHoldUntil: mobileAutoRunHold(session),
+        ...policy(session), inboxAutoRunHoldUntil: mobileAutoRunHold(session),
         awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
         running: item.workerRunning === true || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
         unread: session.attention?.unread === true || unreadRunAt !== undefined, subscribed: subscribedSessions.has(session.sessionId)
@@ -333,6 +334,16 @@ function sessionActivityMillis(session: Session): number {
   return time === undefined ? Number.NEGATIVE_INFINITY : Number(time.seconds) * 1_000 + time.nanos / 1_000_000;
 }
 
+function mobileInboxPolicies(snapshot: Snapshot | undefined) {
+  const muted = new Set(snapshot?.targets.filter(target => target.projectNotificationsMuted).map(target => target.targetId));
+  return (session: Session) => ({
+    inboxPolicy: taskInboxPolicy(session.taskActivity?.inboxPolicy),
+    projectMuted: !!session.projectId && muted.has(session.projectId),
+    activityAt: sessionActivityMillis(session),
+    lastUserInputAt: session.lastUserInputAt && Number(session.lastUserInputAt.seconds) * 1_000 + session.lastUserInputAt.nanos / 1_000_000
+  });
+}
+
 export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Snapshot | undefined,
   now: number, display?: MobileHomeContentFilters, profileScope?: string): ReturnType<typeof partnerGlanceTasks<Session>> {
   const keep = snapshot && display && hasMobileHomeDisplayFilters(display)
@@ -342,18 +353,20 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
   const awaiting = new Set(rows.length && snapshot ? snapshot.interactions.filter(item => item.state === InteractionState.PENDING)
     .map(item => item.sessionId) : []);
   const unreadRuns = rows.length && snapshot ? unreadInboxRunTimes(snapshot.schedules) : undefined;
+  const policy = mobileInboxPolicies(snapshot);
   return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || !matchesTaskListStatus(task, "all", "list")) return null;
     if (keep && !keep(task)) return;
     if (projectIds && display && display.projectFilter !== "all"
       && !display.projectFilter.includes(task.projectId && projectIds.has(task.projectId) ? `project:${task.projectId}` : "dialogue")) return;
     const attention = mobileSessionAttention(snapshot, task);
-    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, activityAt: sessionActivityMillis(task), archived: task.archived, pinned: task.pinned,
+    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, ...policy(task), archived: task.archived, pinned: task.pinned,
       snooze: mobileTaskSnooze(task), inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: mobileAutoRunHold(task),
       subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
       awaiting: awaiting.has(task.sessionId) || task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
       running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
-      teammate: task.inboxSnoozeAllowed === false && !task.inboxCompletion || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
+      teammate: task.listOrigin?.partnerRoutine === true || task.inboxSnoozeAllowed === false && !task.inboxCompletion
+        || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
       unread: attention !== undefined || unreadRuns?.has(task.sessionId) === true, unreadDone: attention?.kind === SessionAttentionKind.DONE };
   }, now);
 }

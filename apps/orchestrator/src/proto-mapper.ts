@@ -783,7 +783,8 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
       runId: context.taskActivity.runId, completedReplySummary: context.taskActivity.completedReplySummary,
       completionNotification: context.taskActivity.completionNotification === "pending" ? contract.TaskCompletionNotification.PENDING
         : context.taskActivity.completionNotification === "teammate" ? contract.TaskCompletionNotification.TEAMMATE : contract.TaskCompletionNotification.NONE,
-      silent: context.taskActivity.silent
+      inboxPolicy: context.taskActivity.inboxPolicy === "silent" ? contract.TaskInboxPolicy.SILENT
+        : context.taskActivity.inboxPolicy === "notify" ? contract.TaskInboxPolicy.NOTIFY : contract.TaskInboxPolicy.UNSPECIFIED
     }),
     state: sessionState(session, context.activeRun),
     nativeBinding: toProtoNativeBinding(session.backendId, session.binding, context.runtimeAttached ?? false),

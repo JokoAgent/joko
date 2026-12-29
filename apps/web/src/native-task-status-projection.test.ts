@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { EventSchema, RunState, SessionAttentionKind, SessionState, SnapshotSchema, TaskCompletionNotification } from "@joko/contracts";
+import { EventSchema, RunState, SessionAttentionKind, SessionState, SnapshotSchema, TaskCompletionNotification, TaskInboxPolicy } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { mapSnapshot, projectSnapshotEvent } from "./gateway.js";
 import { composeNativeTaskStatusProjection } from "./native-task-status-projection.js";
@@ -28,7 +28,7 @@ it("uses the current run while the list still reports idle without borrowing an 
   const wire = create(SnapshotSchema, { generation: 3n, sessions: [{ ...identity, state: SessionState.IDLE,
     location: { kind: { case: "serviceNode", value: {} } }, nativeBinding: { runtimeGeneration: 4n },
     attention: { kind: SessionAttentionKind.DONE, unread: true, subjectCursor: cursor, attentionCursor: cursor },
-    taskActivity: { runId: "older-finished", completedReplySummary: "Old summary", silent: true, completionNotification: TaskCompletionNotification.PENDING }
+    taskActivity: { runId: "older-finished", completedReplySummary: "Old summary", inboxPolicy: TaskInboxPolicy.SILENT, completionNotification: TaskCompletionNotification.PENDING }
   }], runs: [current, queued, previous] });
   const first = mapSnapshot(wire);
   const event = create(EventSchema, { eventId: "replayed-stale-run", cursor: { generation: 3n, sequence: 40n },
@@ -89,7 +89,7 @@ it("projects canonical companion activity outside task scope, hides private task
   expect(project([original], new Set()).snapshot.sessions).toEqual([]);
 });
 it("uses only the current completed reply and mirrors it as status without reviving an older preview", () => {
-  const task = { ...session(), state: "idle" as const, taskActivity: { runId: "current-run", completedReplySummary: "Current answer", completionNotification: "pending" as const, silent: true } };
+  const task = { ...session(), state: "idle" as const, taskActivity: { runId: "current-run", completedReplySummary: "Current answer", completionNotification: "pending" as const, inboxPolicy: "silent" as const } };
   const remote = { ...source([task]), partners: [partner()] };
   const result = project([remote]).snapshot.sessions[0]!;
   expect(result).toMatchObject({ phase: "completed", detail: "Current answer", activityLines: [{ kind: "status", text: "Current answer" }], remote: { silent: true, completionNotification: "pending" } });

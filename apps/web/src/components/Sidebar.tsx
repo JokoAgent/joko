@@ -573,7 +573,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const { snapshot, route, activeSessionId, t } = props;
   const inboxSessions = props.projectedInboxSessions ?? snapshot.sessions;
   const localInboxSources = useMemo(() => liveInboxSources({ ...snapshot, sessions: inboxSessions }),
-    [inboxSessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs]);
+    [inboxSessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs, snapshot.targets]);
   const activeCollaborationLeadSessionIds = useActiveCollaborationLeads();
   const visibleTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
   const sidebarExtensions = useMemo(() => snapshot.extensions.filter((extension) => extension.installed

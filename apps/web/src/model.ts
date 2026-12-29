@@ -61,6 +61,8 @@ export interface MachineSessionCacheView {
     readonly snooze?: { readonly setAt: number; readonly until?: number };
     readonly inboxAutoRunHoldUntil?: number;
     readonly allowed: boolean; readonly subscribed: boolean; readonly teammate: boolean;
+    readonly inboxPolicy?: import("@joko/contracts").InboxPolicy;
+    readonly projectMuted?: true;
     readonly completion?: import("@joko/contracts").InboxCompletionView;
     readonly completionBlocked?: true;
   };
@@ -71,6 +73,8 @@ export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "ba
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
+  readonly inboxPolicy?: import("@joko/contracts").InboxPolicy;
+  readonly projectMuted?: boolean;
   readonly subscribed: boolean;
   readonly awaiting: boolean;
   readonly unread: boolean;
@@ -1700,7 +1704,7 @@ export interface SessionView {
     readonly runId: string;
     readonly completedReplySummary: string;
     readonly completionNotification: "none" | "pending" | "teammate";
-    readonly silent: boolean;
+    readonly inboxPolicy: import("@joko/contracts").InboxPolicy;
   };
   readonly hidden?: boolean;
   readonly id: string;

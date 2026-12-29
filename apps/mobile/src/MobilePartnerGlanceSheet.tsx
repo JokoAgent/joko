@@ -121,7 +121,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
     return () => clearTimeout(timer);
   }, [visible, foreground, nextWake, taskNow]);
   const headings = { inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
-    snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived"), recent: m.recent };
+    snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived"), silent: m.silent, recent: m.recent };
   const references = rows.flatMap(row => {
     const session = matched.get(row);
     if (!session) return [];

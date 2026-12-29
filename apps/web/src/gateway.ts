@@ -9,7 +9,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, inboxCompletionView, sameInboxCompletion, type InboxCompletionView, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
+import { activeInboxSchedule, taskInboxPolicy, retainedInboxCompletion, inboxCompletionView, sameInboxCompletion, type InboxCompletionView, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
@@ -18596,7 +18596,7 @@ function mapSession(
       completedReplySummary: session.taskActivity.completedReplySummary,
       completionNotification: session.taskActivity.completionNotification === 2 ? "pending" as const
         : session.taskActivity.completionNotification === 3 ? "teammate" as const : "none" as const,
-      silent: session.taskActivity.silent
+      inboxPolicy: taskInboxPolicy(session.taskActivity.inboxPolicy)
     } }),
     ...(session.hidden ? { hidden: true } : {}),
     backendId: session.backendId,

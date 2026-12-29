@@ -551,11 +551,18 @@ enum TaskCompletionNotification {
   TASK_COMPLETION_NOTIFICATION_TEAMMATE = 3;
 }
 
+enum TaskInboxPolicy {
+  TASK_INBOX_POLICY_UNSPECIFIED = 0;
+  TASK_INBOX_POLICY_SILENT = 1;
+  TASK_INBOX_POLICY_NOTIFY = 2;
+}
+
 message SessionTaskActivity {
   string run_id = 1;
   string completed_reply_summary = 2;
   TaskCompletionNotification completion_notification = 3;
-  bool silent = 4;
+  // Only the latest activity run may override the ordinary project policy.
+  TaskInboxPolicy inbox_policy = 4;
 }
 
 message SessionContextState {

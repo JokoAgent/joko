@@ -2,7 +2,13 @@ import { create } from "@bufbuild/protobuf";
 import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { EntityKind } from "./gen/joko/v1/common_pb.js";
 import { OperationMutationSchema, type OperationMutation } from "./gen/joko/v1/operation_pb.js";
-import { RunState, ScheduleRunOutcome, ScheduleState, type Schedule, type Session } from "./gen/joko/v1/runtime_pb.js";
+import { RunState, ScheduleRunOutcome, ScheduleState, TaskInboxPolicy, type Schedule, type Session } from "./gen/joko/v1/runtime_pb.js";
+
+export type InboxPolicy = "default" | "silent" | "notify";
+
+export function taskInboxPolicy(policy: TaskInboxPolicy | undefined): InboxPolicy {
+  return policy === TaskInboxPolicy.NOTIFY ? "notify" : policy === TaskInboxPolicy.SILENT ? "silent" : "default";
+}
 
 export function activeInboxSchedule(schedule: Schedule): boolean {
   return schedule.state === ScheduleState.ENABLED || schedule.state === ScheduleState.RUNNING;
@@ -88,6 +94,10 @@ export function classifyTaskInbox(task: {
   readonly inboxCompletion?: { readonly handledAt?: unknown; readonly showCompleted: boolean };
   readonly snooze?: { readonly until?: number };
   readonly inboxAutoRunHoldUntil?: number;
+  readonly inboxPolicy?: InboxPolicy;
+  readonly projectMuted?: boolean;
+  readonly activityAt?: number;
+  readonly lastUserInputAt?: number;
   readonly awaiting: boolean;
   readonly running: boolean;
   readonly unread: boolean;
@@ -99,11 +109,19 @@ export function classifyTaskInbox(task: {
   if (task.awaiting) return "inbox";
   if (task.running) return "working";
   if (task.teammate) return undefined;
-  const held = (task.inboxAutoRunHoldUntil ?? 0) > now;
+  const held = task.inboxPolicy !== "notify" && (task.inboxAutoRunHoldUntil ?? 0) > now;
+  if (task.inboxPolicy === "silent") {
+    // The owner invalidates the handled receipt on new activity. Reading
+    // a notification alone never creates one.
+    if (!task.subscribed && task.inboxCompletion?.showCompleted && task.inboxCompletion.handledAt) return "archived";
+    if (!task.activityAt || !Number.isFinite(task.activityAt) || task.activityAt <= (task.lastUserInputAt ?? 0)
+      || !task.inboxCompletion || task.inboxCompletion.handledAt) return;
+    return held ? "working" : "inbox";
+  }
+  if (task.projectMuted && task.inboxPolicy !== "notify") return;
   if (task.unread) return held ? "working" : "inbox";
   if (task.inboxCompletion?.showCompleted && task.inboxCompletion.handledAt) return "archived";
   if (held) return "working";
-  // A legacy node did not report separate handled state for followed and pinned tasks.
   if (task.inboxCompletion && !task.inboxCompletion.handledAt) return "inbox";
   if (task.subscribed) return "working";
   return task.pinned ? undefined : "inbox";

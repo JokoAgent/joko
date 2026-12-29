@@ -1,24 +1,26 @@
 import { randomUUID } from "node:crypto";
+import type { InboxPolicy } from "@joko/contracts";
 import { NotFoundError, type OperationalStore, type StoredSession } from "@joko/store";
 
 export interface SessionTaskActivityProjection {
   readonly runId: string;
   readonly completedReplySummary: string;
   readonly completionNotification: "none" | "pending" | "teammate";
-  readonly silent: boolean;
+  readonly inboxPolicy: InboxPolicy;
 }
 const KEY = "task.activity";
-interface NotificationOwner { readonly runId: string; readonly completionNotification?: SessionTaskActivityProjection["completionNotification"]; readonly silent?: boolean; readonly explicitNotify?: boolean; }
+type NotificationOwner = Pick<SessionTaskActivityProjection, "runId"> &
+  Partial<Pick<SessionTaskActivityProjection, "completionNotification" | "inboxPolicy">>;
 
 /** Typed durable ownership is joined only to its exact current Run. */
 export function isSilentTaskRun(store: OperationalStore, sessionId: string, runId: string): boolean {
   const owner = store.findSetting<NotificationOwner>("session", sessionId, KEY)?.value;
-  return owner?.runId === runId && owner.silent === true;
+  return owner?.runId === runId && owner.inboxPolicy === "silent";
 }
 
 export function hasExplicitTaskNotification(store: OperationalStore, sessionId: string): boolean {
   const owner = store.findSetting<NotificationOwner>("session", sessionId, KEY)?.value;
-  return owner?.explicitNotify === true && store.findLatestTaskActivityRun(sessionId)?.descriptor.id === owner.runId;
+  return owner?.inboxPolicy === "notify" && store.findLatestTaskActivityRun(sessionId)?.descriptor.id === owner.runId;
 }
 
 export function persistSessionTaskActivity(store: OperationalStore, sessionId: string, patch: NotificationOwner): void {
@@ -36,11 +38,25 @@ export function persistSessionTaskActivity(store: OperationalStore, sessionId: s
   });
 }
 
-export function sessionTaskActivity(store: OperationalStore, session: StoredSession): SessionTaskActivityProjection | undefined {
+function currentActivity(store: OperationalStore, session: StoredSession) {
   const run = store.findLatestTaskActivityRun(session.descriptor.id)?.descriptor;
   if (!run) return undefined;
   const row = store.findSetting("session", session.descriptor.id, KEY)?.value as NotificationOwner | undefined;
   const owner = row?.runId === run.id ? row : undefined;
+  return { run, owner };
+}
+
+export function taskInboxActivity(store: OperationalStore, session: StoredSession) {
+  const task = session.descriptor, owner = currentActivity(store, session)?.owner;
+  return { inboxPolicy: owner?.inboxPolicy, teammate: owner?.completionNotification === "teammate",
+    projectMuted: store.projectNotificationsMuted(task.projectId), activityAt: task.updatedAt,
+    lastUserInputAt: owner?.inboxPolicy === "silent" ? store.findLatestVisibleUserMessageAt(task.id) : undefined };
+}
+
+export function sessionTaskActivity(store: OperationalStore, session: StoredSession): SessionTaskActivityProjection | undefined {
+  const current = currentActivity(store, session);
+  if (!current) return;
+  const { run, owner } = current;
   let completedReplySummary = "";
   if (run.state === "completed" || run.state === "failed") {
     // Never cross the latest input or Run, and never substitute thinking/tool
@@ -52,5 +68,5 @@ export function sessionTaskActivity(store: OperationalStore, session: StoredSess
     }
   }
   return { runId: run.id, completedReplySummary,
-    completionNotification: owner?.completionNotification ?? "none", silent: owner?.silent === true };
+    completionNotification: owner?.completionNotification ?? "none", inboxPolicy: owner?.inboxPolicy ?? "default" };
 }

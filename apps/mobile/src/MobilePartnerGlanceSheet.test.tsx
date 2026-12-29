@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerMemoryEditor, GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
-  PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema,
+  PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema, TaskInboxPolicy,
   PartnerTaskOutputReadiness, PartnerTaskOutputSchema, PartnerTaskOutputSourceKind, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
   type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -233,6 +233,30 @@ describe("native Partner glance", () => {
       expect(signal.aborted).toBe(false);
       expect(toggle()?.checked).toBe(false);
     }
+  });
+
+  it("separates silent tasks from unhandled replies and muted projects in the observed workspace", async () => {
+    const names = ["handled", "new", "pending", "muted", "explicit", "pinned", "routine", "done", "sleep", "typing"];
+    const page = create(GetPartnerGlanceResponseSchema, { rows: names.map(id => observed(id,
+      id === "typing" ? PartnerGlancePhase.RUNNING : PartnerGlancePhase.UNSPECIFIED)) });
+    const snapshot = create(SnapshotSchema, { targets: [{ targetId: "quiet", projectNotificationsMuted: true }],
+      sessions: page.rows.map(({ sessionId, targetId, generation }) => ({
+        sessionId, targetId, nativeBinding: { runtimeGeneration: generation }, inboxSnoozeAllowed: true,
+        projectId: ["muted", "explicit"].includes(sessionId) ? "quiet" : undefined,
+        listOrigin: { partnerRoutine: sessionId === "routine" }, pinned: sessionId === "pinned",
+        lastActivityAt: timestampFromMs(1000), lastUserInputAt: timestampFromMs(sessionId === "new" ? 1000 : 500),
+        snooze: sessionId === "sleep" ? { setAt: timestampFromMs(1000) } : undefined,
+        inboxCompletion: { handledAt: ["new", "pending", "explicit"].includes(sessionId) ? undefined : timestampFromMs(1100),
+          keepOpen: true, showCompleted: sessionId === "done", retentionKey: "original" },
+        taskActivity: { runId: "current", inboxPolicy: sessionId === "explicit" ? TaskInboxPolicy.NOTIFY : TaskInboxPolicy.SILENT }
+      })) });
+    await fixture(undefined, [], page, snapshot);
+    expect(section("Silent tasks")).toEqual(["Observed handled", "Observed new"]);
+    expect(section("Inbox")).toEqual(["Observed pending", "Observed explicit"]);
+    expect(section("Recent tasks")).toEqual(["Observed muted", "Observed pinned", "Observed routine"]);
+    expect(section("Working")).toEqual(["Observed typing"]);
+    expect(section("Archived")).toEqual(["Observed done"]);
+    expect(section("Snoozed")).toEqual(["Observed sleep"]);
   });
 
   it("shows all current tasks and folds snoozed and archived observations separately without fetching more", async () => {
