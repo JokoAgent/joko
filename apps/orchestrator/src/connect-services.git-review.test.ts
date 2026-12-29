@@ -92,7 +92,7 @@ function application(input: {
   return {
     config: { publicOrigin: "https://orchestrator.example.test" },
     store,
-    connections: { authenticate: () => connection },
+    connections: { authenticate: () => connection, fence: () => connection },
     artifacts: { ingestBytes },
     blobTransfers: {},
     artifactRepository: {},

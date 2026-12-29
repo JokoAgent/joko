@@ -8,6 +8,10 @@ import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
 import { discardReviewedFile } from "./workspace-review-discard.js";
 import { gitTypeChangePath, readReviewPatch } from "./git-patch-paths.js";
+import {
+  assertReviewFileIdentity, assertReviewSelection, selectedReviewPatch, WorkspaceGitReviewError, type ReviewLineSelection
+} from "./workspace-review-patch.js";
+export { WorkspaceGitReviewError } from "./workspace-review-patch.js";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
 import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
@@ -446,7 +450,7 @@ export type WorkspaceGitDiffSource = "index" | "workingTree" | "comparison";
 export type WorkspaceGitReviewSource = "unstaged" | "staged" | "commit" | "branch";
 export type WorkspaceGitMutableSource = "unstaged" | "staged";
 export type WorkspaceGitDiffAction = "stage" | "unstage" | "revert";
-export type WorkspaceGitDiffTarget = "file" | "hunk";
+export type WorkspaceGitDiffTarget = "file" | "hunk" | "lines";
 
 export interface WorkspaceGitReviewDiffInput {
   readonly source: WorkspaceGitReviewSource;
@@ -464,6 +468,7 @@ export interface WorkspaceGitMutation {
   readonly path: string;
   readonly oldPath?: string;
   readonly hunkIndex?: number;
+  readonly lines?: ReviewLineSelection;
   readonly expectedRepositoryRevision: string;
   readonly ignoreWhitespace?: boolean;
   readonly confirmRevert?: boolean;
@@ -519,16 +524,6 @@ export type WorkspaceGitPushResult =
       readonly ahead: number;
       readonly behind: number;
     };
-
-export class WorkspaceGitReviewError extends Error {
-  constructor(
-    message: string,
-    readonly kind: "invalid" | "stale" | "lease_expired" | "unsupported" | "apply_failed"
-  ) {
-    super(message);
-    this.name = "WorkspaceGitReviewError";
-  }
-}
 
 export type ReviewGitRunner = (args: readonly string[], timeoutMs: number, maximumBytes: number, accepted?: Set<number>) => Promise<ProcessResult>;
 
@@ -2151,17 +2146,27 @@ export class WorkspaceService {
     });
   }
 
-  async applyGitDiff(workspaceId: string, input: WorkspaceGitMutation): Promise<string> {
+  async applyGitDiff(workspaceId: string, input: WorkspaceGitMutation, assertCurrent?: () => void): Promise<string> {
+    assertReviewSelection(input.target, input.lines, input.hunkIndex);
+    if (!["stage", "unstage", "revert"].includes(input.action)) {
+      throw new WorkspaceGitReviewError("A Review action is required.", "invalid");
+    }
     if (this.#isRemote(workspaceId)) {
+      if (input.target === "lines") throw new WorkspaceGitReviewError("Line actions require a local workspace.", "unsupported");
+      assertCurrent?.();
       return this.#remoteInvoke(workspaceId, "applyGitDiff", [input]);
     }
+    const workspace = this.requireWorkspace(workspaceId);
+    const assertAuthorized = () => {
+      assertCurrent?.();
+      if (!workspace.trusted || this.requireWorkspace(workspaceId) !== workspace) {
+        throw new WorkspaceGitReviewError("The trusted Review workspace changed.", "stale");
+      }
+    };
     return this.#serializeGitMutation(async () => {
-      const workspace = this.requireWorkspace(workspaceId);
+      assertAuthorized();
       await this.#requireGitRoot(workspace);
       await this.#assertGitReviewWriteAllowed(workspace);
-      if (input.target === "hunk" && (!Number.isSafeInteger(input.hunkIndex) || (input.hunkIndex ?? -1) < 0)) {
-        throw new WorkspaceGitReviewError("A non-negative hunk index is required.", "invalid");
-      }
       if (input.expectedRepositoryRevision.trim() === "") {
         throw new WorkspaceGitReviewError("A repository revision fence is required.", "invalid");
       }
@@ -2179,22 +2184,36 @@ export class WorkspaceService {
         throw new WorkspaceGitReviewError("Workspace diff is stale; refresh Review and retry.", "stale");
       }
       const layer = input.source === "staged" ? "index" : "workingTree";
-      const ignoreWhitespace = input.target === "hunk" && input.ignoreWhitespace === true;
-      let raw = await this.#readLayerDiff(workspace, layer, uniquePaths(oldPath, path), { ignoreWhitespace, binaryPatch: true, mutation: true });
-      if (raw === "" && input.target === "file") {
-        await this.#applyUntrackedFileMutation(workspace, input.action, path, input.expectedRepositoryRevision);
+      const ignoreWhitespace = input.target !== "file" && input.ignoreWhitespace === true;
+      const raw = await this.#readLayerDiff(workspace, layer, uniquePaths(oldPath, path), { ignoreWhitespace, binaryPatch: true, mutation: true });
+      const untracked = raw === "" && input.source === "unstaged";
+      const discardOrAdd = async () => {
+        if (oldPath !== undefined && oldPath !== path) throw new WorkspaceGitReviewError("The original Review path changed.", "stale");
+        await this.#applyUntrackedFileMutation(workspace, input.action, path, input.expectedRepositoryRevision, assertAuthorized);
         return (await this.#readGitDiff(workspaceId, [], {})).repositoryRevision;
-      }
-      if (raw === "" && input.source === "unstaged") {
-        raw = await this.#readUntrackedDiff(workspace, [path], ignoreWhitespace);
-      }
-      const filePatch = selectDiffFilePatch(raw, path);
+      };
+      if (untracked && input.target === "file") return discardOrAdd();
+      const bytes = Buffer.from(untracked ? await this.#readUntrackedDiff(workspace, [path], ignoreWhitespace, true) : raw, "latin1");
+      const filePatch = selectDiffFilePatch(bytes.toString("utf8"), path);
+      assertReviewFileIdentity(current[layer], filePatch, path, oldPath);
       const reverse = input.action !== "stage";
-      const patch = input.target === "hunk" ? selectDiffHunkPatch(filePatch, input.hunkIndex ?? -1, reverse) : filePatch;
+      let patch: Buffer = bytes;
       const applyArgs = ["apply", "--whitespace=nowarn"];
+      if (input.target !== "file") {
+        const oldOid = ignoreWhitespace && !reverse ? /^index ([a-f0-9]+)\.\./mu.exec(filePatch)?.[1] : undefined;
+        const oldBlob = oldOid && !/^0+$/u.test(oldOid) ? await this.#readReviewIndexContext(workspace, oldOid) : undefined;
+        const selected = selectedReviewPatch(bytes, path, input.lines ?? input.hunkIndex!, reverse, oldBlob);
+        if (untracked && reverse && selected.full) return discardOrAdd();
+        patch = selected.patch;
+        applyArgs.push("--unidiff-zero");
+      }
       if (input.action !== "revert") applyArgs.push("--cached");
       if (reverse) applyArgs.push("--reverse");
-      if (ignoreWhitespace) applyArgs.push("--ignore-space-change");
+      await this.#assertGitReviewWriteAllowed(workspace);
+      if ((await this.#readGitDiff(workspaceId, [], {})).repositoryRevision !== input.expectedRepositoryRevision) {
+        throw new WorkspaceGitReviewError("The Review content changed before application.", "stale");
+      }
+      assertAuthorized();
       try {
         // `git apply` validates the complete patch before updating either the
         // index or worktree; it does not partially apply without `--reject`.
@@ -2801,11 +2820,25 @@ export class WorkspaceService {
     return { absolute, info: targetInfo };
   }
 
+  async #readReviewIndexContext(workspace: WorkspaceRegistration, oid: string): Promise<Buffer> {
+    if (!isImmutableGitObjectId(oid)) throw new WorkspaceGitReviewError("The Review index object is invalid.", "stale");
+    const result = await runProcess(this.#gitExecutable, ["cat-file", "-s", "--end-of-options", oid], workspace.root, 10_000, 1024);
+    const size = Number(result.stdout.trim());
+    if (!Number.isSafeInteger(size) || size < 0 || size > 4 * 1024 * 1024) {
+      throw new WorkspaceGitReviewError("This index object requires a whole-file Review action.", "unsupported");
+    }
+    if (size === 0) return Buffer.alloc(0);
+    const contents = await this.#readGitBlobPrefix(workspace, oid, size);
+    if (contents.length !== size) throw new WorkspaceGitReviewError("The Review index object changed.", "stale");
+    return contents;
+  }
+
   async #applyUntrackedFileMutation(
     workspace: WorkspaceRegistration,
     action: WorkspaceGitDiffAction,
     path: string,
-    expectedRevision: string
+    expectedRevision: string,
+    assertAuthorized: () => void
   ): Promise<void> {
     if (action === "unstage") {
       throw new WorkspaceGitReviewError("The selected staged file diff is stale.", "stale");
@@ -2837,6 +2870,13 @@ export class WorkspaceService {
         throw new WorkspaceGitReviewError("The selected symbolic link changed before staging.", "stale");
       }
     }
+    if (action === "stage") {
+      await this.#assertGitReviewWriteAllowed(workspace);
+      if ((await this.#readGitDiff(workspace.id, [], {})).repositoryRevision !== expectedRevision) {
+        throw new WorkspaceGitReviewError("The selected file changed before staging.", "stale");
+      }
+      assertAuthorized();
+    }
     try {
       if (action === "stage") {
         await runProcess(this.#gitExecutable, ["add", "--", literalGitPathspec(path)], workspace.root, 20_000, 4 * 1024 * 1024);
@@ -2848,6 +2888,7 @@ export class WorkspaceService {
           if (current.repositoryRevision !== expectedRevision || !file || !sameFileState(file.info, resolved.info)) {
             throw new WorkspaceGitReviewError("The selected file changed before discard. Refresh Review and retry.", "stale");
           }
+          assertAuthorized();
         });
         if (discarded === "changed") {
           throw new WorkspaceGitReviewError("The selected file or its directory changed before discard. Refresh Review and retry.", "stale");
@@ -2960,11 +3001,13 @@ export class WorkspaceService {
       ...(source === "index" ? ["--cached"] : []),
       "--no-ext-diff",
       "--no-color",
-      options.binaryPatch === true ? "--binary" : "--full-index",
+      "--full-index",
+      ...(options.binaryPatch ? ["--binary"] : []),
       "--find-renames"
     ];
     const run = async (command: string[]) =>
-      (await runProcess(this.#gitExecutable, command, workspace.root, 30_000, 32 * 1024 * 1024)).stdout;
+      (await runProcess(this.#gitExecutable, command, workspace.root, 30_000, 32 * 1024 * 1024,
+        undefined, undefined, "close", options.mutation ? "latin1" : "utf8")).stdout;
     return options.mutation === true
       ? run([...args, "--", ...paths.map(literalGitPathspec)])
       : readReviewPatch(args, paths, literalGitPathspec, run);
@@ -2973,7 +3016,8 @@ export class WorkspaceService {
   async #readUntrackedDiff(
     workspace: WorkspaceRegistration,
     paths: readonly string[],
-    ignoreWhitespace: boolean
+    ignoreWhitespace: boolean,
+    mutation = false
   ): Promise<string> {
     const listed = await runProcess(
       this.#gitExecutable,
@@ -3019,6 +3063,7 @@ export class WorkspaceService {
           [
             "diff",
             "--no-index",
+            "--full-index",
             ...(ignoreWhitespace ? ["--ignore-all-space"] : []),
             "--no-ext-diff",
             "--no-color",
@@ -3031,7 +3076,7 @@ export class WorkspaceService {
           workspace.root,
           20_000,
           8 * 1024 * 1024,
-          new Set([0, 1])
+          new Set([0, 1]), undefined, "close", mutation ? "latin1" : "utf8"
         );
         patch = result.stdout;
         if (patch.includes(workspace.root)) {
@@ -4432,7 +4477,8 @@ async function runProcess(
   maximumOutput: number,
   accepted = new Set([0]),
   stdin?: string | Buffer,
-  completion: "close" | "git-write" = "close"
+  completion: "close" | "git-write" = "close",
+  stdoutEncoding: "utf8" | "latin1" = "utf8"
 ): Promise<ProcessResult> {
   return new Promise((resolvePromise, reject) => {
     const isolated = isolatedLocalProcess(executable, args);
@@ -4485,7 +4531,7 @@ async function runProcess(
       if (settled) return;
       cleanup();
       const result = {
-        stdout: Buffer.concat(stdout).toString("utf8"),
+        stdout: Buffer.concat(stdout).toString(stdoutEncoding),
         stderr: Buffer.concat(stderr).toString("utf8"),
         exitCode: code ?? -1
       };

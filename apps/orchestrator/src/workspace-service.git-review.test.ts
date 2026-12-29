@@ -727,6 +727,115 @@ describe("WorkspaceService Git Review backend", () => {
     }
   }, 20_000);
 
+  describe("Review line selection", () => {
+    const index = async (cwd: string, path: string) =>
+      (await execFileAsync("git", ["show", ":" + path], { cwd, windowsHide: true, encoding: "buffer" })).stdout;
+
+    it.each(["stage", "unstage", "revert"] as const)("keeps hidden spaces, raw bytes and unselected changes across hunks for %s", async action => {
+      const root = await initializedRepository("joko-review-line-bytes-");
+      const service = new WorkspaceService();
+      const path = "café [1].txt";
+      const bytes = (text: string) => Buffer.from(text, "latin1");
+      const gap = Array.from({ length: 10 }, (_, i) => "gap" + i + "\n").join("");
+      const before = "  caf\xe9\r\nold\nkeep\xff\nbefore\r\n" + gap + "old\nend\xe8";
+      const after = "    caf\xe9\r\n\xd6\xd0\xce\xc4\nkeep\xff\nother\r\n" + gap + "new\nend\xe8\n";
+      try {
+        await writeFile(join(root, path), bytes(before));
+        await git(root, "add", "-A"); await git(root, "commit", "-m", "base");
+        await writeFile(join(root, path), bytes(after));
+        if (action === "unstage") await git(root, "add", "-A");
+        await service.register({ id: "lines", root, displayName: "Lines", trusted: true });
+        const source = action === "unstage" ? "staged" : "unstaged";
+        const diff = await service.gitReviewDiff("lines", { source, ignoreWhitespace: true });
+        const input = {
+          action, source, path, target: "lines", lines: { removedLines: [2, 15], addedLines: [2, 15] },
+          ignoreWhitespace: true, expectedRepositoryRevision: diff.repositoryRevision, confirmRevert: action === "revert"
+        } as const;
+        if (action === "revert") await expect(service.applyGitDiff("lines", { ...input, confirmRevert: false }))
+          .rejects.toMatchObject({ kind: "invalid" });
+        await service.applyGitDiff("lines", input);
+        const expected = action === "stage" ? "  caf\xe9\r\n\xd6\xd0\xce\xc4\nkeep\xff\nbefore\r\n" + gap + "new\nend\xe8"
+          : "    caf\xe9\r\nold\nkeep\xff\nother\r\n" + gap + "old\nend\xe8\n";
+        expect(await index(root, path)).toEqual(bytes(action === "revert" ? before : expected));
+        expect(await readFile(join(root, path))).toEqual(bytes(action === "revert" ? expected : after));
+        await expect(service.applyGitDiff("lines", input)).rejects.toMatchObject({ kind: "stale" });
+      } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+    }, 30_000);
+
+    it.each(["stage", "unstage", "revert"] as const)("changes only the chosen rows of new and deleted files for %s", async action => {
+      const root = await initializedRepository("joko-review-line-file-");
+      const service = new WorkspaceService();
+      const created = "新 [1].txt", deleted = "旧 [2].txt";
+      const text = "a\nb\na\nc\na\n";
+      try {
+        await writeFile(join(root, deleted), text);
+        await git(root, "add", "-A"); await git(root, "commit", "-m", "base");
+        await rm(join(root, deleted));
+        await writeFile(join(root, created), text.toUpperCase());
+        if (action === "unstage") await git(root, "add", "-A");
+        await service.register({ id: "lines", root, displayName: "Lines", trusted: true });
+        const source = action === "unstage" ? "staged" as const : "unstaged" as const;
+        let revision = (await service.gitReviewDiff("lines", { source })).repositoryRevision;
+        for (const path of [created, deleted]) {
+          const positions = [2, 4, 5];
+          revision = await service.applyGitDiff("lines", {
+            action, source, path, target: "lines", expectedRepositoryRevision: revision, confirmRevert: action === "revert",
+            lines: { removedLines: path === deleted ? positions : [], addedLines: path === created ? positions : [] }
+          });
+          const actual = action === "revert" ? await readFile(join(root, path)) : await index(root, path);
+          const expected = (action === "stage") === (path === created) ? "b\nc\na\n" : "a\na\n";
+          expect(actual.toString()).toBe(path === created ? expected.toUpperCase() : expected);
+        }
+      } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+    }, 30_000);
+
+    it("refuses a staged rename passed as a separate addition or deletion", async () => {
+      const root = await initializedRepository("joko-review-line-rename-");
+      const service = new WorkspaceService();
+      try {
+        await writeFile(join(root, "old.txt"), "a\nb\nc\n");
+        await git(root, "add", "-A"); await git(root, "commit", "-m", "base");
+        await git(root, "mv", "old.txt", "new.txt");
+        await service.register({ id: "lines", root, displayName: "Lines", trusted: true });
+        const diff = await service.gitReviewDiff("lines", { source: "staged" });
+        expect(diff.index).toContain("rename from old.txt");
+        for (const path of ["old.txt", "new.txt"]) {
+          await expect(service.applyGitDiff("lines", {
+            action: "unstage", source: "staged", path, target: "lines", expectedRepositoryRevision: diff.repositoryRevision,
+            lines: { removedLines: path === "old.txt" ? [1] : [], addedLines: path === "new.txt" ? [1] : [] }
+          })).rejects.toMatchObject({ kind: "stale" });
+        }
+        expect(await git(root, "diff", "--cached", "--name-status")).toBe("R100\told.txt\tnew.txt");
+      } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+    }, 30_000);
+
+    it("preserves an adjacent CRLF when a selected line follows a previously unterminated line", async () => {
+      const root = await initializedRepository("joko-review-line-eof-");
+      const service = new WorkspaceService();
+      const path = "tail.txt";
+      try {
+        await git(root, "config", "diff.context", "0");
+        await writeFile(join(root, path), "a\r\nb");
+        await git(root, "add", "-A"); await git(root, "commit", "-m", "base");
+        await writeFile(join(root, path), "a\r\nB\r\nc\r\n");
+        await service.register({ id: "lines", root, displayName: "Lines", trusted: true });
+        const input = {
+          action: "stage", source: "unstaged", path, target: "lines", lines: { removedLines: [], addedLines: [3] },
+          expectedRepositoryRevision: (await service.gitReviewDiff("lines", { source: "unstaged" })).repositoryRevision
+        } as const;
+        let checks = 0;
+        await expect(service.applyGitDiff("lines", input, () => {
+          if (++checks > 1) throw new Error("authorization expired");
+        })).rejects.toThrow("authorization expired");
+        expect((await index(root, path)).toString()).toBe("a\r\nb");
+        await expect(service.applyGitDiff("lines", { ...input, lines: { addedLines: [1, 3], removedLines: [] } }))
+          .rejects.toMatchObject({ kind: "stale" });
+        await service.applyGitDiff("lines", input);
+        expect((await index(root, path)).toString()).toBe("a\r\nb\r\nc\r\n");
+      } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+    }, 30_000);
+  });
+
   it("bounds commit messages and performs only explicit non-force pushes", async () => {
     const root = await initializedRepository("joko-review-effects-");
     await writeFile(join(root, "commit.txt"), "base\n", "utf8");

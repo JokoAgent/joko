@@ -19,6 +19,41 @@ afterEach(async () => {
 });
 
 describe("Workspace Review file list", () => {
+  it.each(["unified", "split"] as const)("selects only changed rows, preserving both sides across %s view changes", async viewMode => {
+    const item: WorkspaceFileDiffView = { ...file("a.txt"), hunks: [
+      { oldStart: 1, oldCount: 2, newStart: 1, newCount: 3, heading: "", lines: [
+        { kind: "context", oldLine: 1, newLine: 1, text: "same" },
+        { kind: "removed", oldLine: 2, newLine: 0, text: "old" },
+        { kind: "added", oldLine: 0, newLine: 2, text: "new" },
+        { kind: "added", oldLine: 0, newLine: 3, text: "more" }
+      ] },
+      { oldStart: 9, oldCount: 0, newStart: 11, newCount: 1, heading: "", lines: [
+        { kind: "added", oldLine: 0, newLine: 11, text: "extra" }
+      ] }
+    ] };
+    const onDiffAction = vi.fn();
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const render = (mode: "unified" | "split", revision = "snapshot") => act(async () => root.render(<WorkspaceDiffPreview
+      diff={{ source: "unstaged", repositoryRevision: revision, truncated: false, files: [item] }}
+      fallback={[]} t={key => key} canStage canSelectLines onDiffAction={onDiffAction} viewMode={mode}
+      expandedFileKeys={new Set([reviewFileKey(item)])} onFileExpandedChange={() => {}} />));
+    await render(viewMode);
+    const numbers = () => container.querySelectorAll<HTMLButtonElement>(".review-line-number");
+    expect([...numbers()].map(el => el.textContent)).toEqual(["2", "2", "3", "11"]);
+    await act(async () => numbers()[0]!.click());
+    await act(async () => numbers()[1]!.click());
+    await act(async () => { numbers()[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })); });
+    await render(viewMode === "split" ? "unified" : "split");
+    expect([...numbers()].every(el => el.getAttribute("aria-pressed") === "true")).toBe(true);
+    await act(async () => numbers()[2]!.click());
+    await act(async () => [...container.querySelectorAll("button")].find(el => el.textContent === "workspace.reviewStageLines")!.click());
+    expect(onDiffAction).toHaveBeenCalledExactlyOnceWith(item, "lines", undefined, "stage", { removedLines: [2], addedLines: [2, 11] });
+    await render(viewMode, "next-revision");
+    expect(container.querySelector(".review-line-actions")).toBeNull();
+  });
+
   it("shows a Git type change once with its whole-file action and no partial action", async () => {
     const item: WorkspaceFileDiffView = {
       ...file("docs/guide"), source: "staged", oldMode: "100644", newMode: "120000",
@@ -34,12 +69,13 @@ describe("Workspace Review file list", () => {
     roots.push(root);
     await act(async () => root.render(<WorkspaceDiffPreview
       diff={{ source: "staged", repositoryRevision: "snapshot", truncated: false, files: [item] }}
-      fallback={[]} t={key => key} canUnstage onDiffAction={onDiffAction}
+      fallback={[]} t={key => key} canUnstage canSelectLines onDiffAction={onDiffAction}
       expandedFileKeys={new Set([reviewFileKey(item)])} onFileExpandedChange={() => {}} />));
     expect(container.querySelector(".review-diff-stats")?.textContent).toBe("+1−1");
     expect(container.textContent).toContain("100644 → 120000");
     expect(container.textContent).toContain("workspace.reviewWholeFileOnly");
     expect(container.querySelectorAll(".review-hunk-actions button")).toHaveLength(0);
+    expect(container.querySelectorAll(".review-line-number")).toHaveLength(0);
     await act(async () => container.querySelector<HTMLButtonElement>(".review-file-preview-actions button")!.click());
     expect(onDiffAction).toHaveBeenCalledExactlyOnceWith(item, "file", undefined, "unstage");
   });

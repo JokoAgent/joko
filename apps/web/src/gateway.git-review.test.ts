@@ -108,6 +108,24 @@ describe("exact Git Review gateway", () => {
     gateway.disconnect();
   });
 
+  it("submits side-specific Review line positions with the displayed revision and whitespace mode", async () => {
+    const transport = transportFor(async (method, input) => {
+      expect(method.localName).toBe("submitOperation");
+      expect(input.mutation?.payload).toMatchObject({
+        case: "applyWorkspaceDiffHunk", value: { source: GitDiffSource.STAGED, target: WorkspaceDiffTarget.LINES,
+          expectedRepositoryRevision: "repo-1", relativePath: "src/lines.ts", ignoreWhitespace: true,
+          lines: { removedLines: [1], addedLines: [1, 4] }, confirmRevert: false }
+      });
+      return operationResponse(method, input.operationId);
+    });
+    const gateway = await connectedGateway(transport);
+    await gateway.applyWorkspaceDiffHunk("workspace-1", {
+      action: "unstage", source: "staged", target: "lines", path: "src/lines.ts", expectedRepositoryRevision: "repo-1",
+      lines: { removedLines: [1], addedLines: [1, 4] }, ignoreWhitespace: true, confirmRevert: false
+    });
+    gateway.disconnect();
+  });
+
   it("submits file mutations, commit, and two-stage force-with-lease under distinct operation IDs", async () => {
     const operationIds: string[] = [];
     let pushes = 0;

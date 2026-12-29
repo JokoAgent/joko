@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -168,6 +168,7 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [{
     ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
       { key: "workspace.diff", supported: true }, { key: "workspace.diff.sources", supported: true },
+      { key: "workspace.diff.unstage", supported: true },
       { key: "workspace.files", supported: true }]
   }] });
   const root = fixture.workspaceDirectory;
@@ -182,7 +183,7 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await writeFile(join(root, "qa-backslash", "note.txt"), "sibling baseline\n");
   await git("add", "--", ":(top,literal)\\qa-backslash/note.txt", ":(top,literal)qa-backslash/note.txt");
   await git("commit", "-m", "Baseline");
-  await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal backslash content\n");
+  await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal backslash content\nkeep staged\n");
   await git("add", "--", ":(top,literal)\\qa-backslash/note.txt");
 
   const manager = await fixture.pair("Literal manager");
@@ -222,4 +223,12 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await added.waitFor({ state: "visible" });
   expect(await page.locator(".workspace-review-file").textContent()).toContain("\\qa-backslash/note.txt");
   expect(await page.locator(".workspace-review-file").textContent()).not.toContain("sibling baseline");
+  await page.getByRole("button", { name: "Select removed line 1", exact: true }).click();
+  await page.getByRole("button", { name: "Select added line 1", exact: true }).click();
+  await page.getByRole("button", { name: "Unstage selected lines", exact: true }).click();
+  await expect.poll(async () => (await git("show", ":\\qa-backslash/note.txt")).stdout, { timeout: 20_000 })
+    .toBe("literal baseline\nkeep staged\n");
+  await added.waitFor({ state: "detached" });
+  expect(await readFile(join(root, "\\qa-backslash", "note.txt"), "utf8")).toBe("literal backslash content\nkeep staged\n");
+  expect((await git("show", ":qa-backslash/note.txt")).stdout).toBe("sibling baseline\n");
 });

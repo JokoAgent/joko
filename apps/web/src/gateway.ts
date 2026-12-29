@@ -10282,7 +10282,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         expectedRepositoryRevision: draft.expectedRepositoryRevision,
         ignoreWhitespace: draft.ignoreWhitespace,
         confirmRevert: draft.confirmRevert,
-        target: draft.target === "file" ? WorkspaceDiffTarget.FILE : WorkspaceDiffTarget.HUNK
+        target: draft.target === "file" ? WorkspaceDiffTarget.FILE
+          : draft.target === "lines" ? WorkspaceDiffTarget.LINES : WorkspaceDiffTarget.HUNK,
+        ...(draft.lines ? { lines: { removedLines: [...draft.lines.removedLines], addedLines: [...draft.lines.addedLines] } } : {})
       }
     }, true);
   }

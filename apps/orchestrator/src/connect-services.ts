@@ -515,6 +515,11 @@ import {
   WorkspaceSearchError,
   WorkspaceTextFileWriteError
 } from "./workspace-service.js";
+import {
+  assertReviewSelection,
+  REVIEW_FILE_MAX_BYTES as WORKSPACE_DIFF_MAX_SINGLE_FILE_BYTES,
+  REVIEW_FILE_MAX_LINES as WORKSPACE_DIFF_MAX_SINGLE_FILE_LINES
+} from "./workspace-review-patch.js";
 import type { GitState, WorkspaceEntryListingPolicy, WorkspaceEntryRecord, WorkspaceFilePreview, WorkspaceGitCommitResult, WorkspaceGitImageSide, WorkspaceGitPushResult, WorkspaceGitReviewSource, WorkspaceRegistration, WorkspaceSearchResult, WorkspaceService as NativeWorkspaceService } from "./workspace-service.js";
 import type { WorkspaceFileChangeRecord, WorkspaceFileChangeScope } from "./workspace-change-stream.js";
 import { inspectManagedWorkspaceTrash, managedWorkspaceContainsPath, moveManagedWorkspaceToTrash } from "./managed-workspace-trash.js";
@@ -11414,9 +11419,10 @@ function nativeMutableWorkspaceDiffSource(source: contract.GitDiffSource): "stag
   throw invalidArgument("Review mutations require an explicit staged or unstaged source.");
 }
 
-function nativeWorkspaceDiffTarget(target: contract.WorkspaceDiffTarget): "file" | "hunk" {
+function nativeWorkspaceDiffTarget(target: contract.WorkspaceDiffTarget): "file" | "hunk" | "lines" {
   if (target === contract.WorkspaceDiffTarget.FILE) return "file";
   if (target === contract.WorkspaceDiffTarget.HUNK) return "hunk";
+  if (target === contract.WorkspaceDiffTarget.LINES) return "lines";
   throw invalidArgument("A concrete Review mutation target is required.");
 }
 
@@ -11495,8 +11501,6 @@ const WORKSPACE_DIFF_MAX_FILES = 128;
 const WORKSPACE_DIFF_HARD_MAX_FILES = 5_000;
 const WORKSPACE_DIFF_MAX_TOTAL_LINES = 9_000;
 const WORKSPACE_DIFF_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
-const WORKSPACE_DIFF_MAX_SINGLE_FILE_LINES = 15_000;
-const WORKSPACE_DIFF_MAX_SINGLE_FILE_BYTES = 3 * 1024 * 1024;
 const WORKSPACE_DIFF_MAX_SINGLE_LINE_BYTES = 1024 * 1024;
 
 export interface ParseWorkspaceDiffOptions {
@@ -11707,7 +11711,7 @@ export function parseWorkspaceDiff(
         capCurrentFile(false);
         continue;
       }
-      const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\s?(.*)$/u.exec(line);
+      const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\s?(.*)$/su.exec(line);
       if (match === null) continue;
       currentFileBytes += headingBytes;
       currentHunk = { header: match, lines: [] };
@@ -23782,6 +23786,15 @@ async function dispatchMutation(
       const action = nativeWorkspaceDiffAction(payload.value.action);
       const source = nativeMutableWorkspaceDiffSource(payload.value.source);
       const reviewTarget = nativeWorkspaceDiffTarget(payload.value.target);
+      const lines = payload.value.lines;
+      try {
+        assertReviewSelection(reviewTarget, lines, payload.value.hunkIndex);
+      } catch (error) {
+        throw workspaceGitConnectError(error);
+      }
+      if (source !== (action === "unstage" ? "staged" : "unstaged")) {
+        throw invalidArgument("The selected Review action does not match the diff source.");
+      }
       if (action === "revert" && !payload.value.confirmRevert) {
         throw new ConnectError("Reverting workspace Review content requires explicit confirmation.", Code.FailedPrecondition);
       }
@@ -23798,10 +23811,22 @@ async function dispatchMutation(
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, `Backend does not support ${capability}.`);
       }
       assertWorkspaceGitWriteIdle(dependencies.store, payload.value.workspaceId, target.descriptor.id);
+      const assertCurrent = () => {
+        dependencies.connections.fence(connection);
+        const current = targetForWorkspace(dependencies.store, payload.value.workspaceId);
+        if (!current || isTargetDeleted(current) || current.descriptor.id !== target.descriptor.id ||
+          current.revision !== target.revision || current.descriptor.backendId !== target.descriptor.backendId) {
+          throw new ConnectError("The Review workspace binding changed.", Code.Aborted);
+        }
+        assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, payload.value.workspaceId, current);
+        if (!dependencies.store.getBackend(current.descriptor.backendId).descriptor.capabilities.get(capability)?.supported) {
+          throw new ConnectError("The Backend no longer supports this Review action.", Code.FailedPrecondition);
+        }
+        assertWorkspaceGitWriteIdle(dependencies.store, payload.value.workspaceId, current.descriptor.id);
+      };
       return ackOperation(dependencies, operationId, connection, mutation, payload.case, async () => {
         try {
-          assertPersonalDevelopmentWorkspaceWrite(dependencies, connection, payload.value.workspaceId, target);
-          assertWorkspaceGitWriteIdle(dependencies.store, payload.value.workspaceId, target.descriptor.id);
+          assertCurrent();
           await dependencies.workspaceService.applyGitDiff(payload.value.workspaceId, {
             action,
             source,
@@ -23809,10 +23834,11 @@ async function dispatchMutation(
             path: payload.value.relativePath,
             ...(payload.value.oldRelativePath === "" ? {} : { oldPath: payload.value.oldRelativePath }),
             ...(reviewTarget === "hunk" ? { hunkIndex: payload.value.hunkIndex } : {}),
+            ...(lines ? { lines: { removedLines: lines.removedLines, addedLines: lines.addedLines } } : {}),
             expectedRepositoryRevision: payload.value.expectedRepositoryRevision,
             ignoreWhitespace: payload.value.ignoreWhitespace,
             confirmRevert: payload.value.confirmRevert
-          });
+          }, assertCurrent);
         } catch (error) {
           throw workspaceGitConnectError(error);
         }

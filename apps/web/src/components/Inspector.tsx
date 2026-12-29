@@ -13,7 +13,7 @@ import { requestWorkspaceDocumentLeave } from "../workspace-document-lifecycle.j
 import { InspectorTabContribution, type InspectorDock } from "./inspector-layout-context.js";
 import { inspectorSessionTabKey } from "./inspector-layout.js";
 import type { TerminalPaletteView } from "../model.js";
-import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useContext, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import "./interactive-terminal.css";
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, Ref } from "react";
@@ -72,7 +72,7 @@ import { randomUuid } from "../web-crypto.js";
 import { readTerminalShellPreference } from "../terminal-preferences.js";
 import { useLiveBrowserTakeover, withLiveBrowserTakeover } from "../browser-takeover-expiry.js";
 import { browserPageKey } from "../browser-page-key.js";
-import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkView, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceGitReviewSourcesView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
+import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkMutationDraft, WorkspaceDiffHunkView, WorkspaceDiffLineSelection, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceGitReviewSourcesView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { INSPECTOR_DEFAULT_RATIO, INSPECTOR_MIN_WIDTH, SESSION_MAIN_MIN_WIDTH, inspectorPointerWidth, inspectorRatioForWidth, inspectorResizeDeltaForKey, inspectorWidthForRatio, normalizeInspectorRatio, type InspectorSide } from "./inspector-resize.js";
 import {
@@ -2152,7 +2152,12 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   const [loadingOmittedFileKey, setLoadingOmittedFileKey] = useState<string>();
   const [omittedFileErrors, setOmittedFileErrors] = useState<Readonly<Record<string, string>>>({});
   const [individuallyTooLargeKeys, setIndividuallyTooLargeKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [revertConfirmation, setRevertConfirmation] = useState<{ readonly file: WorkspaceFileDiffView; readonly target: "file" | "hunk"; readonly hunkIndex?: number }>();
+  const [revertConfirmation, setRevertConfirmation] = useState<{
+    readonly file: WorkspaceFileDiffView;
+    readonly target: WorkspaceDiffHunkMutationDraft["target"];
+    readonly hunkIndex?: number;
+    readonly lines?: WorkspaceDiffLineSelection;
+  }>();
   const [imagePreview, setImagePreview] = useState<ReviewImagePreviewState>();
   const imagePreviewSequence = useRef(0);
   const [commitMessage, setCommitMessage] = useState("");
@@ -2255,7 +2260,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     setOmittedFileErrors({});
     setIndividuallyTooLargeKeys(new Set());
   }, [diff?.repositoryRevision, hideWhitespace, sourceDescriptor]);
-  useLayoutEffect(() => { setRevertConfirmation(undefined); }, [review, diff?.repositoryRevision, canRevertDiff]);
+  useLayoutEffect(() => { setRevertConfirmation(undefined); }, [review, diff, hideWhitespace, canRevertDiff]);
   useLayoutEffect(() => {
     previewSequence.current += 1;
     setPreview(undefined);
@@ -2347,12 +2352,15 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       setSelectedFileKey((selected) => next.files.some((file) => reviewFileKey(file) === selected) ? selected : reviewFileKey(next.files[0] ?? { source: "unspecified", path: "" }));
     } finally { if (current()) setDiffLoading(false); }
   };
-  const mutateDiff = (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert", confirmed = false): void => {
-    if (!isCurrentReview() || gitWriteDisabledReason !== undefined || (action === "revert" && !canRevertDiff)) return;
+  const mutateDiff = (file: WorkspaceFileDiffView, target: WorkspaceDiffHunkMutationDraft["target"], hunkIndex: number | undefined,
+    action: WorkspaceDiffHunkMutationDraft["action"], lines?: WorkspaceDiffLineSelection, confirmed = false): void => {
+    if (!isCurrentReview() || gitWriteDisabledReason !== undefined || pendingHunkKey !== undefined ||
+      (action === "revert" && !canRevertDiff) || (action === "stage" && !canStageDiff) || (action === "unstage" && !canUnstageDiff) ||
+      (target === "lines" && (!workspace.trusted || workspace.remoteWorkspace !== undefined || !lines))) return;
     const source = file.source;
     if (diff === undefined || (source !== "staged" && source !== "unstaged")) return;
     if (action === "revert" && !confirmed) {
-      setRevertConfirmation({ file, target, ...(hunkIndex === undefined ? {} : { hunkIndex }) });
+      setRevertConfirmation({ file, target, ...(lines ? { lines } : {}), ...(hunkIndex === undefined ? {} : { hunkIndex }) });
       return;
     }
     const key = `${action}:${target}:${reviewFileKey(file)}:${hunkIndex ?? "all"}`;
@@ -2369,6 +2377,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           path: file.path,
           ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
           ...(hunkIndex === undefined ? {} : { hunkIndex }),
+          ...(lines ? { lines } : {}),
           expectedRepositoryRevision: diff.repositoryRevision,
           ignoreWhitespace: hideWhitespace,
           confirmRevert: action === "revert" && confirmed
@@ -2656,6 +2665,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
             canUnstage={gitWriteDisabledReason === undefined && canUnstageDiff && sourceKind === "staged"}
             canRevert={gitWriteDisabledReason === undefined && canRevertDiff && sourceKind === "unstaged" && sourceCapabilities.canDiscard}
             pendingHunkKey={pendingHunkKey}
+            canSelectLines={workspace.trusted && workspace.remoteWorkspace === undefined}
             onDiffAction={mutateDiff}
             markdownPreview={markdownPreview}
             onLoadMarkdown={loadMarkdownPreview}
@@ -2707,10 +2717,26 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
         </div>}
       </Modal>
       <Modal open={revertConfirmation !== undefined}
-        title={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileTitle" : "workspace.reviewRevertTitle")}
-        description={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileDescription" : "workspace.reviewRevertDescription")}
+        title={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileTitle"
+          : revertConfirmation?.target === "lines" ? "workspace.reviewRevertLinesTitle" : "workspace.reviewRevertTitle")}
+        description={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileDescription"
+          : revertConfirmation?.target === "lines" ? "workspace.reviewRevertLinesDescription" : "workspace.reviewRevertDescription")}
         closeLabel={t("common.close")} onClose={() => setRevertConfirmation(undefined)}>
-        {revertConfirmation !== undefined && <div className="review-revert-confirm"><p><strong>{revertConfirmation.file.path}</strong></p><p>{t("workspace.reviewRevertWarning")}</p><div className="modal__actions"><Button onClick={() => setRevertConfirmation(undefined)}>{t("common.cancel")}</Button><Button tone="danger" disabled={gitWriteDisabledReason !== undefined} onClick={() => { const selected = revertConfirmation; setRevertConfirmation(undefined); mutateDiff(selected.file, selected.target, selected.hunkIndex, "revert", true); }}>{t("workspace.reviewRevert")}</Button></div></div>}
+        {revertConfirmation !== undefined && <div className="review-revert-confirm">
+          <p><strong>{revertConfirmation.file.path}</strong></p>
+          {revertConfirmation.lines && <p>{t("workspace.reviewLinesSelected", {
+            count: revertConfirmation.lines.removedLines.length + revertConfirmation.lines.addedLines.length
+          })}</p>}
+          <p>{t("workspace.reviewRevertWarning")}</p>
+          <div className="modal__actions">
+            <Button onClick={() => setRevertConfirmation(undefined)}>{t("common.cancel")}</Button>
+            <Button tone="danger" disabled={gitWriteDisabledReason !== undefined || !canRevertDiff} onClick={() => {
+              const selected = revertConfirmation;
+              setRevertConfirmation(undefined);
+              mutateDiff(selected.file, selected.target, selected.hunkIndex, "revert", selected.lines, true);
+            }}>{t("workspace.reviewRevert")}</Button>
+          </div>
+        </div>}
       </Modal>
       <Modal open={forceConfirmation !== undefined} title={t("workspace.reviewPushForceTitle")} description={t("workspace.reviewPushForceDescription")} closeLabel={t("common.close")} onClose={() => setForceConfirmation(undefined)}>
         {forceConfirmation !== undefined && <div className="review-force-confirm">
@@ -2752,6 +2778,9 @@ export async function collectCompleteWorkspaceSearch(
   throw new Error("Workspace search exceeded the supported page count.");
 }
 
+type ReviewDiffAction = (file: WorkspaceFileDiffView, target: WorkspaceDiffHunkMutationDraft["target"],
+  hunkIndex: number | undefined, action: WorkspaceDiffHunkMutationDraft["action"], lines?: WorkspaceDiffLineSelection) => void;
+
 export function WorkspaceDiffPreview({ diff, fallback, ...props }: {
   readonly diff?: WorkspaceDiffView;
   readonly fallback: readonly WorkspaceEntryView[];
@@ -2768,7 +2797,8 @@ export function WorkspaceDiffPreview({ diff, fallback, ...props }: {
   readonly canUnstage?: boolean;
   readonly canRevert?: boolean;
   readonly pendingHunkKey?: string;
-  readonly onDiffAction?: (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert") => void;
+  readonly canSelectLines?: boolean;
+  readonly onDiffAction?: ReviewDiffAction;
   readonly markdownPreview?: { readonly key: string; readonly text?: string; readonly error?: string; readonly truncated?: boolean; readonly loading: boolean };
   readonly onLoadMarkdown?: (file: WorkspaceFileDiffView) => void;
   readonly canImagePreview?: boolean;
@@ -2785,7 +2815,7 @@ export function WorkspaceDiffPreview({ diff, fallback, ...props }: {
   return <StructuredWorkspaceDiffPreview diff={diff} {...props} />;
 }
 
-function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWrap = false, wordDiff = true, fileTreeVisible = false, selectedFileKey, onSelectFile, expandedFileKeys, onFileExpandedChange, canStage = false, canUnstage = false, canRevert = false, pendingHunkKey, onDiffAction, markdownPreview, onLoadMarkdown, canImagePreview = false, imagePreview, onLoadImage, acquireArtifactUrl, loadingOmittedFileKey, omittedFileErrors, individuallyTooLargeKeys, onLoadOmittedFile }: {
+function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWrap = false, wordDiff = true, fileTreeVisible = false, selectedFileKey, onSelectFile, expandedFileKeys, onFileExpandedChange, canStage = false, canUnstage = false, canRevert = false, canSelectLines = false, pendingHunkKey, onDiffAction, markdownPreview, onLoadMarkdown, canImagePreview = false, imagePreview, onLoadImage, acquireArtifactUrl, loadingOmittedFileKey, omittedFileErrors, individuallyTooLargeKeys, onLoadOmittedFile }: {
   readonly diff: WorkspaceDiffView;
   readonly t: Translator;
   readonly viewMode?: "unified" | "split";
@@ -2800,7 +2830,8 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
   readonly canUnstage?: boolean;
   readonly canRevert?: boolean;
   readonly pendingHunkKey?: string;
-  readonly onDiffAction?: (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert") => void;
+  readonly canSelectLines?: boolean;
+  readonly onDiffAction?: ReviewDiffAction;
   readonly markdownPreview?: { readonly key: string; readonly text?: string; readonly error?: string; readonly truncated?: boolean; readonly loading: boolean };
   readonly onLoadMarkdown?: (file: WorkspaceFileDiffView) => void;
   readonly canImagePreview?: boolean;
@@ -2888,6 +2919,7 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
     const key = reviewFileKey(file);
     const previewKey = `${diff.repositoryRevision}:${key}`;
     return <WorkspaceReviewFile
+      key={previewKey}
       file={file}
       t={t}
       viewMode={viewMode}
@@ -2899,6 +2931,7 @@ function StructuredWorkspaceDiffPreview({ diff, t, viewMode = "unified", wordWra
       canUnstage={canUnstage}
       canRevert={canRevert}
       pendingHunkKey={pendingHunkKey}
+      canSelectLines={canSelectLines}
       onDiffAction={onDiffAction}
       markdownPreview={markdownPreview?.key === previewKey ? markdownPreview : undefined}
       onLoadMarkdown={onLoadMarkdown}
@@ -3121,7 +3154,7 @@ function ReviewFileJump({ files, selectedKey, onSelect, t }: {
   </div>;
 }
 
-function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, onExpandedChange, canStage, canUnstage, canRevert, pendingHunkKey, onDiffAction, markdownPreview: activeMarkdown, onLoadMarkdown, canImagePreview, imagePreview: activeImage, onLoadImage, acquireArtifactUrl, loadingOmitted = false, omittedActionDisabled = false, omittedError, individuallyTooLarge = false, onLoadOmittedFile }: {
+function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, onExpandedChange, canStage, canUnstage, canRevert, canSelectLines = false, pendingHunkKey, onDiffAction, markdownPreview: activeMarkdown, onLoadMarkdown, canImagePreview, imagePreview: activeImage, onLoadImage, acquireArtifactUrl, loadingOmitted = false, omittedActionDisabled = false, omittedError, individuallyTooLarge = false, onLoadOmittedFile }: {
   readonly file: WorkspaceFileDiffView;
   readonly t: Translator;
   readonly viewMode: "unified" | "split";
@@ -3133,7 +3166,8 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
   readonly canUnstage: boolean;
   readonly canRevert: boolean;
   readonly pendingHunkKey?: string;
-  readonly onDiffAction?: (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert") => void;
+  readonly canSelectLines?: boolean;
+  readonly onDiffAction?: ReviewDiffAction;
   readonly markdownPreview?: { readonly key: string; readonly text?: string; readonly error?: string; readonly truncated?: boolean; readonly loading: boolean };
   readonly onLoadMarkdown?: (file: WorkspaceFileDiffView) => void;
   readonly canImagePreview: boolean;
@@ -3162,7 +3196,8 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
   const revertable = file.source === "unstaged" && canRevert;
   const modeChanged = file.oldMode !== undefined && file.newMode !== undefined && file.oldMode !== file.newMode;
   const wholeFileOnly = modeChanged || file.oldMode === "160000" || file.newMode === "160000"
-    || file.status === "deleted" || file.status === "renamed" || file.status === "conflicted";
+    || file.oldMode === "120000" || file.newMode === "120000" || file.patchOmitted || file.binary
+    || (file.status === "deleted" && !canSelectLines) || file.status === "renamed" || file.status === "conflicted";
   const showMarkdownPreview = isReviewMarkdownPath(file.path) && file.status !== "deleted" && !file.binary && onLoadMarkdown !== undefined;
   const historicalMarkdown = file.source === "turnSet";
   const markdownUnavailable = historicalMarkdown ? t("workspace.reviewHistoricalMarkdownUnavailable") : undefined;
@@ -3204,7 +3239,7 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
         </div>
         : file.hunks.length === 0
           ? <p className="muted review-binary-notice">{t("timeline.noTextDiff")}</p>
-          : <ReviewFileHunks file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable && !wholeFileOnly} unstageable={unstageable && !wholeFileOnly} revertable={revertable && !wholeFileOnly} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
+          : <ReviewFileHunks canSelectLines={canSelectLines} file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable && !wholeFileOnly} unstageable={unstageable && !wholeFileOnly} revertable={revertable && !wholeFileOnly} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
   </details>;
 }
 
@@ -3213,7 +3248,8 @@ type ReviewVirtualRow =
   | { readonly kind: "unified"; readonly key: string; readonly line: WorkspaceDiffHunkView["lines"][number]; readonly lineIndex: number; readonly inline?: ReturnType<typeof createReviewInlineDiff> }
   | { readonly kind: "split"; readonly key: string; readonly row: ReviewSplitRow };
 
-function ReviewFileHunks({ file, t, viewMode, wordWrap, wordDiff, stageable, unstageable, revertable, pending, onDiffAction }: {
+interface ReviewHunksProps {
+  readonly canSelectLines: boolean;
   readonly file: WorkspaceFileDiffView;
   readonly t: Translator;
   readonly viewMode: "unified" | "split";
@@ -3223,8 +3259,70 @@ function ReviewFileHunks({ file, t, viewMode, wordWrap, wordDiff, stageable, uns
   readonly unstageable: boolean;
   readonly revertable: boolean;
   readonly pending: boolean;
-  readonly onDiffAction?: (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert") => void;
+  readonly onDiffAction?: ReviewDiffAction;
+}
+
+const ReviewSelection = createContext<{
+  readonly t: Translator;
+  readonly keys: ReadonlySet<number>;
+  readonly pending: boolean;
+  readonly toggle: (key: number, range: boolean) => void;
+} | undefined>(undefined);
+
+function ReviewLineNumber({ line, side }: {
+  readonly line?: WorkspaceDiffHunkView["lines"][number];
+  readonly side: "left" | "right";
 }): JSX.Element {
+  const selection = useContext(ReviewSelection);
+  const position = side === "left" ? line?.oldLine : line?.newLine;
+  if (!selection || !position || (line?.kind !== "removed" && line?.kind !== "added")) return <span>{position || ""}</span>;
+  const key = side === "left" ? -position : position;
+  return <button type="button" className="review-line-number" disabled={selection.pending}
+    title={selection.t("workspace.reviewLineHint")}
+    aria-label={selection.t(side === "left" ? "workspace.reviewSelectRemovedLine" : "workspace.reviewSelectAddedLine", { line: position })}
+    aria-pressed={selection.keys.has(key)} onClick={event => selection.toggle(key, event.shiftKey)}>{position}</button>;
+}
+
+function ReviewFileHunks(props: ReviewHunksProps): JSX.Element {
+  const { file, t, canSelectLines, stageable, unstageable, revertable, pending, onDiffAction } = props;
+  const [picked, setPicked] = useState<{ file: WorkspaceFileDiffView; anchor: number; keys: ReadonlySet<number> }>();
+  const enabled = canSelectLines && (stageable || unstageable || revertable) && onDiffAction !== undefined;
+  useLayoutEffect(() => { setPicked(undefined); }, [file, enabled]);
+  if (!enabled) return <ReviewHunkRows {...props} />;
+  // Signed positions keep the old and new sides distinct across all hunks,
+  // including when the virtualized viewport or split/unified mode changes.
+  const keys = picked?.file === file ? picked.keys : new Set<number>();
+  const toggle = (key: number, range: boolean) => {
+    const next = new Set(keys);
+    if (range && picked?.file === file && Math.sign(key) === Math.sign(picked.anchor)) {
+      const start = Math.min(key, picked.anchor), end = Math.max(key, picked.anchor);
+      for (const hunk of file.hunks) for (const line of hunk.lines) {
+        const id = line.kind === "added" ? line.newLine : line.kind === "removed" ? -line.oldLine : 0;
+        if (id >= start && id <= end) next.add(id);
+      }
+    } else if (!next.delete(key)) next.add(key);
+    setPicked(next.size ? { file, keys: next, anchor: key } : undefined);
+  };
+  const apply = (action: WorkspaceDiffHunkMutationDraft["action"]) => {
+    const positions = [...keys].sort((a, b) => Math.abs(a) - Math.abs(b));
+    onDiffAction(file, "lines", undefined, action, {
+      removedLines: positions.filter(key => key < 0).map(Math.abs),
+      addedLines: positions.filter(key => key > 0)
+    });
+  };
+  return <ReviewSelection.Provider value={{ t, keys, pending, toggle }}>
+    {keys.size > 0 && <div className="review-file-preview-actions review-line-actions">
+      <span role="status">{t("workspace.reviewLinesSelected", { count: keys.size })}</span>
+      <Button tone="ghost" disabled={pending} onClick={() => setPicked(undefined)}>{t("workspace.reviewClearLines")}</Button>
+      {stageable && <Button tone="ghost" disabled={pending} onClick={() => apply("stage")}>{t("workspace.reviewStageLines")}</Button>}
+      {unstageable && <Button tone="ghost" disabled={pending} onClick={() => apply("unstage")}>{t("workspace.reviewUnstageLines")}</Button>}
+      {revertable && <Button tone="danger" disabled={pending} onClick={() => apply("revert")}>{t("workspace.reviewRevertLines")}</Button>}
+    </div>}
+    <ReviewHunkRows {...props} />
+  </ReviewSelection.Provider>;
+}
+
+function ReviewHunkRows({ file, t, viewMode, wordWrap, wordDiff, stageable, unstageable, revertable, pending, onDiffAction }: ReviewHunksProps): JSX.Element {
   const parentRef = useRef<HTMLDivElement | null>(null);
   const rendered = useMemo(() => {
     const rows: ReviewVirtualRow[] = [];
@@ -3286,7 +3384,7 @@ function ReviewFileHunks({ file, t, viewMode, wordWrap, wordDiff, stageable, uns
         : undefined;
       return <div className="review-split-row"><ReviewSplitCell line={row.row.left} side="left" wordWrap={wordWrap} segments={pair?.before} /><ReviewSplitCell line={row.row.right} side="right" wordWrap={wordWrap} segments={pair?.after} /></div>;
     }
-    return <div className={`review-diff-line review-diff-line--${row.line.kind}`}><span>{row.line.oldLine || ""}</span><span>{row.line.newLine || ""}</span><i aria-hidden="true">{diffLineCharacter(row.line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}><ReviewLineContent text={row.line.text} segments={row.inline?.get(row.lineIndex)} /></code></div>;
+    return <div className={`review-diff-line review-diff-line--${row.line.kind}`}><ReviewLineNumber line={row.line} side="left" /><ReviewLineNumber line={row.line} side="right" /><i aria-hidden="true">{diffLineCharacter(row.line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}><ReviewLineContent text={row.line.text} segments={row.inline?.get(row.lineIndex)} /></code></div>;
   };
 
   return <div ref={parentRef} className={cx("review-hunks", "review-hunks--virtual", wordWrap && "is-wrapped", `is-${viewMode}`)} data-virtualized-diff="true">
@@ -3309,7 +3407,7 @@ function ReviewHunkHeader({ file, hunk, hunkIndex, t, stageable, unstageable, re
   readonly unstageable: boolean;
   readonly revertable: boolean;
   readonly pending: boolean;
-  readonly onDiffAction?: (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert") => void;
+  readonly onDiffAction?: ReviewDiffAction;
 }): JSX.Element {
   return <header><code>@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@ {hunk.heading}</code><div className="review-hunk-actions">
     {stageable && <button type="button" disabled={pending} onClick={() => onDiffAction?.(file, "hunk", hunkIndex, "stage")}><Plus aria-hidden="true" />{t("workspace.reviewStageHunk")}</button>}
@@ -3346,7 +3444,7 @@ function ReviewImageSide({ label, side, acquireArtifactUrl, t }: {
 
 function ReviewUnifiedHunk({ hunk, wordWrap, wordDiff }: { readonly hunk: WorkspaceDiffHunkView; readonly wordWrap: boolean; readonly wordDiff: boolean }): JSX.Element {
   const inline = useMemo(() => wordDiff ? createReviewInlineDiff(hunk) : new Map<number, readonly InlineWordSegment[]>(), [hunk, wordDiff]);
-  return <div className="review-diff-table review-diff-table--unified">{hunk.lines.map((line, index) => <div className={`review-diff-line review-diff-line--${line.kind}`} key={`${line.oldLine}:${line.newLine}:${index}`}><span>{line.oldLine || ""}</span><span>{line.newLine || ""}</span><i aria-hidden="true">{diffLineCharacter(line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}><ReviewLineContent text={line.text} segments={inline.get(index)} /></code></div>)}</div>;
+  return <div className="review-diff-table review-diff-table--unified">{hunk.lines.map((line, index) => <div className={`review-diff-line review-diff-line--${line.kind}`} key={`${line.oldLine}:${line.newLine}:${index}`}><ReviewLineNumber line={line} side="left" /><ReviewLineNumber line={line} side="right" /><i aria-hidden="true">{diffLineCharacter(line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}><ReviewLineContent text={line.text} segments={inline.get(index)} /></code></div>)}</div>;
 }
 
 function ReviewSplitHunk({ hunk, wordWrap, wordDiff }: { readonly hunk: WorkspaceDiffHunkView; readonly wordWrap: boolean; readonly wordDiff: boolean }): JSX.Element {
@@ -3357,7 +3455,7 @@ function ReviewSplitHunk({ hunk, wordWrap, wordDiff }: { readonly hunk: Workspac
 }
 
 function ReviewSplitCell({ line, side, wordWrap, segments }: { readonly line?: WorkspaceDiffHunkView["lines"][number]; readonly side: "left" | "right"; readonly wordWrap: boolean; readonly segments?: readonly InlineWordSegment[] }): JSX.Element {
-  return <div className={cx("review-split-cell", line === undefined ? "is-empty" : `review-diff-line--${line.kind}`)}><span>{line === undefined ? "" : side === "left" ? line.oldLine || "" : line.newLine || ""}</span><i aria-hidden="true">{line === undefined ? "" : diffLineCharacter(line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}>{line !== undefined && <ReviewLineContent text={line.text} segments={segments} />}</code></div>;
+  return <div className={cx("review-split-cell", line === undefined ? "is-empty" : `review-diff-line--${line.kind}`)}><ReviewLineNumber line={line} side={side} /><i aria-hidden="true">{line === undefined ? "" : diffLineCharacter(line.kind)}</i><code className={wordWrap ? "is-wrapped" : undefined}>{line !== undefined && <ReviewLineContent text={line.text} segments={segments} />}</code></div>;
 }
 
 function ReviewLineContent({ text, segments }: { readonly text: string; readonly segments?: readonly InlineWordSegment[] }): JSX.Element {

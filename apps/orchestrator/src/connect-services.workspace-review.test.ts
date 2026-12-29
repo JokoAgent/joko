@@ -54,7 +54,7 @@ function application(capabilities: readonly string[], applyGitDiff: (workspaceId
   return {
     config: { publicOrigin: "https://orchestrator.example.test" },
     store,
-    connections: { authenticate: () => connection },
+    connections: { authenticate: () => connection, fence: () => connection },
     artifacts: {},
     blobTransfers: {},
     artifactRepository: {},
@@ -103,7 +103,37 @@ describe("Connect workspace Review mutations", () => {
       expectedRepositoryRevision: "fence",
       ignoreWhitespace: true,
       confirmRevert: false
+    }, expect.any(Function));
+  });
+
+  it("binds changed lines to the explicit side and rechecks capability before applying them", async () => {
+    const request = {
+      workspaceId: "workspace-review", action: contract.WorkspaceDiffAction.UNSTAGE,
+      source: contract.GitDiffSource.STAGED, target: contract.WorkspaceDiffTarget.LINES, relativePath: "a.txt",
+      lines: { removedLines: [2], addedLines: [2, 4] }, expectedRepositoryRevision: "fence"
+    };
+    const value = create(contract.ApplyWorkspaceDiffHunkMutationSchema, request);
+    const capabilities = ["workspace.diff.unstage"];
+    const apply = vi.fn(async (_id: string, _input: unknown, assertCurrent?: () => void) => {
+      capabilities.pop();
+      assertCurrent!();
+      return "updated";
     });
+    const app = application(capabilities, apply);
+    await expect(submit(app, value)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(apply).toHaveBeenCalledWith("workspace-review", expect.objectContaining({
+      action: "unstage", source: "staged", target: "lines", lines: { removedLines: [2], addedLines: [2, 4] }
+    }), expect.any(Function));
+    apply.mockClear();
+    capabilities.push("workspace.diff.unstage");
+    for (const invalid of [
+      { lines: {} }, { lines: { addedLines: [0] } }, { lines: { removedLines: [1, 1] } },
+      { target: contract.WorkspaceDiffTarget.FILE }, { hunkIndex: 1 }, { source: contract.GitDiffSource.UNSTAGED }
+    ]) {
+      await expect(submit(app, create(contract.ApplyWorkspaceDiffHunkMutationSchema, { ...request, ...invalid })))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it("fails closed when revert is not explicitly confirmed", async () => {

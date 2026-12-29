@@ -216,6 +216,14 @@ enum WorkspaceDiffTarget {
   WORKSPACE_DIFF_TARGET_FILE = 1;
   // One zero-based textual hunk for a Review section action.
   WORKSPACE_DIFF_TARGET_HUNK = 2;
+  // Individual changes in the displayed patch for one local file.
+  WORKSPACE_DIFF_TARGET_LINES = 3;
+}
+
+message WorkspaceDiffLineSelection {
+  // One-based positions on the old and new sides of the fenced diff.
+  repeated uint32 removed_lines = 1;
+  repeated uint32 added_lines = 2;
 }
 
 message DiffLine {

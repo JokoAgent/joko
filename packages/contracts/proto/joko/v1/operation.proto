@@ -1626,8 +1626,10 @@ message ApplyWorkspaceDiffHunkMutation {
   bool ignore_whitespace = 8;
   // Required for the destructive REVERT action; ignored for other actions.
   bool confirm_revert = 9;
-  // Callers must choose FILE or HUNK explicitly.
+  // Callers must choose FILE, HUNK or LINES explicitly.
   WorkspaceDiffTarget target = 10;
+  // Required only for LINES. The host resolves these positions from Git.
+  WorkspaceDiffLineSelection lines = 11;
 }
 
 message CommitWorkspaceDiffMutation {

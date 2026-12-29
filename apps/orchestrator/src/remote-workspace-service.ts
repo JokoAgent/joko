@@ -82,6 +82,7 @@ import {
   type WorkspaceTextFileWriteInput,
   type WorkspaceTextFileWriteResult
 } from "./workspace-service.js";
+import { assertReviewSelection } from "./workspace-review-patch.js";
 import type { WorkspaceFileChangeRecord, WorkspaceFileChangeScope } from "./workspace-change-stream.js";
 import {
   decodeWorkspaceTextPreview,
@@ -1479,13 +1480,12 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
   }
 
   async #applyGitDiff(registration: WorkspaceRegistration, transports: RemoteTransports, input: WorkspaceGitMutation): Promise<string> {
+    assertReviewSelection(input.target, input.lines, input.hunkIndex);
+    if (input.target === "lines") throw new WorkspaceGitReviewError("Line actions require a local workspace.", "unsupported");
     const processes = transports.processes;
     if (input.action === "revert" && input.confirmRevert !== true) throw new WorkspaceGitReviewError("Remote revert requires confirmation.", "invalid");
     if (input.source !== (input.action === "unstage" ? "staged" : "unstaged")) {
       throw new WorkspaceGitReviewError("The remote Git action does not match its Review source.", "invalid");
-    }
-    if (input.target === "hunk" && (!Number.isSafeInteger(input.hunkIndex) || (input.hunkIndex ?? -1) < 0)) {
-      throw new WorkspaceGitReviewError("A non-negative remote hunk index is required.", "invalid");
     }
     const current = await repositoryRevision(registration, transports);
     if (current !== input.expectedRepositoryRevision) throw new WorkspaceGitReviewError("Remote Review is stale.", "stale");

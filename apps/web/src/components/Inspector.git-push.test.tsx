@@ -25,6 +25,37 @@ const remoteWorkspace: WorkspaceView = { ...workspace,
   remoteWorkspace: { kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project" } };
 
 describe("Inspector Git push destinations", () => {
+  it("binds line discard to the selected rows, trust, permissions and confirmed local revision", async () => {
+    const view = await mount({ ...diff, files: [{
+      path: "a.txt", source: "unstaged", status: "modified", binary: false, text: "", hunks: [
+        { oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, heading: "", lines: [
+          { kind: "removed", oldLine: 1, newLine: 0, text: "old" },
+          { kind: "added", oldLine: 0, newLine: 1, text: "new" }
+        ] }
+      ] }] }, false, false, [], false, true);
+    const request = async () => {
+      await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="workspace.reviewSelectAddedLine"]')!.click());
+      await act(async () => button(view.host, "workspace.reviewRevertLines").click());
+    };
+    await request();
+    expect(document.body.textContent).toContain("workspace.reviewRevertLinesDescription");
+    expect(view.api.applyWorkspaceDiffHunk).not.toHaveBeenCalled();
+    await view.render(workspace, false);
+    expect(document.querySelector(".review-revert-confirm")).toBeNull();
+    await view.render(remoteWorkspace, true);
+    expect(view.host.querySelector(".review-line-number")).toBeNull();
+    await view.render({ ...workspace, trusted: false }, true);
+    expect(view.host.querySelector(".review-line-number")).toBeNull();
+    await view.render(workspace, true);
+    await request();
+    await act(async () => button(document.body, "workspace.reviewRevert").click());
+    await view.flush();
+    expect(view.api.applyWorkspaceDiffHunk).toHaveBeenCalledExactlyOnceWith("workspace", expect.objectContaining({
+      path: "a.txt", expectedRepositoryRevision: "repository-1", action: "revert", target: "lines",
+      confirmRevert: true, lines: { addedLines: [1], removedLines: [] }
+    }));
+  });
+
   it("confirms the whole file, retires the old grant and explains a blocked discard without claiming success", async () => {
     const view = await mount({ ...diff, files: [{ path: "locked.txt", oldPath: "", source: "unstaged",
       status: "added", binary: false, text: "content", hunks: [] }] }, false, false, [], false, true);

@@ -3013,10 +3013,16 @@ export interface WorkspaceDiffQuery {
   readonly ignoreWhitespace?: boolean;
 }
 
+export interface WorkspaceDiffLineSelection {
+  readonly removedLines: readonly number[];
+  readonly addedLines: readonly number[];
+}
+
 export interface WorkspaceDiffHunkMutationDraft {
   readonly action: "stage" | "unstage" | "revert";
   readonly source: "staged" | "unstaged";
-  readonly target: "file" | "hunk";
+  readonly target: "file" | "hunk" | "lines";
+  readonly lines?: WorkspaceDiffLineSelection;
   readonly path: string;
   readonly oldPath?: string;
   readonly hunkIndex?: number;
