@@ -94,6 +94,36 @@ describe("ComputerProcessSnapshotReader", () => {
     expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/project" })).toMatchObject({ windows: [{ pid: 7 }] });
   });
 
+  it("advises on simulator and web input by app and process even when titles suggest a different runtime", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "darwin",
+      runner: runnerReturning(result([
+        "7 1 /Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+        "8 1 /opt/Device Hub.app/Contents/MacOS/Device Hub",
+        "9 1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "10 1 /opt/Electron.app/Contents/MacOS/Electron",
+        "11 1 /Users/user/ios-simulator-tools/node_modules/.bin/editor",
+        "12 1 /usr/bin/test-runner com.apple.CoreSimulator.SimDevice",
+        "13 1 /usr/bin/local-preview"
+      ].join("\n"))),
+      pathExists: () => false
+    });
+    const data = await reader.enrichAndFilter({ windows: [
+      { pid: 7, app_name: "Preview" }, { pid: 8, app_name: "Device Hub" },
+      { pid: 9, app_name: "Google Chrome", title: "Node, Vite and Simulator.app guide" },
+      { pid: 10, title: "Safari" }, { pid: 11, title: "Simulator" },
+      { pid: 12 }, { pid: 13, app_name: " SIMULATOR " }
+    ] }, {});
+    const simulator = { identity: { kind: "ios-simulator", confidence: 0.8, labels: ["simulator"],
+      hints: [expect.stringContaining("xcrun simctl")] } };
+    expect(data).toMatchObject({ windows: [
+      simulator, simulator,
+      { identity: { kind: "browser", hints: [expect.stringContaining("set_value")] } },
+      { identity: { kind: "electron-dev", hints: [expect.stringContaining("element_token")] } },
+      { identity: { kind: "unknown" } }, simulator, simulator
+    ] });
+  });
+
   it("marks process-filter enrichment unavailable instead of matching unverified data", async () => {
     const reader = new ComputerProcessSnapshotReader({
       platform: "linux",

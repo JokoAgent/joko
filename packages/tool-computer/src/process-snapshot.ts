@@ -167,14 +167,21 @@ export class ComputerProcessSnapshotReader {
     processInfo: ProcessSnapshotEntry,
     workspaceCache: Map<string, string | undefined>
   ): Readonly<Record<string, unknown>> {
-    const haystack = [window["app_name"], window["title"], processInfo.name, processInfo.command, processInfo.executable]
+    const app = typeof window["app_name"] === "string" ? window["app_name"].trim().toLowerCase() : "";
+    const program = [processInfo.name, processInfo.command, processInfo.executable]
       .filter((value): value is string => typeof value === "string")
       .join(" ")
       .toLowerCase();
+    const haystack = `${app} ${program}`;
     let kind = "unknown";
     let confidence = 0;
     const labels: string[] = [];
-    if (/\b(electron|electron-forge)\b/u.test(haystack)) {
+    if (app === "simulator" || app === "device hub"
+      || /(?:^|[\\/])(?:simulator|device hub)\.app[\\/]|com\.apple\.(?:iphonesimulator|coresimulator)/u.test(program)) {
+      kind = "ios-simulator";
+      confidence = 0.8;
+      labels.push("simulator");
+    } else if (/\b(electron|electron-forge)\b/u.test(haystack)) {
       kind = "electron-dev";
       confidence = 0.75;
       labels.push("electron");
@@ -206,9 +213,26 @@ export class ComputerProcessSnapshotReader {
       kind,
       confidence,
       labels,
+      ...windowInputAdvice(kind),
       ...(workspaceRoot === undefined ? {} : { workspace_root: workspaceRoot })
     };
   }
+}
+
+export function windowInputAdvice(kind: string): { readonly hints?: readonly string[] } {
+  if (kind === "ios-simulator") {
+    return { hints: [
+      "Simulator and Device Hub ignore synthetic clicks and keystrokes, including foreground and accessibility input. " +
+      "Use this window for observation. Use xcrun simctl or AXe for simulator operations."
+    ] };
+  }
+  if (kind === "browser" || kind === "electron-dev") {
+    return { hints: [
+      "For web or Electron text fields, use set_value with a fresh element_token. " +
+      "Background type_text is refused and foreground typing may be unreliable."
+    ] };
+  }
+  return {};
 }
 
 // Host-side filters apply to the same visible values on native and X11 reads.

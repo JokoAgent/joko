@@ -3829,7 +3829,7 @@ describe("public computer automation surface", () => {
         if (name === "list_apps") return { structuredContent: { apps: [installed, installed] } };
         if (name === "list_windows") return { structuredContent: { windows: [
           { pid: 8, window_id: 1, title: "Phone", process: { name: "simulator", command: "secret" },
-            identity: { kind: "unknown", workspace_root: "secret" } },
+            identity: { kind: "ios-simulator", hints: ["secret"], workspace_root: "secret" } },
           { pid: count === 1 ? 8 : 9, window_id: 2, app_name: " SIMULATOR " },
           { pid: 10, window_id: 3, title: "Simulator", app_name: "Simulator", process: { name: "Browser" } },
           { pid: 11, window_id: 4, title: "Simulator" }, { pid: 0, app_name: "Simulator" }
@@ -3845,7 +3845,8 @@ describe("public computer automation surface", () => {
         if (count === 1) {
           expect(result.structuredContent).toMatchObject({ ok: true, pid: 8, located: true, launched: false,
             recovery: { original_error: { code: "APP_NOT_INSTALLED" } },
-            windows: [{ pid: 8, window_id: 1, identity: { kind: "unknown" } }, { pid: 8, window_id: 2 }], source: "running_windows" });
+            windows: [{ pid: 8, window_id: 1, identity: { kind: "ios-simulator", hints: [expect.stringContaining("xcrun simctl")] } },
+              { pid: 8, window_id: 2 }], source: "running_windows" });
         } else {
           expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "APP_NOT_INSTALLED",
             recovery: { next_step: "choose_application", target_selected: false } } });

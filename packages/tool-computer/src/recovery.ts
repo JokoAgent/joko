@@ -1,3 +1,5 @@
+import { windowInputAdvice } from "./process-snapshot.js";
+
 export type ComputerUnavailableReason =
   | "screen_locked"
   | "app_control_not_allowed"
@@ -12,7 +14,7 @@ export interface ComputerRediscoveryWindowSummary {
   readonly app_name?: string;
   readonly bundle_id?: string;
   readonly is_on_screen?: boolean;
-  readonly identity?: { readonly kind: string };
+  readonly identity?: { readonly kind: string; readonly hints?: readonly string[] };
 }
 
 export interface ComputerRecoveryDiscovery {
@@ -158,7 +160,7 @@ export function compactWindowDiscovery(
         : undefined;
     const kind = isRecord(item["identity"]) ? item["identity"]["kind"] : undefined;
     windows.push({
-      ...(typeof kind === "string" ? { identity: { kind: kind.slice(0, 64) } } : {}),
+      ...(typeof kind === "string" ? { identity: { kind: kind.slice(0, 64), ...windowInputAdvice(kind) } } : {}),
       ...(pid === undefined ? {} : { pid }),
       ...(windowId === undefined ? {} : { window_id: windowId }),
       ...(title === undefined ? {} : { title }),
