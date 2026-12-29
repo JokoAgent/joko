@@ -703,6 +703,40 @@ describe("electron-updater driver", () => {
     }
   });
 
+  it("binds the macOS proxy to the eligible archive, digest, version and feed at final handoff", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-update-driver-mac-apply-"));
+    const pending = join(root, "pending"), fileName = "Joko-2.0.0-mac.zip";
+    const installer = join(pending, fileName), contents = "verified-mac-zip";
+    const sha512 = createHash("sha512").update(contents).digest("base64");
+    try {
+      await mkdir(pending);
+      await writeFile(installer, contents);
+      await writeFile(join(pending, "update-info.json"), JSON.stringify({ fileName, sha512, isAdminRightsRequired: false }));
+      const updater = new FakeAppUpdater();
+      const helper = downloadedHelper(pending, installer, sha512, "2.0.0");
+      updater.downloadedUpdateHelper = helper;
+      const driver = createElectronUpdateDriver(updater as unknown as AppUpdater, new EventEmitter(), { platform: "darwin" });
+      driver.configure("https://updates.example.com/joko/mac");
+      await driver.downloadUpdate("2.0.0");
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(false);
+      await expect(driver.promoteStagedUpdate("2.0.0")).resolves.toMatchObject({ promoted: true });
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(true);
+      await expect(driver.verifyMacUpdateProxy("2.0.1")).resolves.toBe(false);
+      helper._file = join(pending, "unrelated.zip");
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(false);
+      helper._file = installer;
+      await writeFile(installer, "replaced-mac-zip");
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(false);
+      await writeFile(installer, contents);
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(true);
+      await expect(driver.quarantineStagedUpdate("2.0.0")).resolves.toBe(true);
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(false);
+      await expect(driver.promoteStagedUpdate("2.0.0")).resolves.toMatchObject({ promoted: true });
+      driver.configure("https://updates.example.com/joko/other");
+      await expect(driver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(false);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("rebuilds the audited macOS local Squirrel proxy before hydrating ready", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-update-driver-mac-hydrate-"));
     const pending = join(root, "pending");
@@ -733,6 +767,7 @@ describe("electron-updater driver", () => {
       });
       restartedDriver.configure("https://updates.example.com/joko/mac");
       await expect(restartedDriver.hydrateStagedUpdate()).resolves.toEqual({ version: "2.0.0" });
+      await expect(restartedDriver.verifyMacUpdateProxy("2.0.0")).resolves.toBe(true);
       expect(restartedUpdater.updateDownloaded).toHaveBeenCalledOnce();
       expect(restartedUpdater.updateDownloaded.mock.calls[0]?.[0]).toMatchObject({
         url: expect.objectContaining({ hostname: "updates.invalid" })

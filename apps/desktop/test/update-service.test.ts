@@ -1001,6 +1001,34 @@ describe("desktop update service", () => {
     expect(driver.relaunchToInstall).toHaveBeenCalledExactlyOnceWith("2.0.0");
   });
 
+  it.each(["replacement", "error", "unlock"])("rechecks the exact macOS proxy and idle gate immediately before install (%s)", async mode => {
+    const driver = fakeDriver({ available: true, version: "2.0.0" });
+    const recover = vi.fn(async () => undefined);
+    const prepare = vi.fn(async () => undefined);
+    let active = false;
+    vi.mocked(driver.verifyMacUpdateProxy).mockImplementationOnce(async () => {
+      if (mode === "error") throw new Error("archive unavailable");
+      if (mode === "unlock") active = true;
+      return mode !== "replacement";
+    });
+    const service = createDesktopUpdateService({
+      driver, isPackaged: true, platform: "darwin", currentVersion: "1.0.0",
+      feedUrl: "https://updates.example.com/joko", prepareToApply: prepare, recoverAfterApplyFailure: recover
+    });
+    await service.check();
+    await expect(service.relaunch("2.0.0", () => !active)).resolves.toEqual({
+      accepted: false, reason: mode === "unlock" ? "busy" : "not-ready"
+    });
+    expect(driver.verifyMacUpdateProxy).toHaveBeenCalledExactlyOnceWith("2.0.0");
+    expect(prepare).toHaveBeenCalledBefore(vi.mocked(driver.verifyMacUpdateProxy));
+    expect(driver.relaunchToInstall).not.toHaveBeenCalled();
+    expect(recover).toHaveBeenCalledOnce();
+    await expect(service.relaunch("2.0.0")).resolves.toEqual({ accepted: true });
+    expect(driver.verifyMacUpdateProxy).toHaveBeenCalledTimes(2);
+    expect(driver.relaunchToInstall).toHaveBeenCalledExactlyOnceWith("2.0.0");
+    service.dispose();
+  });
+
   it("rechecks feed and ready eligibility after asynchronous apply preparation", async () => {
     const preparation = deferred<void>();
     const driver = fakeDriver({ available: true, version: "2.0.0" });
@@ -1137,6 +1165,7 @@ function fakeDriver(result: DesktopUpdateDriverCheckResult | null = { available:
     promoteStagedUpdate: vi.fn(async () => ({ promoted: true, previousReadyPreserved: false })),
     checkForUpdates: vi.fn(async () => result),
     downloadUpdate: vi.fn(async () => undefined),
+    verifyMacUpdateProxy: vi.fn(async () => true),
     relaunchToInstall: vi.fn(async () => undefined),
     onProgress: vi.fn((listener) => {
       progressListener = listener;

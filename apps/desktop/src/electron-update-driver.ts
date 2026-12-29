@@ -264,6 +264,19 @@ export function createElectronUpdateDriver(
         throw new DesktopUpdateDownloadFailure(restored);
       }
     },
+    verifyMacUpdateProxy: async (version: string): Promise<boolean> => {
+      const feed = feedSha256;
+      if (platform !== "darwin" || !feed || !stagedDownloadInThisProcess || pendingPromotionSnapshot !== undefined) return false;
+      const helper = await internalDownloadHelper(updater);
+      if (!helper) return false;
+      const staged = await readVerifiedStagedUpdate(helper, platform, feed);
+      if (!staged?.eligible || staged.version !== version || staged.packageFile !== undefined
+        || await internalDownloadHelper(updater) !== helper || feed !== feedSha256 || !stagedDownloadInThisProcess) return false;
+      const file = asRecord(helper._downloadedFileInfo);
+      return helper._file === resolve(helper.cacheDirForPendingUpdate, staged.installer.fileName)
+        && asRecord(helper.versionInfo)?.["version"] === version
+        && file?.["fileName"] === staged.installer.fileName && file["sha512"] === staged.installer.sha512;
+    },
     relaunchToInstall: async (version?: string): Promise<void> => {
       if (verifyWindowsInstaller !== undefined) {
         const feed = feedSha256;

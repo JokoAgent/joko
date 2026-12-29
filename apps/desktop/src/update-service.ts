@@ -68,6 +68,8 @@ export interface DesktopUpdateDriver {
   readonly promoteStagedUpdate: (version: string) => Promise<DesktopUpdateDriverPromotionResult>;
   readonly checkForUpdates: () => Promise<DesktopUpdateDriverCheckResult | null>;
   readonly downloadUpdate: (version: string) => Promise<void>;
+  /** Recheck the archive currently served to Squirrel before the final idle gate. */
+  readonly verifyMacUpdateProxy: (expectedVersion: string) => Promise<boolean>;
   /**
    * Resolves only after the platform updater confirms its update-quit handoff.
    * A platform updater error, including a deferred macOS Squirrel error, rejects.
@@ -594,7 +596,12 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
       // the renderer can surface the command result and the user can retry.
       return { accepted: false, reason: "orchestrator-shutdown-failed" };
     }
-    const unavailable = disposed || feedGenerationAtStart !== feedGeneration || feedUrlAtStart !== configuredFeedUrl ||
+    let proxyReady = true;
+    if (options.platform === "darwin") {
+      try { proxyReady = await options.driver.verifyMacUpdateProxy(version); }
+      catch { proxyReady = false; }
+    }
+    const unavailable = !proxyReady || disposed || feedGenerationAtStart !== feedGeneration || feedUrlAtStart !== configuredFeedUrl ||
       readyVersion !== version || readyQuarantined || configurationFailed ||
       currentStatus.status !== "ready" || currentStatus.version !== version ||
       inFlightCheck !== undefined || inFlightQuarantine !== undefined || inFlightFeedChange !== undefined;
