@@ -12521,6 +12521,17 @@ export class OperationalStore {
     return row === undefined ? undefined : queueItemFromRow(row, this.now());
   }
 
+  hasDispatchedSessionGeneration(sessionId: string, generation: number): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM queue_items AS item
+      JOIN attempts AS attempt ON attempt.id = item.attempt_id AND attempt.run_id = item.run_id
+      WHERE item.session_id = ? AND attempt.generation = ?
+        AND (item.dispatched_at IS NOT NULL OR item.backend_accepted_at IS NOT NULL)
+      LIMIT 1
+    `).get(sessionId, generation) !== undefined;
+  }
+
   hasCompletedPromptAtQueueAdmission(item: QueueItemRecord, generation: number, backendInstanceGeneration: number): boolean {
     this.assertOpen();
     const row = this.database.prepare(`

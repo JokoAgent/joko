@@ -1531,7 +1531,7 @@ export class SessionHost {
           if (original?.generation !== options.recoverGeneration || pending && (!sameProfile(pending.profile) || pending.generation !== options.recoverGeneration)) return "unknown";
           if (!pending) {
             const session = this.#store.getSession(sessionId).descriptor, adopted = original.adopted;
-            return adopted && sameNativeBinding(adopted.binding, session.binding) && session.backendId === profile.backendId
+            return adopted && this.#providerAdoptionCurrent(session, adopted.binding) && session.backendId === profile.backendId
               && sameProfile(adopted.profile) && sameProfile(current.effective) ? "committed" : "unknown";
           }
         } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", routeActor: "provider-group", fresh: true, ...(options.localAccounts ? { nativeProvider: true } : {}) }, this.#store.getSession(sessionId), current);
@@ -9625,6 +9625,12 @@ export class SessionHost {
     return privatePromptDigest(JSON.stringify([session.targetId, session.permissionMode, session.planMode, session.worktree ?? null, session.remoteWorkspace ?? null,
       this.targetForSession(this.#store.getSession(session.id)).workspaceRoot]));
   }
+  #providerAdoptionCurrent(session: SessionDescriptor, binding: NativeSessionBinding): boolean {
+    // A prepared process keeps its generation on first send. Recovery of
+    // the switch ends at dispatch, even if it had no handoff text to inject.
+    return sameNativeBinding(binding, session.binding)
+      && !this.#store.hasDispatchedSessionGeneration(session.id, binding.generation);
+  }
   #providerGroupRecoverySourceCurrent(record: HeldProviderGroupRecovery): boolean {
     try {
       const session = this.#store.getSession(record.sessionId).descriptor, queue = this.#store.getQueueItem(record.queueItemId);
@@ -9645,7 +9651,7 @@ export class SessionHost {
       if (native.pending?.origin) return native.pending.generation === handoff.generation && native.pending.origin.backendId === record.backendId
         && native.pending.origin.binding.generation === record.generation && privatePromptDigest(native.pending.origin.binding.opaqueRef) === record.nativeFingerprint
         && providerGroupRuntimeProfileFingerprint(native.pending.profile) === providerGroupRuntimeProfileFingerprint(handoff.profile);
-      return native.adopted !== undefined && sameNativeBinding(native.adopted.binding, session.binding)
+      return native.adopted !== undefined && this.#providerAdoptionCurrent(session, native.adopted.binding)
         && session.backendId === handoff.profile.backendId
         && providerGroupRuntimeProfileFingerprint(native.adopted.profile) === providerGroupRuntimeProfileFingerprint(handoff.profile)
         && providerGroupRuntimeProfileFingerprint(profile) === providerGroupRuntimeProfileFingerprint(handoff.profile);

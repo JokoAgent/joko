@@ -4730,6 +4730,7 @@ describe("OperationalStore", () => {
     })).toBeUndefined();
     const unclaimed = fixture.store.getQueueItem("queue-instance-claim");
     expect(unclaimed.state).toBe("accepted");
+    expect(fixture.store.hasDispatchedSessionGeneration("session-1", 0)).toBe(false);
     expect(unclaimed).not.toHaveProperty("backendInstanceGeneration");
     expect(fixture.store.getAttempt("attempt-before-instance-claim").descriptor)
       .not.toHaveProperty("backendInstanceGeneration");
@@ -4745,6 +4746,9 @@ describe("OperationalStore", () => {
     });
     expect(fixture.store.getAttempt("attempt-before-instance-claim").descriptor)
       .toMatchObject({ backendInstanceGeneration: 1 });
+    expect(fixture.store.hasDispatchedSessionGeneration("session-1", 0)).toBe(true);
+    expect(fixture.store.hasDispatchedSessionGeneration("session-1", 1)).toBe(false);
+    expect(fixture.store.hasDispatchedSessionGeneration("session-2", 0)).toBe(false);
 
     const session = fixture.store.getSession("session-1");
     fixture.store.updateSession("session-1", {
@@ -4760,6 +4764,7 @@ describe("OperationalStore", () => {
       at: 3
     });
     expect(renewed.attemptId).toBe("attempt-instance-1");
+    expect(fixture.store.hasDispatchedSessionGeneration("session-1", 1)).toBe(true);
     expect(fixture.store.getAttempt("attempt-instance-1").descriptor).toMatchObject({
       generation: 1,
       backendInstanceGeneration: 1

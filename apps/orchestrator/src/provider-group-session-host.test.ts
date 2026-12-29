@@ -330,6 +330,7 @@ it.each([
     ? { kind: backend === "group-first" ? "subscription" : "key", generation: backend } : undefined);
   f.groups.localOpenAiPools.set(f.key, { backendId: f.second.id, providerId: "test" }, true, 0n);
   const sessionId = (await f.create("local-pool")).value.sessionId;
+  const original = f.store.getSession(sessionId).descriptor.binding;
   const first = vi.spyOn(f.first, "send").mockImplementationOnce(async (_input, context) => {
     await context.emit({ type: "error", terminal: true, error: { code: failure.code, message: failure.message,
       phase: "turn", retryable: false, stateMayHaveChanged: false, recovery: "Check the original account." } });
@@ -344,11 +345,35 @@ it.each([
   expect(f.store.getSession(sessionId).descriptor).toMatchObject({ targetId: "target", backendId: f.second.id });
   const receipt = new SessionRuntimeHandoffStore(f.store).read(sessionId)!;
   expect(receipt.injection).toBeUndefined();
-  expect(f.store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(receipt.adopted!.binding.generation);
+  expect(receipt.adopted!.binding.generation).toBe(original.generation + 1);
+  expect(f.store.getSession(sessionId).descriptor.binding).toEqual(receipt.adopted!.binding);
+  expect(second.mock.calls[0]![1]).toMatchObject({ sessionId, generation: receipt.adopted!.binding.generation });
   await expect(f.host.providerGroupSessionPort().handoff(sessionId, receipt.adopted!.profile,
     { beforeSend: false, isCurrent: () => true, recoverGeneration: receipt.generation })).resolves.toBe("unknown");
   expect(second).toHaveBeenCalledOnce();
   expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")).toHaveLength(1);
+});
+
+it("retires a textless provider handoff as soon as the adopted generation dispatches", async () => {
+  const f = await fixture(), sessionId = (await f.create("switch-and-dispatch")).value.sessionId;
+  const port = f.host.providerGroupSessionPort(), profile = { ...port.read(sessionId)!.profile, backendId: f.second.id };
+  await expect(port.handoff(sessionId, profile, { beforeSend: false, isCurrent: () => true, fresh: true })).resolves.toBe("committed");
+  const receipt = new SessionRuntimeHandoffStore(f.store).read(sessionId)!;
+  expect(receipt.injection).toBeUndefined();
+  const recover = () => port.handoff(sessionId, profile, { beforeSend: false, isCurrent: () => true, recoverGeneration: receipt.generation });
+  await expect(recover()).resolves.toBe("committed");
+  const observed: string[] = [];
+  const send = f.second.send.bind(f.second);
+  const dispatched = vi.spyOn(f.second, "send").mockImplementation(async (input, context) => {
+    observed.push(await recover());
+    return send(input, context);
+  });
+  const queued = f.send(sessionId, "first-after-switch");
+  await until(() => f.store.getRun(queued.runId).descriptor.state === "completed");
+  expect(observed).toEqual(["unknown"]);
+  expect(f.store.getSession(sessionId).descriptor.binding).toEqual(receipt.adopted!.binding);
+  await expect(recover()).resolves.toBe("unknown");
+  expect(dispatched).toHaveBeenCalledOnce();
 });
 
 it("recovers a textless provider handoff only on the exact adopted profile and native generation", async () => {
