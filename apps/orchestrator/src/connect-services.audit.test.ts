@@ -4068,6 +4068,29 @@ describe("Connect security and protocol audit", () => {
       } };
   }
 
+  it.skipIf(process.platform === "win32")("keeps a literal POSIX folder through reviewed project creation and rejects a replaced directory", async () => {
+    const fixture = await reviewedProjectFixture();
+    const { parentPath, prepare, operations, auth, store } = fixture;
+    try {
+      const sibling = join(parentPath, "Repo"), serverPath = join(parentPath, "Repo ");
+      mkdirSync(sibling);
+      mkdirSync(serverPath);
+      const preview = await prepare("padded-folder", { serverPath });
+      expect(preview.review).toMatchObject({ serverPath, existingDirectory: true, displayName: '"Repo "' });
+      expect((await operations.submitOperation(preview.request(), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(store.listTargets().some(row => row.descriptor.workspaceRoot === serverPath && !row.descriptor.trusted)).toBe(true);
+      expect(store.listTargets().some(row => row.descriptor.workspaceRoot === sibling)).toBe(false);
+      const literal = join(parentPath, "\\Repo ");
+      mkdirSync(literal);
+      const original = await prepare("literal-folder", { serverPath: literal });
+      expect(original.review).toMatchObject({ serverPath: literal, displayName: JSON.stringify("\\Repo ") });
+      renameSync(literal, literal + "-moved");
+      mkdirSync(literal);
+      await expect(operations.submitOperation(original.request(), auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(store.findOperation("literal-folder")).toBeUndefined();
+    } finally { await fixture.close(); }
+  });
+
   it("binds reviewed project creation to the original connection, actual allocation, permissions and folder identities", async () => {
     const fixture = await reviewedProjectFixture();
     const { directory, parentPath, privateRoot, store, operations, auth, other, second, prepare, host } = fixture;

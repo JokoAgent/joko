@@ -67,10 +67,11 @@ it("offers native directory selection only for the exact local service and ignor
   }
 });
 
-it("browses the connected service node, selects a canonical path, and retires late results after owner change", async () => {
+it.each(["alpha", "alpha "] as const)("browses the connected service node for %j, selects a canonical path, and retires late results after owner change", async name => {
+  const selected = `/srv/projects/${name}`, label = name === name.trim() ? name : JSON.stringify(name), onSave = vi.fn();
   const firstListing = { path: "/srv/projects", parentPath: "/srv", truncated: false,
-    directories: [{ name: "alpha", path: "/srv/projects/alpha" }] };
-  const childListing = { path: "/srv/projects/alpha", parentPath: "/srv/projects", truncated: false, directories: [] };
+    directories: [{ name, path: selected }] };
+  const childListing = { path: selected, parentPath: "/srv/projects", truncated: false, directories: [] };
   const listProjectDirectories = vi.fn().mockResolvedValueOnce(firstListing).mockResolvedValueOnce(childListing);
   const profile = { id: "remote-profile", deviceId: "remote-device", serverId: "remote-server",
     name: "Remote", origin: "https://remote.example.test", managedLocal: false };
@@ -82,7 +83,7 @@ it("browses the connected service node, selects a canonical path, and retires la
   const snapshot = { ...emptySnapshot(), backends: [{ id: "backend", name: "Backend", version: "1", instanceGeneration: 1,
     health: "healthy" as const, capabilities: new Map() }] };
   const render = async () => act(async () => root?.render(<ProjectEditor open controller={controller} snapshot={snapshot} t={(key) => key}
-    onClose={() => undefined} onSave={() => undefined} />));
+    onClose={() => undefined} onSave={onSave} />));
   await render();
   const button = (label: string): HTMLButtonElement => {
     const result = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find((candidate) => candidate.textContent === label);
@@ -92,21 +93,24 @@ it("browses the connected service node, selects a canonical path, and retires la
   expect(document.querySelector<HTMLInputElement>("#project-editor-path")?.value).toBe("");
   await act(async () => { button("projects.browseService").click(); await Promise.resolve(); });
   expect(listProjectDirectories).toHaveBeenNthCalledWith(1, "", expect.any(AbortSignal));
-  await act(async () => { button("alpha").click(); await Promise.resolve(); });
-  expect(listProjectDirectories).toHaveBeenNthCalledWith(2, "/srv/projects/alpha", expect.any(AbortSignal));
+  await act(async () => { button(label).click(); await Promise.resolve(); });
+  expect(listProjectDirectories).toHaveBeenNthCalledWith(2, selected, expect.any(AbortSignal));
   expect(host.textContent).toContain("projects.browseServiceEmpty");
   await act(async () => button("projects.browseServiceChoose").click());
-  expect(document.querySelector<HTMLInputElement>("#project-editor-path")?.value).toBe("/srv/projects/alpha");
-  expect(document.querySelector<HTMLInputElement>('[role="dialog"] input[maxlength="120"]')?.value).toBe("alpha");
+  expect(document.querySelector<HTMLInputElement>("#project-editor-path")?.value).toBe(selected);
+  expect(document.querySelector<HTMLInputElement>('[role="dialog"] input[maxlength="120"]')?.value).toBe(label);
 
+  await act(async () => document.querySelector("form")?.requestSubmit());
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ serverPath: selected, name: label }));
   let resolveLate!: (listing: typeof firstListing) => void;
   listProjectDirectories.mockReturnValueOnce(new Promise((resolve) => { resolveLate = resolve; }));
   await act(async () => button("projects.browseService").click());
+  expect(listProjectDirectories).toHaveBeenNthCalledWith(3, selected, expect.any(AbortSignal));
   state = { ...state, activeProfile: { ...profile, serverId: "different-server" } };
   await render();
   await act(async () => { resolveLate(firstListing); await Promise.resolve(); });
   expect(document.querySelector(".project-editor__browser")).toBeNull();
-  expect(document.querySelector<HTMLInputElement>("#project-editor-path")?.value).toBe("/srv/projects/alpha");
+  expect(document.querySelector<HTMLInputElement>("#project-editor-path")?.value).toBe(selected);
 });
 
 it("shows browse failure, retry, disconnection, and cancellation without accepting stale directories", async () => {

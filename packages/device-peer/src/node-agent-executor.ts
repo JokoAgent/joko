@@ -43,6 +43,7 @@ import {
   DevicePeerDirectoryInspectionResultSchema,
   DevicePeerDirectoryKind,
   nodeProjectHomeDirectorySuffix,
+  projectDirectoryLabel,
   DevicePeerEffectKind,
   DevicePeerFailureCode,
   DevicePeerFailureSchema,
@@ -1686,7 +1687,7 @@ export class NodeDevicePeerRecentDirectoryStore {
     const mutation = this.#mutations.then(async () => {
       const canonical = await canonicalDirectory(path);
       const leaf = basename(canonical) || canonical;
-      const displayName = recentDirectoryName(name ?? (leaf.trim() === leaf ? leaf : JSON.stringify(leaf)));
+      const displayName = recentDirectoryName(name ?? projectDirectoryLabel(leaf));
       const state = await this.#read();
       const next = [{ path: canonical, name: displayName, lastUsedAt: Date.now() },
         ...state.directories.filter((entry) => !samePath(entry.path, canonical))]

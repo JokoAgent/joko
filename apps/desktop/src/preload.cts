@@ -2710,7 +2710,8 @@ function parseDesktopProjectDirectorySelection(value: unknown): DesktopProjectDi
   }
   if (record["cancelled"] !== false || Object.keys(record).sort().join(",") !== "cancelled,path"
     || typeof record["path"] !== "string" || record["path"].length === 0 || record["path"].length > 32_768
-    || record["path"].trim() !== record["path"] || record["path"].includes("\0")) {
+    || (process.platform === "win32" || !record["path"].startsWith("/")) && record["path"].trim() !== record["path"]
+    || /[\u0000-\u001f\u007f]/u.test(record["path"])) {
     throw new TypeError("Project directory selection is invalid.");
   }
   return Object.freeze({ cancelled: false, path: record["path"] });

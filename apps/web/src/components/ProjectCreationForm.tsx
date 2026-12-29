@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ExtraDirectoryAccess as Access, parseProjectIcon, parseProjectRepository, ProjectCreationDraftSchema, ProjectDirectorySpecSchema,
+import { ExtraDirectoryAccess as Access, parseProjectIcon, parseProjectRepository, ProjectCreationDraftSchema, projectDirectoryLabel, ProjectDirectorySpecSchema,
   type GetProjectCreationReviewResponse, type ProjectCreationDraft, type ProjectDirectorySpec } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
@@ -84,6 +84,7 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
   browse, onBack, onCreated, onClose }: Props): JSX.Element {
   const [owner] = useState(() => projectCreationOwner(controller));
   const [input, setInput] = useState(initial);
+  const [typed, setTyped] = useState({ server: false, parent: false });
   const [source, setSource] = useState<Source>(() => initial.repositoryUrl ? "repo" : initial.serverPath ? "existing" : "blank");
   const [exact, setExact] = useState(!!initial.serverPath);
   const [review, setReview] = useState<GetProjectCreationReviewResponse>();
@@ -104,11 +105,12 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
   const backend = snapshot.backends.find(row => row.id === input.backendId);
   const modes: Access[] = extraDirectoryAccessChoices(backend).map(mode => mode === "readOnly" ? Access.READ_ONLY : Access.READ_WRITE);
   const selected = source === "existing" || source === "repo" && exact;
+  const serverPath = typed.server ? input.serverPath.trim() : input.serverPath;
+  const parentPath = typed.parent ? input.parentPath.trim() : input.parentPath;
   const address = source === "repo" ? parseProjectRepository(input.repositoryUrl) : undefined;
   const draft = create(ProjectCreationDraftSchema, { ...input, displayName: input.displayName.trim(),
-    parentPath: selected ? "" : input.parentPath.trim(), serverPath: selected ? input.serverPath.trim() : "",
-    repositoryUrl: address?.url ?? "", shallow: !!address && input.shallow,
-    directories: input.directories.map(row => ({ ...row, serverPath: row.serverPath.trim() })) });
+    parentPath: selected ? "" : parentPath, serverPath: selected ? serverPath : "",
+    repositoryUrl: address?.url ?? "", shallow: !!address && input.shallow });
   const locked = busy || picking;
   const valid = !locked && !imageBusy && !!backend && (source !== "repo" || !!address)
     && (!selected || !!draft.serverPath) && (!draft.projectIcon || parseProjectIcon(draft.projectIcon) !== undefined)
@@ -123,6 +125,7 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
     setPending(undefined);
     setSource("repo");
     setExact(!!next.serverPath);
+    setTyped({ server: false, parent: false });
     change(next);
   };
   const submit = async () => {
@@ -170,7 +173,10 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
     <div className="modal__actions"><Button onClick={onClose}>{t("projectCreation.hide")}</Button></div>
   </div>;
   const path = selected ? input.serverPath : input.parentPath;
-  const choose = (value: string) => change(selected ? { serverPath: value } : { parentPath: value });
+  const choose = (value: string, fromKeyboard = false) => {
+    setTyped(previous => ({ ...previous, [selected ? "server" : "parent"]: fromKeyboard }));
+    change(selected ? { serverPath: value } : { parentPath: value });
+  };
   return <form className="settings-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
     {review ? <div ref={heading} tabIndex={-1} className="project-creation__review">
       <strong>{review.displayName}</strong>
@@ -182,7 +188,7 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
       </>}
       <span>{t("projectCreation.destination")}</span>
       {review.requestedPath !== review.serverPath && <small>{t("projectCreation.collision")}</small>}
-      <bdi dir="ltr">{review.serverPath}</bdi>
+      <bdi dir="ltr">{projectDirectoryLabel(review.serverPath)}</bdi>
       {draft.projectNotificationsMuted && <span>{t("projects.mute")}</span>}
       {draft.directories.length > 0 && <>
         <strong>{t("projectCreation.checkDirs")}</strong>
@@ -228,8 +234,8 @@ export function ProjectCreationForm({ initial, controller, snapshot, t, picking,
         <label htmlFor="project-creation-directory">{t(selected ? "projectCreation.destination" : "projectCreation.chooseParent")}</label>
         <div className="project-editor__path">
           <input id="project-creation-directory" required={selected} maxLength={4096} value={path} disabled={locked} dir="ltr"
-            placeholder={t(selected ? "projects.serverPathPlaceholder" : "projectCreation.automatic")} onChange={event => choose(event.target.value)} />
-          <Button disabled={locked} onClick={() => browse(path, choose)}>{t(localPicker ? "projects.browseLocal" : "projects.browseService")}</Button>
+            placeholder={t(selected ? "projects.serverPathPlaceholder" : "projectCreation.automatic")} onChange={event => choose(event.target.value, true)} />
+          <Button disabled={locked} onClick={() => browse(selected ? serverPath : parentPath, choose)}>{t(localPicker ? "projects.browseLocal" : "projects.browseService")}</Button>
         </div>
       </div>
       <label className="field settings-form__wide"><span>{t("projects.name")}</span>

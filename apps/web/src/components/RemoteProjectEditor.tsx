@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
 import { nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix } from "@joko/contracts";
-import { sshLabel } from "../ssh-path.js";
+import { projectDirectoryLabel } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type {
   AppSnapshot,
@@ -378,13 +378,13 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       const missingDirectory = inspection.kind === "missing";
       const draft: RemoteProjectDraft = source.kind === "ssh"
         ? {
-            backendId, name: sshLabel(projectName(inspection.path)),
+            backendId, name: projectDirectoryLabel(projectName(inspection.path)),
             hostTargetId: source.host.targetId, hostId: source.host.id,
             expectedHostTargetRevision: source.targetRevision, expectedHostRevision: source.host.revision,
             workspacePath: inspection.path, createIfMissing: missingDirectory
           }
         : {
-            backendId, name: sshLabel(projectName(inspection.path)), peer: { ...source.peer.route },
+            backendId, name: projectDirectoryLabel(projectName(inspection.path)), peer: { ...source.peer.route },
             workspacePath: inspection.path, createIfMissing: missingDirectory
           };
       if (missingDirectory) setMissing({ owner, sourceKey, draftVersion, draft });
@@ -398,7 +398,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
   // SSH and paired POSIX hosts may have distinct siblings called "repo" and "repo ".
   // Only strip padding from a manually entered path.
   const candidatePath = typed ? path.trim() : path;
-  const label = sshLabel;
+  const label = projectDirectoryLabel;
   const handlePathKey = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();

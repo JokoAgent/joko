@@ -3745,7 +3745,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   private targetCreationMutation(draft: TargetDraft): import("@joko/contracts").OperationMutation {
     const name = draft.name.trim();
-    const serverPath = draft.serverPath.trim();
+    const serverPath = draft.serverPath.startsWith("/") && !draft.serverPath.startsWith("//") ? draft.serverPath : draft.serverPath.trim();
     if (name.length === 0) throw new GatewayError("A project name is required.");
     if (draft.workspaceKind === "userProject" && serverPath.length === 0) throw new GatewayError("A service-node project path is required.");
     return create(OperationMutationSchema, { payload: {

@@ -1,8 +1,9 @@
 import { clone, create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
 import { ExtraDirectoryAccess, OperationMutationSchema, OperationService, OperationState, ProjectClonePhase, ProjectCreationDraftSchema,
-  ProjectImportFailure, ProjectImportState, TargetService, TargetState, parseProjectIcon, parseProjectRepository, projectCreationFolder,
+  ProjectImportFailure, ProjectImportState, TargetService, TargetState, parseProjectIcon, parseProjectRepository, projectCreationFolder, projectDirectoryLabel,
   type GetProjectCreationReviewResponse, type Operation, type ProjectCreationDraft, type ProjectImportJob } from "@joko/contracts";
+import { validProjectBrowsePath } from "./project-directories.js";
 
 export type ProjectCreationReceipt = { state: "pending" | "uncertain" | "cancelled" }
   | { state: "failed"; code: string } | { state: "created"; targetId: string };
@@ -22,10 +23,7 @@ function visible(value: string, limit = 4096) {
   return !!value && value.length <= limit && value === value.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value);
 }
 function directory(path: string) {
-  if (!visible(path)) return false;
-  const windows = /^[a-z]:\\/iu.test(path);
-  if (windows ? path.includes("/") || path.slice(2).includes(":") : !path.startsWith("/") || path.includes("\\")) return false;
-  return !path.slice(windows ? 3 : 1).split(windows ? "\\" : "/").some(part => !part || part === "." || part === "..");
+  return validProjectBrowsePath(path) && path !== "/" && !/^[a-z]:\\$/iu.test(path);
 }
 function checkDraft(draft: ProjectCreationDraft) {
   if (draft.$unknown?.length || !visible(draft.backendId, 512) || draft.displayName && !visible(draft.displayName, 80)
@@ -34,7 +32,7 @@ function checkDraft(draft: ProjectCreationDraft) {
     || draft.projectIcon && !parseProjectIcon(draft.projectIcon)
     || draft.shallow && !draft.repositoryUrl || draft.replaceImportOperationId && (!draft.repositoryUrl || !visible(draft.replaceImportOperationId, 512))
     || draft.repositoryUrl && !parseProjectRepository(draft.repositoryUrl)
-    || draft.directories.length > 10 || draft.directories.some(item => item.$unknown?.length || !directory(item.serverPath)
+    || draft.directories.length > 10 || draft.directories.some(item => item.$unknown?.length || !directory(item.serverPath) || !visible(item.serverPath)
       || item.access !== ExtraDirectoryAccess.READ_ONLY && item.access !== ExtraDirectoryAccess.READ_WRITE)) throw invalid();
 }
 
@@ -46,7 +44,7 @@ function checkReview(draft: ProjectCreationDraft, value: GetProjectCreationRevie
   const parent = serverPath.slice(0, serverPath.lastIndexOf(slash)) || slash;
   const root = parent.endsWith(":") ? parent + "\\" : parent;
   if (value.$unknown?.length || !/^sha256:[0-9a-f]{64}$/u.test(value.reviewKey) || !directory(serverPath) || !directory(requestedPath)
-    || !visible(displayName) || displayName !== (draft.displayName || name) || root !== projectsRoot
+    || !visible(displayName) || displayName !== (draft.displayName || projectDirectoryLabel(name ?? "")) || root !== projectsRoot
     || (source?.url ?? "") !== repositoryUrl || value.existingDirectory !== !!draft.serverPath) throw invalid();
   if (draft.serverPath) {
     if (serverPath !== draft.serverPath || requestedPath !== draft.serverPath || !value.requestedPathIsDirectory) throw invalid();

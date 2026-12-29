@@ -1,3 +1,8 @@
+/** Keep padded and whitespace-only directory names distinct in pickers and review. */
+export function projectDirectoryLabel(value: string): string {
+  return value.trim() === value ? value : JSON.stringify(value);
+}
+
 /** The suffix of the selected host's home path alias, including an empty home selection. */
 export function projectHomeDirectorySuffix(path: string, windows = false): string | undefined {
   if (path === "~") return "";

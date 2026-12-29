@@ -5,7 +5,7 @@ import {
   type Operation, type ProjectArtworkPreview, type Snapshot, type Target, type WorkspaceDescriptor
 } from "@joko/contracts";
 import type { PendingOperation } from "./connection-storage";
-import { reviewedProjectDirectories, validProjectPath, type ReviewedProjectDirectory as MobileProjectDirectory,
+import { reviewedProjectDirectories, validProjectBrowsePath, type ReviewedProjectDirectory as MobileProjectDirectory,
   type ProjectCreationClient, type ProjectCreationReceipt, type ProjectDirectoryReview as MobileProjectReview } from "@joko/connection-transport";
 export { readProjectDirectoryReview as readMobileProjectReview, projectPathKey } from "@joko/connection-transport";
 export type { MobileProjectDirectory, MobileProjectReview };
@@ -50,13 +50,13 @@ export function editableProject(owner: Snapshot | undefined, targetId: string) {
 
 export function readMobileDirectoryPage(listing: ListProjectDirectoriesResponse): ListProjectDirectoriesResponse {
   const { path, parentPath } = listing;
-  if (listing.sshReviewKey !== undefined || listing.$unknown?.length || !validProjectPath(path) || !validProjectPath(parentPath) || listing.directories.length > 200) {
+  if (listing.sshReviewKey !== undefined || listing.$unknown?.length || !validProjectBrowsePath(path) || !validProjectBrowsePath(parentPath) || listing.directories.length > 200) {
     throw new Error("Invalid project directory page.");
   }
   const separator = path.startsWith("/") ? "/" : "\\";
   const prefix = path.endsWith(separator) ? path : path + separator;
   const valid = listing.directories.filter(row => !row.$unknown?.length && row.name && !row.name.includes(separator)
-    && row.path === prefix + row.name && validProjectPath(row.path));
+    && row.path === prefix + row.name && validProjectBrowsePath(row.path));
   return { ...listing, directories: valid, truncated: listing.truncated || valid.length !== listing.directories.length };
 }
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, TextInput, View } from "react-native";
-import { ExtraDirectoryAccess } from "@joko/contracts";
+import { ExtraDirectoryAccess, projectDirectoryLabel } from "@joko/contracts";
 import { ProjectButton, projectText, profileStyles as s, type ProjectControls } from "./MobileProjectControls";
 import { projectPathKey, type MobileProjectApi, type MobileProjectDirectory, type MobileProjectReview } from "./mobile-projects";
 
-export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, onChoose, onClose, hostId }: ProjectControls & {
+export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, onChoose, onClose, hostId, projectRoot }: ProjectControls & {
+  readonly projectRoot?: boolean;
   readonly hostId?: string | undefined;
   readonly browse: NonNullable<MobileProjectApi["browse"]>;
   readonly blocked: readonly string[];
@@ -28,25 +29,26 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
   };
   useEffect(() => { void show(""); return () => controller.current?.abort(); }, []);
   const duplicate = page && blocked.some(value => projectPathKey(value) === projectPathKey(page.path));
+  const requested = path === page?.path ? path : path.trim();
   return <View style={s.section}>
     <Text style={[s.heading, ink]}>{hostId ? "SSH · " + hostId : t("On the paired computer", "已配对电脑上的目录")}</Text>
     <TextInput value={path} editable={!busy} maxLength={4096} autoCorrect={false} autoCapitalize="none"
       accessibilityLabel={hostId ? t("SSH path", "SSH 路径") : t("Computer path", "电脑路径")} onChangeText={value => { setPath(value); setError(false); }}
-      onSubmitEditing={() => void show(path.trim())} style={[s.field, ink, { borderColor: colors.border }]} />
+      onSubmitEditing={() => void show(requested)} style={[s.field, ink, { borderColor: colors.border }]} />
     <View style={s.row}>
       <ProjectButton colors={colors} label={t("Cancel", "取消")} onPress={onClose} />
-      <ProjectButton colors={colors} label={t("Go", "前往")} disabled={busy} onPress={() => void show(path.trim())} />
+      <ProjectButton colors={colors} label={t("Go", "前往")} disabled={busy} onPress={() => void show(requested)} />
       {page && page.path !== page.parentPath && <ProjectButton colors={colors} label={t("Up one level", "上一级")} onPress={() => void show(page.parentPath)} />}
     </View>
     {busy && <ActivityIndicator color={colors.accent} />}
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{t("Cannot read this directory. Check its path and permissions.", "无法读取目录，请检查路径和权限。")}</Text>}
     {page && path === page.path && <>
-      <Text selectable style={ink}>{page.path}</Text>
+      <Text selectable style={ink}>{projectDirectoryLabel(page.path)}</Text>
       <ProjectButton primary colors={colors} label={duplicate ? t("Already selected", "该目录已选") : t("Choose this directory", "选择此目录")}
-        disabled={!!duplicate} onPress={() => onChoose(page.path)} />
+        disabled={!!duplicate || !projectRoot && page.path.trim() !== page.path} onPress={() => onChoose(page.path)} />
       {page.truncated && <Text style={muted}>{t("Only part of this directory is shown. Enter a path to go directly.", "仅展示部分目录，可直接输入路径。")}</Text>}
       {!page.directories.length && !page.truncated && <Text style={muted}>{t("No subdirectories", "没有子目录")}</Text>}
-      {page.directories.map(child => <ProjectButton key={child.path} colors={colors} label={child.name} onPress={() => void show(child.path)} />)}
+      {page.directories.map(child => <ProjectButton key={child.path} colors={colors} label={projectDirectoryLabel(child.name)} onPress={() => void show(child.path)} />)}
     </>}
   </View>;
 }

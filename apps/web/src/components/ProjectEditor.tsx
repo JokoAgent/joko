@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { create } from "@bufbuild/protobuf";
-import { parseProjectIcon, ProjectCreationDraftSchema, type ProjectCreationDraft } from "@joko/contracts";
+import { parseProjectIcon, ProjectCreationDraftSchema, projectDirectoryLabel, type ProjectCreationDraft } from "@joko/contracts";
 import { ProjectCreationForm, type BrowseProjectFolder } from "./ProjectCreationForm.js";
 import { projectCreationOwner } from "../project-creation-receipts.js";
 import { ProjectIconField } from "./ProjectIconField.js";
@@ -38,6 +38,8 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
   readonly onSave: (draft: TargetDraft) => void;
 }): JSX.Element {
   const [draft, setDraft] = useState<TargetDraft>(() => emptyTargetDraft(snapshot));
+  const [pathWasTyped, setPathWasTyped] = useState(false);
+  const serverPath = pathWasTyped ? draft.serverPath.trim() : draft.serverPath;
   const [picking, setPicking] = useState(false);
   const [iconBusy, setIconBusy] = useState(false);
   const [pickerError, setPickerError] = useState<string>();
@@ -59,6 +61,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
     setIconBusy(false);
     setPickerError(undefined);
     setCreation(initialCreation);
+    setPathWasTyped(false);
     choose.current = undefined;
     if (!open) return;
     const workspace = snapshot.workspaces.find((candidate) => candidate.id === target?.workspaceId);
@@ -125,7 +128,10 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
   };
   const selectPath = (path: string) => {
     if (choose.current) choose.current(path);
-    else setDraft(value => ({ ...value, serverPath: path, name: value.name.trim() === "" ? projectNameFromDirectory(path) : value.name }));
+    else {
+      setPathWasTyped(false);
+      setDraft(value => ({ ...value, serverPath: path, name: value.name.trim() === "" ? projectNameFromDirectory(path) : value.name }));
+    }
   };
   const pickDirectory = async (): Promise<void> => {
     const owner = pickerOwner;
@@ -154,7 +160,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
     choose.current = accept;
     setPickerError(undefined);
     if (pickerOwner) void pickDirectory();
-    else browseServicePath(path.trim());
+    else browseServicePath(path);
   };
   const editing = target !== undefined;
   const ssh = target?.remoteWorkspace?.kind === "ssh";
@@ -174,14 +180,14 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
         <p>{target?.remoteWorkspace?.kind === "ssh"
           ? <>{t("projectCreation.browseSsh")} · <bdi dir="ltr">{target.remoteWorkspace.hostId}</bdi></>
           : t("projects.browseServiceBody")}</p>
-        <div className="project-editor__browser-location"><strong>{visibleBrowser.listing?.path || visibleBrowser.requestedPath || homeLabel}</strong></div>
+        <div className="project-editor__browser-location"><strong>{projectDirectoryLabel(visibleBrowser.listing?.path || visibleBrowser.requestedPath || homeLabel)}</strong></div>
         {disconnected ? <p role="alert">{t("projects.browseServiceDisconnected")}</p>
           : visibleBrowser.status === "loading" ? <p role="status">{t("common.loading")}</p>
           : visibleBrowser.status === "error" ? <p role="alert">{visibleBrowser.error}</p>
           : <>
             {visibleBrowser.listing?.directories.length === 0 && <p role="status">{t("projects.browseServiceEmpty")}</p>}
             <ul className="project-editor__browser-list">{visibleBrowser.listing?.directories.map((entry) => <li key={entry.path}>
-              <button type="button" onClick={() => browseServicePath(entry.path)}>{entry.name}</button>
+              <button type="button" onClick={() => browseServicePath(entry.path)}>{projectDirectoryLabel(entry.name)}</button>
             </li>)}</ul>
             {visibleBrowser.listing?.truncated && <p role="status">{t(ssh ? "projectCreation.sshTruncated" : "projects.browseServiceTruncated")}</p>}
           </>}
@@ -207,13 +213,13 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
       <form className="settings-form" onSubmit={event => {
         event.preventDefault();
         if (valid && !saving && !saveUnavailable && visibleBrowser === undefined) {
-          onSave(directories.directoryChange ? { ...draft, directoryChange: directories.directoryChange } : draft);
+          onSave({ ...draft, serverPath, ...(directories.directoryChange && { directoryChange: directories.directoryChange }) });
         }
       }}>
       {!editing && projectCreationOwner(controller) && <Button disabled={picking || saving} onClick={() => {
         setPickerError(undefined);
         setCreation(create(ProjectCreationDraftSchema, { backendId: draft.backendId, displayName: draft.name.slice(0, 80),
-          serverPath: draft.serverPath.trim() }));
+          serverPath }));
       }}>{t("projectCreation.start")}</Button>}
       <div className="settings-form__grid">
         <label className="field"><span>{t("projects.name")}</span><input required maxLength={120} value={draft.name} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
@@ -231,7 +237,7 @@ export function ProjectEditor({ open, target, initialDirectory, initialCreation,
         {directories.fields}
         {!editing && <>
           <label className="field"><span>{t("projects.workspaceType")}</span><SelectControl value={draft.workspaceKind} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, workspaceKind: event.target.value as TargetDraft["workspaceKind"] }))}><option value="userProject">{t("projects.userProject")}</option><option value="managedDialogue">{t("projects.managed")}</option></SelectControl></label>
-          {draft.workspaceKind === "userProject" && <div className="field settings-form__wide"><label htmlFor="project-editor-path">{t("projects.serverPath")}</label><div className="project-editor__path"><input id="project-editor-path" required value={draft.serverPath} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, serverPath: event.target.value }))} placeholder={t("projects.serverPathPlaceholder")} />{pickerOwner !== undefined ? <Button disabled={saving || picking} onClick={() => { void pickDirectory(); }}>{picking ? t("common.working") : t("projects.browseLocal")}</Button> : <Button disabled={saving || picking || disconnected} onClick={() => browseServicePath(draft.serverPath.trim())}>{t("projects.browseService")}</Button>}</div><small>{pickerOwner === undefined ? t("projects.serverPathBrowseHelp") : t("projects.localPathHelp")}</small></div>}
+          {draft.workspaceKind === "userProject" && <div className="field settings-form__wide"><label htmlFor="project-editor-path">{t("projects.serverPath")}</label><div className="project-editor__path"><input id="project-editor-path" required value={draft.serverPath} disabled={saving || picking} onChange={(event) => { const path = event.target.value; setPathWasTyped(true); setDraft((current) => ({ ...current, serverPath: path })); }} placeholder={t("projects.serverPathPlaceholder")} />{pickerOwner !== undefined ? <Button disabled={saving || picking} onClick={() => { void pickDirectory(); }}>{picking ? t("common.working") : t("projects.browseLocal")}</Button> : <Button disabled={saving || picking || disconnected} onClick={() => browseServicePath(serverPath)}>{t("projects.browseService")}</Button>}</div><small>{pickerOwner === undefined ? t("projects.serverPathBrowseHelp") : t("projects.localPathHelp")}</small></div>}
           <label className="check-row settings-form__wide"><CheckboxControl checked={draft.createIfMissing} disabled={saving || draft.workspaceKind === "managedDialogue"} onChange={(event) => setDraft((current) => ({ ...current, createIfMissing: event.target.checked }))} /><span><strong>{t("projects.createMissing")}</strong><small>{t("projects.createMissingBody")}</small></span></label>
         </>}
       </div>
@@ -263,7 +269,7 @@ function isWindowsPathLike(path: string): boolean {
 
 function projectNameFromDirectory(path: string): string {
   const parts = (isWindowsPathLike(path) ? path.split(/[\\/]/u) : path.split("/")).filter(Boolean);
-  return parts.at(-1) ?? path;
+  return projectDirectoryLabel(parts.at(-1) ?? path);
 }
 
 export type ProjectPickerOwner = { readonly profileId: string; readonly deviceId: string; readonly serverId: string; readonly origin: string };

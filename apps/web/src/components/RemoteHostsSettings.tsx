@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { Download, Fingerprint, Link2, Package, Pencil, Plug, PlugZap, RefreshCw, Server, Trash2 } from "lucide-react";
 import { projectHomeDirectorySuffix } from "@joko/contracts";
-import { sshLabel } from "../ssh-path.js";
+import { projectDirectoryLabel } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import type {
@@ -637,13 +637,13 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
     </div>
     {visibleBrowser !== undefined && <div className="remote-workspace-binding__browser">
       <p>{t("settings.remoteHosts.browseBody")}</p>
-      <strong>{sshLabel(visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("settings.remoteHosts.browseHome"))}</strong>
+      <strong>{projectDirectoryLabel(visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("settings.remoteHosts.browseHome"))}</strong>
       {!ready ? <p role="alert">{t("settings.remoteHosts.browseDisconnected")}</p>
         : visibleBrowser.status === "loading" ? <p role="status">{t("common.loading")}</p>
         : visibleBrowser.status === "error" ? <p role="alert">{visibleBrowser.error}</p>
         : <>
           {visibleBrowser.listing?.directories.length === 0 && <p role="status">{t("settings.remoteHosts.browseEmpty")}</p>}
-          <ul className="remote-workspace-binding__directories">{visibleBrowser.listing?.directories.map(entry => <li key={JSON.stringify([entry.path, entry.name])}><button type="button" onClick={() => browsePath(entry.path)}>{sshLabel(entry.name)}</button></li>)}</ul>
+          <ul className="remote-workspace-binding__directories">{visibleBrowser.listing?.directories.map(entry => <li key={JSON.stringify([entry.path, entry.name])}><button type="button" onClick={() => browsePath(entry.path)}>{projectDirectoryLabel(entry.name)}</button></li>)}</ul>
           {visibleBrowser.listing?.truncated && <p role="status">{t("settings.remoteHosts.browseTruncated")}</p>}
         </>}
       <div className="remote-workspace-binding__browser-actions">

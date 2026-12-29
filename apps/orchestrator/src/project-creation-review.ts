@@ -1,6 +1,6 @@
 import { basename, dirname } from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { capabilityNames, extraDirectoryAccessMode, parseProjectRepository, supportedExtraDirectoryAccessModes,
+import { capabilityNames, extraDirectoryAccessMode, parseProjectRepository, projectDirectoryLabel, supportedExtraDirectoryAccessModes,
   type ProjectCreationDraft } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord } from "@joko/store";
@@ -64,7 +64,7 @@ export async function inspectCreation(services: CreationServices, connection: Co
   };
   verify();
   const reviewKey = operationBodyHash({ owner: connection.id, backend: backend.revision.toString(), draft, allocation, grants: grants?.stamp });
-  const displayName = draft.displayName || basename(allocation.path);
+  const displayName = draft.displayName || projectDirectoryLabel(basename(allocation.path));
   const review = {
     reviewKey, displayName, serverPath: allocation.path, requestedPath: allocation.requestedPath,
     existingDirectory: !!allocation.original, requestedPathIsDirectory: allocation.requestedPathIsDirectory,

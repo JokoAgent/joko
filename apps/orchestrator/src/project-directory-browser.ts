@@ -23,7 +23,7 @@ export function expandServiceProjectHome(path: string): string {
 export async function listProjectDirectories(requestedPath: string, signal: AbortSignal): Promise<ProjectDirectoryListing> {
   const path = requestedPath === "" ? homedir() : expandServiceProjectHome(requestedPath);
   if (requestedPath.length > MAX_PATH_LENGTH || /[\u0000-\u001f\u007f]/u.test(requestedPath)
-    || requestedPath.trim() !== requestedPath || !isAbsolute(path)) {
+    || process.platform === "win32" && requestedPath.trim() !== requestedPath || !isAbsolute(path)) {
     throw new ConnectError("An absolute service-node directory path is required.", Code.InvalidArgument);
   }
   signal.throwIfAborted();

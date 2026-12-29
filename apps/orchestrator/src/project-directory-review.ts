@@ -38,10 +38,15 @@ export function projectRootConflicts(store: OperationalStore, privateRoot: strin
 }
 
 export function canonicalProjectDirectory(path: string, redact: (text: string) => string) {
-  return path.length <= 4096 && path.trim() === path && !/[\p{C}\p{Zl}\p{Zp}]/u.test(path)
+  return path.trim() === path && canonicalProjectRoot(path, redact);
+}
+
+export function canonicalProjectRoot(path: string, redact: (text: string) => string) {
+  return path.length <= 4096 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(path)
     && !containsRecognizedCredential(path) && redact(path) === path
     && isAbsolute(path) && resolve(path) === path && dirname(path) !== path
-    && (process.platform !== "win32" || /^[a-z]:\\/iu.test(path) && !path.slice(2).includes(":"));
+    && (process.platform !== "win32" || /^[a-z]:\\/iu.test(path) && !path.slice(2).includes(":")
+      && path.split("\\").every(part => part === part.trimEnd()));
 }
 
 export function projectDirectoryRules(ssh: boolean) {

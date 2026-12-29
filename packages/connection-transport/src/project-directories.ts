@@ -18,9 +18,18 @@ export interface ProjectDirectoryChange {
   readonly next: readonly ReviewedProjectDirectory[];
 }
 
+export function validProjectBrowsePath(value: string) {
+  if (!value || value.length > 4096 || /[\p{C}\p{Zl}\p{Zp}]/u.test(value)) return false;
+  const windows = /^[a-z]:\\/iu.test(value);
+  if (windows ? value.includes("/") || value.slice(2).includes(":") : !value.startsWith("/")) return false;
+  const suffix = value.slice(windows ? 3 : 1);
+  return !suffix || !suffix.split(windows ? "\\" : "/").some(part =>
+    !part || part === "." || part === ".." || windows && part.trimEnd() !== part);
+}
+
+/** Additional directory grants have stricter requirements than project roots. */
 export function validProjectPath(value: string) {
-  return !!value && value.length <= 4096 && value.trim() === value && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value)
-    && /^(?:\/|[a-z]:\\)/iu.test(value) && !value.split(/[\\/]/u).some(part => part === "." || part === "..");
+  return validProjectBrowsePath(value) && value === value.trim();
 }
 
 export function projectPathKey(path: string) {

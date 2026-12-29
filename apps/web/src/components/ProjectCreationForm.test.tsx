@@ -63,6 +63,19 @@ function job(operationId: string, draft: ProjectCreationDraft) {
     progress: { phase: ProjectClonePhase.RECEIVING, done: 1n, total: 4n, percent: 25, bytes: 2048n } });
 }
 
+it.each(["picked", "typed"] as const)("reviews the original %s POSIX service project path", async mode => {
+  const { render, api, listProjectDirectories } = fixture();
+  const path = "/projects/\\Repo ";
+  listProjectDirectories.mockResolvedValueOnce({ path, parentPath: "/projects", truncated: false, directories: [] });
+  await render(create(ProjectCreationDraftSchema, { backendId: "pi", serverPath: "/projects" }));
+  await click("projects.browseService");
+  await click("projects.browseServiceChoose");
+  if (mode === "typed") await enter("#project-creation-directory", "  " + path);
+  await click("projectCreation.check");
+  expect(api.review.mock.calls[0]?.[0]).toMatchObject({ serverPath: mode === "typed" ? path.trim() : path, parentPath: "" });
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
 it("reviews a numbered project, icon, mute and ordered grants on the service computer before submitting once", async () => {
   const { render, api, onCreated, onSave, listProjectDirectories } = fixture();
   api.submit.mockResolvedValue({ state: "created", targetId: "new" });

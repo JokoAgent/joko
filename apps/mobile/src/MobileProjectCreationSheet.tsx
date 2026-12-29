@@ -4,7 +4,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, Text
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import { CapabilitySupport, ExtraDirectoryAccess as Access, ProjectCreationDraftSchema, capabilityNames, parseProjectIcon,
-  parseProjectRepository, projectInitialsIcon, type GetProjectCreationReviewResponse, type ProjectCreationDraft, type Snapshot } from "@joko/contracts";
+  parseProjectRepository, projectDirectoryLabel, projectInitialsIcon, type GetProjectCreationReviewResponse, type ProjectCreationDraft, type Snapshot } from "@joko/contracts";
 import type { MobileClient } from "./mobile-client";
 import type { MobileProjectCreationApi, MobileProjectDirectory } from "./mobile-projects";
 import { mobileRadius } from "./mobile-surface-style";
@@ -56,6 +56,7 @@ interface DraftFields {
   projectNotificationsMuted: boolean;
   source: "existing" | "new" | "repo";
   path: string;
+  pathWasTyped?: boolean;
   exact: boolean;
   repositoryUrl: string;
   shallow: boolean;
@@ -84,6 +85,7 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
   const modes = supportedModes(backend);
   const address = input.source === "repo" ? parseProjectRepository(input.repositoryUrl.trim()) : undefined;
   const exact = input.source === "existing" || input.source === "repo" && input.exact;
+  const path = input.pathWasTyped ? input.path.trim() : input.path;
   const name = input.displayName.trim() || address?.name || "";
   const disabled = !api || busy;
   const valid = !disabled && !!backend && (input.source !== "repo" || !!address) && (!exact || !!input.path.trim())
@@ -111,7 +113,7 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
   const retry = (draft: ProjectCreationDraft) => {
     const { backendId, displayName, projectIcon, projectNotificationsMuted, repositoryUrl, shallow, replaceImportOperationId } = draft;
     change({ backendId, displayName, projectIcon, projectNotificationsMuted, source: "repo", exact: !!draft.serverPath,
-      path: draft.serverPath || draft.parentPath, repositoryUrl, shallow, replaceImportOperationId,
+      path: draft.serverPath || draft.parentPath, pathWasTyped: false, repositoryUrl, shallow, replaceImportOperationId,
       directories: draft.directories.map(({ serverPath, access }) => ({ serverPath,
         access: access === Access.READ_WRITE ? Access.READ_WRITE : Access.READ_ONLY })) });
     setReplacement(undefined); setSubmitted(undefined); setPage("edit");
@@ -125,8 +127,8 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
       if (!confirmation) {
         const draft = create(ProjectCreationDraftSchema, {
           backendId: input.backendId, displayName: input.displayName.trim(), projectIcon: input.projectIcon,
-          projectNotificationsMuted: input.projectNotificationsMuted, serverPath: exact ? input.path.trim() : "",
-          parentPath: exact ? "" : input.path.trim(), repositoryUrl: address?.url ?? "", shallow: !!address && input.shallow,
+          projectNotificationsMuted: input.projectNotificationsMuted, serverPath: exact ? path : "",
+          parentPath: exact ? "" : path, repositoryUrl: address?.url ?? "", shallow: !!address && input.shallow,
           replaceImportOperationId: address ? input.replaceImportOperationId : "",
           directories: input.directories.map(row => ({ ...row }))
         });
@@ -190,10 +192,10 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
               onPress={() => { setError(false); setPage("edit"); }} />
           </> : page === "icon" ? <MobileProjectIconEditor {...controls} name={name} value={input.projectIcon}
             onChange={projectIcon => change({ projectIcon })} onClose={close} />
-          : directorySelect ? api?.browse && <MobileProjectDirectoryPicker {...controls} key={api.ownerKey} browse={api.browse}
+          : directorySelect ? api?.browse && <MobileProjectDirectoryPicker {...controls} key={api.ownerKey} browse={api.browse} projectRoot={page === "path"}
             blocked={[...input.directories.map(item => item.serverPath), ...(page === "extra" && exact ? [input.path] : [])]}
             onChoose={path => {
-              if (page === "path") change({ path });
+              if (page === "path") change({ path, pathWasTyped: false });
               else if (modes[0]) change({ directories: [...input.directories, { serverPath: path, access: modes[0] }] });
               close();
             }} onClose={close} />
@@ -206,7 +208,7 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
             <Text style={ink}>{review.existingDirectory ? t("Register this directory", "登记此目录") : t("Create this directory", "创建此目录")}</Text>
             {review.serverPath !== review.requestedPath && <Text selectable style={muted}>
               {t("Already in use · ", "已被占用 · ")}{review.requestedPath}</Text>}
-            <Text selectable style={ink}>{review.serverPath}</Text>
+            <Text selectable style={ink}>{projectDirectoryLabel(review.serverPath)}</Text>
             {!!review.repositoryUrl && <>
               <Text selectable style={ink}>{review.repositoryUrl}</Text>
               {draft.shallow && <Text style={ink}>{shallowLabel}</Text>}
@@ -268,7 +270,7 @@ export function MobileProjectCreationSheet({ colors, locale, api, backends, onCl
             <Text style={muted}>{pathLabel}</Text>
             <View style={s.row}>
               <TextInput value={input.path} editable={!disabled} autoCorrect={false} autoCapitalize="none" maxLength={4096}
-                accessibilityLabel={pathLabel} style={[...field, s.fill]} onChangeText={path => change({ path })} />
+                accessibilityLabel={pathLabel} style={[...field, s.fill]} onChangeText={path => change({ path, pathWasTyped: true })} />
               {api?.browse && <ProjectButton colors={colors} disabled={disabled} label={t("Browse", "浏览")} onPress={() => setPage("path")} />}
             </View>
             <ProjectButton colors={colors} disabled={disabled} label={muteLabel} selected={input.projectNotificationsMuted}

@@ -275,6 +275,20 @@ it("exposes X11 capture only to the primary document with the native session cap
   expect(attached.invoke).toHaveBeenCalledWith("joko:region-capture:start", "primary");
 });
 
+it("keeps the native project picker result literal on POSIX while rejecting padded Windows and control paths", async () => {
+  const owner = { profileId: "current", serverId: "server", deviceId: "desktop", origin: "http://127.0.0.1" };
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    const { exposed, invoke } = loadPreload("primary", undefined, undefined, platform);
+    const projects = exposed["projects"] as { pickDirectory(input: typeof owner): Promise<unknown> };
+    const selected = { cancelled: false, path: platform === "win32" ? "C:\\Repo " : "/projects/\\Repo " };
+    invoke.mockResolvedValueOnce(selected);
+    if (platform === "win32") await expect(projects.pickDirectory(owner)).rejects.toThrow("selection is invalid");
+    else await expect(projects.pickDirectory(owner)).resolves.toEqual(selected);
+    invoke.mockResolvedValueOnce({ cancelled: false, path: "/project\n" });
+    await expect(projects.pickDirectory(owner)).rejects.toThrow("selection is invalid");
+  }
+});
+
 function loadPreload(
   documentOccurrence: string,
   crypto: {

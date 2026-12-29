@@ -15,6 +15,20 @@ const receipt = { operationId: "op", connectionId: "owner", state: OperationStat
     location: { kind: { case: "serviceNode" as const, value: {} } }, version: { revision: { value: 1n } }, state: TargetState.ACTIVE } } } };
 
 describe("project creation client", () => {
+  it("distinguishes padded POSIX roots from their unpadded siblings without changing extra-directory requirements", async () => {
+    const leaf = "\\repo ", serverPath = "/projects/" + leaf;
+    const selected = create(ProjectCreationDraftSchema, { backendId: "pi", serverPath });
+    const transport = createRouterTransport(router => router.service(TargetService, {
+      getProjectCreationReview: () => ({ ...review, requestedPath: serverPath, serverPath, existingDirectory: true,
+        displayName: JSON.stringify(leaf), repositoryUrl: "" })
+    }));
+    const client = createProjectCreationClient(transport, "owner", controller.signal);
+    expect((await client.review(selected)).serverPath).toBe(serverPath);
+    for (const invalid of [serverPath.trim(), "D:\\repo ", "/projects/../repo ", "/projects/\nrepo"])
+      await expect(client.review({ ...selected, serverPath: invalid })).rejects.toThrow("reviewed project");
+    await expect(client.review(create(ProjectCreationDraftSchema, { backendId: "pi", serverPath,
+      directories: [{ serverPath: "/extra ", access: 1 }] }))).rejects.toThrow("reviewed project");
+  });
   it.each(["wrong-parent", "wrong-destination", "another-repository", "invalid-review", "invalid-name", "unselected"])(
     "rejects a substituted creation preview before submission (%s)", async mode => {
       const transport = createRouterTransport(router => router.service(TargetService, {

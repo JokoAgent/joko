@@ -71,6 +71,20 @@ it("returns bounded service-native directory paths, parent and empty states with
   await expect(listProjectDirectories(root, aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
 });
 
+it.skipIf(process.platform === "win32")("selects padded and literal-backslash project roots without switching siblings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-project-browser-"));
+  roots.push(root);
+  const parent = await realpath(root), signal = new AbortController().signal;
+  for (const name of ["repo", "repo ", "\\repo ", " "]) {
+    const path = join(parent, name);
+    await mkdir(path);
+    await mkdir(join(path, name + "-child"));
+    expect(await listProjectDirectories(path, signal)).toMatchObject({
+      path, parentPath: parent, directories: [{ name: name + "-child", path: join(path, name + "-child") }]
+    });
+  }
+});
+
 it("marks large service directories as incomplete without loading an unbounded listing", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-project-browser-"));
   roots.push(root);

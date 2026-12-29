@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { projectCreationFolder, TaskControlPeerProjectQuerySchema, type ProjectRepository } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import { assertEmptyCloneDirectory, cloneProjectRepository, ProjectCloneError, type ProjectCloneProgress } from "@joko/worktree";
-import { canonicalProjectDirectory, projectRootConflicts } from "./project-directory-review.js";
+import { canonicalProjectRoot, projectRootConflicts } from "./project-directory-review.js";
 import { projectPage } from "./session-helper-projects.js";
 
 interface Request {
@@ -21,7 +21,7 @@ interface Request {
 const changed = () => new ProjectCloneError("changed");
 
 function available(request: Request, path: string, privateRoot: string | undefined) {
-  if (!canonicalProjectDirectory(path, request.redact) || process.platform !== "win32" && path.includes("\\")
+  if (!canonicalProjectRoot(path, request.redact)
     || projectRootConflicts(request.store, privateRoot, [path])) throw changed();
   for (const row of request.store.listTargets()) {
     if (!row.descriptor.remoteWorkspace && relative(row.descriptor.workspaceRoot, path) === "") throw changed();
@@ -69,7 +69,7 @@ export async function inspectProjectAllocation(request: Request, privateRoot: st
   }
   const projectsRoot = request.parentPath ?? (await projectPage(request.store,
     create(TaskControlPeerProjectQuerySchema, { limit: 1 }), request.check)).projectsRoot;
-  if (!canonicalProjectDirectory(projectsRoot, request.redact)) throw changed();
+  if (!canonicalProjectRoot(projectsRoot, request.redact)) throw changed();
   const base = projectCreationFolder(request.name || request.repository?.name || "Project");
   const requestedPath = join(projectsRoot, base);
   if (projectRootConflicts(request.store, privateRoot, [requestedPath])) throw changed();

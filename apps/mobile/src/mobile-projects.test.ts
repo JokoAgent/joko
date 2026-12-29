@@ -14,6 +14,14 @@ const target = create(TargetSchema, { targetId: "work", state: TargetState.ACTIV
   location: { kind: { case: "serviceNode", value: {} } } });
 
 describe("mobile project review", () => {
+  it("distinguishes padded service project siblings and treats POSIX backslashes literally", () => {
+    const directories = ["repo", "repo ", " ", "\\repo "].map(name => ({ name, path: "/home/user/" + name }));
+    const listing = create(ListProjectDirectoriesResponseSchema, { path: "/home/user", parentPath: "/home", directories });
+    expect(readMobileDirectoryPage(listing).directories).toMatchObject(directories);
+    expect(readMobileDirectoryPage({ ...listing, path: "/home/user/repo ", parentPath: "/home/user", directories: [] }).path)
+      .toBe("/home/user/repo ");
+    expect(() => readMobileDirectoryPage({ ...listing, path: "D:\\repo ", parentPath: "D:\\" })).toThrow();
+  });
   it("only exposes one active project with a matching workspace and current feature support", () => {
     const owner = create(SnapshotSchema, { targets: [target], workspaces: [{ workspaceId: "fs", targetId: "work", kind: WorkspaceKind.USER_PROJECT }] });
     expect(editableProject(owner, "work")?.revision).toBe(9n);
