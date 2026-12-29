@@ -4230,12 +4230,17 @@ describe("SessionHost", () => {
         prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" }
       });
       send("original");
+      // The owner directory is checked by real filesystem I/O before the
+      // first dispatch. Start the retry clock after that admission settles.
+      await fixture.host.currentQueueDrain(sessionId);
+      expect(adapter.prompts).toEqual(["original"]);
       await vi.advanceTimersByTimeAsync(4_000);
       expect(sleepWorkHeld).toHaveBeenLastCalledWith(sessionId, "original");
       expect(adapter.prompts).toEqual(["original", "original"]);
       expect(fixture.host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("provider-a");
       if (outcome === "superseded") send("replacement");
       held = false;
+      if (outcome === "superseded") await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(4_000);
       if (outcome === "superseded") {
         expect(adapter.prompts).toEqual(["original", "original", "replacement"]);
@@ -12315,6 +12320,7 @@ describe("SessionHost", () => {
         sessionId,
         prompt: { text: "be completely silent", images: [], files: [], mentions: [], disposition: "prompt" }
       });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(0);
       expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
       expect(fixture.store.getRun(queued.value.runId).descriptor.state).toBe("running");
@@ -12367,6 +12373,7 @@ describe("SessionHost", () => {
       const queued = fixture.host.enqueueInput({ operationId: "codex-silence", connection: fixture.connection, sessionId,
         ...(baseline === effort ? {} : { overrides: { effort } }),
         prompt: { text: "wait for native progress", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(0);
       expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
       if (effort === "medium") {
@@ -12410,6 +12417,8 @@ describe("SessionHost", () => {
         { sessionId, shareId: "share-1", shareGeneration: 1, memberId: "member-1", memberGeneration: 1, displayName: "Guest" });
       const queued = fixture.host.enqueueInput({ operationId, connection: fixture.connection, sessionId,
         prompt: { text: "work", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await fixture.host.currentQueueDrain(sessionId);
+      expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
       await vi.advanceTimersByTimeAsync(40);
       state = "asleep"; heldAt = Date.now();
       await vi.advanceTimersByTimeAsync(60);
@@ -12442,6 +12451,7 @@ describe("SessionHost", () => {
         targetId: "target-one", title: "Run silence delta", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
       const queued = fixture.host.enqueueInput({ operationId: "run-silence-delta", connection: fixture.connection, sessionId,
         prompt: { text: "observe durable progress", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(60);
       expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
       const runReads = vi.spyOn(fixture.store, "listRuns");
@@ -12486,6 +12496,7 @@ describe("SessionHost", () => {
         sessionId,
         prompt: { text: "remain busy after abort", images: [], files: [], mentions: [], disposition: "prompt" }
       });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(100);
       await vi.advanceTimersByTimeAsync(0);
@@ -12521,6 +12532,7 @@ describe("SessionHost", () => {
         sessionId,
         prompt: { text: "long healthy tool", images: [], files: [], mentions: [], disposition: "prompt" }
       });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(0);
 
       for (let index = 0; index < 3; index += 1) {
@@ -12560,6 +12572,7 @@ describe("SessionHost", () => {
         sessionId,
         prompt: { text: "wait explicitly", images: [], files: [], mentions: [], disposition: "prompt" }
       });
+      await fixture.host.currentQueueDrain(sessionId);
       await vi.advanceTimersByTimeAsync(0);
 
       adapter.requestExplicitInteraction("run-silence-question");
