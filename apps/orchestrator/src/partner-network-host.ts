@@ -342,8 +342,10 @@ export class PartnerNetworkHost {
       ...(request.decision ? { decision: { needsPlan: request.decision.needsPlan, steps: request.decision.steps.map(step => ({ actorId: step.actorId, task: step.task })) } } : {}) }));
   }
   publish(request: contract.PublishPartnerNetworkActorRequest, ownerId: string): contract.PartnerNetworkMessage {
-    const task = request.task;
+    const task = request.task, thread = request.threadReply;
     return networkMessage(this.storage.appendActorMessage({ roomId: request.roomId, ownerId, actorId: request.actorId, operationId: request.operationId, text: request.text,
+      ...(thread && { threadReply: { threadRootId: thread.threadRootId, mentionActorId: thread.mentionActorId,
+        actorAccessRevision: networkInteger(thread.actorAccessRevision), executionId: thread.executionId, executionLease: networkInteger(thread.executionLease) } }),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })),
       ...(task ? { task: { taskId: task.taskId, homeServerId: task.homeServerId, ownerId: task.ownerId, actorId: task.actorId, title: task.title, status: task.status,
         revision: networkInteger(task.revision), sessionId: task.sessionId, execution: networkInteger(task.execution), interactionKind: task.interactionKind, question: task.question } } : {}) }));

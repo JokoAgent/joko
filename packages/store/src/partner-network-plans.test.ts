@@ -23,6 +23,29 @@ function fixture() {
   return { db, store, room, ownerId, a, b, send, settle, current, manage, action, propose, advance: (ms: number) => { clock += ms; } };
 }
 describe("server-owned interactive work plans", () => {
+  it("binds a task's companion reply to the initiating owner turn and both original thread members", () => {
+    const f = fixture();
+    f.manage("reply-mode", "mentioned");
+    const root = f.send("Design"), other = f.send("Other topic");
+    const source = f.send("Ask for feedback", { threadRootId: root.id, mentions: [f.a] });
+    const job = f.store.claim(f.room.id, f.ownerId, f.a)!;
+    expect(job.sourceMessageId).toBe(source.id);
+    const threadReply = { threadRootId: root.id, mentionActorId: f.a, actorAccessRevision: f.room.members.find(actor => actor.id === f.b)!.accessRevision,
+      executionId: job.id, executionLease: job.lease };
+    const input = { roomId: f.room.id, operationId: "reply", ownerId: f.ownerId, actorId: f.b, text: "Reviewed", threadReply };
+    const reply = f.store.appendActorMessage(input);
+    expect(reply).toMatchObject({ threadRootId: root.id, mentions: [f.a], text: "Reviewed", authorId: f.b });
+    expect(f.store.appendActorMessage(input)).toEqual(reply);
+    const length = f.store.messages(f.room.id).length;
+    const changed = [{ threadRootId: other.id }, { mentionActorId: f.b }, { actorAccessRevision: threadReply.actorAccessRevision + 1 },
+      { executionLease: job.lease + 1 }, { executionId: "unknown-job" }];
+    for (const change of changed) expect(() => f.store.appendActorMessage({ ...input,
+      operationId: "rejected", threadReply: { ...threadReply, ...change } })).toThrow();
+    expect(f.store.messages(f.room.id)).toHaveLength(length);
+    expect(f.store.executions(f.room.id).some(item => item.sourceMessageId === reply.id)).toBe(false);
+    f.store.settle({ roomId: f.room.id, ownerId: f.ownerId, executionId: job.id, lease: job.lease, action: "complete", text: "", failureCode: "" });
+    expect(f.store.appendActorMessage({ ...input, operationId: "after-completion" })).toMatchObject({ threadRootId: root.id });
+  });
   it("keeps a plan's prompts and continuation under its original requester when a room admin acts", () => {
     const f = fixture(), digest = networkHash("moderator-link");
     f.store.invite({ operationId: "invite-moderator", roomId: f.room.id, actorId: f.ownerId,

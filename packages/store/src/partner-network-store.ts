@@ -824,7 +824,8 @@ export class PartnerNetworkStore {
     }
   }
   /** Service-owned task publications never wake a group lane or replay a native effect. */
-  appendActorMessage(input: { roomId: string; ownerId: string; actorId: string; operationId: string; text: string; attachments?: readonly NetworkAttachment[]; task?: NetworkTaskCard }): NetworkMessage {
+  appendActorMessage(input: { roomId: string; ownerId: string; actorId: string; operationId: string; text: string; attachments?: readonly NetworkAttachment[]; task?: NetworkTaskCard;
+    threadReply?: { threadRootId: string; mentionActorId: string; actorAccessRevision: number; executionId: string; executionLease: number } }): NetworkMessage {
     this.assertJoined(input.roomId, input.ownerId);
     return this.operation(input.roomId, input.ownerId, input.operationId, input, () => {
       const { room } = this.assertJoined(input.roomId, input.ownerId); this.#active(room);
@@ -832,6 +833,22 @@ export class PartnerNetworkStore {
       if (!actor) throw new PartnerNetworkStoreError("denied");
       const text = networkText(input.text, 24_000, true), attachments = input.attachments ?? [];
       if (!text.trim() && !attachments.length && !input.task || attachments.length > 20) throw new PartnerNetworkStoreError("invalid");
+      const thread = input.threadReply;
+      if (thread) {
+        const job = this.#get<NetworkExecution>(room.id, `execution:${networkIdentity(thread.executionId)}`);
+        const speaker = room.members.find(member => member.id === thread.mentionActorId && member.kind === "partner"
+          && member.state === "joined" && member.ownerId === input.ownerId);
+        if (input.task || attachments.length || !job || !speaker || actor.accessRevision !== thread.actorAccessRevision
+          || speaker.accessRevision !== job.accessRevision || job.actorId !== speaker.id || job.lease !== thread.executionLease
+          || job.kind !== "reply" || job.accessMode !== "owner" || job.requesterId !== input.ownerId
+          || job.status !== "completed" && (job.status !== "running" || job.leaseExpiresAt <= this.now())) {
+          throw new PartnerNetworkStoreError("denied");
+        }
+        const source = this.message(room.id, job.sourceMessageId), root = this.message(room.id, networkIdentity(thread.threadRootId));
+        if (source.deleted || root.deleted || root.threadRootId || root.locked || networkReplyThread(source) !== root.id) {
+          throw new PartnerNetworkStoreError("denied");
+        }
+      }
       for (const attachment of attachments) { const saved = this.media(room.id, attachment.id);
         if (!saved.complete || saved.actorId !== input.ownerId || networkHash(saved.attachment) !== networkHash(attachment)) throw new PartnerNetworkStoreError("denied"); }
       if (input.task) { const card = input.task;
@@ -843,7 +860,8 @@ export class PartnerNetworkStore {
         networkText(card.title, 120); networkText(card.question, 16_000, true);
       }
       const owner = this.member(room, actor.ownerId), message = this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text,
-        mentions: [], threadRootId: "", quoteId: "", attachments: [...attachments], kind: input.task ? "task" : "message", ...(input.task ? { task: clone(input.task) } : {}) });
+        mentions: thread ? [thread.mentionActorId] : [], threadRootId: thread?.threadRootId ?? "", quoteId: "",
+        attachments: [...attachments], kind: input.task ? "task" : "message", ...(input.task ? { task: clone(input.task) } : {}) });
       this.#save(room); return message;
     });
   }

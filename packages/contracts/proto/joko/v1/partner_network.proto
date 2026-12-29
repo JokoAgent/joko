@@ -381,7 +381,24 @@ message SettlePartnerNetworkRequest {
   repeated PartnerNetworkAttachmentLink attachment_links = 12;
 }
 message SettlePartnerNetworkResponse { PartnerNetworkExecution execution = 1; }
-message PublishPartnerNetworkActorRequest { string room_id = 1; string actor_id = 2; string operation_id = 3; string text = 4; repeated PartnerNetworkAttachment attachments = 5; PartnerNetworkTaskCard task = 6; }
+// A task reply stays on the thread from the initiating companion's owner turn.
+// The room authority rechecks both companion grants against that turn.
+message PartnerNetworkThreadReply {
+  string thread_root_id = 1;
+  string mention_actor_id = 2;
+  uint64 actor_access_revision = 3;
+  string execution_id = 4;
+  uint64 execution_lease = 5;
+}
+message PublishPartnerNetworkActorRequest {
+  string room_id = 1;
+  string actor_id = 2;
+  string operation_id = 3;
+  string text = 4;
+  repeated PartnerNetworkAttachment attachments = 5;
+  PartnerNetworkTaskCard task = 6;
+  PartnerNetworkThreadReply thread_reply = 7;
+}
 message GetPartnerNetworkExecutionRequest { string room_id = 1; string execution_id = 2; uint64 lease = 3; }
 message PlanPartnerNetworkResponse { PartnerNetworkPlan plan = 1; PartnerNetworkSnapshot snapshot = 2; }
 // These controls exist only on the companion owner's normal paired connection.
