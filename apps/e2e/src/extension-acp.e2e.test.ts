@@ -853,7 +853,15 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
         expect(events.filter(event => event.payload?.kind.case === "terminalError")).toMatchObject([{
           payload: { kind: { value: { error: { code, providerHttpStatus: 429 } } } }
         }]);
-        expect(events.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
+        const settled = store.listEvents({ sessionId, runId: run!.runId }).filter(event => event.payload.type === "done");
+        expect(settled).toMatchObject([{ payload: { outcome: "failed" } }]);
+        // Failed settlements carry the original Run error in runChanged.
+        // runDone is reserved for successful completions.
+        expect(events.filter(event => event.eventId === settled[0]!.id)).toMatchObject([{
+          payload: { kind: { case: "runChanged", value: { run: { runId: run!.runId, state: RunState.FAILED,
+            error: { code, providerHttpStatus: 429, retryable: false } } } } }
+        }]);
+        expect(events.some(event => event.payload?.kind.case === "runDone" || event.payload?.kind.case === "runAborted")).toBe(false);
         expect(JSON.stringify(events, (_, v) => typeof v === "bigint" ? v.toString() : v)).not.toMatch(/hidden-old-model|private-native-text/u);
       }
       const next = await terminalRun(await send("after-engine-error"));
