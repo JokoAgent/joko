@@ -279,7 +279,7 @@ export class PartnerNetworkHome {
       || !room.members.some(actor => actor.id === row.memberId && actor.state === "joined" && ["owner", "admin"].includes(actor.role))
       || snapshot.pendingApplications.some(item => item.roomId !== room.id || !item.id || item.state !== "pending" || item.note.length > 200))) throw invalid();
     const current = this.#public(row);
-    if (room.revision < current.revision || room.revision === current.revision && room.removedFromList !== current.removedFromList) {
+    if (contract.olderPartnerRoom(room, current) || room.revision === current.revision && room.removedFromList !== current.removedFromList) {
       throw new ConnectError("Refresh this conversation.", Code.Aborted);
     }
     // Keep the messages and the directory at the same authority revision across the asynchronous disk write.
@@ -381,7 +381,7 @@ export class PartnerNetworkHome {
       }
     }
     // A replayed mutation receipt may precede a later list change. Never persist it over the newer directory.
-    if (result.room.revision < this.#public(row).revision) return this.#public(row);
+    if (contract.olderPartnerRoom(result.room, this.#public(row))) return this.#public(row);
     await this.#saveChange(row, before, request, result.room);
     this.#check(auth); return this.#public(row);
   }

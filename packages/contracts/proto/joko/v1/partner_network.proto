@@ -177,6 +177,8 @@ message PartnerNetworkRoom {
   // Empty when off. This is a virtual speaker, never a companion grant.
   string assistant_id = 45;
   optional uint32 assistant_revision = 46;
+  // Only this member's main and thread read cursors. Reading never edits the room.
+  uint64 reader_revision = 47;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

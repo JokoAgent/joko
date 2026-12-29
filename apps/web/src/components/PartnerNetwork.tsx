@@ -646,7 +646,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         if (edit) setTopicEdit(undefined);
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
         const updated = result.room;
-        setSnapshot(previous => previous?.room && previous.room.revision > updated.revision ? previous
+        setSnapshot(previous => previous?.room && wire.olderPartnerRoom(updated, previous.room) ? previous
           : previous ? { ...previous, room: updated } : create(wire.PartnerNetworkSnapshotSchema, { room: updated }));
         if (action === "leave" || action === "remove-list") controller.navigate({ kind: "partners" }); else await read();
       } }
@@ -844,7 +844,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const result = await api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-failures-read", seenFailures }, { signal });
       if (signal.aborted || result.room?.id !== room.id || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
       failureReads.confirm(result.room.revision);
-      setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
+      setSnapshot(previous => previous?.room && !wire.olderPartnerRoom(result.room!, previous.room)
         ? create(wire.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
     finally { release(); }

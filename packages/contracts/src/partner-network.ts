@@ -5,6 +5,12 @@ import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.j
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 import { groupMessageCopyText } from "./partner-group-quotes.js";
 
+/** Compare two projections of the same membership. Cursor updates do not change the room revision. */
+export function olderPartnerRoom(candidate: PartnerNetworkRoom, current: PartnerNetworkRoom): boolean {
+  return candidate.revision < current.revision
+    || candidate.revision === current.revision && candidate.readerRevision < current.readerRevision;
+}
+
 /** Check a membership receipt, never the limited public invitation preview. */
 export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
   if (!room.id || !room.hostServerId || !room.selfId || room.revision <= 0n

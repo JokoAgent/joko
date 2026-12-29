@@ -1847,6 +1847,44 @@ describe("Built-in conversation authority and execution", () => {
     expect(reopened.directory()[0]).toMatchObject({ removedFromList: true, revision: hidden.revision + 2n });
   });
 
+  it("keeps a reader's newer position through a late snapshot and a replay without retiring a reviewed topic", async () => {
+    const f = await fixture(), roomId = f.room.id, target = { roomId, joinId: f.joined.joinId };
+    await f.manage("chat-mode", "", "topic");
+    const root = (await f.owner.sendPartnerNetwork({ operationId: "cursor-root", roomId, topicPost: true,
+      text: "Original report", topicTitle: "Original" })).message!;
+    const second = (await f.owner.sendPartnerNetwork({ operationId: "cursor-second", roomId, topicPost: true,
+      text: "Next report", topicTitle: "Next" })).message!;
+    const reviewed = (await f.owner.getPartnerNetwork({ roomId })).snapshot!.room!;
+    const viewed = (throughSequence: bigint) => create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "mark-read", operationId: `read-${throughSequence}`, throughSequence });
+    let home: PartnerNetworkHome;
+    const connect = (options: PartnerNetworkRemoteOptions) => {
+      const remote = createPartnerNetworkRemote(options);
+      return { ...remote, client: { ...remote.client,
+        getPartnerNetwork: async (...args: Parameters<typeof remote.client.getPartnerNetwork>) => {
+          const late = await remote.client.getPartnerNetwork(...args);
+          await home.manage(viewed(second.sequence), authority());
+          return late;
+        }
+      } };
+    };
+    home = new PartnerNetworkHome({ ...f.foreignOptions, connect }); await home.initialize(); cleanups.push(() => home.close());
+    const first = await home.manage(viewed(root.sequence), authority());
+    expect(first).toMatchObject({ readSequence: root.sequence, revision: reviewed.revision, readerRevision: 1n, unread: true });
+    await expect(home.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).rejects.toMatchObject({ code: Code.Aborted });
+    const latest = { readSequence: second.sequence, revision: reviewed.revision, readerRevision: 2n, unread: false };
+    expect(await home.manage(viewed(root.sequence), authority())).toMatchObject(latest);
+    const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
+    expect(reopened.directory()).toMatchObject([latest]);
+    const locked = await f.owner.managePartnerNetwork({ operationId: "lock-after-read", roomId,
+      action: "lock-topic", value: root.id, expectedRevision: reviewed.revision });
+    expect(locked.room).toMatchObject({ revision: reviewed.revision + 1n, readerRevision: 0n });
+    await expect(f.owner.managePartnerNetwork({ operationId: "stale-title", roomId, action: "rename-topic",
+      threadRootId: root.id, value: "New", expectedRevision: reviewed.revision })).rejects.toMatchObject({ code: Code.Aborted });
+    await f.manage("remove-member", f.joined.selfId);
+    await expect(home.manage(viewed(second.sequence), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
   it("reads and follows a Thread as the original human across paired readers without changing the main read position", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const root = (await f.owner.sendPartnerNetwork({ operationId: "read-root", roomId: f.room.id, text: "Read source", mentions: [actor.id] })).message!;

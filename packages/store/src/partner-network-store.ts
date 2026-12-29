@@ -11,7 +11,7 @@ export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
   guestAccess: "none" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number; description: string; nickname: string;
-  credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
+  credentialDigest: string; readSequence: number; readerRevision: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
   lastPostAt?: number; lastReplyAt?: number;
@@ -105,7 +105,7 @@ function groupAssistant(room: NetworkRoom, requesterId: string): NetworkActor | 
   if (!owner || !room.assistantEnabled || !room.assistantRevision) return undefined;
   return { id: NETWORK_ASSISTANT_ID, kind: "partner", name: "Joko", ownerId: owner.id, homeServerId: owner.homeServerId,
     partnerId: "", role: "member", state: "joined", guestAccess: "none", accessRevision: room.assistantRevision, description: "",
-    nickname: "", credentialDigest: "", readSequence: 0, unreadSequence: 0, removedFromList: false };
+    nickname: "", credentialDigest: "", readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false };
 }
 
 export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: NetworkActor, requesterId: string): boolean {
@@ -220,6 +220,7 @@ export class PartnerNetworkStore {
           && validIdleGuestReplyLimit(member.guestRequests.idleReplyLimit))
         && (member.avatarSha256 === undefined || member.state === "joined" && /^[a-f0-9]{64}$/u.test(member.avatarSha256))
         && validIdleGuestReplyLimit(member.guestReplyCount)
+        && Number.isSafeInteger(member.readerRevision) && member.readerRevision >= 0
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
     const accepted = clone(room);
@@ -289,7 +290,7 @@ export class PartnerNetworkStore {
         assistantEnabled: input.enableAssistant === true, assistantRevision: 1,
         hostOrigin: input.origin, revision: 1, state: "active", latestSequence: 0, replyMode: "all", speakingMode: "auto", singleSpeaker: input.singleSpeaker !== false, updatedAt: this.now(),
         members: [{ id: actorId, kind: "human", name: networkText(input.displayName.trim(), 128), ownerId: actorId, homeServerId: input.serverId, partnerId: "",
-          role: "owner", state: "joined", guestAccess: "none", accessRevision: 1, description: "", nickname: "", credentialDigest: "", readSequence: 0, unreadSequence: 0, removedFromList: false }] };
+          role: "owner", state: "joined", guestAccess: "none", accessRevision: 1, description: "", nickname: "", credentialDigest: "", readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false }] };
       for (const partner of input.partners) this.#addPartner(room, actorId, partner);
       return this.#put("host", `room:${room.id}`, room);
     });
@@ -368,7 +369,7 @@ export class PartnerNetworkStore {
     const actor: NetworkActor = { id: actorId, kind: "human", ownerId: actorId, homeServerId: networkIdentity(input.homeServerId), partnerId: "", name: networkText(input.displayName.trim(), 128),
       role: "member", state: "joined", guestAccess: "none", accessRevision: (previous?.accessRevision ?? 0) + 1, description: "", nickname: "", credentialDigest: input.credentialDigest,
       ...(previous?.lastPostAt ? { lastPostAt: previous.lastPostAt } : {}), ...(previous?.lastReplyAt ? { lastReplyAt: previous.lastReplyAt } : {}),
-      readSequence: room.latestSequence, unreadSequence: room.latestSequence, removedFromList: false };
+      readSequence: room.latestSequence, readerRevision: 0, unreadSequence: room.latestSequence, removedFromList: false };
     room.members = room.members.filter(member => member.id !== actorId); room.members.push(actor); this.#capacity(room);
     if (!link.reusable) this.#put("host", `link:${link.digest}`, { ...link, state: "consumed" });
     const event = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "", mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "member-joined", eventActorId: actor.id });
@@ -437,7 +438,7 @@ export class PartnerNetworkStore {
     room.members = room.members.filter(actor => actor.id !== actorId);
     room.members.push({ id: actorId, kind: "partner", name: networkText(partner.name, 128), description: networkText(partner.description, 8000, true), ownerId,
       homeServerId: owner.homeServerId, partnerId: networkIdentity(partner.id), role: "member", state: "joined", guestAccess: "chat", accessRevision: (previous?.accessRevision ?? 0) + 1,
-      nickname: "", credentialDigest: "", readSequence: 0, unreadSequence: 0, removedFromList: false }); this.#capacity(room);
+      nickname: "", credentialDigest: "", readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false }); this.#capacity(room);
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
@@ -475,7 +476,12 @@ export class PartnerNetworkStore {
         return this.#save(room);
       }
       if (["mark-read", "follow-thread"].includes(input.action)) {
-        this.#writeReader(room, actor, input); return this.#save(room);
+        const previous = actor.readerRevision;
+        this.#writeReader(room, actor, input);
+        if (input.action === "follow-thread") return this.#save(room);
+        // A visible message acknowledges only this reader. Keep the revision
+        // that was just displayed for a simultaneous topic or settings edit.
+        return actor.readerRevision === previous ? room : this.#put("host", `room:${room.id}`, room);
       }
       this.#revision(room, input.expectedRevision);
       if (["rename", "archive", "restore", "dissolve", "remove-member", "set-role", "member-invites", "member-partners", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
@@ -696,7 +702,8 @@ export class PartnerNetworkStore {
     if (!Number.isSafeInteger(through) || through < 0 || through > room.latestSequence) throw new PartnerNetworkStoreError("invalid");
     if (!rootId) {
       if (input.action !== "mark-read" || input.following !== undefined) throw new PartnerNetworkStoreError("invalid");
-      actor.readSequence = Math.max(actor.readSequence, through); return;
+      if (through > actor.readSequence) { actor.readSequence = through; actor.readerRevision++; }
+      return;
     }
     const root = this.message(room.id, rootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
     const reader = this.reader(room.id, actor.id, rootId);
@@ -706,7 +713,10 @@ export class PartnerNetworkStore {
       this.#put(room.id, `read:${networkHash([actor.id, rootId])}`, { ...reader, following: input.following }); return;
     }
     if (through > 0 && !this.messages(room.id).some(message => message.sequence === through && (message.id === rootId || message.threadRootId === rootId))) throw new PartnerNetworkStoreError("invalid");
-    this.#put(room.id, `read:${networkHash([actor.id, rootId])}`, { ...reader, readSequence: Math.max(reader.readSequence, through) });
+    if (through > reader.readSequence) {
+      this.#put(room.id, `read:${networkHash([actor.id, rootId])}`, { ...reader, readSequence: through });
+      actor.readerRevision++;
+    }
   }
   hasUnread(roomId: string, actorId: string): boolean {
     this.assertJoined(roomId, actorId);

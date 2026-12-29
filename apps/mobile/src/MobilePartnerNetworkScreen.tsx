@@ -488,8 +488,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         if (["leave", "remove-list", "archive"].includes(type)) selectRoom();
         else {
           const updated = response.room;
-          setSelected(previous => previous?.revision && previous.revision > updated.revision ? previous : updated);
-          setSnapshot(previous => previous?.room && previous.room.revision <= updated.revision ? { ...previous, room: updated } : previous);
+          setSelected(previous => previous && contract.olderPartnerRoom(updated, previous) ? previous : updated);
+          setSnapshot(previous => previous?.room && !contract.olderPartnerRoom(updated, previous.room) ? { ...previous, room: updated } : previous);
           await load();
         }
       } }
@@ -812,7 +812,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (roomSignal.aborted || apiRef.current?.ownerKey !== api.ownerKey || result.room?.id !== room.id
         || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
       failureReads.confirm(result.room.revision);
-      setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
+      setSnapshot(previous => previous?.room && !contract.olderPartnerRoom(result.room!, previous.room)
         ? create(contract.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }
     finally { release(); }

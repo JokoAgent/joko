@@ -506,6 +506,64 @@ describe("mounted Partner collaboration product chain", () => {
     ]);
   });
 
+  mountedIt("renames a locked topic on its original group and confirms hiding it across the owner's devices", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = (await fixture.pair("Group owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({
+      operationId: crypto.randomUUID(), name: "Team topics", displayName: "Owner"
+    })).room, "group");
+    const roomId = room.id;
+    await owner.managePartnerNetwork({ operationId: crypto.randomUUID(), roomId, action: "chat-mode",
+      value: "topic", expectedRevision: room.revision });
+    const post = required((await owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId,
+      topicPost: true, topicTitle: "Original topic", text: "Keep the original report." })).message, "topic");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    await pairPartnerBrowser(page, fixture, "Topic editor");
+    const managed = (action: string) => page.waitForResponse(response => response.url().endsWith("/ManagePartnerNetwork")
+      && fromBinary(ManagePartnerNetworkRequestSchema, response.request().postDataBuffer()!).action === action);
+    const [read] = await Promise.all([managed("mark-read"),
+      page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click()]);
+    expect(read.ok()).toBe(true);
+    const root = page.locator(`.partner-network-main article[data-rendered-share-message-id="${post.id}"]`);
+    const button = (name: string) => root.getByRole("button", { name, exact: true });
+    const [confirmation] = await Promise.all([managed("lock-topic"), button("Lock topic").click()]);
+    expect(confirmation.ok(), confirmation.ok() ? "" : await confirmation.text()).toBe(true);
+    const current = required((await owner.getPartnerNetwork({ roomId })).snapshot, "locked topic");
+    const locked = required(current.room, "locked topic revision");
+    expect(current.messages.find(row => row.id === post.id)?.locked).toBe(true);
+    await button("Unlock topic").waitFor();
+    await button("Rename topic").click();
+    const title = root.getByRole("textbox", { name: "New topic title" });
+    expect(await title.inputValue()).toBe(post.topicTitle);
+    await title.fill("  Release   notes  ");
+    const [saved] = await Promise.all([managed("rename-topic"), button("Save").click()]);
+    expect(saved.ok()).toBe(true);
+    expect(fromBinary(ManagePartnerNetworkRequestSchema, saved.request().postDataBuffer()!)).toMatchObject({
+      action: "rename-topic", roomId, threadRootId: post.id, value: "Release notes", expectedRevision: locked.revision
+    });
+    await root.getByRole("heading", { name: "Release notes", exact: true }).waitFor();
+    await button("Unlock topic").waitFor();
+    const snapshot = required((await owner.getPartnerNetwork({ roomId })).snapshot, "renamed topic");
+    expect(snapshot.messages.find(row => row.id === post.id)).toMatchObject({
+      text: post.text, authorId: post.authorId, topicTitle: "Release notes", locked: true
+    });
+    await page.getByRole("button", { name: "Group settings", exact: true }).click();
+    const hide = page.getByRole("dialog", { name: "Group settings", exact: true })
+      .getByRole("button", { name: "Hide on all my devices", exact: true });
+    let warning = "";
+    page.once("dialog", async dialog => { warning = dialog.message(); await dialog.dismiss(); });
+    await hide.click();
+    expect(warning).toContain("all your paired devices");
+    expect((await owner.listPartnerNetwork({})).rooms[0]).toMatchObject({ id: roomId, removedFromList: false });
+    page.once("dialog", dialog => dialog.accept());
+    await hide.click();
+    await waitFor(() => owner.listPartnerNetwork({}), value => value.rooms.some(row => row.id === roomId
+      && row.removedFromList && row.selfId === room.selfId && row.state === "active"), "hidden group on original connection");
+    await page.locator(".partner-network-section").getByRole("button", { name: "Hidden groups", exact: true }).click();
+    await page.getByRole("button", { name: "Restore to list · " + room.name, exact: true }).waitFor();
+  });
+
   mountedIt("opens the same group in both windows when its creation confirmations arrive in reverse order", { timeout: 120_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const node = fixture, device = "Group Web", name = "Overlapping group creation";

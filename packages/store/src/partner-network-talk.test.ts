@@ -104,15 +104,22 @@ describe("authority-owned single-speaker groups", () => {
   it("keeps each human's thread read and explicit follow independent from the main chat and across readers", () => {
     const f = fixture(1), guest = f.join(), a = f.actors[0]!.id, root = f.send("Root", [a]); f.settle(a);
     const reply = f.send("Reply mentioning Guest", [guest], root.id), through = reply.sequence;
+    const observed = f.current();
     f.manage("mark-read", guest, { throughSequence: f.current().latestSequence });
+    expect(f.current().revision).toBe(observed.revision);
+    expect(f.current().members.find(actor => actor.id === guest)?.readerRevision).toBe(1);
+    expect(f.current().members.find(actor => actor.id === f.ownerId)?.readerRevision).toBe(0);
     expect(f.store.reader(f.room.id, guest, root.id)).toMatchObject({ readSequence: 0, following: false });
     f.manage("follow-thread", guest, { threadRootId: root.id, throughSequence: through, following: true });
     expect(f.store.reader(f.room.id, guest, root.id)).toMatchObject({ readSequence: 0, following: true });
+    const expectedRevision = f.current().revision;
     f.manage("mark-read", guest, { threadRootId: root.id, throughSequence: through });
     f.manage("mark-read", guest, { threadRootId: root.id, throughSequence: root.sequence });
+    expect(f.current().members.find(actor => actor.id === guest)?.readerRevision).toBe(2);
     const secondDevice = new PartnerNetworkStore(f.db); expect(secondDevice.reader(f.room.id, guest, root.id)).toMatchObject({ readSequence: through, following: true });
     expect(secondDevice.reader(f.room.id, f.ownerId, root.id)).toMatchObject({ readSequence: 0, following: false });
-    f.manage("remove-member", f.ownerId, { targetId: guest });
+    f.manage("remove-member", f.ownerId, { targetId: guest, expectedRevision });
+    expect(() => f.manage("rename", f.ownerId, { value: "Stale", expectedRevision })).toThrow();
     expect(() => secondDevice.reader(f.room.id, guest, root.id)).toThrow();
   });
 });
