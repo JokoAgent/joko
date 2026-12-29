@@ -740,6 +740,43 @@ describe("SessionHost", () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it.each(["resume", "retired"] as const)("rechecks the original MCP App and dispatches once after an execution pause (%s)", async mode => {
+    const { host, store, connection, adapter } = await createFixture();
+    const { sessionId } = (await host.createSession({ operationId: "page-create", connection,
+      targetId: "target-one", title: "Application page", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const pause = (value: boolean) => applyQueueAction(store, host, sessionId, "sender", "", { case: "setPaused", value }, () => {});
+    const sent = vi.spyOn(adapter, "send"), lifetime = new AbortController();
+    const permission = host.authorizeMcpAppTool(sessionId, "server", "submit", {}, lifetime.signal).then(() => "approved", () => "closed");
+    await eventually(() => store.listInteractions({ sessionId, status: "open" }).length === 1);
+    const opened = store.listInteractions({ sessionId, status: "open" })[0]!;
+    const guard = Object.assign(async () => { lifetime.signal.throwIfAborted(); }, { signal: lifetime.signal });
+    await host.enqueueMcpAppMessage(sessionId, "server", [{ type: "text", text: "original" }], guard);
+    const queued = store.listQueueItems({ sessionId, states: ["accepted"] })[0]!;
+    await pause(true);
+    expect(store.getQueueControl(sessionId).executionPaused).toBe(true);
+    const answer = () => host.resolveInteraction(opened.id, opened.generation,
+      { kind: "permission", decision: "allow_once" }, "page-decision", undefined, connection.id);
+    answer();
+    expect(answer).toThrow(InvalidStateTransitionError);
+    await host.currentQueueDrain(sessionId);
+    expect(await Promise.race([permission, Promise.resolve("paused")])).toBe("paused");
+    expect(store.getQueueItem(queued.id).state).toBe("accepted");
+    expect(sent).not.toHaveBeenCalled();
+    if (mode === "retired") lifetime.abort();
+    await pause(false);
+    await expect(permission).resolves.toBe(mode === "retired" ? "closed" : "approved");
+    if (mode === "retired") {
+      await eventually(() => store.getQueueItem(queued.id).state === "failed");
+      expect(store.getQueueItem(queued.id).error?.code).toBe("APPLICATION_INPUT_EXPIRED");
+      expect(sent).not.toHaveBeenCalled();
+    } else {
+      await eventually(() => sent.mock.calls.length === 1 && store.getQueueItem(queued.id).state !== "dispatching");
+      expect(sent.mock.calls[0]![0].text).toContain("original");
+      expect(sent).toHaveBeenCalledOnce();
+    }
+    expect(store.listQueueItems({ sessionId }).map(item => item.id)).toEqual([queued.id]);
+  });
+
   it("uses ordinary owner approval and exact MCP policy identity for application tools", async () => {
     const f = await createFixture();
     const { sessionId } = (await f.host.createSession({ operationId: "app-permission-create", connection: f.connection,
