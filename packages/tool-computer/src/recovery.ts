@@ -12,6 +12,7 @@ export interface ComputerRediscoveryWindowSummary {
   readonly app_name?: string;
   readonly bundle_id?: string;
   readonly is_on_screen?: boolean;
+  readonly identity?: { readonly kind: string };
 }
 
 export interface ComputerRecoveryDiscovery {
@@ -84,6 +85,43 @@ export function isAppControlDenied(value: unknown): boolean {
   ].some((text) => typeof text === "string" && AX_API_DISABLED_RE.test(text));
 }
 
+export function isAppNameResolutionFailure(
+  args: Readonly<Record<string, unknown>>,
+  failure: Readonly<Record<string, unknown>> | undefined
+): args is Record<string, unknown> & { name: string } {
+  if (!failure || args["bundle_id"] !== undefined || typeof args["name"] !== "string" || !args["name"].trim()) return false;
+  const code = failure["errorCode"] ?? failure["code"];
+  return code === "APP_NOT_INSTALLED" || ((code === undefined || code === "COMPUTER_DRIVER_ERROR")
+    && typeof failure["message"] === "string" && /^No installed macOS app found (?:for |with )?name\b/iu.test(failure["message"]));
+}
+
+export function canLocateRunningApp(args: Readonly<Record<string, unknown>>): boolean {
+  return args["creates_new_application_instance"] !== true
+    && args["electron_debugging_port"] === undefined && args["webkit_inspector_port"] === undefined
+    && ["urls", "additional_arguments"].every(key => !Array.isArray(args[key]) || args[key].length === 0);
+}
+
+export function uniqueInstalledBundle(name: string, apps: unknown): string | undefined {
+  if (!Array.isArray(apps)) return;
+  const normalized = name.trim().toLowerCase();
+  const matches = apps.filter(app => isRecord(app) && typeof app["name"] === "string" && app["name"].trim().toLowerCase() === normalized);
+  const bundle = matches.length === 1 ? matches[0]["bundle_id"] : undefined;
+  return typeof bundle === "string" && bundle.trim() ? bundle : undefined;
+}
+
+export function matchingAppWindows(name: string, windows: unknown): readonly Readonly<Record<string, unknown>>[] {
+  if (!Array.isArray(windows)) return [];
+  const normalized = name.trim().toLowerCase();
+  return windows.filter(window => {
+    if (!isRecord(window)) return false;
+    const pid = window["pid"];
+    const processName = isRecord(window["process"]) ? window["process"]["name"] : undefined;
+    const label = processName ?? window["app_name"];
+    return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0
+      && typeof label === "string" && label.trim().toLowerCase() === normalized;
+  });
+}
+
 export function compactWindowDiscovery(
   discovery: {
     readonly ok: boolean;
@@ -118,7 +156,9 @@ export function compactWindowDiscovery(
       : typeof item["on_screen"] === "boolean"
         ? item["on_screen"]
         : undefined;
+    const kind = isRecord(item["identity"]) ? item["identity"]["kind"] : undefined;
     windows.push({
+      ...(typeof kind === "string" ? { identity: { kind: kind.slice(0, 64) } } : {}),
       ...(pid === undefined ? {} : { pid }),
       ...(windowId === undefined ? {} : { window_id: windowId }),
       ...(title === undefined ? {} : { title }),

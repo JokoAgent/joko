@@ -3772,6 +3772,195 @@ describe("public computer automation surface", () => {
     }
   });
 
+  describe("application name recovery", () => {
+    const missing = { isError: true, structuredContent: { code: "APP_NOT_INSTALLED", message: "no match" } };
+    const installed = { name: " Simulator ", bundle_id: "com.example.simulator", pid: 89 };
+    const setUp = async (callTool: NonNullable<FakeConnectionOptions["callTool"]>, isScreenLocked = () => false) => {
+      const tools = modernDriverCatalog().map(tool => tool.name === "launch_app" ? {
+        ...tool, inputSchema: { ...tool.inputSchema, properties: {
+          ...tool.inputSchema["properties"] as Record<string, unknown>, electron_debugging_port: { type: "integer" }
+        } }
+      } : tool);
+      const connection = new FakeConnection({ listTools: async () => ({ tools }), callTool });
+      const runtime = new ComputerRuntime({ platform: "darwin" });
+      vi.spyOn(runtime, "enrichWindows").mockImplementation(async value => value);
+      const provider = new UndecoratedComputerToolProvider({
+        runtime, allowedPids: [], isScreenLocked, connectionFactory: connectionHarness([connection]).factory
+      });
+      const fence = await provider.openSession("app-name");
+      return { provider, fence, calls: connection.callRequests };
+    };
+
+    it.each(["success", "refused", "unknown"])("retries one exact bundle with all launch options, then stops on %s", async outcome => {
+      const { provider, fence, calls } = await setUp(async (name, args) => {
+        if (name === "list_apps") return { structuredContent: { apps: [
+          { name: "Simulator Preview", bundle_id: "preview" }, { ...installed, command: "secret" }
+        ] } };
+        if (!args["bundle_id"]) throw Object.assign(new Error("not registered"), { code: "APP_NOT_INSTALLED" });
+        if (outcome === "unknown") throw Object.assign(new Error("timed out"), { outcomeUnknown: true });
+        return outcome === "refused" ? missing : { structuredContent: { pid: 9, launched: true } };
+      });
+      try {
+        const input = {
+          name: "simulator", urls: ["https://example.test"], creates_new_application_instance: true,
+          additional_arguments: ["--safe"], webkit_inspector_port: 8888
+        };
+        const result = await provider.callTool(fence, "launch_app", input);
+        expect(calls.map(call => call.name)).toEqual([
+          "launch_app", "list_apps", "launch_app", ...(outcome === "unknown" ? ["end_session"] : [])
+        ]);
+        expect(calls[2]?.arguments).toMatchObject({ ...input, bundle_id: installed.bundle_id });
+        expect(result.structuredContent).toMatchObject({
+          ...(outcome === "success" ? { pid: 9, launched: true } :
+            { errorCode: outcome === "unknown" ? "ACTION_OUTCOME_UNKNOWN" : "APP_NOT_INSTALLED" }),
+          recovery: {
+            resolved_bundle_id: installed.bundle_id, discovery: { tool: "list_apps", ok: true },
+            ...(outcome === "success" ? {} : { retry_exhausted: true })
+          }
+        });
+        expect(result.isError === true).toBe(outcome !== "success");
+        expect(JSON.stringify(result)).not.toContain("secret");
+      } finally { await provider.closeAll(); }
+    });
+
+    it.each([1, 2])("locates only a single running process across windows, with %i matching PIDs", async count => {
+      const { provider, fence, calls } = await setUp(async name => {
+        if (name === "launch_app") throw new Error("No installed macOS app found with name Simulator");
+        if (name === "list_apps") return { structuredContent: { apps: [installed, installed] } };
+        if (name === "list_windows") return { structuredContent: { windows: [
+          { pid: 8, window_id: 1, title: "Phone", process: { name: "simulator", command: "secret" },
+            identity: { kind: "unknown", workspace_root: "secret" } },
+          { pid: count === 1 ? 8 : 9, window_id: 2, app_name: " SIMULATOR " },
+          { pid: 10, window_id: 3, title: "Simulator", app_name: "Simulator", process: { name: "Browser" } },
+          { pid: 11, window_id: 4, title: "Simulator" }, { pid: 0, app_name: "Simulator" }
+        ] } };
+        return { structuredContent: { ok: true } };
+      });
+      try {
+        const result = await provider.callTool(fence, "launch_app", { name: "Simulator", urls: [], additional_arguments: [] });
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "list_apps", "list_windows"]);
+        expect(calls[2]?.arguments["session"]).toBeTruthy();
+        expect(JSON.stringify(result)).not.toContain("secret");
+        expect(JSON.stringify(result)).not.toContain("Browser");
+        if (count === 1) {
+          expect(result.structuredContent).toMatchObject({ ok: true, pid: 8, located: true, launched: false,
+            recovery: { original_error: { code: "APP_NOT_INSTALLED" } },
+            windows: [{ pid: 8, window_id: 1, identity: { kind: "unknown" } }, { pid: 8, window_id: 2 }], source: "running_windows" });
+        } else {
+          expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "APP_NOT_INSTALLED",
+            recovery: { next_step: "choose_application", target_selected: false } } });
+        }
+        for (const pid of [89, 10, 11, 8]) {
+          const action = await provider.callTool(fence, "bring_to_front", { pid, window_id: 1 });
+          expect(action.structuredContent?.["errorCode"]).toBe(pid === 8 && count === 1 ? undefined : "PID_NOT_ALLOWED");
+        }
+        expect(calls.length).toBe(count === 1 ? 4 : 3);
+      } finally { await provider.closeAll(); }
+    });
+
+    it("never substitutes a running window for an explicit launch or a named bundle", async () => {
+      const { provider, fence, calls } = await setUp(async name => name === "launch_app" ? missing : {
+        structuredContent: { apps: [installed, { name: "Simulator" }] }
+      });
+      try {
+        for (const option of [{ creates_new_application_instance: true }, { urls: ["url"] },
+          { additional_arguments: ["--new"] }, { webkit_inspector_port: 9022 }, { electron_debugging_port: 9023 },
+          { bundle_id: "explicit" }]) {
+          const start = calls.length;
+          const result = await provider.callTool(fence, "launch_app", { name: "Simulator", ...option });
+          expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "APP_NOT_INSTALLED" } });
+          expect(calls.slice(start).map(call => call.name)).toEqual("bundle_id" in option ? ["launch_app"] : ["launch_app", "list_apps"]);
+        }
+      } finally { await provider.closeAll(); }
+    });
+
+    it.each([true, false])("stops recovery when the screen locks during app discovery (bundle found: %s)", async found => {
+      let locked = false;
+      const { provider, fence, calls } = await setUp(async name => {
+        if (name !== "list_apps") return missing;
+        locked = true;
+        return { structuredContent: { apps: found ? [installed] : [] } };
+      }, () => locked);
+      try {
+        expect(await provider.callTool(fence, "launch_app", { name: "Simulator" })).toMatchObject({ isError: true });
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "list_apps"]);
+      } finally { await provider.closeAll(); }
+    });
+
+    it("does not grant control when another matching PID falls beyond the public summary", async () => {
+      const { provider, fence, calls } = await setUp(async name => {
+        if (name === "list_apps") return { structuredContent: { apps: [{ name: "Simulator" }] } };
+        if (name === "list_windows") return { structuredContent: { windows:
+          Array.from({ length: 65 }, (_, i) => ({ pid: i === 64 ? 10 : 9, app_name: "Simulator", window_id: i + 1 })) } };
+        return missing;
+      });
+      try {
+        expect(await provider.callTool(fence, "launch_app", { name: "Simulator" })).toMatchObject({
+          isError: true, structuredContent: { recovery: { target_selected: false } }
+        });
+        expect(await provider.callTool(fence, "bring_to_front", { pid: 9, window_id: 1 })).toMatchObject({
+          isError: true, structuredContent: { errorCode: "PID_NOT_ALLOWED" }
+        });
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "list_apps", "list_windows"]);
+      } finally { await provider.closeAll(); }
+    });
+
+    it("aborts a pending discovery without retrying when the catalog ignores cancellation", async () => {
+      const abort = new AbortController();
+      let notifyStarted!: () => void;
+      const started = new Promise<void>(resolve => { notifyStarted = resolve; });
+      const { provider, fence, calls } = await setUp(async name => {
+        if (name !== "list_apps") return missing;
+        notifyStarted();
+        return new Promise<never>(() => {});
+      });
+      try {
+        const result = provider.callTool(fence, "launch_app", { name: "Simulator" }, abort.signal);
+        await started;
+        abort.abort();
+        await expect(result).rejects.toMatchObject({ name: "AbortError" });
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "list_apps"]);
+        expect(calls[1]?.signal?.aborted).toBe(true);
+      } finally { await provider.closeAll(); }
+    });
+
+    it("honors unknown delivery even when a thrown error includes an application refusal", async () => {
+      const { provider, fence, calls } = await setUp(async () => {
+        throw Object.assign(new Error("No installed macOS app found for name Simulator"),
+          { code: "APP_NOT_INSTALLED", outcomeUnknown: true });
+      });
+      try {
+        expect(await provider.callTool(fence, "launch_app", { name: "Simulator" })).toMatchObject({
+          isError: true, structuredContent: { errorCode: "ACTION_OUTCOME_UNKNOWN" }
+        });
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "end_session"]);
+      } finally { await provider.closeAll(); }
+    });
+
+    it("does not discover on denied access, uncertain delivery or a revoked owner", async () => {
+      let state = "denied";
+      const { provider, fence, calls } = await setUp(async name => {
+        if (name === "list_apps") {
+          state = "revoked";
+          return { structuredContent: { apps: [installed] } };
+        }
+        if (state === "denied") return { isError: true, structuredContent: { ...missing.structuredContent, message: "kAXErrorAPIDisabled" } };
+        if (state === "unknown") return { isError: true, structuredContent: { ...missing.structuredContent, outcome_unknown: true } };
+        return missing;
+      });
+      try {
+        for (state of ["denied", "unknown"]) {
+          expect(await provider.callTool(fence, "launch_app", { name: "Simulator" })).toMatchObject({ isError: true });
+        }
+        state = "authorized";
+        await expect(provider.callTool(fence, "launch_app", { name: "Simulator" }, undefined, {
+          assertInputCurrent: () => { if (state === "revoked") throw new Error("owner revoked"); }
+        })).rejects.toThrow("owner revoked");
+        expect(calls.map(call => call.name)).toEqual(["launch_app", "launch_app", "launch_app", "list_apps"]);
+      } finally { await provider.closeAll(); }
+    });
+  });
+
   it("retires stale native tokens, distinguishes a blocked menu and missing apps without replaying input", async () => {
     const target = { pid: 8, window_id: 3 };
     let stale = false;

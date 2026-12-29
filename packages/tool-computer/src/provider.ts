@@ -30,11 +30,15 @@ import { ComputerOutputSchemaError, validateComputerDriverOutput } from "./outpu
 import {
   APP_CONTROL_DENIED_HINT,
   SCREEN_LOCKED_HINT,
+  canLocateRunningApp,
   classifyUnavailableObservation,
   compactWindowDiscovery,
+  isAppNameResolutionFailure,
   isAppControlDenied,
   isWindowIdentityFailure,
   matchRediscoveryCandidates,
+  matchingAppWindows,
+  uniqueInstalledBundle,
   type ComputerWindowRediscovery
 } from "./recovery.js";
 import { ComputerRuntime } from "./runtime.js";
@@ -1540,7 +1544,6 @@ export class ComputerToolProvider {
       if (inputCode !== undefined) {
         return { ...jsonToolResult(textInputFailure(failedPayload, inserted, attempted, requested, false, "fresh_state")), isError: true };
       }
-      if (refusal !== undefined) return refusal;
       if (isAppControlDenied(failedPayload)) {
         return errorToolResult("OBSERVATION_UNAVAILABLE", {
           tool: name,
@@ -1549,6 +1552,12 @@ export class ComputerToolProvider {
           hint: APP_CONTROL_DENIED_HINT,
           ...(failedPayload === undefined ? {} : { data: failedPayload })
         });
+      }
+      if (refusal !== undefined) {
+        if (name === "launch_app" && isAppNameResolutionFailure(arguments_, failedPayload)) {
+          return this.#recoverLaunch(entry, arguments_, refusal, signal, context);
+        }
+        return refusal;
       }
       if (followup === undefined && (name === "get_window_state" || isWindowIdentityFailure(failedPayload))) {
         const screenLocked = await this.#readScreenLocked();
@@ -2724,6 +2733,91 @@ export class ComputerToolProvider {
     };
   }
 
+  async #recoverLaunch(
+    entry: SessionEntry,
+    args: Record<string, unknown> & { name: string },
+    refusal: ComputerToolCallResult,
+    signal: AbortSignal | undefined,
+    context: ComputerToolCallContext
+  ): Promise<ComputerToolCallResult> {
+    const { connection, transportEpoch, driverTools } = entry;
+    const operationSignal = anySignal(entry.abort.signal, signal);
+    const assertCurrent = () => {
+      operationSignal.throwIfAborted();
+      this.#assertCurrent(entry);
+      if (connection !== entry.connection || transportEpoch !== entry.transportEpoch) {
+        throw new ComputerToolProviderError("stale_session");
+      }
+      context.assertInputCurrent?.();
+    };
+    // These private reads cannot grant control of every PID in the catalog.
+    const read = async (tool: "list_apps" | "list_windows") => {
+      assertCurrent();
+      const descriptor = driverTools?.find(item => item.name === tool);
+      if (!descriptor) return;
+      const bounded = AbortSignal.any([operationSignal, AbortSignal.timeout(5_000)]);
+      const result = await withSignal(callDriverTool(
+        connection, tool, prepareDriverArguments(entry, tool, {}), bounded, descriptor.outputSchema
+      ), bounded).catch(() => undefined);
+      assertCurrent();
+      if (!result || driverResultFailed(result)) return;
+      const payload = driverResultPayload(result);
+      if (!payload || tool === "list_apps") return payload;
+      const enriched = await withSignal(this.#runtime.enrichWindows(payload, {}, { signal: bounded }), bounded)
+        .catch(() => undefined);
+      assertCurrent();
+      return enriched;
+    };
+
+    assertCurrent();
+    if (await this.#readScreenLocked()) return refusal;
+    const installed = await read("list_apps");
+    if (await this.#readScreenLocked()) return refusal;
+    assertCurrent();
+    const data = refusal.structuredContent?.["data"];
+    const originalError = {
+      code: refusal.structuredContent?.["errorCode"],
+      message: isRecord(data) ? data["message"] : undefined
+    };
+    const apps = installed?.["apps"];
+    const installedDiscovery = { tool: "list_apps", ok: Array.isArray(apps) };
+    const bundle = uniqueInstalledBundle(args.name, apps);
+    if (bundle && driverTools && driverProperty(driverTools, "launch_app", "bundle_id")) {
+      const result = await this.#callPublicTool(entry, "launch_app", { ...args, bundle_id: bundle }, signal,
+        { ...context, assertInputCurrent: assertCurrent });
+      if (!driverResultFailed(result)) assertCurrent();
+      return replaceJsonResultPayload(result, {
+        ...driverResultPayload(result),
+        recovery: {
+          resolved_bundle_id: bundle, discovery: installedDiscovery,
+          ...(driverResultFailed(result) ? { original_error: originalError, retry_exhausted: true } : {})
+        }
+      });
+    }
+
+    let discovery: ReturnType<typeof compactWindowDiscovery> | undefined;
+    if (canLocateRunningApp(args) && (!driverTools?.some(tool => tool.name === "list_apps") || Array.isArray(apps))) {
+      const windows = (await read("list_windows"))?.["windows"];
+      const matched = matchingAppWindows(args.name, windows);
+      discovery = compactWindowDiscovery({ ok: Array.isArray(windows), data: { windows: matched } });
+      // Decide uniqueness over all candidates before truncating the public summary.
+      const pids = new Set(matched.map(window => window["pid"]));
+      if (pids.size === 1) {
+        const located = { pid: matched[0]!["pid"], windows: discovery.data?.windows };
+        assertCurrent();
+        recordDiscoveredPids(entry, "launch_app", located);
+        return jsonToolResult({
+          ok: true, tool: "launch_app", ...located, located: true, launched: false, source: "running_windows",
+          recovery: { original_error: originalError, discovery }
+        });
+      }
+    }
+    return replaceJsonResultPayload(refusal, {
+      ...driverResultPayload(refusal),
+      recovery: { installed_discovery: installedDiscovery, discovery, next_step: "choose_application", target_selected: false }
+    });
+  }
+
   async #readScreenLocked(): Promise<boolean> {
     if (this.#isScreenLocked === undefined) return false;
     try {
@@ -3524,7 +3618,9 @@ async function callDriverTool(
       } };
     }
     const code = "code" in error ? error.code : undefined;
-    if ((name === "zoom" && code === "screenshot_context_missing")
+    if (name === "launch_app" && "outcomeUnknown" in error && error.outcomeUnknown === true) throw error;
+    if ((name === "launch_app" && code === "APP_NOT_INSTALLED")
+      || (name === "zoom" && code === "screenshot_context_missing")
       || (publicTool === "hotkey" && code === "window_not_key")
       || (name === "click" && code === "select_menu_would_raise_window")
       || (name === "set_value" && /No option matching/iu.test(error.message))) {
