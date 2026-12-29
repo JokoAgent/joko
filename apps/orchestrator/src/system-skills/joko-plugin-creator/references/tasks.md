@@ -73,8 +73,10 @@ that a channel can return arbitrarily long text.
 | requestWriteAccess | `{taskId,mode?:"acceptEdits"|"auto"}` | `{granted:boolean,task}`；省略mode为acceptEdits。后端须真实支持该模式；acceptEdits仅未开始任务，planMode不可申请写入。已获准返回true。拒绝/未授予后插件重复调用不再提示，用户可在宿主偏好明确重试原请求；插件不能传retry绕过。原安装/偏好/任务变更撤销旧请求，不映射其他模式 |
 | setTeamPlan | `{taskId,plan:{concurrency,task,items:[{label,workingDir,route,task}]}}` | `{ok:true}`；首个输入/worker 前注册，计划不可变；concurrency1–128，items1–1000，总JSON≤1MiB，label≤64，task≤8000字符。workingDir只能任务/其worktree的真实目录与子目录，或用户偏好明确批准目录的准确根 |
 | startTeam | `{taskId}` | 新建或既有真实 CollaborationGoalTreeView；需要任务与插件偏好都为Auto且不在planMode。无计划时沿现有受批目录策略，已有计划时按计划精确匹配worker |
-| getTeam | `{taskId}` | 真实 CollaborationGoalTreeView，尚无团队为`{team:null}` |
+| getTeam | `{taskId,includeArchived?:boolean}` | 返回原团队、协调人用量 coordinatorUsage、待答 waitingForUser、进行中 leadWorking 及本机成员的 usage。includeArchived 可读取原团队的结束记录。无匹配团队返回 `{team:null}` |
 | releaseWorker | `{taskId,workerId,completedAt:number}` | 真实 releaseWorker 返回 tree/worker；completedAt 必须等于该 worker 最新真实 Run 的 endedAt，不可用当前时间代替 |
+
+用量按会话累计。tokens 或 costUSD 未知时为 null。仅完整的美元金额提供 costUSD，costBasis 区分 actual、reference、mixed、unknown。amounts 按原币种和估算标记列出微单位金额，costComplete 为 false 时金额不完整。工作成员有 service-queue 时间标记时，acceptedAt 为首次入队，startedAt 为后端首次接收。
 
 可用调用模式：
 

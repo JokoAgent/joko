@@ -127,7 +127,7 @@ import {
   type ResourceUsageReportQuery
 } from "./resource-usage-report.js";
 import { retainLocalUsageSplit } from "./provider-owner-usage.js";
-import { readUsageReport, type UsageReportQuery, type UsageReportPage } from "./usage-report.js";
+import { readSessionUsageTotals, readUsageReport, type UsageReportQuery, type UsageReportPage, type UsageReportTotal } from "./usage-report.js";
 import {
   assertSafeSettingKey,
   operationBodyHash,
@@ -23373,6 +23373,12 @@ export class OperationalStore {
   getUsageReport(input: UsageReportQuery): UsageReportPage {
     this.assertOpen();
     return this.readConsistent(() => readUsageReport(this.database, this.readRevision(), input));
+  }
+
+  sessionUsageTotals(ownerId: string, sessionIds: readonly string[]): ReadonlyMap<string, readonly UsageReportTotal[]> {
+    this.assertOpen();
+    return readSessionUsageTotals(this.database, usageIdentity(ownerId, "usage owner ID", 256, false),
+      sessionIds.map(id => usageIdentity(id, "usage session ID", 256, false)));
   }
 
   getResourceUsageReport(input: ResourceUsageReportQuery): ResourceUsageReport {

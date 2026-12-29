@@ -53,6 +53,27 @@ const sums = `TOTAL(input_tokens) AS input_tokens, TOTAL(output_tokens) AS outpu
   MIN(cost_complete) AS cost_complete, MAX(estimated) AS estimated,
   MIN(first_measured_at) AS first_measured_at, MAX(last_measured_at) AS last_measured_at`;
 
+/** Summarize just the authorized sessions in a single ledger scan. No other
+ * task titles, model or account identities are needed by a team observer. */
+export function readSessionUsageTotals(database: DatabaseSync, ownerId: string,
+  sessionIds: readonly string[]): ReadonlyMap<string, readonly UsageReportTotal[]> {
+  const grouped = new Map<string, UsageReportTotal[]>();
+  if (!sessionIds.length) return grouped;
+  const rows = database.prepare(`SELECT session_id, currency_code, ${sums}
+    FROM usage_daily_ledger
+    WHERE owner_id = ? AND session_id IN (SELECT value FROM json_each(?))
+    GROUP BY session_id, currency_code, usage_daily_ledger.estimated
+    ORDER BY session_id, currency_code, usage_daily_ledger.estimated`).iterate(ownerId, JSON.stringify(sessionIds));
+  for (const row of rows) {
+    const id = String(row.session_id);
+    const values = grouped.get(id) ?? [];
+    if (values.length >= maximumCurrencies * 2) throw new UsageReportCapacityError("Too many task currency totals.");
+    values.push(total(row));
+    grouped.set(id, values);
+  }
+  return grouped;
+}
+
 // Called synchronously by the Store's single writer; every page and its total
 // share the same database revision. SQL aggregation keeps ledger rows off the wire.
 export function readUsageReport(database: DatabaseSync, revision: bigint, query: UsageReportQuery): UsageReportPage {

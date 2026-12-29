@@ -9,6 +9,7 @@ import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { extensionTeamSnapshot } from "./extension-team-usage.js";
 import type { NativeSessionBinding, NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, PromptInput, TargetDescriptor } from "@joko/core";
 import { classifyToolCall, containsRecognizedCredential, evaluateOrderedPolicyRules, isInternalContinuation, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
 import { modelRoutingEnabled } from "./backend-model-access.js";
@@ -246,6 +247,7 @@ export class ExtensionTasks {
   readonly #writes = new Set<Promise<unknown>>();
   readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
+    readonly usageOwnerId: string;
     readonly imPartners?: ExtensionImPartners;
     readonly modelSources?: CompanionRouting;
     readonly autoTitle?: (sessionId: string, prompt: PromptInput) => void;
@@ -1211,7 +1213,7 @@ export class ExtensionTasks {
         return this.#view(this.#own(owner, id));
       }
       if (kind === "followImProject") return this.#followImProject(owner, task, request);
-      if (!im && ["setModel", "setTeamPlan", "startTeam", "releaseWorker", "send"].includes(kind))
+      if (!im && ["setModel", "setTeamPlan", "startTeam", "getTeam", "releaseWorker", "send"].includes(kind))
         this.#assertImProject(this.#receipt(task.descriptor.id)!, task.descriptor);
       if (["setTeamPlan", "startTeam", "getTeam", "releaseWorker"].includes(kind)) {
         const teams = this.options.teams;
@@ -1321,16 +1323,10 @@ export class ExtensionTasks {
             ? this.options.store.listCollaborationGoals({ leadSessionId }).find(item => item.id === original) : undefined);
           if (!selected || selected.id !== original || task.descriptor.deletedAt !== undefined) return { team: null };
           const tree = teams.getTree(selected.id);
-          const completedRuns = new Map<string, string>();
-          for (const { dispatch, queueItem } of tree.queue) {
-            if (queueItem?.state === "completed") completedRuns.set(queueItem.runId, dispatch.workerId);
-          }
-          return { ...tree, workers: tree.workers.map(worker => {
-            if (!worker.sessionId || worker.runtimeReleased || (worker.status !== "idle" && worker.status !== "completed")) return worker;
-            const run = this.options.store.listRuns({ sessionId: worker.sessionId, limit: 1 })[0]?.descriptor;
-            return run?.state === "completed" && run.endedAt !== undefined && completedRuns.get(run.id) === worker.id
-              ? { ...worker, completedAt: run.endedAt } : worker;
-          }) };
+          if (tree.goal.id !== original || tree.goal.leadSessionId !== leadSessionId || this.#own(owner, leadSessionId).descriptor.deletedAt !== undefined)
+            return { team: null };
+          return extensionTeamSnapshot(this.options.store, this.options.usageOwnerId, tree,
+            targetId => this.options.projects?.enabledForTarget(owner.extensionId, targetId) ?? true);
         }
         if (kind === "startTeam") {
           const requestedWorkerMode = request.workerPermissionMode === undefined ? undefined

@@ -14,6 +14,25 @@ afterEach(() => {
 });
 
 describe("durable usage ledger", () => {
+  it("limits a team usage read to the supplied owner and tasks and keeps reported, estimated and unknown amounts separate", () => {
+    const f = createFixture();
+    const count = { inputTokens: 10, totalTokens: 10 };
+    f.store.recordUsageObservation(observation({ ...count, sourceId: "estimated" }));
+    f.store.recordUsageObservation(observation({ ...count, sourceId: "paid", modelId: "paid", reportedCostMicros: 57 }));
+    f.store.recordUsageObservation(observation({ ...count, sourceId: "unknown", modelId: "other", currencyCode: "CNY", costRates: undefined }));
+    f.store.recordUsageObservation(observation({ ...count, sourceId: "another", modelId: "other", ownerId: "another" }));
+    f.reopen();
+    expect(f.store.sessionUsageTotals("owner-a", []).size).toBe(0);
+    expect(f.store.sessionUsageTotals("owner-a", ["absent"]).size).toBe(0);
+    const entries = f.store.sessionUsageTotals("owner-a", ["session-1", "absent", "session-1"]);
+    expect(Array.from(entries.keys())).toEqual(["session-1"]);
+    expect(entries.get("session-1")).toMatchObject([
+      { currencyCode: "CNY", totalTokens: 10, costComplete: false },
+      { currencyCode: "USD", totalTokens: 10, costMicros: 57, costComplete: true, estimated: false },
+      { currencyCode: "USD", totalTokens: 10, costMicros: 20, costComplete: true, estimated: true }
+    ]);
+  });
+
   it("allocates cached owner tokens once across local midnight and fails closed on legacy mixed buckets", () => {
     const f = createFixture();
     const account = { ownerId: "owner-a", backendId: "backend-a", providerId: "provider-a" };

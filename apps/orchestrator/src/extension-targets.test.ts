@@ -33,7 +33,7 @@ async function fixture() {
   const descriptor = () => ({ id: extensionId, revision, installed: true, enabled, name: "Target delivery", owner: { kind: "resource", resourceId: "resource", resourceVersion: 1n, discoveredRevision: `sha256:${"a".repeat(64)}` },
     permissions: [{ id: "runtime-managed-tasks", required: true, granted: true }, { id: "runtime-targets", required: true, granted }],
     runtime: { tasks: {}, targets: true }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
-  const catalog = { get: () => descriptor() }, tasks = new ExtensionTasks({ store, host, artifacts, catalog, defaults: { current: () => route }, rootDirectory: join(root, "tasks"), redact: text => text });
+  const catalog = { get: () => descriptor() }, tasks = new ExtensionTasks({ store, host, usageOwnerId: "orchestrator", artifacts, catalog, defaults: { current: () => route }, rootDirectory: join(root, "tasks"), redact: text => text });
   const owner: ExtensionTaskOwner = { extensionId, resourceId: "resource", installation: tasks.installation(extensionId, "resource"), signal: new AbortController().signal, assertCurrent: () => {} };
   const partners: PartnerProfileRecord[] = [];
   const options = { store, host, tasks, catalog, artifacts, partners: { listPartners: () => partners,

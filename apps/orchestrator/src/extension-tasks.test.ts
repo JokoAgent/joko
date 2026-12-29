@@ -62,7 +62,7 @@ async function fixture(options: { readonly hosted?: boolean; readonly im?: boole
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
   const autoTitle = vi.fn<(sessionId: string, prompt: PromptInput) => void>();
-  const tasks = new ExtensionTasks({ store, host, modelSources: {}, imPartners, artifacts, autoTitle, locale: () => "zh-CN", catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  const tasks = new ExtensionTasks({ store, host, usageOwnerId: "orchestrator", modelSources: {}, imPartners, artifacts, autoTitle, locale: () => "zh-CN", catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
   restarting = id => tasks.im?.restarting(id) === true;
   await teams.initialize();
   installation = tasks.installation(extensionId, "resource");
@@ -1071,6 +1071,42 @@ it("retires an unconfirmed permission runtime before dispatching the original qu
   expect(modeAtDispatch).toBe("ask");
   expect(f.store.getSession(task.taskId).descriptor.permissionMode).toBe("ask");
 });
+it("reports only authorized team totals and never reprices missing or mixed-currency task usage", async () => {
+  const f = await fixture(); f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
+  const create = async (requestKey: string) => {
+    const task = await f.request({ kind: "create", requestKey, title: requestKey }) as { taskId: string };
+    await f.request({ kind: "startTeam", taskId: task.taskId });
+    return task.taskId;
+  };
+  const taskId = await create("usage-lead"), other = await create("other-lead");
+  // The fixture adapter already recorded its own inspection under "orchestrator".
+  // Read only the node selected by the service, never that other ledger.
+  const usageOwnerId = "selected-node";
+  const tasks = new ExtensionTasks({ ...f.tasks.options, usageOwnerId });
+  const team = (id = taskId) => tasks.request(f.owner, { type: "tasks-request", kind: "getTeam", taskId: id });
+  const record = (sessionId: string, modelId: string, currencyCode = "USD", reportedCostMicros?: number, estimate = false) => {
+    const session = f.store.getSession(sessionId).descriptor;
+    f.store.recordUsageObservation({ sessionId, sourceId: modelId, ownerId: usageOwnerId, modelId,
+      generation: session.binding.generation, backendId: session.backendId, providerId: f.route.providerId,
+      measuredAt: Date.now(), inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10,
+      currencyCode, reportedCostMicros, ...(estimate && { costRates: { inputMicrosPerMillion: 1_000_000 } }) });
+  };
+  record(other, "unrelated", "USD", 55);
+  await expect(team()).resolves.toMatchObject({ waitingForUser: false, leadWorking: false,
+    coordinatorUsage: { scope: "session-total", tokens: null, costUSD: null, costBasis: "unknown", amounts: [] } });
+  record(taskId, "paid", "USD", 20);
+  await expect(team()).resolves.toMatchObject({ coordinatorUsage: { tokens: 10, costUSD: 0.00002, costBasis: "actual", approximate: false } });
+  record(taskId, "estimated", "USD", undefined, true);
+  await expect(team()).resolves.toMatchObject({ coordinatorUsage: { tokens: 20, costUSD: 0.00003, costBasis: "mixed", approximate: true } });
+  record(taskId, "unpriced");
+  await expect(team()).resolves.toMatchObject({ coordinatorUsage: { tokens: 30, costUSD: null, costBasis: "unknown",
+    reason: "The task contains unpriced usage." } });
+  record(other, "other-currency", "CNY", 42);
+  await expect(team(other)).resolves.toMatchObject({ coordinatorUsage: { tokens: 20, costUSD: null,
+    amounts: [{ currencyCode: "CNY", costMicros: 42, costComplete: true }, { currencyCode: "USD", costMicros: 55, costComplete: true }] } });
+  f.disable();
+  await expect(team()).rejects.toThrow("Retired source");
+});
 it("returns only the plugin's original ended team on explicit history requests", async () => {
   const f = await fixture(); f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
   const { taskId } = await f.request({ kind: "create", requestKey: "history", title: "Team history" }) as { taskId: string };
@@ -1349,6 +1385,9 @@ it("returns the completed Worker Run timestamp so a plugin can release its plan 
   await expect(f.teams.createWorker({ ...base, operationId: "second-before-release", expectedGoalRevision: f.teams.getTree(team.goal.id).goal.revision,
     label: second.label, assignment: second.task })).rejects.toMatchObject({ code: "TASK_BUSY" });
   const read = await f.request({ kind: "getTeam", taskId }) as { workers: readonly { id: string; completedAt?: number }[] };
+  const item = f.store.listQueueItems({ sessionId: worker.sessionId! })[0]!;
+  expect(read).toMatchObject({ workers: [{ id: worker.id, usage: { scope: "session-total" }, waitingForUser: false,
+    acceptedAt: item.createdAt, lastTurnEndedAt: endedAt, timingBasis: "service-queue" }] });
   const completedAt = read.workers.find(value => value.id === worker.id)?.completedAt;
   expect(completedAt).toBe(endedAt);
   const release = { kind: "releaseWorker", taskId, workerId: worker.id };

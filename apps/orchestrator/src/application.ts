@@ -3761,7 +3761,7 @@ export async function createOrchestratorApplication(
   hostedAgents.installExtensionSync(extensionDeviceSync);
   let extensionOAuthCards: ExtensionOAuthCards | undefined;
   let extensionText: ExtensionText | undefined;
-  const extensionTasks: ExtensionTasks = taskAuthority = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
+  const extensionTasks: ExtensionTasks = taskAuthority = new ExtensionTasks({ store, host: sessionHost, usageOwnerId: serverId, artifacts, catalog: extensionCatalog, projects: extensionProjects,
     modelSources: { hosted: hostedAgentSources, peers: devicePeers, groups: providerGroups?.taskModels },
     locale: () => persistedLocale(store),
     autoTitle: (sessionId, prompt) => navigationForHelperTools?.observeAcceptedPrompt(sessionId, prompt),
