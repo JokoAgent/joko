@@ -1,13 +1,34 @@
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, ProviderAccountModelUsageWindow } from "@joko/core";
 import type { ClaudeSdkAccountUsage } from "./sdk-runtime.js";
 
-const THROTTLE_MS = 180_000;
+const ACTIVE_INTERVAL_MS = 3 * 60_000;
+const IDLE_INTERVAL_MS = 30 * 60_000;
 const INITIAL_BACKOFF_MS = 5 * 60_000;
-const MAXIMUM_BACKOFF_MS = 30 * 60_000;
+const MAXIMUM_BACKOFF_MS = 60 * 60_000;
 interface AccountUsageDependencies {
   readonly readIdentity: () => Promise<string | undefined>;
   readonly fetchSnapshot: (signal: AbortSignal) => Promise<ProviderAccountUsageSnapshot>;
   readonly now: () => number;
+  readonly presence?: () => "active" | "asleep" | "locked" | undefined;
+  readonly random?: () => number;
+}
+
+/** Transport only the retry category across the native SDK boundary. */
+export class ClaudeUsageReadFailure extends Error {
+  readonly kind: "auth" | "rate-limited" | "other";
+
+  constructor(error: unknown) {
+    super("The native account usage read did not complete.");
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const status = record(error)?.["status"];
+    this.kind = status === 429 || /\b429\b|\brate_limit_error\b|too many requests/iu.test(message) ? "rate-limited"
+      : status === 401 || status === 403 || /\b40[13]\b|unauthori[sz]ed|\b(?:authentication_error|permission_error|invalid_grant|access_denied)\b|token (?:has )?expired|not logged in|\/login\b/iu.test(message)
+        ? "auth" : "other";
+  }
+}
+
+function withJitter(delay: number, sample: number): number {
+  return delay + Math.floor(delay * sample / 3);
 }
 
 /** Plan quota is a native account fact, independent of task token and cost usage. */
@@ -70,24 +91,39 @@ export class ClaudeAccountUsageCache {
   #identity: string | undefined;
   #snapshot: ProviderAccountUsageSnapshot | undefined;
   #flight: { readonly identity: string; readonly controller: AbortController; readonly promise: Promise<ProviderAccountUsageSnapshot | undefined> } | undefined;
-  #lastRefreshAt = 0;
+  #lastRefreshAt: number | undefined;
+  #activity = 0;
+  #refreshedActivity = 0;
+  #authFailedActivity: number | undefined;
+  #jitter = 0;
+  #epoch = 0;
   #backoffMs = 0;
   #backoffUntil = 0;
 
   constructor(dependencies: AccountUsageDependencies) { this.#dependencies = dependencies; }
 
   clear(): void {
+    this.#epoch++;
     this.#flight?.controller.abort();
     this.#flight = undefined;
     this.#identity = undefined;
     this.#snapshot = undefined;
-    this.#lastRefreshAt = 0;
+    this.#lastRefreshAt = undefined;
+    this.#activity = 0;
+    this.#refreshedActivity = 0;
+    this.#authFailedActivity = undefined;
+    this.#jitter = 0;
     this.#backoffMs = 0;
     this.#backoffUntil = 0;
   }
 
+  markActivity(identity: string | undefined): void {
+    if (identity !== undefined && identity === this.#identity) this.#activity++;
+  }
+
   async observeNative(identity: string | undefined, providerId: string, info: unknown, observedAt: number): Promise<void> {
-    if (identity === undefined || await this.#dependencies.readIdentity() !== identity) return;
+    const epoch = this.#epoch;
+    if (identity === undefined || await this.#dependencies.readIdentity() !== identity || epoch !== this.#epoch) return;
     const row = record(info);
     if (row === undefined) return;
     const rawUtilization = typeof row["utilization"] === "number" && Number.isFinite(row["utilization"])
@@ -105,40 +141,67 @@ export class ClaudeAccountUsageCache {
     const limitReached = status === "rejected" ? true : status === "allowed" || status === "allowed_warning" ? false : undefined;
     if (primaryWindow === undefined && secondaryWindow === undefined && limitReached === undefined) return;
     if (this.#identity !== identity) { this.clear(); this.#identity = identity; }
+    if (this.#snapshot !== undefined && observedAt < this.#snapshot.observedAt) return;
+    if (limitReached === false) this.markActivity(identity);
     this.#snapshot = { ...this.#snapshot, providerId, observedAt,
       ...(primaryWindow === undefined ? {} : { primaryWindow }),
       ...(secondaryWindow === undefined ? {} : { secondaryWindow }),
       ...(limitReached === undefined ? {} : { limitReached }) };
   }
 
-  async read(signal?: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined> {
+  #canRefresh(now: number, background: boolean): boolean {
+    if (this.#authFailedActivity !== undefined && this.#activity <= this.#authFailedActivity) return false;
+    const active = this.#activity > this.#refreshedActivity;
+    const presence = this.#dependencies.presence?.();
+    if (presence === "asleep" || (presence === "locked" && background && !active)) return false;
+    if (this.#authFailedActivity === undefined && this.#backoffUntil > 0) return now >= this.#backoffUntil;
+    const last = this.#lastRefreshAt;
+    if (last === undefined || last > now + 60_000) return true;
+    const age = now - last;
+    if (age < ACTIVE_INTERVAL_MS) return false;
+    const windows = [this.#snapshot?.primaryWindow, this.#snapshot?.secondaryWindow,
+      ...(this.#snapshot?.modelWindows ?? []).map(item => item.window)];
+    if (windows.some(window => window?.resetAt !== undefined && window.resetAt > last && window.resetAt <= now)) return true;
+    return age >= withJitter(active || !background ? ACTIVE_INTERVAL_MS : IDLE_INTERVAL_MS, this.#jitter);
+  }
+
+  async read(signal?: AbortSignal, source?: "background"): Promise<ProviderAccountUsageSnapshot | undefined> {
     signal?.throwIfAborted();
+    const epoch = this.#epoch;
     const identity = await this.#dependencies.readIdentity();
     signal?.throwIfAborted();
+    if (epoch !== this.#epoch && identity !== this.#identity) return undefined;
     if (identity !== this.#identity) { this.clear(); this.#identity = identity; }
     if (identity === undefined) return undefined;
     const now = this.#dependencies.now();
     if (this.#flight?.identity === identity) return this.#wait(this.#flight.promise, signal);
-    if (now < this.#backoffUntil || this.#lastRefreshAt > 0 && now - this.#lastRefreshAt < THROTTLE_MS) {
+    if (!this.#canRefresh(now, source === "background")) {
       if (this.#snapshot === undefined) throw unavailable();
       return structuredClone(this.#snapshot);
     }
     const controller = new AbortController();
-    this.#lastRefreshAt = now;
+    const attemptedActivity = this.#activity;
+    this.#jitter = (this.#dependencies.random ?? Math.random)();
     const refresh = (async () => {
       try {
         const snapshot = await this.#dependencies.fetchSnapshot(controller.signal);
         const currentIdentity = await this.#dependencies.readIdentity();
         if (controller.signal.aborted || this.#identity !== identity || currentIdentity !== identity) return undefined;
         this.#snapshot = structuredClone(snapshot);
+        this.#lastRefreshAt = now;
+        this.#refreshedActivity = attemptedActivity;
+        this.#authFailedActivity = undefined;
         this.#backoffMs = 0;
         this.#backoffUntil = 0;
         return snapshot;
-      } catch {
+      } catch (error) {
         const currentIdentity = await this.#dependencies.readIdentity();
         if (controller.signal.aborted || this.#identity !== identity || currentIdentity !== identity) return undefined;
         this.#backoffMs = this.#backoffMs > 0 ? Math.min(this.#backoffMs * 2, MAXIMUM_BACKOFF_MS) : INITIAL_BACKOFF_MS;
-        this.#backoffUntil = this.#dependencies.now() + this.#backoffMs;
+        const { kind } = error instanceof ClaudeUsageReadFailure ? error : new ClaudeUsageReadFailure(error);
+        const delay = kind === "rate-limited" ? MAXIMUM_BACKOFF_MS : this.#backoffMs;
+        this.#backoffUntil = this.#dependencies.now() + withJitter(delay, (this.#dependencies.random ?? Math.random)());
+        this.#authFailedActivity = kind === "auth" ? attemptedActivity : undefined;
         if (this.#snapshot === undefined) throw unavailable();
         return this.#snapshot;
       } finally {

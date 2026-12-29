@@ -84,6 +84,15 @@ describe("Backend-native Provider account usage", () => {
     );
   });
 
+  it("marks passive Claude Snapshot reads as background without demoting requested quota reads", async () => {
+    const adapter = accountUsageAdapter("claude-one", "claude-code", "max", 30);
+    const fixture = createFixture([{ ...nativeBackend(adapter.id, "claude-code"), adapterKind: "claude-agent-sdk-stdio" }], [adapter]);
+    await invoke(fixture.services.event.getSnapshot, {});
+    expect(adapter.readAccountUsage).toHaveBeenLastCalledWith("claude-code", expect.any(AbortSignal), "background");
+    await invoke(fixture.services.backend.getProviderUsage, { backendId: adapter.id, providerId: "claude-code" });
+    expect(adapter.readAccountUsage).toHaveBeenLastCalledWith("claude-code", expect.any(AbortSignal));
+  });
+
   it("does not expose another Provider's snapshot or advertise an unavailable port", async () => {
     const wrongIdentity = accountUsageAdapter("backend-guarded", "provider-foreign", "foreign", 99);
     const fixture = createFixture([

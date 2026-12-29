@@ -8412,6 +8412,34 @@ describe("ClaudeCodeAdapter", () => {
     oldQuery.endOutput();
   });
 
+  test.each(["failed", "completed"] as const)("releases the native quota auth hold only for a successful owned result (%s)", async outcome => {
+    const serialized = JSON.stringify({ format: 1, type: "oauth", accessToken: "native-secret", refreshToken: "native-refresh",
+      expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"], subscriptionType: "max", rateLimitTier: null });
+    const readAccountUsage = vi.fn(async () => ({ rateLimitsAvailable: true, rateLimits: { five_hour: { utilization: 11 } } }))
+      .mockRejectedValueOnce(new Error("authentication_error"));
+    const runtime = Object.assign(new FakeSdkRuntime({ autoAdmitTurns: true }), { supportsAccountUsage: true, readAccountUsage });
+    const adapter = adapterFor(runtime, { credentialPort: { readSerialized: async () => serialized,
+      compareAndSet: async () => false, deleteExact: async () => false, restoreExact: async () => false } });
+    try {
+      await adapter.describe();
+      await expect(adapter.readAccountUsage("claude-code")).rejects.toMatchObject({ publicError: { code: "CLAUDE_CODE_ACCOUNT_USAGE_UNAVAILABLE" } });
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const turn = contextFor(binding, { operationId: "native-quota" });
+      await adapter.send(textPrompt("Continue."), turn.context);
+      const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+      query.push({ ...resultMessage(id, { result: "Reply.", totalCostUsd: 0.02 }), is_error: outcome === "failed" });
+      await eventually(() => turn.events.some(event => event.type === "done"));
+      expect(turn.events.at(-1)).toMatchObject({ type: "done", outcome });
+      if (outcome === "failed") {
+        await expect(adapter.readAccountUsage("claude-code")).rejects.toMatchObject({ publicError: { code: "CLAUDE_CODE_ACCOUNT_USAGE_UNAVAILABLE" } });
+        expect(readAccountUsage).toHaveBeenCalledOnce();
+      } else {
+        await expect(adapter.readAccountUsage("claude-code")).resolves.toMatchObject({ primaryWindow: { usedPercent: 11 } });
+        expect(readAccountUsage).toHaveBeenCalledTimes(2);
+      }
+    } finally { await adapter.dispose(); }
+  });
+
   test("retires only native OAuth Queries before logout and preserves independent managed routes", async () => {
     let serialized: string | undefined = JSON.stringify({
       format: 1,

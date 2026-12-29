@@ -400,6 +400,7 @@ function managedAuthEnvironmentOverrides(): Readonly<Record<string, string | und
 
 export interface ClaudeCodeAdapterOptions extends ClaudeInputResolvers {
   readonly instanceGeneration: number;
+  readonly accountUsagePresence?: () => "active" | "asleep" | "locked" | undefined;
   readonly id?: string;
   readonly runtime?: ClaudeSdkRuntime;
   /** Resolves an exact SSH-bound SDK runtime for remote Targets. */
@@ -907,6 +908,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     this.#accountUsage = new ClaudeAccountUsageCache({
       readIdentity: () => this.#oauthAccount?.readUsageIdentity() ?? Promise.resolve(undefined),
       fetchSnapshot: signal => this.#fetchAccountUsage(signal),
+      ...(options.accountUsagePresence === undefined ? {} : { presence: options.accountUsagePresence }),
       now: this.#now
     });
   }
@@ -1115,7 +1117,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     };
   }
 
-  async readAccountUsage(providerId: string, signal?: AbortSignal): Promise<ProviderAccountUsageSnapshot> {
+  async readAccountUsage(providerId: string, signal?: AbortSignal, source?: "background"): Promise<ProviderAccountUsageSnapshot> {
     this.#assertUsable();
     if (providerId !== PROVIDER_ID) throw claudeCodeError("CLAUDE_CODE_PROVIDER_ID_MISMATCH",
       "The selected Provider does not belong to this native account.", "probe");
@@ -1123,7 +1125,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       return this.unsupported("provider.account_usage");
     }
     try {
-      const snapshot = await this.#accountUsage.read(signal);
+      const snapshot = await this.#accountUsage.read(signal, source);
       this.#assertUsable();
       signal?.throwIfAborted();
       return snapshot ?? { providerId, observedAt: this.#now() };
@@ -5503,6 +5505,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (runtime.compacting) {
       if (usage !== undefined) await this.#emit(runtime, turn, { type: "usage", usage });
       throw nativeCompactionOutcomeUnknown();
+    }
+    if (result.outcome === "completed" && result.error === undefined && !stopRequested && !failedResult
+      && !refusal && !turn.manualCompaction && turn.nativeIdentityConfirmed && this.#isTurnCurrent(runtime, turn)
+      && envelope["session_id"] === runtime.nativeSessionId && runtime.systemInitializationConfirmed
+      && runtime.runtimePolicy === "standard" && !runtime.remote && runtime.managedRoute === undefined) {
+      this.#accountUsage.markActivity(runtime.accountUsageIdentity);
     }
     if (result.error?.code !== "CLAUDE_CODE_EMPTY_RESPONSE") runtime.lastUsage = usage;
     // Keep already observed prose, but never turn a refusal's Result diagnostic into an answer.

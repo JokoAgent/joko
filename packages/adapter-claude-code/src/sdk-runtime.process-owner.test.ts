@@ -53,13 +53,15 @@ describe("Claude SDK owned custom spawn", () => {
     await expect(version).resolves.toBe(CLAUDE_AGENT_SDK_CLI_VERSION);
   });
 
-  it("reads quota through an isolated control Query and retires its exact owned process", async () => {
+  it.each(["success", "auth", "rate-limited"] as const)("reads quota through an isolated control Query and retires its exact owned process (%s)", async kind => {
     const root = await mkdtemp(join(tmpdir(), "joko-claude-quota-owner-"));
     roots.push(root);
     let child: ReturnType<typeof spawnOwnedClaudeCodeProcess> | undefined;
     let input: AsyncIterator<unknown> | undefined;
     const usage = vi.fn(async () => ({ rate_limits_available: true, subscription_type: "max",
       rate_limits: { five_hour: { utilization: 25, resets_at: null } } }));
+    if (kind !== "success") usage.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"),
+      { status: kind === "auth" ? 401 : 429 }));
     const close = vi.fn();
     sdk.startup.mockImplementationOnce(async ({ options }) => {
       child = options.spawnClaudeCodeProcess({ command: process.execPath,
@@ -76,8 +78,13 @@ describe("Claude SDK owned custom spawn", () => {
           try { process.kill(pid, "SIGKILL"); return "terminated"; } catch { return "not_running"; }
         } } } });
     try {
-      await expect(runtime.readAccountUsage({ cwd: process.cwd(), env: {}, getOAuthToken: async () => null, timeoutMs: 10_000 }))
-        .resolves.toEqual({ rateLimitsAvailable: true, subscriptionType: "max", rateLimits: { five_hour: { utilization: 25, resets_at: null } } });
+      const read = runtime.readAccountUsage({ cwd: process.cwd(), env: {}, getOAuthToken: async () => null, timeoutMs: 10_000 });
+      if (kind === "success") {
+        await expect(read).resolves.toEqual({ rateLimitsAvailable: true, subscriptionType: "max", rateLimits: { five_hour: { utilization: 25, resets_at: null } } });
+      } else {
+        await expect(read).rejects.toMatchObject({ kind, message: "The native account usage read did not complete." });
+        await expect(read).rejects.not.toHaveProperty("cause");
+      }
       expect(usage).toHaveBeenCalledWith({ skipBehaviors: true });
       expect(sdk.startup.mock.calls.at(-1)![0].options).toMatchObject({ persistSession: false, settingSources: [],
         strictMcpConfig: true, mcpServers: {}, tools: [], permissionMode: "dontAsk" });

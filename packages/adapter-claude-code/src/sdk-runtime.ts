@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLAUDE_AGENT_SDK_CLI_VERSION } from "./cli-version.js";
+import { ClaudeUsageReadFailure } from "./account-usage.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createProductMcpModelServers, type ClaudeSdkMcpModelServer } from "./mcp-model-server.js";
 export type { ClaudeSdkMcpModelServer } from "./mcp-model-server.js";
@@ -718,8 +719,8 @@ export class DefaultClaudeSdkRuntime implements ClaudeSdkRuntime {
         };
       })();
       return await Promise.race([read, aborted]);
-    } catch {
-      throw new Error("The native account usage read did not complete.");
+    } catch (error) {
+      throw new ClaudeUsageReadFailure(error);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       input.signal?.removeEventListener("abort", onAbort);

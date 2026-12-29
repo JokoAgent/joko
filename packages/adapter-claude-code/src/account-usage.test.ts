@@ -48,7 +48,7 @@ describe("native account usage", () => {
   it("deduplicates concurrent reads, throttles and retains same-account facts on a failed refresh", async () => {
     let now = 1, finish!: (value: { providerId: string; observedAt: number }) => void;
     const fetchSnapshot = vi.fn(() => new Promise<{ providerId: string; observedAt: number }>(resolve => { finish = resolve; }));
-    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => now });
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => now, random: () => 0 });
     const first = cache.read(), second = cache.read();
     await vi.waitFor(() => expect(fetchSnapshot).toHaveBeenCalledTimes(1));
     finish({ providerId: "anthropic", observedAt: 1 });
@@ -60,6 +60,97 @@ describe("native account usage", () => {
     now += 100;
     expect(await cache.read()).toEqual({ providerId: "anthropic", observedAt: 1 });
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds failed authentication until a newer successful activity for that exact account", async () => {
+    let now = 1, identity = "account-a";
+    const fetchSnapshot = vi.fn(async () => ({ providerId: "anthropic", observedAt: now }))
+      .mockRejectedValueOnce(new Error("authentication_error /login secret"));
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => identity, fetchSnapshot, now: () => now, random: () => 0 });
+    await expect(cache.read()).rejects.toThrow("Native account usage is unavailable");
+    now += 3_600_000;
+    await expect(cache.read()).rejects.toThrow("Native account usage is unavailable");
+    cache.markActivity("account-b");
+    await cache.observeNative("account-b", "anthropic", { status: "allowed" }, now);
+    await cache.observeNative("account-a", "anthropic", { status: "rejected" }, now);
+    expect(await cache.read()).toMatchObject({ limitReached: true });
+    expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+    await cache.observeNative("account-a", "anthropic", { status: "allowed" }, now);
+    expect(await cache.read()).toEqual({ providerId: "anthropic", observedAt: now });
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    now += 180_000;
+    fetchSnapshot.mockRejectedValueOnce(new Error("401"));
+    expect((await cache.read())?.observedAt).toBe(3_600_001);
+    cache.markActivity("account-a");
+    expect((await cache.read())?.observedAt).toBe(now);
+    now += 180_000;
+    fetchSnapshot.mockRejectedValueOnce(new Error("invalid_grant"));
+    await cache.read();
+    identity = "account-b";
+    expect((await cache.read())?.observedAt).toBe(now);
+  });
+
+  it("keeps an hour rate limit with jitter despite activity and backs off later transient failures independently", async () => {
+    let now = 1;
+    const fetchSnapshot = vi.fn(async () => ({ providerId: "anthropic", observedAt: now }))
+      .mockRejectedValueOnce(new Error("HTTP 429 /login"))
+      .mockRejectedValueOnce(new Error("connection interrupted"));
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => now, random: () => 0.5 });
+    await expect(cache.read()).rejects.toThrow("unavailable");
+    cache.markActivity("account-a");
+    now += 4_199_999;
+    await expect(cache.read()).rejects.toThrow("unavailable");
+    expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+    now++;
+    await expect(cache.read()).rejects.toThrow("unavailable");
+    now += 699_999;
+    await expect(cache.read()).rejects.toThrow("unavailable");
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    now++;
+    expect((await cache.read())?.observedAt).toBe(now);
+  });
+
+  it("defers sleeping and idle locked reads, samples jitter once and consumes activity only after success", async () => {
+    let now = 1, presence: "active" | "asleep" | "locked" = "asleep";
+    const fetchSnapshot = vi.fn(async () => ({ providerId: "anthropic", observedAt: now }));
+    const random = vi.fn(() => 0.5);
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => now,
+      presence: () => presence, random });
+    await expect(cache.read()).rejects.toThrow("unavailable");
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    presence = "locked";
+    await expect(cache.read(undefined, "background")).rejects.toThrow("unavailable");
+    await cache.read();
+    now += 2_100_000;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(1);
+    cache.markActivity("account-a");
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(now);
+    presence = "active";
+    now += 2_099_999;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(2_100_001);
+    now++;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(now);
+    now += 209_999;
+    cache.markActivity("account-a");
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(4_200_001);
+    now++;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(now);
+    expect(random).toHaveBeenCalledTimes(4);
+    expect(fetchSnapshot).toHaveBeenCalledTimes(4);
+  });
+
+  it("honors crossed scoped resets after three minutes and recovers from backward clock jumps", async () => {
+    let now = 1;
+    const fetchSnapshot = vi.fn(async () => ({ providerId: "anthropic", observedAt: now,
+      modelWindows: [{ displayName: "Scoped", window: { usedPercent: 70, resetAt: 60_000 } }] }));
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => now, random: () => 0.5 });
+    await cache.read();
+    now += 179_999;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(1);
+    now++;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(now);
+    now -= 60_001;
+    expect((await cache.read(undefined, "background"))?.observedAt).toBe(now);
   });
 
   it("discards an in-flight result after account replacement or revocation", async () => {
@@ -75,6 +166,23 @@ describe("native account usage", () => {
     identity = "account-b";
     fetchSnapshot.mockRejectedValueOnce(new Error("private failure"));
     await expect(cache.read()).rejects.toThrow("Native account usage is unavailable");
+  });
+
+  it("never revives a revoked observation and keeps activity received during a failed authorization attempt", async () => {
+    let reject!: (error: Error) => void;
+    const fetchSnapshot = vi.fn(async () => ({ providerId: "anthropic", observedAt: 123 }))
+      .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const cache = new ClaudeAccountUsageCache({ readIdentity: async () => "account-a", fetchSnapshot, now: () => 123 });
+    const discarded = cache.observeNative("account-a", "anthropic", { status: "allowed" }, 121);
+    cache.clear();
+    await discarded;
+    const pending = cache.read();
+    await vi.waitFor(() => expect(fetchSnapshot).toHaveBeenCalledOnce());
+    cache.markActivity("account-a");
+    reject(new Error("access_denied"));
+    await expect(pending).rejects.toThrow("Native account usage is unavailable");
+    expect(await cache.read()).toEqual({ providerId: "anthropic", observedAt: 123 });
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
   });
 
   it("merges actual native window fractions without dropping scoped quota or accepting another account", async () => {

@@ -11947,7 +11947,8 @@ interface BackendProviderAccountOperations {
   }>;
   readAccountUsage?(
     providerId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    source?: "background"
   ): Promise<NativeProviderAccountUsageSnapshot>;
   peekAccountUsage?(providerId: string): NativeProviderAccountUsageSnapshot | undefined;
   listModels?(): Promise<readonly ProviderModel[]>;
@@ -12549,7 +12550,8 @@ async function backendProviderAccountUsageSnapshot(
   dependencies: ConnectServiceDependencies,
   descriptor: BackendDescriptor,
   providerId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  source?: "background"
 ): Promise<contract.ProviderAccountUsageSnapshot | undefined> {
   signal?.throwIfAborted();
   if (!backendProviderAccountUsageAvailable(dependencies, descriptor, providerId)) return undefined;
@@ -12562,7 +12564,9 @@ async function backendProviderAccountUsageSnapshot(
         "provider.account_usage",
         adapter
       );
-      const snapshot = await operations.readAccountUsage!(providerId, signal);
+      const snapshot = source === "background" && descriptor.adapterKind === "claude-agent-sdk-stdio"
+        ? await operations.readAccountUsage!(providerId, signal, source)
+        : await operations.readAccountUsage!(providerId, signal);
       if (signal?.aborted === true) {
         throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
       }
@@ -12597,7 +12601,7 @@ function peekBackendProviderAccountUsageSnapshot(
     reads.set(providerId, pending);
     // The original RPC may finish before this service-owned observation.
     // The Adapter and Host still fence the native account on completion.
-    void backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId)
+    void backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, undefined, "background")
       .catch(() => undefined).finally(() => { pending.reading = false; });
   }
   return undefined;
@@ -12638,7 +12642,8 @@ async function backendProviderDescriptorWithAccountUsage(
     if (adapter?.peekAccountUsage !== undefined) {
       accountUsage = peekBackendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, adapter, snapshotUsage === "refresh-in-background");
     } else if (snapshotUsage !== "cached-only") {
-      accountUsage = await backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, signal);
+      accountUsage = await backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, signal,
+        snapshotUsage === "refresh-in-background" ? "background" : undefined);
     }
   }
   const capabilities = [

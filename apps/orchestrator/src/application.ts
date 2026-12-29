@@ -2348,6 +2348,7 @@ export async function createOrchestratorApplication(
       adapterKind: "claude-agent-sdk-stdio",
       displayName: "Claude Code",
       create: ({ instanceId, generation }) => createClaudeCodeAdapter({
+        accountUsagePresence: () => nativeInputHandoff?.desktopPresence(),
         ...(dependencies.standaloneRuntimeHome === undefined ? {} : { environment: {
           ...dependencies.standaloneMcpChildEnvironment,
           HOME: dependencies.standaloneRuntimeHome, SSH_AUTH_SOCK: undefined, XDG_CONFIG_HOME: undefined, XDG_DATA_HOME: undefined,
