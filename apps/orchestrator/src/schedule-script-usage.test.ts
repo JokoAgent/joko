@@ -1,10 +1,11 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
-import type { OperationalStore, ProviderGroupSnapshot, ScheduleRecord } from "@joko/store";
+import { OperationalStore, ProviderGroupUsageStore, type ProviderGroupSnapshot, type ScheduleRecord } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { ScheduleScriptUsage, type ScheduleUsagePorts } from "./schedule-script-usage.js";
 import { ScheduleScriptSettings } from "./schedule-script-settings.js";
+import { ownerUsageHistorySources } from "./provider-usage-history.js";
 import { pairedProviderReader, ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
@@ -20,7 +21,7 @@ function fixture() {
   const store = {
     getTarget: () => ({ descriptor: { trusted: true } }),
     findSchedule: () => schedule, getSchedule: () => schedule,
-    listUsageLedger: vi.fn(() => [{
+    listUsageLedger: vi.fn<OperationalStore["listUsageLedger"]>(() => [{
       ownerId: "node", sessionId: "private-task", generation: 1, backendId: "pi", providerId: "sub", modelId: "model",
       day: "2026-03-08", inputTokens: 7, outputTokens: 2, totalTokens: 9, cacheReadTokens: 0, cacheWriteTokens: 0,
       costMicros: 3, currencyCode: "USD", costComplete: false, estimated: true, firstMeasuredAt: 10, lastMeasuredAt: 20, revision: 1n
@@ -35,10 +36,11 @@ function fixture() {
     modelWindows: [{ modelId: "model", displayName: "private-name", window: { usedPercent: 81 } }] };
   const readAccountUsage = vi.fn<ScheduleUsagePorts["readAccountUsage"]>(async () => snapshot);
   const ports: ScheduleUsagePorts = {
-    store, nodeId: "node", ownerGeneration: () => "generation", readAccountUsage,
+    nodeId: "node", ownerGeneration: () => "generation", readAccountUsage,
     sources: () => [source, { ...source, backendId: "other", providerId: "another" },
       { ...source, kind: "device", providerId: "remote" }, { ...source, kind: "share", providerId: "guest" }],
-    history: () => [],
+    history: ({ backendId, providerId, config }) => ({ self: config ? [] : store.listUsageLedger({ backendId, providerId, ownerId: "node" }),
+      direct: [], grouped: [], relays: [], recipients: [] }),
     group: (backendId, providerId): ProviderGroupSnapshot => ({ backendId, providerId, revision: 1n, cleanup: [],
       ...(providerId === "group" ? { config: { strategy: "ordered", autoSwitch: false, members: [
         member, { ...member, kind: "device", providerId: "remote" }, { ...member, kind: "share", providerId: "guest" }
@@ -71,7 +73,7 @@ function pairedFixture() {
   const usage = new ScheduleScriptUsage(f.ports);
   const sources = () => [{ ...f.source, nativeBackendInstanceGeneration: 7 },
     { ...f.source, key: "group", providerId: "group", nativeBackendInstanceGeneration: 7 }];
-  const state = { allowed: true, current: true, available: true, guest: false, wrongResponse: false, generation: 7n };
+  const state = { allowed: true, current: true, available: true, guest: false, wrongResponse: false, leak: false, generation: 7n };
   const check = () => { if (!state.current) throw new Error("private-retired"); };
   const assertRemoteAllowed = vi.fn(() => { if (!state.allowed) throw new Error("private-disabled"); });
   const service = withProviderGroupPeerPort({ invoke: async () => { throw new Error("No native fallback"); }, retire: async () => {} }, {
@@ -88,9 +90,10 @@ function pairedFixture() {
     if (command.action.case !== "invokeHostedAgent") throw new Error("Unexpected action");
     const { method, requestBytes } = command.action.value;
     let responseBytes = await service.invoke(method, requestBytes, input.signal!, { controllerDeviceId: captured.controllerDeviceId });
-    if (state.wrongResponse) {
+    if (state.wrongResponse || state.leak) {
       const decoded = fromBinary(contract.ProviderScriptReadResponseSchema, responseBytes);
-      decoded.nodeId = "wrong";
+      if (state.wrongResponse) decoded.nodeId = "wrong";
+      if (state.leak && decoded.result.case === "history") decoded.result.value.members[0]!.memberId = "secret-id";
       responseBytes = toBinary(contract.ProviderScriptReadResponseSchema, decoded);
     }
     return { kind: "response", protocolVersion: 1, requestId: "id", targetDeviceId: "peer", routeGeneration: 4, outcome: "completed",
@@ -114,6 +117,70 @@ function pairedFixture() {
 }
 
 describe("paired Provider script reads", () => {
+  it("counts owner devices once, separates relays and current share members and rechecks both live grants", async () => {
+    const { send, state, ports, permissions, capabilities } = pairedFixture();
+    const store = new OperationalStore(":memory:");
+    try {
+      const group = { backendId: "pi", providerId: "group" };
+      const ledger = new ProviderGroupUsageStore(store, "node");
+      const direct = new ProviderGroupUsageStore(store, "provider-sharing:node");
+      const add = (target: ProviderGroupUsageStore, partyId: string, memberKey: string, amount: number, providerId = "sub") => {
+        const run = "turn-" + amount;
+        target.capture(run, [{ group, backendId: "pi", providerId, memberKey, partyId, partyName: "private-name", nodeId: "node",
+          nodeName: "private-computer", agentKind: "native", modelId: "model" }]);
+        target.finish(run, { inputTokens: amount, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: amount,
+          costMicros: 1, currencyCode: "USD", estimated: false, tokensComplete: true, costComplete: true }, 1777777700000 + amount);
+      };
+      add(ledger, "owner", "key", 2);
+      add(ledger, "node", "key", 3);
+      add(new ProviderGroupUsageStore(store, "provider-owner:node"), "owner", "owner", 3);
+      add(new ProviderGroupUsageStore(store, "provider-relay:node"), "paired-relay", "relay", 5);
+      add(ledger, "member-1", "key", 7);
+      add(ledger, "member-1", "key", 201, "disabled");
+      add(direct, "member-1", "share-1", 11);
+      add(direct, "removed", "share-1", 90);
+      add(direct, "member-1", "private-old-share", 110);
+      const source = ownerUsageHistorySources(store, "node", ledger, () => [
+        { memberId: "member-1", shareId: "share-1", name: "private-name", avatarUrl: null, generation: 1 }
+      ]);
+      ports.history = source;
+      const read = () => send("usage.get_provider_usage_history", { device: "peer", providerId: "group" });
+      const view = await read();
+      expect(view).toMatchObject({
+        coverageStart: null, todayKey: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u),
+        self: { days: [{ turns: 2, totalTokens: 5 }] },
+        relays: [{ deviceId: "paired-relay", days: [{ totalTokens: 5 }] }],
+        members: [{ shareId: "share-1", memberId: "member-1", days: [{ turns: 2, totalTokens: 18 }] }]
+      });
+      expect(JSON.stringify(view)).not.toContain("private");
+      permissions.delete("settings.read");
+      const anonymous = await read();
+      expect(anonymous).toMatchObject({ members: [{ days: [{ totalTokens: 18 }] }], relays: [{ days: [{ totalTokens: 5 }] }] });
+      expect(JSON.stringify(anonymous)).not.toMatch(/share-1|member-1|paired-relay/u);
+      state.leak = true;
+      await expect(read()).rejects.toMatchObject({ code: "DEVICE_UNAVAILABLE" });
+      state.leak = false;
+      permissions.add("settings.read");
+      ports.history = (...args) => { capabilities.splice(capabilities.indexOf("settings.read"), 1); return source(...args); };
+      await expect(read()).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    } finally { store.close(); }
+  });
+
+  it("trims oldest measurements across the paired frame and preserves its possibly partial boundary day", async () => {
+    const { send, ports, store } = pairedFixture();
+    const row = store.listUsageLedger({ ownerId: "node" })[0]!;
+    const self = Array.from({ length: 5100 }, (_, index) => ({ ...row,
+      day: new Date(Date.UTC(2010, 0, index + 1)).toISOString().slice(0, 10) }));
+    ports.history = () => ({ self, direct: [], grouped: [], relays: [], recipients: [] });
+    const view = await send("usage.get_provider_usage_history", { device: "peer", providerId: "sub" }) as {
+      coverageStart: string; self: { days: { day: string }[] }
+    };
+    expect(view.self.days.length).toBeLessThan(5000);
+    expect(view.coverageStart).toBe(view.self.days.at(-1)?.day);
+    expect(view.self.days[0]!.day).toBe(self.at(-1)!.day);
+    expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(256 * 1024);
+  });
+
   it("uses the owner-only binary port for all five views without exporting credentials, invitations or private identities", async () => {
     const { send, service, dispatch } = pairedFixture();
     expect(service.supportsProviderScriptRead).toBe(true);
@@ -128,7 +195,7 @@ describe("paired Provider script reads", () => {
     ];
     expect(views).toMatchObject([
       { scope: "device", deviceId: device, accounts: [{ providerId, planType: "pro", primaryWindow: { usedPercent: 33 } }] },
-      { providerId, coverageStart: null, history: [{ totalTokens: 9, cacheReadTokens: 0, costComplete: false }] },
+      { providerId, coverageStart: null, self: { days: [{ totalTokens: 9, cacheReadTokens: 0, costComplete: false }] } },
       { config: { memberCount: 1, autoSwitch: false }, members: [{ providerId, paused: true, capacity: 2 }] },
       { members: [{ memberId: "owner", name: "One", status: "active" }] },
       { memberId: "owner", models: ["model"], providerModels: null, availableModels: ["model"] }
@@ -223,9 +290,9 @@ describe("local Schedule usage reads", () => {
     await expect(call("usage.get_provider_usage_history")).rejects.toMatchObject({ code: "INVALID_ARGS" });
     const result = await call("usage.get_provider_usage_history", { providerId: "sub" });
     expect(store.listUsageLedger).toHaveBeenCalledWith({ ownerId: "node", backendId: "pi", providerId: "sub" });
-    expect(result).toMatchObject({ coverageStart: null, history: [{ totalTokens: 9, costComplete: false, estimated: true }] });
+    expect(result).toMatchObject({ coverageStart: null, self: { days: [{ totalTokens: 9, costComplete: false, estimated: true }] } });
     expect(JSON.stringify(result)).not.toContain("private-task");
-    expect(await call("usage.get_provider_usage_history", { providerId: "group" })).toMatchObject({ coverageStart: null, history: [] });
+    expect(await call("usage.get_provider_usage_history", { providerId: "group" })).toMatchObject({ coverageStart: null, self: { days: [] } });
     const group = await call("usage.get_provider_group", { providerId: "group" });
     expect(group).toMatchObject({ config: { memberCount: 3, strategy: "ordered" }, members: [{ providerId: "sub", paused: true, capacity: 2 }] });
     expect(JSON.stringify(group)).not.toContain("private");

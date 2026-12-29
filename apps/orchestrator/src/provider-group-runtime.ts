@@ -8,6 +8,7 @@ import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
+import { ownerUsageHistorySources } from "./provider-usage-history.js";
 import { ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
 import type { ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
@@ -126,11 +127,11 @@ export class ProviderGroupRuntime {
     this.usage = new ProviderGroupUsage(this.store, new ProviderGroupUsageStore(options.store, options.nodeId), now);
     this.scriptDevices = new ScheduleScriptDevices(options.sources);
     this.scriptUsage = new ScheduleScriptUsage({
-      store: options.store, nodeId: options.nodeId, ownerGeneration: () => options.ownerGeneration(),
+      nodeId: options.nodeId, ownerGeneration: () => options.ownerGeneration(),
       readAccountUsage: (backendId, providerId, signal) => options.readAccountUsage(backendId, providerId, signal),
       sources: () => this.sources(),
       group: (backendId, providerId) => this.store.snapshot({ backendId, providerId }),
-      history: (backendId, providerId) => this.usage.usage.rows({ group: { backendId, providerId }, nodeId: options.nodeId })
+      history: ownerUsageHistorySources(options.store, options.nodeId, this.usage.usage, options.ownedRecipients)
     });
     const quotas = new ProviderGroupQuotaReader({ now,
       readLocal: (member, signal) => options.readAccountUsage(member.backendId, member.providerId, signal),

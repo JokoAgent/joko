@@ -6,7 +6,7 @@ import { createClient } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, BackendAdapter, CreateNativeSessionInput, NativeSessionBinding, ProviderModel } from "@joko/core";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor, type DevicePeerRequestFrame } from "@joko/device-peer";
-import { HostedAgentStore, OperationalStore } from "@joko/store";
+import { HostedAgentStore, OperationalStore, ProviderGroupUsageStore } from "@joko/store";
 import { expect, it } from "vitest";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { HostedAgentRuntime } from "./hosted-agent-runtime.js";
@@ -31,6 +31,7 @@ it("keeps an onward person guest over a real owner Device route and retains only
     factories: [{ backendId: "native", providerIds: () => ["provider", "foreign"], isolatedGuests: () => true,
       models: () => [model, { ...model, providerId: "foreign", modelId: "foreign-model" }], create: () => ({ id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
         createSession: async (_input: CreateNativeSessionInput, context: AdapterContext) => { captured = context; created++; return { opaqueRef: "private-guest-binding", nativeSessionId: "native-child", generation: 1 }; },
+        send: async (_input: unknown, context: AdapterContext) => { captured = context; await context.emit({ type: "run_state", state: "running" }); },
         inspectSession: async (binding: NativeSessionBinding) => ({ binding, streaming: false, compacting: false, pendingMessages: 0, fastMode: false, permissionMode: "ask" }),
         dispose: async () => { if (cleanupUnknown) throw new Error("Native child closure is unconfirmed."); }
       } as unknown as BackendAdapter) }] });
@@ -63,6 +64,16 @@ it("keeps an onward person guest over a real owner Device route and retains only
     await capturedGuest.client.open(input, active); await capturedGuest.client.call(input.runId, "ready", { kind: "state" }, active);
     expect(created).toBe(1); expect(captured?.hostedExecution).toMatchObject({ trust: "guest", providerId: "provider", modelIds: ["model"] });
     expect(captured?.hostedExecution?.trust === "guest" && captured.hostedExecution.guestHome).toBe(join(root, "native", new HostedAgentStore(modelStore).list()[0]!.key));
+    await capturedGuest.client.call(input.runId, "relay-send", { kind: "send", durableFence: false,
+      input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } }, active);
+    await captured!.emit({ type: "usage", usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+      totalTokens: 15, cost: 0.0001, nativeAccounting: { sourceId: input.runId, tokensComplete: true, costComplete: true, costEstimated: false } } });
+    await captured!.emit({ type: "done", outcome: "completed" });
+    const group = { backendId: "native", providerId: "provider" };
+    const relays = new ProviderGroupUsageStore(modelStore, "provider-relay:node").rows({ group });
+    expect(relays).toMatchObject([{ partyId: controller.deviceId, turns: 1, totalTokens: 15, costMicros: 100 }]);
+    expect(JSON.stringify(relays)).not.toContain("approved-person");
+    for (const scope of ["provider-owner:node", "provider-sharing:node"]) expect(new ProviderGroupUsageStore(modelStore, scope).rows({ group })).toEqual([]);
     const ownClient = createClient(contract.HostedAgentService, createHostedAgentPeerTransport({ owner, authority }));
     expect((await ownClient.getHostedAgentSettings({})).settings?.remoteControlEnabled).toBe(true);
     await expect(capturedGuest.client.open({ ...input, runId: "foreign-scope", nativeSessionId: "foreign-context", providerId: "foreign", modelId: "foreign-model" }, active)).rejects.toBeDefined();

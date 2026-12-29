@@ -518,8 +518,12 @@ export class HostedAgentRuntime {
       && this.settings.allowsModel(input.backendId, input.providerId, model.modelId)
       && (principal.trust !== "guest" || principal.providerGrant?.modelIds.includes(model.modelId))).map(model => model.modelId);
     const recipient = principal.providerGrant?.recipient;
-    const ledger = recipient && !principal.providerGrant?.groupMember
-      ? new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`) : undefined;
+    const relay = principal.trust === "guest" && !principal.meteredByGroup && !recipient && principal.providerGrant?.groupMember;
+    const attribution = relay ? { memberKey: "relay", partyId: principal.deviceId, partyName: "Relay", scope: "provider-relay" }
+      : recipient && !principal.providerGrant?.groupMember ? {
+        memberKey: recipient.shareId, partyId: recipient.memberId, partyName: recipient.name, scope: "provider-sharing"
+      } : undefined;
+    const ledger = attribution ? new ProviderGroupUsageStore(this.#options.store, attribution.scope + ":" + (this.#options.nodeId ?? "node")) : undefined;
     const turnId = (callId: string) => createHash("sha256").update(JSON.stringify([principal.id, input.runId, callId])).digest("hex");
     return { root: this.#options.root, store: new HostedAgentStore(this.#options.store), slots: this.slots, artifactCapacityBytes: this.#options.artifactCapacityBytes,
       ...(owner ? { usage: {
@@ -527,10 +531,10 @@ export class HostedAgentRuntime {
           this.ownerLimits.begin(turnId(callId), { backendId: input.backendId, providerId }, modelId, baseline),
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) =>
           this.ownerLimits.finish(turnId(callId), observation, Date.now())
-      } } : ledger && recipient ? { usage: {
+      } } : ledger && attribution ? { usage: {
         begin: (callId: string, modelId: string, baseline: import("@joko/core").UsageSnapshot | undefined) => ledger.captureNative(turnId(callId), [{
-          group: { backendId: input.backendId, providerId: input.providerId }, memberKey: recipient.shareId,
-          nodeId: this.#options.nodeId ?? "node", nodeName: "Provider", partyId: recipient.memberId, partyName: recipient.name,
+          group: { backendId: input.backendId, providerId: input.providerId }, memberKey: attribution.memberKey,
+          nodeId: this.#options.nodeId ?? "node", nodeName: "Provider", partyId: attribution.partyId, partyName: attribution.partyName,
           agentKind: factory.describe?.().adapterKind ?? "native", backendId: input.backendId, providerId: input.providerId, modelId }], baseline, false),
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),

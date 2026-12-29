@@ -70,13 +70,17 @@ async function readProjection({ usage, settings }: OwnerPorts, query: ReadQuery,
       return { case: query.case, value: create(contract.ProviderScriptAccountsSchema, { accounts }) };
     }
     case "history": {
-      const { history } = await usage.read("usage.get_provider_usage_history", query.value, context);
-      if (!history) unavailable();
-      return { case: query.case, value: create(contract.ProviderScriptHistorySchema, { providerId: query.value, history }) };
+      const { providerId, includePartyIds } = query.value;
+      const history = await usage.read("usage.get_provider_usage_history", providerId, { ...context, includePartyIds });
+      if (!("self" in history)) unavailable();
+      const { self, members, relays, todayKey, coverageStart } = history;
+      return { case: query.case, value: create(contract.ProviderScriptHistorySchema, {
+        providerId, self, members, relays, todayKey, coverageStart: coverageStart ?? undefined
+      }) };
     }
     case "group": {
       const { members, config } = await usage.read("usage.get_provider_group", query.value, context);
-      if (!members) unavailable();
+      if (config === undefined || !members) unavailable();
       return { case: query.case, value: create(contract.ProviderScriptGroupSchema, { providerId: query.value, members, config: config ?? undefined }) };
     }
     case "members": {
@@ -132,9 +136,16 @@ function resultView(request: contract.ProviderScriptReadRequest, response: contr
     case "subscriptions":
       if (!result.value.accounts.every(valid)) unavailable();
       return toJson(contract.ProviderScriptAccountsSchema, result.value, output);
-    case "history":
-      if (result.value.providerId !== request.query.value) unavailable();
-      return { ...toJson(contract.ProviderScriptHistorySchema, result.value, output) as object, coverageStart: null };
+    case "history": {
+      const { providerId, self, relays, members } = result.value;
+      if (request.query.case !== "history" || providerId !== request.query.value.providerId || !self) unavailable();
+      const ids = request.query.value.includePartyIds;
+      const safe = (id: string | undefined) => id === undefined || ids && safeUsageId(id);
+      if (self.memberId !== undefined || self.shareId !== undefined || self.deviceId !== undefined ||
+        members.some(row => row.deviceId !== undefined || !safe(row.shareId) || !safe(row.memberId)) ||
+        relays.some(row => row.memberId !== undefined || row.shareId !== undefined || !safe(row.deviceId))) unavailable();
+      return { coverageStart: null, ...toJson(contract.ProviderScriptHistorySchema, result.value, output) as object };
+    }
     case "group":
       if (result.value.providerId !== request.query.value || !result.value.members.every(valid)) unavailable();
       return { config: null, ...toJson(contract.ProviderScriptGroupSchema, result.value, output) as object };
@@ -188,7 +199,8 @@ export class ScheduleScriptDevices {
     let query: ReadQuery;
     switch (method) {
       case "usage.get_subscription_usage": query = { case: "subscriptions", value: true }; break;
-      case "usage.get_provider_usage_history": query = { case: "history", value: providerId ?? unavailable() }; break;
+      case "usage.get_provider_usage_history": query = { case: "history", value: create(contract.ProviderScriptHistoryQuerySchema,
+        { providerId: providerId ?? unavailable(), includePartyIds: context.includePartyIds === true }) }; break;
       case "usage.get_provider_group": query = { case: "group", value: providerId ?? unavailable() }; break;
       case "settings.list_provider_share_members": query = { case: "members", value: true }; break;
       case "settings.get_provider_share_model_access": query = { case: "access",

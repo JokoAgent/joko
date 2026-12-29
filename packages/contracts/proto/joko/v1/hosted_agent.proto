@@ -656,7 +656,7 @@ message ProviderScriptReadRequest {
   repeated string provider_ids = 4;
   oneof query {
     bool subscriptions = 5;
-    string history = 6;
+    ProviderScriptHistoryQuery history = 6;
     string group = 7;
     bool members = 8;
     ProviderScriptMemberKey access = 9;
@@ -707,7 +707,27 @@ message ProviderScriptUsageRow {
   optional double first_at = 14;
   double last_at = 15;
 }
-message ProviderScriptHistory { string provider_id = 1; repeated ProviderScriptUsageRow history = 2; }
+message ProviderScriptHistoryQuery {
+  string provider_id = 1;
+  // Identifiers require the original share settings grant as well as usage.
+  bool include_party_ids = 2;
+}
+message ProviderScriptUsageParty {
+  optional string share_id = 1;
+  optional string member_id = 2;
+  optional string device_id = 3;
+  optional double last_used_at = 4;
+  repeated ProviderScriptUsageRow days = 5;
+}
+message ProviderScriptHistory {
+  string provider_id = 1;
+  string today_key = 2;
+  // Present only after truncation. The boundary day can be incomplete.
+  optional string coverage_start = 3;
+  ProviderScriptUsageParty self = 4;
+  repeated ProviderScriptUsageParty relays = 5;
+  repeated ProviderScriptUsageParty members = 6;
+}
 message ProviderScriptMember {
   string share_id = 1;
   string provider_id = 2;

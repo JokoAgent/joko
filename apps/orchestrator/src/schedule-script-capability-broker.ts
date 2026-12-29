@@ -127,6 +127,12 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     const settingsMethod = settingsMethods.find(entry => entry.method === request.method);
     const usage = usageMethods.find(entry => entry.method === request.method);
     const device = request.params["device"];
+    const usageContext = (paired: boolean) => {
+      const access = paired ? "paired" : "read";
+      const read = this.capabilityContext(context, "usage.read", access);
+      if (request.method !== "usage.get_provider_usage_history" || !granted.has("settings.read")) return read;
+      return { ...this.capabilityContext(read, "settings.read", access), includePartyIds: true };
+    };
     if ((settingsMethod || usage) && this.devices && this.usage && !isLocalScriptDevice(device, this.usage.nodeId)) {
       const permission = settingsMethod ? "settings.read" : "usage.read";
       requireCapability(granted, permission);
@@ -140,7 +146,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
         throw new ScheduleScriptCapabilityError("INVALID_ARGS", "Choose a paired device and a valid Provider.");
       }
       const memberId = access ? safeMemberId(request.params["memberId"]) : undefined;
-      const read = this.capabilityContext(context, permission, "paired");
+      const read = settingsMethod ? this.capabilityContext(context, permission, "paired") : usageContext(true);
       try {
         return await this.devices.read(device, request.method, typeof providerId === "string" ? providerId : undefined, memberId, read);
       } catch {
@@ -202,7 +208,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
         typeof providerId !== "string" || !safeUsageId(providerId)) {
         throw new ScheduleScriptCapabilityError("INVALID_ARGS", "A valid local providerId is required.");
       }
-      const read = this.capabilityContext(context, "usage.read");
+      const read = usageContext(false);
       try {
         return await this.usage.read(usage.method, typeof providerId === "string" ? providerId : undefined, read);
       } catch {

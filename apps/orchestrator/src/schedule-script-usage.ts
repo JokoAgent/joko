@@ -1,13 +1,16 @@
 import { redactSecrets, type ProviderAccountUsageSnapshot, type ProviderAccountUsageWindow } from "@joko/core";
-import type { OperationalStore, ProviderGroupSnapshot, ProviderGroupUsageRow } from "@joko/store";
+import type { ProviderGroupSnapshot } from "@joko/store";
 
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { providerUsageHistory, safeUsageId, type ProviderHistorySources } from "./provider-usage-history.js";
+export { safeUsageId } from "./provider-usage-history.js";
 
 export interface ProviderReadContext {
   readonly schedule: { readonly backendId: string };
   readonly signal: AbortSignal;
   /** Present only on the owning computer for an authorized Device read. */
   readonly providers?: ReadonlySet<string>;
+  readonly includePartyIds?: boolean;
   assertCurrent(): void;
 }
 
@@ -16,11 +19,10 @@ type Source = Pick<ProviderGroupDirectorySource, "key" | "kind" | "nodeId" | "ba
 
 export interface ScheduleUsagePorts {
   readonly nodeId: string;
-  readonly store: Pick<OperationalStore, "listUsageLedger">;
   ownerGeneration(): string;
   sources(): readonly Source[];
   group(backendId: string, providerId: string): ProviderGroupSnapshot;
-  history(backendId: string, providerId: string): readonly ProviderGroupUsageRow[];
+  history(group: ProviderGroupSnapshot, allowed: (providerId: string) => boolean): ProviderHistorySources;
   readAccountUsage(backendId: string, providerId: string, signal: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined>;
 }
 
@@ -28,17 +30,13 @@ export const usageMethods = [
   { method: "usage.get_subscription_usage", capability: "usage.read", params: "{providerId?,device?}",
     description: "Read local subscription plans and quota windows for this Backend, without account identities." },
   { method: "usage.get_provider_usage_history", capability: "usage.read", params: "{providerId,device?}",
-    description: "Read local usage records. Missing measurements are unknown." },
+    description: "Read daily owner, relay and current share member usage. Identities require settings.read. When trimmed, coverageStart may be partial." },
   { method: "usage.get_provider_group", capability: "usage.read", params: "{providerId,device?}",
     description: "Read local group policy and local members' known quotas without contacting other devices." }
 ] as const;
 
 export function isLocalScriptDevice(device: unknown, nodeId: string): boolean {
   return device === undefined || device === "local" || (nodeId.length > 0 && device === nodeId);
-}
-
-export function safeUsageId(value: string): boolean {
-  return /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$/u.test(value) && redactSecrets(value) === value;
 }
 
 function quotaWindow(value: ProviderAccountUsageWindow | undefined) {
@@ -134,19 +132,9 @@ export class ScheduleScriptUsage {
         strategy: group.config.strategy, autoSwitch: group.config.autoSwitch, memberCount: context.providers ? members.length : group.config.members.length
       } : null };
     }
-    const rows = group.config
-      ? this.ports.history(backendId, providerId).filter(row => row.nodeId === this.ports.nodeId && row.backendId === backendId && allowed(row.providerId))
-      : this.ports.store.listUsageLedger({ ownerId: this.ports.nodeId, backendId, providerId });
-    const history = rows.map(row => ({
-      day: row.day, ...(safeUsageId(row.modelId) ? { modelId: row.modelId } : {}),
-      inputTokens: row.inputTokens, outputTokens: row.outputTokens, cacheReadTokens: row.cacheReadTokens,
-      cacheWriteTokens: row.cacheWriteTokens, totalTokens: row.totalTokens,
-      costMicros: row.costMicros, currencyCode: row.currencyCode, costComplete: row.costComplete, estimated: row.estimated,
-      ...("turns" in row ? { turns: row.turns, tokensComplete: row.tokensComplete, lastAt: row.lastAt }
-        : { firstAt: row.firstMeasuredAt, lastAt: row.lastMeasuredAt })
-    })).sort((a, b) => a.day.localeCompare(b.day) || a.lastAt - b.lastAt);
-    guard();
-    // An earliest measurement does not establish complete historical coverage.
-    return { scope: "local", providerId, coverageStart: null, history };
+    const history = providerUsageHistory(providerId, this.ports.history(group, allowed), context.includePartyIds === true, Date.now());
+    verify();
+    if (this.ports.group(backendId, providerId).revision !== group.revision) throw new Error("Provider group changed.");
+    return { scope: "local", ...history };
   }
 }
