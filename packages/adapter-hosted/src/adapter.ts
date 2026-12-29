@@ -102,7 +102,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   readonly #options: HostedAgentSourceAdapterOptions;
   readonly #sessions = new Map<string, ActiveSourceSession>();
   readonly #opening = new Map<string, Promise<ActiveSourceSession>>();
-  readonly #unclosed = new Map<string, { readonly connection: HostedAgentSourceConnection; readonly context: AdapterContext }>();
+  readonly #unclosed = new Map<string, { connection?: HostedAgentSourceConnection; readonly context: AdapterContext }>();
   #closed = false;
   constructor(options: HostedAgentSourceAdapterOptions) {
     identity.parse(options.id); sourceSchema.parse(options.source);
@@ -348,10 +348,20 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   async dispose(): Promise<void> {
     this.#closed = true; await Promise.allSettled([...this.#opening.values()]);
     const results = await Promise.allSettled([...this.#sessions.values()].map(active => this.#close(active)));
-    const orphaned = await Promise.allSettled([...this.#unclosed].filter(([id]) => ![...this.#sessions.values()].some(active => active.runId === id))
-      .map(async ([id, owner]) => { await owner.connection.close(); await this.#options.releaseWorkspace?.(owner.context); this.#unclosed.delete(id); }));
+    const orphaned = await Promise.allSettled([...this.#unclosed.keys()].filter(id => ![...this.#sessions.values()].some(active => active.runId === id))
+      .map(id => this.#retireStartup(id)));
     const failures = [...results, ...orphaned].filter((value): value is PromiseRejectedResult => value.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map(value => value.reason), "Hosted native cleanup could not be confirmed.");
+  }
+  async #retireStartup(id: string): Promise<void> {
+    const owner = this.#unclosed.get(id);
+    if (!owner) return;
+    if (owner.connection) {
+      await owner.connection.close();
+      delete owner.connection;
+    }
+    await this.#options.releaseWorkspace?.(owner.context);
+    this.#unclosed.delete(id);
   }
   async #send(input: PromptInput, context: AdapterContext, fence?: (preparation: DurableNativeDispatchPreparation) => Promise<void>): Promise<void> {
     if ((input.files.length || input.mentions.length) && !this.#options.prepareInput) throw new Error("Hosted native input requires its Source resolver.");
@@ -421,7 +431,8 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     let connection: HostedAgentSourceConnection;
     try { connection = await this.#options.capture(runId, context); }
     catch (error) { throw closedStartup(error); }
-    this.#unclosed.set(runId, { connection, context });
+    const startup: { connection?: HostedAgentSourceConnection; readonly context: AdapterContext } = { context };
+    this.#unclosed.set(runId, startup);
     let active: ActiveSourceSession | undefined;
     try {
       this.#check(context); connection.assertCurrent(); await this.validateTarget(context.target);
@@ -429,14 +440,18 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       const policy = this.#options.readPolicy(context), workspace = await this.#options.workspace(context);
       const groupSwitch = this.#options.takeGroupSwitch?.(context);
       const groupMember = this.#options.isGroupMember?.(context) === true;
-      creation?.assertNativeCreationCurrent?.();
-      const opened = await connection.client.open({ runId, nativeSessionId: saved.nativeSessionId, start, sessionId: context.sessionId, targetId: context.target.id,
+      const request: HostedNativeOpen = { runId, nativeSessionId: saved.nativeSessionId, start, sessionId: context.sessionId, targetId: context.target.id,
         generation: context.generation, backendId: this.#options.source.backendId, providerId: selection.providerId, modelId: selection.modelId,
         workingContextTokens: context.resolveModelWorkingContext?.(selection),
         controllerReservePercent: context.resolveModelReservePercent?.(selection),
         ...(creation?.name === undefined ? {} : { name: creation.name }), ...(groupSwitch === undefined ? {} : { groupSwitch }), ...(groupMember ? { groupMember: true } : {}),
         permissionMode: creation?.permissionMode ?? policy.permissionMode, fastMode: creation?.fastMode ?? policy.fastMode,
-        ...((creation?.effort ?? policy.effort) === undefined ? {} : { effort: creation?.effort ?? policy.effort }), workspace }, context.signal);
+        ...((creation?.effort ?? policy.effort) === undefined ? {} : { effort: creation?.effort ?? policy.effort }), workspace };
+      creation?.assertNativeCreationCurrent?.();
+      // Before dispatch there is only a local workspace to retire. Once open
+      // is attempted, even a lost reply needs the exact remote close receipt.
+      startup.connection = connection;
+      const opened = await connection.client.open(request, context.signal);
       this.#check(context); connection.assertCurrent(); creation?.assertNativeCreationCurrent?.();
       const controller = connection.createController({ runId, shadow: opened.virtualRoot, context, binding: () => binding });
       controller.registerOperation(runId, context);
@@ -465,7 +480,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       // Cleanup remains owned even when authority changes after native open.
       try {
         if (active) await this.#close(active);
-        else { await connection.close(); this.#unclosed.delete(runId); await this.#options.releaseWorkspace?.(context); }
+        else await this.#retireStartup(runId);
       } catch (cleanup) { throw new AggregateError([error, cleanup], "Hosted native startup cleanup could not be confirmed."); }
       if (this.#options.isCapacityError?.(error)) throw new HostedNativeCapacityError(error);
       throw closedStartup(error);

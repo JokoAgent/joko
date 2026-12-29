@@ -113,6 +113,24 @@ it("registers an untrusted local project and requires its owner's trust before a
   } finally { await f.cleanup(); }
 });
 
+it.each([false, true])("retires the original workspace before the native open without closing an undispatched run (retry %s)", async retry => {
+  const f = await fixture();
+  try {
+    if (retry) f.release.mockRejectedValueOnce(new Error("Workspace retirement unconfirmed."));
+    const creating = f.adapter.createSession({ target: f.context.target, providerId: "provider", modelId: "model",
+      permissionMode: "ask", fastMode: false, assertNativeCreationCurrent() { throw new Error("Source revoked."); } }, f.context);
+    if (retry) await expect(creating).rejects.toThrow("cleanup could not be confirmed");
+    else await expect(creating).rejects.toMatchObject({ publicError: { stateMayHaveChanged: false } });
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledOnce();
+    await f.adapter.dispose();
+    expect(f.release).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(f.release).toHaveBeenLastCalledWith(f.context);
+    expect(f.close).not.toHaveBeenCalled();
+  } finally { await f.cleanup(); }
+});
+
 it("exposes a positive capacity rejection only after the exact failed native owner has closed", async () => {
   const capacity = new Error("Native capacity rejected"), pool = { beforeOpen: vi.fn(async () => {}), releaseForRetry: vi.fn(async () => false), register: vi.fn() } as unknown as HostedAgentConnectionPool;
   const f = await fixture(undefined, undefined, { isCapacityError: error => error === capacity, connectionPool: pool });
