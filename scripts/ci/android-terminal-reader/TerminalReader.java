@@ -16,10 +16,16 @@ import java.util.regex.Pattern;
 public final class TerminalReader extends Instrumentation {
     private static final Pattern REPLY = Pattern.compile("Original PTY reply [a-f0-9]{10}");
     private String mode;
+    private String expectedDraft;
+    private boolean coldStart;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         mode = arguments == null ? "terminal" : arguments.getString("mode", "terminal");
+        if ("draft".equals(mode)) {
+            expectedDraft = arguments.getString("expected");
+            coldStart = "true".equals(arguments.getString("cold"));
+        }
         start();
     }
 
@@ -42,14 +48,15 @@ public final class TerminalReader extends Instrumentation {
         info.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
         // Ask the WebView for its screen reader tree. The rendered terminal
         // has virtual rows, which may be missing from the first child cache.
-        if ("terminal".equals(mode)) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
+        boolean draft = "draft".equals(mode);
+        if ("terminal".equals(mode) || draft) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
         boolean attached = false;
         boolean focused = false;
-        long deadline = SystemClock.elapsedRealtime() + 25000;
+        long deadline = SystemClock.elapsedRealtime() + (coldStart ? 45000 : 25000);
         Bundle result = new Bundle();
         boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
-        if (!pdf && !"terminal".equals(mode)) {
+        if (!pdf && !"terminal".equals(mode) && !(draft && expectedDraft != null)) {
             finish(Activity.RESULT_CANCELED, result);
             return;
         }
@@ -60,6 +67,8 @@ public final class TerminalReader extends Instrumentation {
                 ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
                 pending.add(root);
                 boolean webView = false;
+                boolean originalTask = false;
+                int matches = 0;
                 int fields = 0, buttons = 0;
                 Rect field = new Rect(), button = new Rect();
                 int visited = 0;
@@ -67,7 +76,23 @@ public final class TerminalReader extends Instrumentation {
                     AccessibilityNodeInfo node = pending.remove();
                     if ("app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
                         webView |= "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
-                        if (pdf) {
+                        if (draft) {
+                            // Never treat the labelled WebView container as an empty editor.
+                            // Only compare its live editable descendant, without moving focus.
+                            if (!node.isPassword()) {
+                                originalTask |= "Android resource task".equals(String.valueOf(node.getText()));
+                                CharSequence label = node.getContentDescription();
+                                if (node.isEnabled() && (node.isEditable() || "android.widget.EditText".equals(String.valueOf(node.getClassName())))
+                                        && (label == null || label.length() == 0 || "Task message".contentEquals(label))) {
+                                    fields++;
+                                    String text = node.getText() == null ? "" : node.getText().toString();
+                                    if ("-".equals(expectedDraft)
+                                            ? text.isEmpty() || "Task message".equals(text) || "Message Joko…".equals(text)
+                                                || "Type a message or hold to talk".equals(text)
+                                            : expectedDraft.equals(text)) matches++;
+                                }
+                            }
+                        } else if (pdf) {
                             // Do not read, forward or log text from the password control.
                             if (node.isEnabled() && node.isPassword()
                                     && "android.widget.EditText".equals(String.valueOf(node.getClassName()))) {
@@ -111,7 +136,15 @@ public final class TerminalReader extends Instrumentation {
                 }
                 result.putBoolean("webView", webView);
                 result.putInt("nodeCount", visited);
-                if (pdf) {
+                if (draft) {
+                    result.putBoolean("originalTask", originalTask);
+                    result.putInt("editors", fields);
+                    result.putInt("exactMatches", matches);
+                    if (webView && pending.isEmpty() && originalTask && fields == 1 && matches == 1) {
+                        finish(Activity.RESULT_OK, result);
+                        return;
+                    }
+                } else if (pdf) {
                     result.putInt("secureFields", fields);
                     result.putInt("openButtons", buttons);
                     if (webView && pending.isEmpty() && fields == 1 && buttons == 1 && !field.isEmpty() && !button.isEmpty()) {

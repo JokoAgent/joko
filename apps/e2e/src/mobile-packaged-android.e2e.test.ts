@@ -587,20 +587,24 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
 
   const pairedDraft = nativeMobileDraftFixture(current, manager, sessionId);
-  const emptyDraftLabels = new Set(["", "Task message", "Message Joko…", "Type a message or hold to talk"]);
-  const waitForDraftText = (text: string, coldStart = false) => waitFor(async () => {
-    // Keep the last accessibility observation on timeout without logging
-    // composer contents, pairing details or any other text on the screen.
-    const hierarchy = await nodes();
-    const fields = hierarchy.filter(node => node.contentDescription === "Task message"
-      || node.className === "android.widget.EditText" && !node.contentDescription);
-    return {
-      originalTask: hierarchy.some(node => node.text === taskName),
-      fields: fields.map(node => ({ enabled: node.enabled, labelled: !!node.contentDescription,
-        length: node.text?.length ?? 0, matches: text ? node.text === text : emptyDraftLabels.has(node.text ?? "") }))
-    };
-  }, result => (!coldStart || result.originalTask) && result.fields.some(field => field.enabled && field.matches),
-  text || "empty original task composer", coldStart ? 45_000 : 25_000);
+  const offlineDraft = "Draft updated while Android was stopped";
+  const waitForDraftText = async (text: string, coldStart = false) => {
+    // Keep one accessibility connection until Chromium exposes the editable
+    // descendant. A one-shot dump can return just the labelled WebView.
+    if (!readerInstalled || !["", firstNativePairedDraft, secondNativePairedDraft, offlineDraft].includes(text)
+      || !/^[a-zA-Z ]{0,64}$/u.test(text)) throw new Error("Missing the approved paired draft fixture.");
+    const timeout = coldStart ? 45_000 : 25_000;
+    const report = (await adbOutput(Date.now() + timeout, ["shell", "am", "instrument", "-w", "-r",
+      "-e", "mode", "draft", "-e", "expected", `'${text || "-"}'`, "-e", "cold", String(coldStart),
+      readerPackage + "/.TerminalReader"], 16_384, undefined, timeout)).toString("utf8");
+    const editors = /^INSTRUMENTATION_RESULT: editors=(\d+)\r?$/mu.exec(report)?.[1];
+    const title = /^INSTRUMENTATION_RESULT: originalTask=true\r?$/mu.test(report);
+    if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || !title || editors !== "1"
+      || !/^INSTRUMENTATION_RESULT: webView=true\r?$/mu.test(report)
+      || !/^INSTRUMENTATION_RESULT: exactMatches=1\r?$/mu.test(report)) {
+      throw new Error(`Missing the exact paired draft on the original task (title ${title}, editors ${editors ?? "unknown"}).`);
+    }
+  };
   await beginStep("receive-consecutive-paired-drafts");
   await waitForDraftText("");
   let pairedDraftRevision = await pairedDraft.waitForEmpty();
@@ -749,7 +753,6 @@ async function runNativeScenario(): Promise<void> {
   expect((await adb("shell", "pidof", packageName)).trim()).toBe("");
   // The quotation flow also updates the draft, so start from its final head.
   pairedDraftRevision = await pairedDraft.waitForEmpty();
-  const offlineDraft = "Draft updated while Android was stopped";
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, offlineDraft);
   await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
   await connectSavedAndroidNode();
@@ -2521,8 +2524,8 @@ class AndroidFixtureAdbError extends Error {
 }
 
 async function adbOutput(deadline: number | undefined, args: readonly string[], maxBuffer = 2 * 1024 * 1024,
-  onOutput?: (chunk: Buffer) => void): Promise<Buffer> {
-  const timeout = deadline === undefined ? 30_000 : Math.min(30_000, deadline - Date.now());
+  onOutput?: (chunk: Buffer) => void, commandTimeout = 30_000): Promise<Buffer> {
+  const timeout = deadline === undefined ? commandTimeout : Math.min(commandTimeout, deadline - Date.now());
   if (timeout <= 0) throw new Error("The isolated Android fixture command deadline elapsed.");
   const started = elapsed();
   return new Promise((accept, reject) => {
