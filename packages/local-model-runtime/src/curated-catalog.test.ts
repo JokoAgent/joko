@@ -9,6 +9,7 @@ const GIB = 1024 ** 3;
 
 describe("curated local model catalog", () => {
   it.each([
+    ["gpt-6.2-cyber", "openai/gpt-6.2-cyber"],
     ["gpt-6.3-astra", "openai/gpt-6.3-astra"],
     ["MiniMax-M4-Highspeed", "minimax/minimax-m4-highspeed"],
     ["claude-mythos-5-2", "anthropic/claude-mythos-5-2"],
@@ -20,6 +21,13 @@ describe("curated local model catalog", () => {
     expect(publicModelReferenceForAlias(ref)).toBe(ref);
     expect(publicModelReferenceForAlias(alias)).toBe(ref);
     expect(publicModelReferenceForAlias("private/" + alias)).toBeUndefined();
+  });
+
+  it("accepts the Hy4.1 Flash base reference without assigning a short name it does not advertise", () => {
+    const ref = "tencent/hy4.1-flash";
+    expect(isPublicLocalModelReference(ref)).toBe(true);
+    expect(publicModelReferenceForAlias(ref)).toBe(ref);
+    expect(publicModelReferenceForAlias("hy4.1-flash")).toBeUndefined();
   });
 
   it("uses the public base name before an explicit local name and preserves both native package catalogs", () => {

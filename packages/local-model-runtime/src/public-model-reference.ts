@@ -141,6 +141,7 @@ const aliasesByModel: Readonly<Record<string, readonly string[]>> = {
   "openai/gpt-6.1-sol": ["gpt-6.1-sol"],
   "openai/gpt-6.1-terra": ["gpt-6.1-terra"],
   "openai/gpt-6.2-astra": ["gpt-6.2-astra"],
+  "openai/gpt-6.2-cyber": ["gpt-6.2-cyber"],
   "openai/gpt-6.2-sol": ["gpt-6.2-sol"],
   "openai/gpt-6.3-astra": ["gpt-6.3-astra"],
   "openai/gpt-image-2": ["gpt-image-2"],

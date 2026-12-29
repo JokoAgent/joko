@@ -1158,6 +1158,17 @@ describe("ProviderCatalogManager", () => {
     } finally { store.close(); }
   });
 
+  it("applies the text-only GPT-6.2 Cyber registry entry to official discovery without adding a private route", () => {
+    const entry = { id: "gpt-6.2-cyber", discoveredMetadata: {} };
+    for (const kind of ["codex", "claude-code", "pi"]) {
+      expect(publicDiscoveryDefaults(entry, "https://api.openai.com/v1", kind, "openai-responses")).toMatchObject({
+        name: "GPT-6.2 Cyber", input: ["text"], referenceApi: "openai-responses", maxTokens: 128_000,
+        contextWindow: kind === "pi" ? 1_050_000 : 272_000
+      });
+      expect(publicDiscoveryDefaults(entry, "https://example.test/v1", kind, "openai-responses")).toBe(entry);
+    }
+  });
+
   it("keeps registry windows, live ceilings, forced limits and owner edits distinct", () => {
     const official = "https://api.openai.com/v1";
     const astra = { id: "gpt-6.3-astra", discoveredMetadata: { contextWindowMax: 1_050_000 } };

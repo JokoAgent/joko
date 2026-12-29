@@ -1883,6 +1883,7 @@ describe("CodexBackendAdapter", () => {
       nativeModel("gpt-6.1-terra", "GPT-6.1 Terra"),
       nativeModel("gpt-6-sol", "GPT-6 Sol"),
       nativeModel("gpt-6-luna", "GPT-6 Luna"),
+      { ...nativeModel("gpt-6.2-cyber", "GPT-6.2 Cyber", []), inputModalities: ["text"] },
       nativeModel("gpt-6-cyber", "GPT-6 Cyber", []),
       nativeModel("gpt-5.6-sol", "GPT-5.6 Sol")
     ];
@@ -1923,6 +1924,12 @@ describe("CodexBackendAdapter", () => {
       .toEqual({ input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 });
     expect(descriptor.models.find((model) => model.modelId === "gpt-6.1-terra"))
       .toMatchObject({ contextWindow: 272_000, maxOutputTokens: 128_000, thinkingLevels: ["high"] });
+    const cyber = descriptor.models.find(model => model.modelId === "gpt-6.2-cyber")!;
+    expect(cyber).toMatchObject({ contextWindow: 272_000, maxOutputTokens: 128_000, thinkingLevels: [],
+      defaultVisible: false, supportsImages: false });
+    expect(modelTokenPricesAt(cyber, { at: Date.UTC(2026, 11, 21), inputTokens: 272_000 })).toEqual({
+      currencyCode: "USD", cost: { input: 40, output: 200, cacheRead: 2, cacheWrite: 50 }
+    });
     expect(descriptor.models.find((model) => model.modelId === "gpt-6-cyber"))
       .toMatchObject({ contextWindow: 272_000, maxOutputTokens: 128_000, thinkingLevels: [], defaultVisible: false });
     expect(descriptor.models.find((model) => model.modelId === "gpt-5.6-sol"))

@@ -135,6 +135,23 @@ describe("model reference pricing", () => {
     expect(catalogModelReferencePricing("google/gemini-4-neon", "cn")).toBeUndefined();
   });
 
+  it.each(["claude-code", "codex"] as const)("limits the GPT-6.2 Cyber reference quote to the published period and band on %s", backend => {
+    const route = { baseUrl: "https://api.openai.com/v1", api: "openai-responses", catalogPresetId: "openai-api",
+      modelId: "gpt-6.2-cyber", backend };
+    const pricing = providerRouteReferencePricing(route);
+    expect(pricing).toEqual(catalogModelReferencePricing("openai/gpt-6.2-cyber"));
+    const entry = { cost: {}, pricing };
+    const launch = Date.UTC(2026, 11, 21);
+    expect(modelTokenPricesAt(entry, { at: launch - 1, inputTokens: 272_000 })).toBeUndefined();
+    expect(modelTokenPricesAt(entry, { at: launch, inputTokens: 272_000 })).toEqual({
+      currencyCode: "USD", cost: { input: 40, output: 200, cacheRead: 2, cacheWrite: 50 }
+    });
+    expect(modelTokenPricesAt(entry, { at: launch, inputTokens: 272_001 })).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...route, baseUrl: "https://example.test/v1" })).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...route, api: "openai-completions" })).toBeUndefined();
+    expect(catalogModelReferencePricing("tencent/hy4.1-flash")).toBeUndefined();
+  });
+
   it("selects the original Astra quote by UTC day, input tier and service class", () => {
     const launch = Date.UTC(2026, 11, 11);
     const route = { baseUrl: "https://api.openai.com/v1", api: "openai-responses", catalogPresetId: "openai-api",

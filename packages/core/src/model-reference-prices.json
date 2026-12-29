@@ -4206,6 +4206,33 @@
       ]
     },
     {
+      "id": "openai/gpt-6.2-cyber",
+      "aliases": [
+        "gpt-6.2-cyber"
+      ],
+      "groups": [
+        {
+          "id": "global",
+          "tariffs": [
+            {
+              "currencyCode": "USD",
+              "variant": "standard",
+              "cost": {
+                "input": 40,
+                "output": 200,
+                "cacheRead": 2,
+                "cacheWrite": 50
+              },
+              "maxInputTokens": 272001,
+              "effectiveFrom": "2026-12-21",
+              "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+              "verifiedAt": "2026-12-22"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "openai/gpt-6-cyber",
       "aliases": [
         "gpt-6-cyber"

@@ -22,6 +22,7 @@ const MODEL_ESTIMATES: Readonly<Record<string, CodexModelEstimate>> = Object.fre
   "gpt-6.2-sol": estimate(500_000, 128_000),
   "gpt-6.2-astra": estimate(272_000, 128_000),
   "gpt-6.1-terra": estimate(272_000, 128_000),
+  "gpt-6.2-cyber": { ...estimate(272_000, 128_000), defaultVisible: false, updatedAt: Date.UTC(2026, 11, 22) },
   "gpt-6-cyber": { ...estimate(272_000, 128_000), defaultVisible: false },
   // Native Codex catalog default; its reported active context takes precedence.
   // API reference: https://developers.openai.com/api/docs/models/gpt-6-astra
