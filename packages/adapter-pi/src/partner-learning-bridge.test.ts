@@ -1,4 +1,4 @@
-import type { PartnerLearningTurnHandle, PartnerLearningTurnSource } from "@joko/core";
+import { requiresNativeRootCall, type PartnerLearningTurnHandle, type PartnerLearningTurnSource } from "@joko/core";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { MANAGED_BRIDGE_SOURCE } from "./bridge.js";
@@ -22,6 +22,7 @@ describe("private Pi tool turn bridge", () => {
     const body = JSON.parse((fetch.mock.calls[0]![1] as { body: string }).body);
     expect(body).toMatchObject({ requestId: "original-call", partnerLearningProof: "p".repeat(43) });
     expect(body).not.toHaveProperty("source");
+    expect(body).not.toHaveProperty("nativeRootProof");
     const failed = tools[0]!.execute("cancelled-call", {}, new AbortController().signal, undefined,
       { hasUI: true, ui: { input: async () => undefined } });
     await expect(failed).rejects.toThrow("not acknowledged");
@@ -65,7 +66,8 @@ function installGeneratedMcpBridge(
 ): void {
   const start = MANAGED_BRIDGE_SOURCE.indexOf("  if (mcp) {"), end = MANAGED_BRIDGE_SOURCE.indexOf("  // Pi exposes the authoritative tool registry", start);
   const code = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-  const install = new Function("pi", "mcp", "mcpToken", "runtimeGeneration", "fetch", "readBoundedJson", "PARTNER_LEARNING_REQUEST_PREFIX", "PARTNER_LEARNING_REPLY_STATUS_KEY", code);
+  const install = new Function("pi", "mcp", "mcpToken", "runtimeGeneration", "fetch", "readBoundedJson", "PARTNER_LEARNING_REQUEST_PREFIX", "PARTNER_LEARNING_REPLY_STATUS_KEY", "requiresNativeRootCall", code);
   install(pi, { endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId: "session", targetId: "target", tools: [{ serverId: "memory", name: "save", description: "Save", inputSchema: {} }] },
-    "fixture-private-token", 1, fetch, async () => ({ content: [{ type: "text", text: "saved" }] }), PARTNER_LEARNING_REQUEST_PREFIX, PARTNER_LEARNING_REPLY_STATUS_KEY);
+    "fixture-private-token", 1, fetch, async () => ({ content: [{ type: "text", text: "saved" }] }),
+    PARTNER_LEARNING_REQUEST_PREFIX, PARTNER_LEARNING_REPLY_STATUS_KEY, requiresNativeRootCall);
 }
