@@ -68,6 +68,7 @@ describe("mobile image annotation", () => {
     const frame = mobileMarkFrame(sourceSize, strokes);
     expect(frame.crop).toEqual({ x: 200, y: 150, width: 400, height: 300 });
     const input = { id: "burn-9", base64: "TQ==", mediaType: "image/png", strokes };
+    expect(() => buildMobileAnnotationBurnInvocation({ ...input, sourceSize, strokes: [strokes[1]] })).toThrow("invalid");
     expect(() => buildMobileAnnotationBurnInvocation(input)).toThrow("verified source");
     const script = buildMobileAnnotationBurnInvocation({ ...input, sourceSize });
     expect(script).not.toContain("<script>");

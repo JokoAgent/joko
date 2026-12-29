@@ -270,6 +270,18 @@ describe("WorkspaceImageLightbox gallery surface", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  it("never exposes an unmarked original when reopening a detached crop", () => {
+    const download = vi.fn(), onSave = vi.fn();
+    mount(<WorkspaceImageLightbox ownerKey="draft-image" src="blob:original" name="private.png" labels={labels}
+      annotationEdit={{ initialStrokes: [{ kind: "crop", points: [{ x: 0, y: 0 }, { x: 0.5, y: 0.5 }] }], onSave }}
+      onClose={() => undefined} onDownload={download} />);
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Image unavailable");
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Save"]')!.disabled).toBe(true);
+    expect(download).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it("keeps pinch focus, continues one-finger pan, and drops cancelled or previous-image pointers", () => {
     const close = vi.fn();
     const next = vi.fn();

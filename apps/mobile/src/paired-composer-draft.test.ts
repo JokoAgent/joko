@@ -267,6 +267,10 @@ it.each(["src/main.ts", "src\\main.ts"])("round-trips file snippet paths for %s 
   await marked.discard();
   expect(stored.size).toBe(0);
 
+  rich.files[0]!.annotation!.strokes.shift();
+  await expect(decodeMobileDraft(rich, "profile-1", files, policy, () => `orphan-${++seq}`, signal)).rejects.toThrow(LocalOnlyDraft);
+  expect(stored.size).toBe(0);
+
   // Invalid annotation cleans up staged visible bytes without leaking storage.
   const badWire = create(PairedComposerDraftSchema, {
     files: [create(ComposerDraftFileSchema, {

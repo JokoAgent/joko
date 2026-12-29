@@ -132,7 +132,7 @@ export function WorkspaceImageLightbox({
   name,
   mediaType,
   labels,
-  status = "ready",
+  status: sourceStatus = "ready",
   gallery,
   showZoomControls = false,
   startAnnotating = false,
@@ -149,8 +149,10 @@ export function WorkspaceImageLightbox({
   // Loading and retry retire asynchronous actions, but the same image still owns its
   // viewport, committed marks and undo history.
   const [, refreshMarks] = useReducer((revision: number) => revision + 1, 0);
-  const editor = useMemo(() => new ImageMarkEditor(normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? [],
-    ownerWindow, refreshMarks), [ownerKey, src, name, mediaType, ownerDocument, ownerWindow, returnFocus, annotationEdit?.initialStrokes]);
+  const initialStrokes = useMemo(() => normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes), [annotationEdit?.initialStrokes]);
+  const status = initialStrokes === null ? "error" : sourceStatus;
+  const editor = useMemo(() => new ImageMarkEditor(initialStrokes ?? [],
+    ownerWindow, refreshMarks), [ownerKey, src, name, mediaType, ownerDocument, ownerWindow, returnFocus, initialStrokes]);
   const scope = useMemo(() => ({ active: false }), [editor, status]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;

@@ -1,11 +1,11 @@
 import { randomUUID } from "expo-crypto";
 import { PermissionsAndroid, Platform } from "react-native";
 import { requireNativeModule } from "expo-modules-core";
+import { normalizeImageCropMark } from "@joko/contracts";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
 import {
   encodeMobileBase64,
   mobileMarkFrame,
-  normalizeMobileAnnotationStrokes,
   type MobileImageAnnotationStroke,
   sniffMobileImageMediaType
 } from "./mobile-image-annotation";
@@ -86,8 +86,9 @@ export class MobileImageOutput {
     if (this.inFlight) throw new Error("Another image output action is already in progress.");
     const exactSource = normalizeSource(source);
     const exactRendered = rendered ? normalizeRendered(rendered) : undefined;
-    const frame = exactRendered?.cropMark?.kind === "crop"
-      ? mobileMarkFrame(exactSource, normalizeMobileAnnotationStrokes([exactRendered.cropMark])).crop : exactSource;
+    const crop = exactRendered?.cropMark === undefined ? undefined : normalizeImageCropMark(exactRendered.cropMark);
+    if (crop === null) throw new Error("The rendered image crop is invalid.");
+    const frame = crop ? mobileMarkFrame(exactSource, [crop]).crop : exactSource;
     if (exactRendered && (!frame || exactRendered.width !== frame.width || exactRendered.height !== frame.height)) {
       throw new Error("The rendered image output does not match the verified source dimensions.");
     }

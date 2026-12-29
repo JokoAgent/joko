@@ -37,6 +37,18 @@ export function acceptsImageMarkFill(kind: string): boolean {
 /** Validate the complete mark list before storing, previewing or rendering. Never turn
  * an unknown shape into a freehand line or silently ignore an invalid crop. */
 export function normalizeImageMarks(value: unknown): ImageMark[] | null {
+  const marks = normalizeMarkList(value);
+  return marks?.length === 1 && marks[0]?.kind === "crop" ? null : marks;
+}
+
+/** A crop handle or an export's bounds are geometry only. They do not form
+ * a complete set of editable marks without the associated ink. */
+export function normalizeImageCropMark(value: unknown): ImageMark | null {
+  const mark = normalizeMarkList([value])?.[0];
+  return mark?.kind === "crop" ? mark : null;
+}
+
+function normalizeMarkList(value: unknown): ImageMark[] | null {
   if (!Array.isArray(value) || value.length > pairedDraftAnnotationMaxStrokes) return null;
   let count = 0, cropped = false;
   const marks: ImageMark[] = [];

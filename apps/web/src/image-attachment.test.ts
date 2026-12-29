@@ -30,6 +30,44 @@ describe("editable image drafts", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("rejects orphan and degenerate crops before reading or uploading the original", async () => {
+    const source: AttachmentDraft = { id: "image", kind: "image", file: new File(["private"], "photo.png", { type: "image/png" }) };
+    const target = canvasFixture(document);
+    for (const marks of [
+      [{ kind: "crop", points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] }],
+      [...strokes, { kind: "crop", points: [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }] }]
+    ] as const) {
+      expect(() => editImageAttachment([source], source, marks)).toThrow("invalid");
+      await expect(materializeImageAttachment({ ...source, annotationStrokes: marks }, new AbortController().signal)).rejects.toThrow("invalid");
+    }
+    expect(target.createUrl).not.toHaveBeenCalled();
+    expect(target.encode).not.toHaveBeenCalled();
+  });
+
+  it.each(["read", "decode", "dimensions", "canvas", "encode", "full frame"] as const)(
+    "keeps a cropped draft intact on %s and never returns its original bytes", async mode => {
+      const target = canvasFixture(document);
+      const source: AttachmentDraft = { id: "image", kind: "image", file: new File(["private original"], "photo.png", { type: "image/png" }),
+        annotationStrokes: [{ kind: "text", text: "caption", points: [{ x: 0.4, y: 0.5 }] },
+          { kind: "crop", points: [{ x: mode === "full frame" ? 0 : 0.25, y: 0 }, { x: 1, y: 1 }] }] };
+      if (mode === "read") target.createUrl.mockImplementationOnce(() => { throw new Error("Cannot read image"); });
+      if (mode === "decode") Object.defineProperty(target.image, "src", { set() { queueMicrotask(() => target.image.dispatchEvent(new Event("error"))); } });
+      if (mode === "dimensions") Object.defineProperty(target.image, "naturalWidth", { value: 0 });
+      if (mode === "canvas") Object.defineProperty(target.canvas, "getContext", { value: () => null });
+      if (mode === "encode") target.encode.mockImplementationOnce(callback => callback(null));
+      const result = materializeImageAttachment(source, new AbortController().signal);
+      if (mode === "full frame") {
+        expect(await result).toMatchObject({ name: "photo.png", type: "image/png", size: 7 });
+        expect(target.context.fillText).toHaveBeenCalled();
+      } else {
+        await expect(result).rejects.toThrow(({ read: "Cannot read", decode: "decode failed", dimensions: "no pixels",
+          canvas: "Canvas is unavailable", encode: "encoding failed" })[mode]);
+      }
+      expect(target.revokeUrl).toHaveBeenCalledTimes(mode === "read" ? 0 : 1);
+      expect(source.annotationStrokes?.[1]?.kind).toBe("crop");
+      expect(source.file.size).toBe(16);
+    });
+
   it("renders the captured original and vectors in the owning document without overwriting the editable source", async () => {
     const frame = document.body.appendChild(document.createElement("iframe")), owner = frame.contentDocument!, target = canvasFixture(owner);
     const source: AttachmentDraft = { id: "marked", kind: "image", file: new File(["jpeg"], "photo.jpg", { type: "image/jpeg", lastModified: 123 }), annotationStrokes: strokes };
@@ -62,11 +100,12 @@ describe("editable image drafts", () => {
 
 function canvasFixture(owner: Document) {
   const ownerWindow = owner.defaultView!, image = owner.createElement("img"), canvas = owner.createElement("canvas");
-  const context = { drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() };
-  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 300 },
+  const context = { drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+    translate: vi.fn(), strokeText: vi.fn(), fillText: vi.fn() };
+  Object.defineProperties(image, { naturalWidth: { configurable: true, value: 400 }, naturalHeight: { value: 300 },
     src: { configurable: true, set() { queueMicrotask(() => image.dispatchEvent(new ownerWindow.Event("load"))); } } });
   const encode = vi.fn<(callback: BlobCallback, type?: string) => void>(callback => callback(new ownerWindow.Blob(["encoded"], { type: "image/png" })));
-  Object.defineProperties(canvas, { getContext: { value: () => context }, toBlob: { value: encode } });
+  Object.defineProperties(canvas, { getContext: { configurable: true, value: () => context }, toBlob: { value: encode } });
   const create = owner.createElement.bind(owner);
   vi.spyOn(owner, "createElement").mockImplementation(((tag: string) => tag === "img" ? image : tag === "canvas" ? canvas : create(tag)) as typeof owner.createElement);
   const createUrl = vi.fn(() => "blob:owned-source"), revokeUrl = vi.fn();

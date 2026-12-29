@@ -61,6 +61,11 @@ describe("mobile image output", () => {
     await expect(output.perform("copy", pngSource(), { ...rendered, cropMark: {
       kind: "crop", points: [{ x: 0.25, y: 0 }, { x: 1, y: 1 }]
     } })).rejects.toThrow(/source dimensions/u);
+    for (const kind of ["crop", "pen"] as const) {
+      await expect(output.perform("copy", pngSource(), { ...rendered, cropMark: {
+        kind, points: [{ x: 0.25, y: 0 }, { x: 0.25, y: 1 }]
+      } })).rejects.toThrow(/crop is invalid/u);
+    }
     expect(driver.copyImage).not.toHaveBeenCalled();
     await output.perform("copy", pngSource(), { ...rendered, cropMark: {
       kind: "crop", points: [{ x: 0.25, y: 0 }, { x: 0.75, y: 1 }]

@@ -1,6 +1,6 @@
 import {
   acceptsImageMarkFill, fitImageMarks, imageMarkInks, imageMarkMaxStep, imageMarkMaxText, layoutImageMark,
-  normalizeImageMarks, pairedDraftAnnotationMaxPoints, pairedDraftAnnotationMaxStrokes, sameImageMarks,
+  normalizeImageCropMark, normalizeImageMarks, pairedDraftAnnotationMaxPoints, pairedDraftAnnotationMaxStrokes, sameImageMarks,
   type ImageMark, type ImageMarkBox, type ImageMarkInk, type ImageMarkKind, type ImageMarkPoint
 } from "@joko/contracts";
 
@@ -264,7 +264,7 @@ export class ImageMarkEditor {
         bound(Math.abs(first - anchor) < 1e-8 ? point : anchor + (point - anchor) * (last - anchor) / (first - anchor));
       this.#preview = { ...mark, ...(mark.kind === "crop" ? { fitted: false } : {}),
         points: mark.points.map(p => ({ x: scale(p.x, start.x, resize.x, to.x), y: scale(p.y, start.y, resize.y, to.y) })) };
-      if (!normalizeImageMarks([this.#preview])) this.#preview = undefined;
+      if (!(mark.kind === "crop" ? normalizeImageCropMark(this.#preview) : normalizeImageMarks([this.#preview]))) this.#preview = undefined;
     } else if (!drag.fresh || mark.kind === "step" || mark.kind === "text") {
       this.#preview = moved(mark, at.x - start.x, at.y - start.y);
     } else if (!mark.kind || mark.kind === "pen") {
