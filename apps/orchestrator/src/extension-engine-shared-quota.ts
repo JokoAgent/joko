@@ -4,10 +4,11 @@ import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js"
 import { toProtoTimestamp } from "./proto-mapper.js";
 
 /** Project only numeric quota and the declared window label for an opted-in recipient. */
-export async function readSharedEngineQuota(pool: ExtensionEngineAccountPool | undefined, providerId: string, signal: AbortSignal): Promise<ProviderSharingQuotaAccount[]> {
+export async function readSharedEngineQuota(pool: ExtensionEngineAccountPool | undefined, providerId: string, signal: AbortSignal,
+  options?: { readonly cachedOnly: boolean }): Promise<ProviderSharingQuotaAccount[]> {
   const unavailable = () => create(ProviderSharingQuotaAccountSchema, { state: "unavailable" });
   if (!pool?.options.declaration.reportsUsage) return [create(ProviderSharingQuotaAccountSchema, { state: "unsupported" })];
-  const accounts = await pool.shareableQuotas(providerId, signal);
+  const accounts = await pool.shareableQuotas(providerId, signal, options);
   if (!accounts.length) return [unavailable()];
   const now = Date.now();
   return accounts.map(quota => {

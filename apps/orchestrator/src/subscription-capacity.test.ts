@@ -98,6 +98,11 @@ describe("subscription window estimates", () => {
       expect(next.primaryWindow?.capacity?.fullUsd).toBe(5);
       expect(next.modelWindows?.[0]?.window.capacity?.fullUsd).toBe(5);
       expect(next.buckets?.[0]?.primaryWindow?.capacity?.status).toBe("warming");
+      const observed = store.listSettings("service", "subscription-window-capacity");
+      expect(service.inspect("backend", snapshot(30)).primaryWindow?.capacity?.fullUsd).toBe(5);
+      expect(service.inspect("backend", snapshot(40)).primaryWindow?.capacity).toBeUndefined();
+      expect(service.inspect("backend", snapshot(30)).primaryWindow?.capacity?.remainingUsd).toBe(3.5);
+      expect(store.listSettings("service", "subscription-window-capacity")).toEqual(observed);
       expect(toGroupAccountUsage(next).primaryWindow?.capacity).toBeUndefined();
       expect(toGroupAccountUsage(next, true).secondaryWindow?.capacity?.remainingUsd).toBe(3.5);
       const guest = contract.projectProviderSharingInsights(create(contract.ProviderSharingInsightsSchema, {

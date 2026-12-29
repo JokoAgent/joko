@@ -83,8 +83,9 @@ export class ProviderGroupRuntime {
     source.assertCurrent();
     return true;
   }
-  async sharedQuota(key: ProviderGroupKey, signal: AbortSignal): Promise<readonly contract.ProviderSharingQuotaAccount[]> {
+  async sharedQuota(key: ProviderGroupKey, signal: AbortSignal, { cachedOnly }: { cachedOnly: boolean }): Promise<readonly contract.ProviderSharingQuotaAccount[]> {
     signal.throwIfAborted(); const generation = this.#options.ownerGeneration(), snapshot = this.store.snapshot(key);
+    if (cachedOnly && snapshot.config) return [];
     const assertCurrent = () => {
       signal.throwIfAborted(); if (generation !== this.#options.ownerGeneration() || this.store.snapshot(key).revision !== snapshot.revision) throw new Error("Provider group changed.");
     };
@@ -94,7 +95,8 @@ export class ProviderGroupRuntime {
       const source = this.sources().find(source => source.backendId === backendId && source.providerId === providerId && (!sourceKey || source.key === sourceKey));
       if (!source?.available) return create(contract.ProviderSharingQuotaAccountSchema, { state: "offline" });
       source.assertCurrent();
-      const value = kind === "local" ? await this.#options.readAccountUsage(backendId, providerId, signal) : await (async () => {
+      const value = cachedOnly ? this.#options.peekAccountUsage?.(backendId, providerId)
+        : kind === "local" ? await this.#options.readAccountUsage(backendId, providerId, signal) : await (async () => {
         const captured = this.#options.sources.captureGroupPeer(backendId), client = createClient(contract.ProviderGroupService, captured.transport);
         const result = await client.getProviderSchedulingState({ key: { backendId: captured.nativeBackendId, providerId }, modelId: "" }, { signal });
         captured.assertCurrent(); return fromGroupAccountUsage(result.accountUsage);
@@ -139,6 +141,7 @@ export class ProviderGroupRuntime {
     this.scriptUsage = new ScheduleScriptUsage({
       nodeId: options.nodeId, ownerGeneration: () => options.ownerGeneration(),
       readAccountUsage: (backendId, providerId, signal) => options.readAccountUsage(backendId, providerId, signal),
+      peekAccountUsage: options.peekAccountUsage,
       sources: () => this.sources(),
       group: (backendId, providerId) => this.store.snapshot({ backendId, providerId }),
       groupState: (group, member) => ({

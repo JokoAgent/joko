@@ -360,6 +360,8 @@ message ReadProviderShareInsightsRequest {
   // Task and plugin views cannot identify the original account in a group,
   // even when the issuer currently has only one visible group member.
   bool single_account_only = 3;
+  // Reading a snapshot cannot start a login or an upstream quota probe.
+  bool cached_quota_only = 4;
 }
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }
 message GetReceivedProviderShareInsightsRequest { string join_id = 1; bool include_usage = 2; }

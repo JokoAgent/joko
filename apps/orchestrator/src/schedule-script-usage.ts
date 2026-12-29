@@ -11,6 +11,7 @@ export interface ProviderReadContext {
   /** Present only on the owning computer for an authorized Device read. */
   readonly providers?: ReadonlySet<string>;
   readonly includePartyIds?: boolean;
+  readonly cachedQuotaOnly?: boolean;
   readonly controllerDeviceId?: string;
   assertCurrent(): void;
 }
@@ -28,6 +29,7 @@ export interface ScheduleUsagePorts {
   };
   history(group: ProviderGroupSnapshot, allowed: (providerId: string) => boolean): ProviderHistorySources;
   readAccountUsage(backendId: string, providerId: string, signal: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined>;
+  peekAccountUsage?(backendId: string, providerId: string): ProviderAccountUsageSnapshot | undefined;
 }
 
 export const usageMethods = [
@@ -102,7 +104,10 @@ export class ScheduleScriptUsage {
       if (!source.available) return { providerId: source.providerId, unavailable: true };
       source.assertCurrent();
       let snapshot: ProviderAccountUsageSnapshot | undefined;
-      try { snapshot = await this.ports.readAccountUsage(backendId, source.providerId, context.signal); }
+      try {
+        snapshot = context.cachedQuotaOnly ? this.ports.peekAccountUsage?.(backendId, source.providerId)
+          : await this.ports.readAccountUsage(backendId, source.providerId, context.signal);
+      }
       catch { /* An account error may contain private credentials or paths. */ }
       observed.push(source);
       verify();

@@ -18,6 +18,7 @@ function fixture() {
   const task = { id: "task", backendId: source.backendId, providerId: source.providerId, modelId: "model",
     binding: { nativeSessionId: "private-task", generation: 1 } } as SessionDescriptor;
   const ownerTaskQuota = vi.fn(async () => account);
+  const peekSubscription = vi.fn<ProviderInfoServices["peekSubscription"]>(() => account);
   const scriptUsage = new ScheduleScriptUsage({ nodeId: "home", ownerGeneration: () => "original", sources: () => [source],
     readAccountUsage: async () => account, group: (backendId, providerId) => ({ backendId, providerId, revision: 1n, cleanup: [] }),
     history: () => ({ self: [], direct: [], grouped: [], relays: [], recipients: [{ shareId: "private-share", memberId: "private-member" }] }),
@@ -32,12 +33,12 @@ function fixture() {
   const insights = vi.fn();
   const peekBalance = vi.fn<ProviderAccountBalanceProvider["peek"]>();
   const peekEngine = vi.fn<ProviderInfoServices["peekEngine"]>();
-  const api = new ExtensionProviderUsage({ priceOverrides, peekBalance, peekEngine, groups: { scriptDevices, scriptUsage, store, taskModels, taskMember: () => undefined,
+  const api = new ExtensionProviderUsage({ priceOverrides, peekBalance, peekEngine, peekSubscription, groups: { scriptDevices, scriptUsage, store, taskModels, taskMember: () => undefined,
     sources: () => [source], ownerTaskQuota }, home: { insights }, quotaTask, captureOrigin: () => origin });
   const owner = { backendId: source.backendId, assertCurrent: vi.fn(), signal: new AbortController().signal,
     sourceSessionId: task.id, sourceInput: { id: "input", attemptId: "attempt", runId: "run" } };
   const call = (kind: string, args: object) => api.request(owner, { type: "provider-usage", kind, args });
-  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner, taskModels, store, insights, peekBalance, peekEngine };
+  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner, taskModels, store, insights, peekBalance, peekEngine, peekSubscription };
 }
 
 it("keeps a plugin engine's approved task observation separate from native and metered reads", async () => {
@@ -146,7 +147,7 @@ it("quotes public model prices with aliases, dated bands, independent fast and o
 });
 
 it("inspects only the selected account's public plan, model windows, balances and freshness", async () => {
-  const { call, source, task, ownerTaskQuota, account } = fixture();
+  const { call, source, task, ownerTaskQuota, account, peekSubscription } = fixture();
   Object.assign(source, { models: [{ modelId: "model" }] });
   Object.assign(account, {
     buckets: [
@@ -166,11 +167,14 @@ it("inspects only the selected account's public plan, model windows, balances an
   expect(JSON.stringify(result)).not.toMatch(/private-|sourceKey|nodeId|accountId|backendId|nativeSessionId/u);
   expect(await call("inspectProvider", { ...args, sessionId: "guest" })).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
   expect(await call("inspectProvider", { ...args, modelId: "other" })).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
-  expect(ownerTaskQuota).toHaveBeenCalledTimes(1);
+  expect(peekSubscription).toHaveBeenCalledExactlyOnceWith("installed", "provider");
+  peekSubscription.mockReturnValueOnce(undefined);
+  expect(await call("inspectProvider", args)).toMatchObject({ result: { plan: null, quota: { status: "unavailable" } } });
   Object.assign(account, { planType: "private-account", observedAt: Date.now() - 3_600_000 });
   expect(await call("inspectProvider", args)).toMatchObject({ result: { plan: null, quota: { status: "stale" } } });
-  ownerTaskQuota.mockImplementationOnce(async () => { Object.assign(source, { subscriptionSourceKey: "changed" }); return account; });
+  peekSubscription.mockImplementationOnce(() => { Object.assign(source, { subscriptionSourceKey: "changed" }); return account; });
   expect(await call("inspectProvider", args)).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
 });
 
 it("does not choose an account for an ambiguous model group or a hidden share", async () => {
@@ -198,8 +202,9 @@ it("does not choose an account for an ambiguous model group or a hidden share", 
   }
   insights.mockResolvedValueOnce({ ...quota, visibility: { quota: true } });
   expect(await call("inspectProvider", query)).toMatchObject({ result: { quota: { status: "unlimited" } } });
-  expect(insights).toHaveBeenCalledWith("private-join", false, expect.objectContaining({ deviceId: "controller" }), { singleAccountOnly: true });
-  expect(ownerTaskQuota).toHaveBeenCalledTimes(1);
+  expect(insights).toHaveBeenCalledWith("private-join", false, expect.objectContaining({ deviceId: "controller" }),
+    { singleAccountOnly: true, cachedQuotaOnly: true });
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
 });
 
 it("keeps a shared group's single account out of task and plugin quota before and after the membership read", async () => {

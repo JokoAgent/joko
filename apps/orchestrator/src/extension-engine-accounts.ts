@@ -511,18 +511,19 @@ export class ExtensionEngineAccountPool {
       ...(preferred && { headroom: preferred.headroom, minWindowLeft: Math.max(...ready.map(item => item.minWindowLeft!)), urgency: preferred.urgency }) };
   }
 
-  async shareableQuotas(providerId: string, signal: AbortSignal): Promise<readonly (EngineQuota | undefined)[]> {
+  async shareableQuotas(providerId: string, signal: AbortSignal, options?: { readonly cachedOnly: boolean }): Promise<readonly (EngineQuota | undefined)[]> {
     this.assertCurrent(); signal.throwIfAborted();
     const { declaration, backendId } = this.options;
     if (!declaration.reportsUsage || providerId !== backendId) return [];
     if (!declaration.methods?.length) {
+      if (options?.cachedOnly) return [this.observations.get("default")?.quota];
       const { quota } = await this.observe("default", false, undefined, signal);
       this.assertCurrent(); signal.throwIfAborted(); return [quota];
     }
     const serving = () => this.settings().accounts.filter(account => !account.paused && (account.providerId ?? backendId) === providerId
       && ![...this.logins.values()].some(login => login.accountId === account.id));
     const accounts = serving();
-    await Promise.all(accounts.map(account => this.observe(account.id, false, undefined, signal).catch(() => undefined)));
+    if (!options?.cachedOnly) await Promise.all(accounts.map(account => this.observe(account.id, false, undefined, signal).catch(() => undefined)));
     this.assertCurrent(); signal.throwIfAborted();
     const current = new Map(serving().map(account => [account.id, account]));
     return accounts.flatMap(({ id }) => {

@@ -2622,17 +2622,17 @@ export async function createOrchestratorApplication(
       suspendedMs: () => nativeInputHandoff?.desktopSuspendedMs() ?? 0 } }),
     origin: advertisedOrigin, endpointPublicKey: linkspanIdentity.publicKey, vault: credentialVault, native: hostedAgents, connections,
     closeNative: (digest, runId) => hostedAgents.endpoint.closeProviderGrant(digest, runId),
-    readQuota: async (backendId, providerId, signal) => {
+    readQuota: async (backendId, providerId, signal, options) => {
       const adapter = backendInstances.adapter(backendId);
       if (adapter instanceof ExtensionAcpAdapter) {
         const authority = hostedAgents.shareableProvider(backendId, providerId), pool = adapter.engineAccountPool;
-        const quota = await readSharedEngineQuota(pool, providerId, signal);
+        const quota = await readSharedEngineQuota(pool, providerId, signal, options);
         authority.assertCurrent(); signal.throwIfAborted();
         if (backendInstances.adapter(backendId) !== adapter || adapter.engineAccountPool !== pool) throw new Error("The shared engine account authority changed.");
         return quota;
       }
       if (!providerGroups) throw new Error("Provider groups are unavailable.");
-      return providerGroups.sharedQuota({ backendId, providerId }, signal);
+      return providerGroups.sharedQuota({ backendId, providerId }, signal, options);
     },
     readGroupUsage: query => providerGroups?.usage.usage.rows(query) ?? [] });
   const resolveSessionContextDefaults = composeSessionContextDefaultsResolver([{
@@ -3001,15 +3001,15 @@ export async function createOrchestratorApplication(
   await hostedAgentSources.initialize();
   const providerGroupOwnerGeneration = randomUUID();
   const scriptSettings = new ScheduleScriptSettings({ nodeId: serverId, listOwnedShares: () => providerSharing!.host.list() });
+  const peekAccountUsage = (backendId: string, providerId: string) => {
+    if (providers.list(backendId).some(provider => provider.provider.id === providerId && provider.capabilities?.has("provider.account_usage"))) {
+      return providerAccountUsage.peek(providerId);
+    }
+    const adapter = backendInstances.adapter(backendId);
+    return adapter instanceof CodexBackendAdapter ? adapter.peekAccountUsage(providerId) : undefined;
+  };
   providerGroups = new ProviderGroupRuntime({ store, registry: backendInstances, sources: hostedAgentSources, nodeId: serverId,
-    scriptSettings, sharingHost: providerSharing.host,
-    peekAccountUsage: (backendId, providerId) => {
-      if (providers.list(backendId).some(provider => provider.provider.id === providerId && provider.capabilities?.has("provider.account_usage"))) {
-        return providerAccountUsage.peek(providerId);
-      }
-      const adapter = backendInstances.adapter(backendId);
-      return adapter instanceof CodexBackendAdapter ? adapter.peekAccountUsage(providerId) : undefined;
-    },
+    scriptSettings, sharingHost: providerSharing.host, peekAccountUsage,
     nodeName: () => hostname().trim() || "This computer", sessions: sessionHost.providerGroupSessionPort(),
     ownerGeneration: () => { if (closed) throw new Error("Provider groups have closed."); return providerGroupOwnerGeneration; },
     publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),
@@ -3898,6 +3898,10 @@ export async function createOrchestratorApplication(
     deviceSync: extensionDeviceSync,
     providerUsage: new ExtensionProviderUsage({ groups: providerGroups, home: providerSharing.home,
       peekBalance: (backendId, providerId) => providerAccountBalance.peek(backendId, providerId),
+      peekSubscription: (backendId, providerId) => {
+        const snapshot = peekAccountUsage(backendId, providerId);
+        if (snapshot?.providerId === providerId) return subscriptionCapacity.inspect(backendId, snapshot);
+      },
       peekEngine: (backendId, providerId, modelId, sessionId) => {
         const adapter = backendInstances.adapter(backendId);
         if (!(adapter instanceof ExtensionAcpAdapter)) return;

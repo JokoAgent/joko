@@ -720,6 +720,8 @@ message ProviderScriptReadRequest {
     bool members = 8;
     ProviderScriptMemberKey access = 9;
   }
+  // Further restricts subscription reads to the selected account's cache.
+  bool cached_quota_only = 10;
 }
 message ProviderScriptMemberKey { string provider_id = 1; string member_id = 2; }
 message ProviderScriptWindow {

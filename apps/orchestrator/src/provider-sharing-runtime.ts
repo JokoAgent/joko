@@ -16,7 +16,7 @@ export interface ProviderSharingRuntimeOptions {
   readonly vault: CredentialVault; readonly native: HostedAgentRuntime; readonly connections: ConnectionManager;
   readonly connect?: (options: ProviderSharingRemoteOptions) => ProviderSharingRemote;
   readonly closeNative?: (credentialDigest: string, runId: string) => Promise<void>;
-  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly ProviderSharingQuotaAccount[]>;
+  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean }) => Promise<readonly ProviderSharingQuotaAccount[]>;
   readonly readGroupUsage?: (query: ProviderGroupUsageQuery) => readonly ProviderGroupUsageRow[];
 }
 /** The service owns foreign credentials for this Home independently of an

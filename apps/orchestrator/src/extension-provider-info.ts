@@ -26,6 +26,7 @@ export interface ProviderInfoServices {
   };
   readonly home: Pick<ProviderSharingHome, "insights">;
   readonly peekBalance: ProviderAccountBalanceProvider["peek"];
+  peekSubscription(backendId: string, providerId: string): ProviderAccountUsageSnapshot | undefined;
   peekEngine(backendId: string, providerId: string, modelId?: string, sessionId?: string): EngineProviderInfo | undefined;
   quotaTask(id: string): SessionDescriptor | undefined;
 }
@@ -181,7 +182,7 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
     if (!source.received) return denied();
     const view = source.remoteGroup ? undefined : await home.insights(source.received.joinId, false, {
       deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId, signal: context.signal, assertCurrent: context.assertCurrent
-    }, { singleAccountOnly: true });
+    }, { singleAccountOnly: true, cachedQuotaOnly: true });
     if (view?.visibility?.quota && view.quotaStatus === "ready" && !view.quotaPartial && view.accounts.length === 1) {
       const account = view.accounts[0]!;
       unlimited = account.state === "unlimited";
@@ -213,7 +214,7 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
         secondaryWindow: account.weekly && { ...account.weekly, windowMinutes: 10_080 } };
     }
   } else {
-    snapshot = await groups.ownerTaskQuota(source.backendId, source.providerId, context.signal);
+    snapshot = services.peekSubscription(source.backendId, source.providerId);
     if (snapshot && snapshot.providerId !== source.providerId) return denied();
   }
   source.assertCurrent();

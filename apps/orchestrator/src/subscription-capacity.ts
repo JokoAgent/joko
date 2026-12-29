@@ -99,11 +99,25 @@ export class SubscriptionCapacity {
     return this.#native(backendId, value, this.#current(hash([backendId, value.providerId])));
   }
 
-  #native(backendId: string, snapshot: ProviderAccountUsageSnapshot, receiver: Receiver | undefined): ProviderAccountUsageSnapshot {
+  /** Show estimates for the already observed account and cutoff only.
+   * An extension inspecting stale cache data must not start a new sample. */
+  inspect(backendId: string, value: ProviderAccountUsageSnapshot) {
+    const receiver = this.#current(hash([backendId, value.providerId]));
+    return this.#native(backendId, value, receiver?.latestAt === value.observedAt ? receiver : undefined, true);
+  }
+
+  #cached(receiver: Receiver, key: unknown[], used: number, at: number) {
+    const id = hash([receiver.id, ...key]);
+    if (!receiver.slots.has(id)) return;
+    const window = this.options.store.findSetting<CapacityWindow>("service", scope, id)?.value;
+    if (window?.observedAt === at) return estimateCapacity(window, used, Date.now());
+  }
+
+  #native(backendId: string, snapshot: ProviderAccountUsageSnapshot, receiver: Receiver | undefined, cachedOnly = false): ProviderAccountUsageSnapshot {
     const { providerId, observedAt, buckets } = snapshot;
     if (receiver && (!Number.isSafeInteger(observedAt) || observedAt < receiver.latestAt || observedAt > Date.now() + 60_000)) receiver = undefined;
-    if (receiver) receiver.latestAt = observedAt;
-    const running = !!receiver && this.options.running(backendId, providerId);
+    if (receiver && !cachedOnly) receiver.latestAt = observedAt;
+    const running = !!receiver && !cachedOnly && this.options.running(backendId, providerId);
     const map = (input: ProviderAccountUsageWindow | undefined, slot: string, bucket?: string, model?: string) => {
       if (!input) return;
       // Discard any estimate supplied by an adapter or another computer.
@@ -111,11 +125,12 @@ export class SubscriptionCapacity {
       if (!receiver || slot === "model" && !model) return window;
       const applies = (id: string) => model !== undefined ? id === model : bucket === undefined ||
         selectedModelBucket(buckets, id, observedAt)?.id === bucket;
-      const capacity = this.#observe(receiver, [snapshot.planType, slot, bucket, model], window, observedAt, running,
-        /codex|chatgpt/iu.test(providerId), applies);
+      const key = [snapshot.planType, slot, bucket, model];
+      const capacity = cachedOnly ? this.#cached(receiver, key, window.usedPercent, observedAt)
+        : this.#observe(receiver, key, window, observedAt, running, /codex|chatgpt/iu.test(providerId), applies);
       return capacity ? { ...window, capacity } : window;
     };
-    receiver?.slots.clear();
+    if (!cachedOnly) receiver?.slots.clear();
     return { ...snapshot, primaryWindow: map(snapshot.primaryWindow, "primary"), secondaryWindow: map(snapshot.secondaryWindow, "secondary"),
       buckets: buckets?.map(row => ({ ...row, primaryWindow: map(row.primaryWindow, "primary", row.id),
         secondaryWindow: map(row.secondaryWindow, "secondary", row.id) })),
@@ -128,12 +143,7 @@ export class SubscriptionCapacity {
     const receiver = this.#current(hash([input.backendId, input.providerId, input.accountId]));
     if (!receiver || receiver.latestAt !== input.at ||
         receiver.proof.fingerprint !== hash([input.authority, input.identity, input.plan])) return [];
-    return input.windows.map(row => {
-      const key = hash([receiver.id, ...engineSlot(row)]);
-      if (!receiver.slots.has(key)) return;
-      const window = this.options.store.findSetting<CapacityWindow>("service", scope, key)?.value;
-      if (window?.observedAt === input.at) return estimateCapacity(window, 100 - row.remainingPercent, Date.now());
-    });
+    return input.windows.map(row => this.#cached(receiver, engineSlot(row), 100 - row.remainingPercent, input.at));
   }
 
   engine(input: EngineObservation & { running: boolean; assertCurrent(): void }) {

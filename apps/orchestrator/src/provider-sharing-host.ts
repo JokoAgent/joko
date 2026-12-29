@@ -25,7 +25,7 @@ export class ProviderSharingHost {
   #closed = false;
   constructor(readonly options: { readonly store: OperationalStore; readonly serverId: string; readonly origin: string | (() => string); readonly endpointPublicKey: string;
     readonly native: HostedAgentRuntime; readonly now?: () => number; readonly closeNative?: (credentialDigest: string, runId: string) => Promise<void>;
-    readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
+    readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean }) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
     readonly readGroupUsage?: (query: ProviderGroupUsageQuery) => readonly ProviderGroupUsageRow[] }) {
     this.records = new ProviderSharingStore(options.store, options.now);
   }
@@ -243,16 +243,17 @@ export class ProviderSharingHost {
       try {
         // A recipient catalog can lag behind an owner changing this Provider
         // into a group. Check at the issuer before probing and after the read.
+        const single = input.singleAccountOnly || input.cachedQuotaOnly;
         const eligible = () => {
-          if (!input.singleAccountOnly) return true;
+          if (!single) return true;
           const { catalog } = this.options.native.shareableProvider(share.backendId, share.providerId);
           const provider = catalog.providers.find(item => item.providerId === share.providerId);
           return !!provider && !provider.group;
         };
         if (eligible()) {
-          const accounts = await this.options.readQuota(share.backendId, share.providerId, signal);
+          const accounts = await this.options.readQuota(share.backendId, share.providerId, signal, { cachedOnly: input.cachedQuotaOnly });
           assertCurrent();
-          if (eligible() && (!input.singleAccountOnly || accounts.length === 1)) value.accounts = [...accounts];
+          if (eligible() && (!single || accounts.length === 1)) value.accounts = [...accounts];
         }
         value.quotaStatus = value.accounts.length ? "ready" : "unavailable";
         value.quotaPartial = value.accounts.some(account => !["ready", "unlimited"].includes(account.state));

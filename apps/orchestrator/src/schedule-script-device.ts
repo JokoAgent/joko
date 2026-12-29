@@ -53,7 +53,8 @@ export async function serveProviderScriptRead(ports: OwnerPorts, bytes: Uint8Arr
       ports.assertRemoteAllowed({ backendId, providerId });
     }
   };
-  const context: ProviderReadContext = { schedule: { backendId }, providers, signal, assertCurrent };
+  if (request.cachedQuotaOnly && query.case !== "subscriptions") unavailable();
+  const context: ProviderReadContext = { schedule: { backendId }, providers, signal, assertCurrent, cachedQuotaOnly: request.cachedQuotaOnly };
   assertCurrent();
   const result = await readProjection(ports, query, context);
   assertCurrent();
@@ -262,7 +263,7 @@ export class ScheduleScriptDevices {
   }
 
   async usageAccount(deviceId: string, providerId: string, context: ProviderReadContext) {
-    const { result } = await this.#read(deviceId, "usage.get_subscription_usage", providerId, undefined, context);
+    const { result } = await this.#read(deviceId, "usage.get_subscription_usage", providerId, undefined, { ...context, cachedQuotaOnly: true });
     if (result.case !== "subscriptions" || result.value.accounts.length > 1) unavailable();
     return result.value.accounts[0];
   }
@@ -287,7 +288,8 @@ export class ScheduleScriptDevices {
     }
     const { nodeId, backendId, instanceGeneration } = entry.catalog;
     const providerIds = !providerId || query.case === "group" || query.case === "history" ? providers : [providerId];
-    const request = create(contract.ProviderScriptReadRequestSchema, { nodeId, backendId, instanceGeneration, providerIds, query });
+    const request = create(contract.ProviderScriptReadRequestSchema, { nodeId, backendId, instanceGeneration, providerIds, query,
+      cachedQuotaOnly: context.cachedQuotaOnly === true });
     const read = this.sources.captureProviderScriptReader(entry.backendId);
     const response = await read(request, context.signal);
     context.assertCurrent();

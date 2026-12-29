@@ -36,8 +36,9 @@ function fixture() {
     account: "private-name", credentials: "private-credential", credits: { balance: "private-balance", observedAt: 42 },
     modelWindows: [{ modelId: "model", displayName: "private-name", window: { usedPercent: 81 } }] };
   const readAccountUsage = vi.fn<ScheduleUsagePorts["readAccountUsage"]>(async () => snapshot);
+  const peekAccountUsage = vi.fn<NonNullable<ScheduleUsagePorts["peekAccountUsage"]>>(() => snapshot);
   const ports: ScheduleUsagePorts = {
-    nodeId: "node", ownerGeneration: () => "generation", readAccountUsage,
+    nodeId: "node", ownerGeneration: () => "generation", readAccountUsage, peekAccountUsage,
     sources: () => [source, { ...source, backendId: "other", providerId: "another" },
       { ...source, kind: "device", providerId: "remote" }, { ...source, kind: "share", providerId: "guest" }],
     history: ({ backendId, providerId, config }) => ({ self: config ? [] : store.listUsageLedger({ backendId, providerId, ownerId: "node" }),
@@ -58,7 +59,7 @@ function fixture() {
   }, grant ? new Set(["usage.read"] as const) : new Set(["sessions.dispatch"] as const), {
     schedule, signal: new AbortController().signal, runId: "run", assertCurrent() {}
   });
-  return { call, source, ports, store, readAccountUsage, snapshot, capabilities, schedule };
+  return { call, source, ports, store, readAccountUsage, peekAccountUsage, snapshot, capabilities, schedule };
 }
 
 function pairedFixture() {
@@ -148,7 +149,7 @@ function pairedFixture() {
 
 describe("paired Provider script reads", () => {
   it("binds a plugin account snapshot to the authorized controller, task backend and original read grant", async () => {
-    const { devices, state, service, dispatch, schedule } = pairedFixture();
+    const { devices, state, service, dispatch, schedule, readAccountUsage, peekAccountUsage } = pairedFixture();
     const origin = { signal: new AbortController().signal, schedule, controllerDeviceId: "controller", assertCurrent() {} };
     const route = devices.usageDevice("peer", undefined, "sub", origin);
     expect(route).toEqual({ backendId: "paired-pi", deviceId: "peer" });
@@ -158,9 +159,13 @@ describe("paired Provider script reads", () => {
     expect(() => devices.usageDevice("peer", undefined, "disabled", origin)).toThrow();
     expect(dispatch).not.toHaveBeenCalled();
     expect(await devices.usageAccount("peer", "sub", origin)).toMatchObject({ providerId: "sub", planType: "pro", primaryWindow: { usedPercent: 33 } });
+    expect(peekAccountUsage).toHaveBeenCalledExactlyOnceWith("pi", "sub");
+    peekAccountUsage.mockReturnValueOnce(undefined);
+    expect(await devices.usageAccount("peer", "sub", origin)).toMatchObject({ providerId: "sub", unavailable: true });
     state.revokeAfterRead = true;
     await expect(devices.usageAccount("peer", "sub", origin)).rejects.toThrow();
-    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(readAccountUsage).not.toHaveBeenCalled();
     await service.retire();
   });
   it("binds member changes to the exact owner and grant without granting mutations to an authorized script", async () => {

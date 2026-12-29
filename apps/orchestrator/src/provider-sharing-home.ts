@@ -293,7 +293,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
       close: async (runId: string, signal: AbortSignal) => { await terminal.guest.closeProviderShareRun({ runId }, { signal }); } };
   }
   async insights(joinId: string, includeUsage: boolean, auth: ProviderSharingHomeAuthority,
-    options: { readonly singleAccountOnly?: boolean } = {}): Promise<contract.ProviderSharingInsights> {
+    options: { readonly singleAccountOnly?: boolean; readonly cachedQuotaOnly?: boolean } = {}): Promise<contract.ProviderSharingInsights> {
     this.check(auth); const row = this.get(id(joinId)), stored = this.#joins.get(joinId)!;
     if (!stored.credential || ["paused", "removed"].includes(row.state)) throw denied();
     const generation = row.generation, revision = row.accessRevision, credential = stored.credential;
@@ -306,7 +306,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     const remote = this.remote({ origin: row.hostOrigin, endpointPublicKey: stored.endpointPublicKey, serverId: row.hostServerId,
       authorization: () => `ProviderShareGuest ${secret}`, assertCurrent });
     const response = await remote.guest.readProviderShareInsights({ shareId: row.shareId, includeUsage,
-      singleAccountOnly: options.singleAccountOnly === true }, { signal: auth.signal }); assertCurrent();
+      singleAccountOnly: options.singleAccountOnly === true, cachedQuotaOnly: options.cachedQuotaOnly === true }, { signal: auth.signal }); assertCurrent();
     if (!response.insights) throw invalid();
     return contract.projectProviderSharingInsights(response.insights);
   }

@@ -400,9 +400,14 @@ it("publishes only current anonymous quota for accounts still serving the grante
       { label: "Monthly", remainingPercent: 42, models: ["private.model"] }], balances: [{ currency: "EUR", amount: "750" }, { currency: "CNY", amount: "40.50" }] };
   });
   try {
+    expect(await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true })).toMatchObject([{ state: "unavailable" }]);
+    expect(request).not.toHaveBeenCalled();
     const reading = readSharedEngineQuota(pool, backendId, signal);
     await started; pool.save(accounts.map(row => row.id === moved ? { ...row, providerId: split } : row), layout); finish();
     const views = await reading;
+    request.mockClear();
+    expect(await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true })).toEqual(views);
+    expect(request).not.toHaveBeenCalled();
     expect(views).toMatchObject([{ state: "ready", usage: { providerId: "shared-provider", buckets: [{ id: "window-1", displayName: "Monthly", primaryWindow: { usedPercent: 58 } }],
       credits: { balance: "40.50 CNY" } } }]);
     const publicText = JSON.stringify(views, (_, value) => typeof value === "bigint" ? value.toString() : value);
