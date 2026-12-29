@@ -1,4 +1,39 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 
-globalThis.jokoDeviceTerminalRuntime = { Terminal, FitAddon };
+// xterm bounds scrollback rows, but a single cell can still grow with every
+// frame. Bound only the display stream. PTY bytes and resume cursors stay with
+// the original terminal owner.
+const combining = /^[\p{Mn}\p{Me}\p{Cf}\u1160-\u11ff\ud7b0-\ud7ff]$/u;
+class DisplayTerminal extends Terminal {
+  cellUnits = 0;
+  cancelString = false;
+
+  reset() {
+    super.reset();
+    this.cellUnits = 0;
+    // xterm's screen reset can leave its parser inside a partial OSC or DCS.
+    // Cancel that sequence in write order before consuming replacement data.
+    this.cancelString = true;
+  }
+
+  write(data, done) {
+    let text = this.cancelString ? "\x18" : "";
+    this.cancelString = false;
+    let start = 0, offset = 0;
+    for (const ch of data) {
+      if (ch.codePointAt(0) >= 0x300 && combining.test(ch)) {
+        if (this.cellUnits === 0 || this.cellUnits + ch.length > 32) {
+          text += data.slice(start, offset);
+          start = offset + ch.length;
+        } else this.cellUnits += ch.length;
+      } else {
+        this.cellUnits = ch === "\r" || ch === "\n" ? 0 : ch.length;
+      }
+      offset += ch.length;
+    }
+    super.write(text + data.slice(start), done);
+  }
+}
+
+globalThis.jokoDeviceTerminalRuntime = { Terminal: DisplayTerminal, FitAddon };
