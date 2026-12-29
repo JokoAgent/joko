@@ -147,6 +147,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean },
   selection?: (id?: string, value?: string) => object[] | undefined, engine = "engine",
   inputs?: { root: string; resolveFile?: ExtensionAcpAdapterOptions["resolveFile"];
+    allowContextSnapshot?: ExtensionAcpAdapterOptions["allowContextSnapshot"];
     beforeWrite?: () => void; image?: boolean; readBlob?: ExtensionAcpAdapterOptions["readBlob"];
     resolveSessionSystemPrompt?: ExtensionAcpAdapterOptions["resolveSessionSystemPrompt"] }) {
   const hosted = executionKind === "hosted";
@@ -211,6 +212,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
     catalogChanged() {}, sessionCatalogChanged, emitBackground, resolveSessionSystemPrompt: inputs?.resolveSessionSystemPrompt,
+    ...(inputs?.allowContextSnapshot && { contextSnapshots: new AcpContextSnapshots(), allowContextSnapshot: inputs.allowContextSnapshot }),
     globalSkillDirs: [], resolveFile: inputs?.resolveFile, readBlob: inputs?.readBlob ?? (async () => new Uint8Array()) });
   const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
   const send = (nativeToolAuthorization?: AdapterContext["nativeToolAuthorization"]) =>
@@ -375,6 +377,95 @@ it("does not infer a native ACP manual compaction baseline from the first readin
     expect(last).not.toHaveProperty("tokensBefore");
     expect(last).not.toHaveProperty("tokensAfter");
     expect((await f.adapter.inspectSession(binding, f.context)).usage?.contextTokens).toBeUndefined();
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["drop", "explicit", "background"] as const)(
+  "refreshes the original ACP briefing once after an automatic compaction (%s)", async mode => {
+    const refresh = vi.fn().mockResolvedValueOnce("Initial notes").mockResolvedValue("Updated notes");
+    const f = acpCompactFixture(refresh);
+    try {
+      await f.ready();
+      f.update({ sessionUpdate: "context_compacted" }, "different-session");
+      await f.send();
+      expect(f.prompts[1]).toEqual([{ type: "text", text: "Run" }]);
+      if (mode === "drop") f.reading(66_000);
+      if (mode === "explicit") f.update({ sessionUpdate: "usage_update", size: 1_000_000, used: 100_000, _meta: { compacted: true } });
+      if (mode !== "background") f.update({ sessionUpdate: "context_compacted" });
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+      if (mode === "background") f.update({ sessionUpdate: "context_compacted" });
+      const events = mode === "background" ? () => f.emitBackground.mock.calls.map(args => args[2])
+        : () => f.emit.mock.calls.map(args => args[0]);
+      await vi.waitFor(() => expect(events().filter(event => event.type === "compaction")).toHaveLength(1));
+      const boundary = events().find(event => event.type === "compaction")!;
+      expect(boundary).toMatchObject({ automatic: true, reason: "auto", tokensBefore: 120_000 });
+      if (mode === "background") expect(boundary).not.toHaveProperty("tokensAfter");
+      else expect(boundary.tokensAfter).toBe(mode === "drop" ? 66_000 : 100_000);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      f.emit.mockClear();
+      await f.send();
+      expect(f.prompts[2]).toEqual([{ type: "text", text: "Updated notes" }, { type: "text", text: "Run" }]);
+      f.reading(60_000);
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+      await f.send();
+      expect(f.prompts[3]).toEqual([{ type: "text", text: "Run" }]);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      f.finish("end_turn");
+    } finally { await f.adapter.dispose(); }
+  });
+
+it("rechecks local memory authority at write and preserves a rejected ACP briefing refresh", async () => {
+  let allowed = true, writes = 0;
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", {
+    root: process.cwd(), allowContextSnapshot: () => allowed, beforeWrite: () => { if (++writes === 2) allowed = false; }
+  });
+  const send = (ordinaryMemoryPrompt: string) => f.adapter.send({
+    text: "Next", disposition: "prompt", images: [], files: [], mentions: []
+  }, { ...f.context, ordinaryMemoryPrompt });
+  try {
+    await f.start();
+    await f.send();
+    f.receive({ method: "session/update", params: { sessionId: "native", update: { sessionUpdate: "context_compacted" } } });
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+    await expect(send("Revoked notes")).rejects.toThrow();
+    expect(allowed).toBe(false);
+    expect(f.prompts).toHaveLength(1);
+    allowed = true;
+    await send("Current notes");
+    expect(f.prompts[1]).toEqual([{ type: "text", text: "Current notes" }, { type: "text", text: "Next" }]);
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
+
+it("keeps a second automatic compaction pending while resolving an ACP briefing", async () => {
+  const refresh = vi.fn().mockResolvedValueOnce("Initial notes");
+  const f = acpCompactFixture(refresh);
+  refresh.mockImplementationOnce(async () => {
+    f.reading(90_000);
+    f.reading(40_000);
+    await vi.waitFor(() => expect(f.emitBackground.mock.calls.some(([, , event]) => event.type === "compaction")).toBe(true));
+    return "First refresh";
+  }).mockResolvedValue("Second refresh");
+  try {
+    await f.ready();
+    await f.send();
+    f.reading(60_000);
+    for (const notes of ["First refresh", "Second refresh"]) {
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+      f.emit.mockClear();
+      await f.send();
+      expect(f.prompts.at(-1)).toEqual([{ type: "text", text: notes }, { type: "text", text: "Run" }]);
+    }
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+    await f.send();
+    expect(f.prompts.at(-1)).toEqual([{ type: "text", text: "Run" }]);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    f.finish("end_turn");
   } finally { await f.adapter.dispose(); }
 });
 

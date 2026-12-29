@@ -195,7 +195,7 @@ interface AcpLiveSession {
   readonly compactOffer: AcpCompactOffer;
   hasHistory: boolean;
   compaction?: AcpManualCompaction;
-  refreshBriefing?: boolean;
+  pendingBriefingRefresh?: symbol;
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
   readonly skillsRoot: string;
@@ -543,7 +543,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       session.watermarkWindow = size ?? 0;
       session.autoCompactBaseline = 0;
       session.latestCompactedContext = after ?? 0;
-      session.refreshBriefing = true;
+      session.pendingBriefingRefresh = Symbol();
       await context.emit({ ...boundary, state: "completed", ...(after !== undefined && { tokensAfter: after }) });
       return "compacted";
     } catch (error) {
@@ -761,7 +761,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
     const { prompt, assertResources } = await this.promptContent(session, input, context, skills);
     assertSending();
-    if ((session.needsSkillBriefing || session.refreshBriefing) && !this.options.hosted?.hostToolsOnly) {
+    const refresh = session.pendingBriefingRefresh;
+    if ((session.needsSkillBriefing || refresh) && !this.options.hosted?.hostToolsOnly) {
       const skillBriefing = formatAcpSkillBriefing(skills);
       if (skillBriefing !== undefined) prompt.unshift({ type: "text", text: skillBriefing });
     }
@@ -769,9 +770,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       prompt.unshift({ type: "text", text: hostedExecutionEnvironmentNote(this.options.hosted.execution) +
         "\nUse the joko_source_exec MCP server for all project file and shell operations." });
     }
-    const systemPrompt = session.refreshBriefing
-      ? await this.resolveBriefing(context, !context.privateMemoryDisabled && !!this.options.contextSnapshots
-        && this.options.allowContextSnapshot?.(context) !== false)
+    const canReadLocalMemory = () => !this.options.hosted && !context.privateMemoryDisabled && !!this.options.contextSnapshots
+      && this.options.allowContextSnapshot?.(context) !== false;
+    const refreshLocalMemory = !!refresh && canReadLocalMemory();
+    const systemPrompt = refresh
+      ? await this.resolveBriefing(context, refreshLocalMemory)
       : session.pendingFallbackSystemPrompt;
     if (systemPrompt && !this.options.hosted?.hostToolsOnly) {
       prompt.unshift({ type: "text", text: systemPrompt });
@@ -787,6 +790,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const assertPromptDispatch = () => {
       assertSending(); this.assertReportedModel(session);
       assertResources();
+      if (refreshLocalMemory && systemPrompt && !canReadLocalMemory()) {
+        throw acpError("ACP_SESSION_UNAVAILABLE", "The task context is no longer available.");
+      }
       const permission = config(session, "mode");
       if (session.modeUnconfirmed || session.permissionMode === "ask" && session.hasNativeMode
         && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
@@ -839,7 +845,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           session.needsWorkspaceNote = false;
           session.needsSkillBriefing = false;
           session.hasHistory = true;
-          session.refreshBriefing = false;
+          // A later background compaction can arrive while this prompt is being prepared.
+          if (session.pendingBriefingRefresh === refresh) session.pendingBriefingRefresh = undefined;
           session.pendingFallbackSystemPrompt = undefined;
           turn.dispatched = true;
           resolve();
@@ -1690,6 +1697,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       return;
     }
     if (kind === "context_compacted") {
+      session.peakContextTokens = 0;
       await this.trackAgentContext(session, turn, 0, true);
       return;
     }
@@ -1798,6 +1806,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (next !== session.reportedSelection) {
       session.reportedSelection = next;
       session.autoCompactBaseline = 0;
+      session.latestCompactedContext = null;
       session.peakContextTokens = 0;
       session.watermarkWindow = 0;
     }
@@ -1851,6 +1860,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     const before = session.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
+    if (session.hasHistory && !this.options.hosted?.hostToolsOnly) session.pendingBriefingRefresh = Symbol();
     if (latest === null && before > 0 && session.closing === undefined && this.sessions.get(session.id) === session) {
       const tokensBefore = reading === 0 || dropped ? before : undefined;
       const tokensAfter = dropped ? reading : undefined;

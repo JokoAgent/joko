@@ -263,7 +263,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(await readdir(join(fixture.rootDirectory, "data", "extension-acp", "snapshots"))).toEqual([]);
     }
     const contextLog = join(fixture.workspaceDirectory, "acp-context.jsonl");
-    if (scenario === "native resume") {
+    if (scenario === "native resume" || scenario === "cold manual compaction") {
       const dir = join(fixture.workspaceDirectory, ".agents", "skills", "fixture-approved-context");
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, "SKILL.md"), "---\nname: fixture-approved-context\ndescription: Check negotiated context\n---\nDo not send this skill body.\n");
@@ -410,6 +410,17 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect((await read()).contextState?.manualCompaction).toBe(false);
       expect((await read(second)).contextState?.manualCompaction).toBe(false);
       expect(store.listRuns({ sessionId })).toHaveLength(1);
+      for (const prompt of ["Resume after manual", "Resume after automatic", "Continue normally"]) {
+        expect((await terminalRun(await send(prompt))).run?.state).toBe(RunState.SUCCEEDED);
+      }
+      const completed = store.listEvents({ sessionId, limit: 200 }).flatMap(event =>
+        event.payload.type === "compaction" && event.payload.state === "completed" ? [event.payload] : []);
+      expect(completed).toEqual([boundaries[0], expect.objectContaining({
+        reason: "auto", automatic: true, tokensBefore: 120_000, tokensAfter: 66_000
+      })]);
+      expect((await read()).context?.usedTokens).toBe(66_000n);
+      expect(store.listRuns({ sessionId })).toHaveLength(4);
+      expect(await readFile(launches, "utf8")).toBe("new\nnew\nload\n");
       await fixture.close();
       return;
     }
@@ -1234,7 +1245,19 @@ input.on("line", line => {
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
     if (compact) {
       if (params.sessionId !== "managed-acp-session") throw new Error("Wrong compact owner");
+      const briefs = params.prompt.filter(part => part.text?.includes("fixture-approved-context"));
+      if (JSON.stringify(params.prompt).includes("Do not send this skill body.")) throw new Error("Exposed skill body");
+      if (prompt === "Resume after manual" || prompt === "Resume after automatic" || prompt === "Continue normally") {
+        if (mode !== "load" || briefs.length !== (prompt === "Continue normally" ? 0 : 1)) throw new Error("Wrong briefing count");
+        if (prompt === "Resume after manual") {
+          update({ sessionUpdate: "usage_update", used: 120000, size: 1000000 });
+          update({ sessionUpdate: "usage_update", used: 66000, size: 1000000 });
+          update({ sessionUpdate: "context_compacted" });
+        }
+        return complete(id, "Context checked.");
+      }
       if (prompt === "Use the large context") {
+        if (briefs.length !== 1) throw new Error("Missing initial briefing");
         update({ sessionUpdate: "usage_update", used: 120000, size: 1000000 });
         return complete(id, "Large input read.");
       }
