@@ -415,6 +415,101 @@ describe("durable ordinary mobile task inputs", () => {
     await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(2);
   });
 
+  it.each(["lost", "foreign", "unknown", "different operation", "different target", "cancelled"] as const)(
+    "never resubmits an offline creation from a stale queue read after cancellation (%s)", async fault => {
+      const f = await fixture(), offline = f.makeClient();
+      await offline.client.start();
+      const input = plainTextMobileComposerDraft("Keep my unsent first input");
+      await expect(offline.client.create("target", "Queued once", input)).resolves.toMatchObject({ queued: true });
+      const { operationId } = offline.client.state.newTaskOutbox![0]!;
+      offline.client.dispose();
+
+      const cancel = vi.fn<NonNullable<MobileNetwork["cancelSessionCreation"]>>(async (owner, id, mutation) =>
+        create(OperationSchema, { operationId: id, connectionId: owner.connectionId, mutation, state: OperationState.CANCELLED }));
+      cancel.mockImplementationOnce(async (owner, id, mutation) => {
+        if (fault === "lost") throw new Error("Missing cancellation");
+        const result = create(OperationSchema, { operationId: fault === "different operation" ? "other" : id,
+          connectionId: fault === "foreign" ? "another" : owner.connectionId,
+          mutation: clone(OperationMutationSchema, mutation), state: fault === "unknown" ? OperationState.FAILED : OperationState.CANCELLED,
+          ...(fault === "unknown" && { error: { code: "EFFECT_OUTCOME_UNKNOWN" } }) });
+        if (fault === "different target" && result.mutation?.payload.case === "createSession") {
+          result.mutation.payload.value.targetId = "other";
+        }
+        return result;
+      });
+      Object.assign(f.network, { cancelSessionCreation: cancel });
+      f.network.submit.mockRejectedValue(new Error("Missing creation receipt"));
+      f.online();
+      const { client, newTaskDrafts } = f.makeClient();
+      await client.start();
+      expect(client.state.newTaskOutbox).toMatchObject([{ operationId, state: "confirming", cancellable: true }]);
+      expect(f.network.submit).toHaveBeenCalledOnce();
+      const mutation = f.network.submit.mock.calls[0]![2];
+      const list = newTaskDrafts.queuedCreations.bind(newTaskDrafts);
+      let release!: () => void;
+      vi.spyOn(newTaskDrafts, "queuedCreations").mockImplementationOnce(async profileId => {
+        const snapshot = await list(profileId);
+        await new Promise<void>(resolve => { release = resolve; });
+        return snapshot;
+      });
+      const stale = client.reconcile();
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      let publish!: () => void;
+      vi.mocked(newTaskDrafts.queuedCreations).mockImplementationOnce(async profileId => {
+        const snapshot = await list(profileId);
+        await new Promise<void>(resolve => { publish = resolve; });
+        return snapshot;
+      });
+      const staleProjection = client.refreshQueuedNewTasks();
+      await vi.waitFor(() => expect(publish).toBeTypeOf("function"));
+      const expected = [{ operationId, state: fault === "cancelled" ? "needs-review" : "confirming", cancellable: false }];
+      try {
+        const cancellation = client.cancelQueuedNewTask(operationId);
+        if (fault === "cancelled") await cancellation;
+        else await expect(cancellation).rejects.toThrow();
+        expect(cancel).toHaveBeenCalledWith(credential, operationId, mutation, expect.any(AbortSignal));
+        if (fault !== "cancelled") {
+          expect((await list(credential.profileId))[0]!.draft.submission).toMatchObject({ createOperationId: operationId, cancelRequested: true });
+        }
+        expect.soft(client.state.newTaskOutbox).toMatchObject(expected);
+      } finally { release(); await stale; publish(); await staleProjection; }
+      expect(f.network.submit).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(client.state.newTaskOutbox).toMatchObject(expected);
+      client.dispose();
+
+      const restarted = f.makeClient().client;
+      await restarted.start();
+      expect(cancel).toHaveBeenCalledTimes(fault === "cancelled" ? 1 : 2);
+      expect(cancel).toHaveBeenLastCalledWith(credential, operationId, mutation, expect.any(AbortSignal));
+      expect(f.network.submit).toHaveBeenCalledOnce();
+      await restarted.refreshQueuedNewTasks();
+      expect(restarted.state.newTaskOutbox).toMatchObject([{ operationId, state: "needs-review", cancellable: false }]);
+      await expect(restarted.restoreQueuedNewTask(operationId)).resolves.toMatchObject({ input, name: "Queued once" });
+    });
+
+  it("retires an offline cancellation if the phone leaves the foreground while reading its original draft", async () => {
+    const f = await fixture(), { client, newTaskDrafts } = f.makeClient();
+    await client.start();
+    await client.create("target", "Still queued", plainTextMobileComposerDraft("Keep on original device"));
+    const { operationId } = client.state.newTaskOutbox![0]!;
+    const read = newTaskDrafts.read.bind(newTaskDrafts);
+    let release!: () => void;
+    vi.spyOn(newTaskDrafts, "read").mockImplementationOnce(async identity => {
+      const current = await read(identity);
+      await new Promise<void>(resolve => { release = resolve; });
+      return current;
+    });
+    const cancellation = client.cancelQueuedNewTask(operationId);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    client.setForeground(false);
+    release();
+    await cancellation;
+    expect(f.network.submit).not.toHaveBeenCalled();
+    expect((await new MobileNewTaskDraftStore(f.plain).queuedCreations(credential.profileId))[0]!.draft)
+      .toMatchObject({ submission: { createOperationId: operationId, phase: "creating" }, input: { text: "Keep on original device" } });
+  });
+
   it("restores a pending offline inbox reopen from cold storage and sends its exact handled time on the original connection", async () => {
     const f = await fixture(), first = f.makeClient();
     const view = { keepOpen: true, showCompleted: true, handledAt: 3400, retentionKey: "route" };

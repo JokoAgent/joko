@@ -1266,6 +1266,7 @@ export class MobileClient {
   #queueEditLease?: MobileQueueEditLease;
   #queueInteractionLease?: MobileQueueInteractionLease;
   #newTaskSubmissionActive = false;
+  #newTaskOutboxRefresh = 0;
   #creatingRequest?: { readonly operationId: string; readonly stop: AbortController };
   #cancellingCreation?: { readonly epoch: number; readonly operationId: string };
   #newTaskPreflight?: {
@@ -12966,14 +12967,17 @@ export class MobileClient {
   async refreshQueuedNewTasks(): Promise<void> {
     const profileId = this.#activeProfileId, store = this.newTaskDrafts;
     if (!profileId || !store) return;
+    const epoch = this.#epoch, refresh = ++this.#newTaskOutboxRefresh;
+    const current = () => this.#current(epoch) && this.#activeProfileId === profileId && this.#newTaskOutboxRefresh === refresh;
     if (!this.#state.busy) {
       const identity = { profileId }, submission = (await store.read(identity))?.submission;
-      if (this.#activeProfileId === profileId && !this.#state.busy && submission?.phase === "creating" && submission.offlineQueue) {
+      if (!current()) return;
+      if (!this.#state.busy && submission?.phase === "creating" && submission.offlineQueue) {
         await store.detachQueuedCreation(identity, submission.createOperationId);
       }
     }
     const records = await store.queuedCreations(profileId);
-    if (this.#activeProfileId !== profileId) return;
+    if (!current()) return;
     this.#set({ newTaskOutbox: records.map(({ identity, draft }) => ({
       profileId, operationId: identity.queuedOperationId!, name: draft.submission?.displayName ?? (draft.name.trim() || "New task"),
       state: !draft.submission ? "needs-review" : draft.submission.offlineQueue?.dispatchStarted ? "confirming" : "queued",
@@ -12988,10 +12992,12 @@ export class MobileClient {
     if (!store || !profileId || !this.#state.newTaskOutbox?.some(item => item.profileId === profileId && item.operationId === operationId)) {
       throw new Error("The queued task is unavailable.");
     }
-    const action = this.#claimMutation();
+    const epoch = this.#epoch, action = this.#claimMutation();
+    const current = () => this.#current(epoch) && this.#mutationOwner === action && this.#activeProfileId === profileId;
     try {
       const identity = { profileId, queuedOperationId: operationId };
       const submission = (await store.read(identity))?.submission;
+      if (!current()) return;
       if (submission?.phase !== "creating" || !submission.offlineQueue || submission.cancelRequested) {
         throw new Error("Check the original task creation before cancelling it.");
       }
@@ -13000,8 +13006,11 @@ export class MobileClient {
         if (!cancel) throw new Error("Reconnect to the original node before cancelling this task.");
         await cancel();
       } else await store.clearSubmission(identity, operationId);
-      await this.refreshQueuedNewTasks();
-    } finally { this.#releaseMutation(action); }
+    } finally {
+      // The cancellation claim is durable even if its RPC reply was lost.
+      try { if (current()) await this.refreshQueuedNewTasks(); }
+      finally { this.#releaseMutation(action); }
+    }
   }
 
   async restoreQueuedNewTask(operationId: string): Promise<MobileNewTaskDraft> {
@@ -22143,8 +22152,11 @@ export class MobileClient {
       await drafts.flush({ profileId });
       for (const { identity, draft } of records) {
         if (!current()) return;
-        const submission = draft.submission;
-        if (!submission || submission.offlineQueue?.connection !== connection) continue;
+        // Enumeration can overlap a cancellation before we acquire the
+        // mutation. A missing remote receipt never revives that old request.
+        const submission = drafts.readSync(identity)?.submission;
+        if (!submission || !draft.submission || !sameMobileNewTaskSubmission(submission, draft.submission)
+          || submission.offlineQueue?.connection !== connection) continue;
         try {
           if (submission.phase === "creating") await this.#resumeQueuedCreation(identity, submission, credential, signal, current);
           else await this.#queueCreatedTaskInput(identity, submission, credential, signal, current);
