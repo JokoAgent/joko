@@ -58,30 +58,36 @@ describe("ComputerRuntime status", () => {
 
   it("only accepts two matching Windows virtual editor samples under the original window", async () => {
     const sample = {
-      pid: 7, rootPid: 7, root: 42, handle: 0, editor: true, focused: true,
+      pid: 7, rootPid: 7, root: 42, handle: 0, handleSource: "declared", editor: true, focused: true,
       enabled: true, readOnly: false, password: false, runtimeId: [42, -7, 3]
     };
     const rejected = [
-      { pid: 8 }, { rootPid: 8 }, { root: 41 }, { handle: 42 }, { editor: false }, { focused: false },
+      { pid: 8 }, { rootPid: 8 }, { root: 41 }, { handle: 42 }, { handle: undefined }, { editor: false }, { focused: false },
+      { handleSource: undefined }, { handleSource: "unknown" }, { handleSource: "wpf-textbox" },
       { enabled: false }, { readOnly: true }, { password: null }, { readOnly: undefined },
       { runtimeId: [] }, { runtimeId: [42, -7, 4] }, { runtimeId: [42, -7, "3"] }
     ];
     const pair = JSON.stringify([sample, sample]);
+    const wpf = { ...sample, handleSource: "wpf-textbox" };
     const masked = { ...sample, password: true };
     const failures = [
       ...rejected.flatMap(change => [
         result(JSON.stringify([sample, { ...sample, ...change }])),
         result(JSON.stringify([{ ...sample, ...change }, sample]))
       ]),
-      ...[null, {}, [sample], [null, sample], [sample, sample, sample]].map(value => result(JSON.stringify(value))),
+      ...[null, {}, [sample], [null, sample], [sample, sample, sample],
+        [wpf, { ...wpf, readOnly: true }], [{ ...wpf, password: null }, wpf],
+        [wpf, { ...wpf, root: 43 }], [wpf, { ...wpf, handle: 42 }],
+        [{ ...wpf, handleSource: "unknown" }, { ...wpf, handleSource: "unknown" }]
+      ].map(value => result(JSON.stringify(value))),
       result(pair + " warning"), result(pair, "warning"), result(pair, "", 1), { ...result(pair), stdoutTruncated: true }
     ];
     const runner = queuedRunner([
-      result(pair), result(JSON.stringify([masked, sample])), result(JSON.stringify([sample, masked])), ...failures
+      result(pair), result(JSON.stringify([wpf, wpf])), result(JSON.stringify([masked, sample])), result(JSON.stringify([sample, masked])), ...failures
     ]);
     const runtime = new ComputerRuntime({ platform: "win32", runner });
     const signal = new AbortController().signal;
-    for (const expected of ["ordinary", "password", "password", ...failures.map(() => "unavailable")]) {
+    for (const expected of ["ordinary", "ordinary", "password", "password", ...failures.map(() => "unavailable")]) {
       expect(await runtime.windowsFocus(7, 42, signal)).toBe(expected);
     }
   });

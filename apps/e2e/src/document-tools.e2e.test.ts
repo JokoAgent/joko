@@ -201,7 +201,7 @@ interface WindowProbe {
 }
 
 const executablePath = process.env.JOKO_CI_WINDOW_DRIVER;
-if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-password"] as const)("checks the focused Windows editor (%s) before input", async mode => {
+if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-password", "virtual-readonly"] as const)("checks the focused Windows editor (%s) before input", async mode => {
   expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
   const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
   const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script, "-Editor", mode],
@@ -229,8 +229,10 @@ if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-pa
     expect(owner).toBe(pid);
     expect(pid > 0 && window_id > 0 && retired > 0 && window_id !== retired).toBe(true);
     const signal = AbortSignal.timeout(30_000);
-    const expected = mode === "plain" || mode === "virtual" ? "ordinary" : "password";
+    const expected = mode === "virtual-readonly" ? "unavailable"
+      : mode === "plain" || mode === "virtual" ? "ordinary" : "password";
     expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(expected);
+    if (mode === "virtual-readonly") expect(diagnostics).toMatch(/^Probe exit 0 after \d+ms, [1-9]\d* stdout bytes, $/u);
     expect(child.exitCode).toBeNull();
     expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("focus-unconfirmed");
     expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("focus-unconfirmed");

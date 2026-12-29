@@ -93,7 +93,10 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $uia = [System.Windows.Automation.AutomationElement]
 function Read-Metadata($element, $property) {
     $value = $element.GetCurrentPropertyValue($property, $true)
-    if ([object]::ReferenceEquals($value, $uia::NotSupported)) { exit 11 }
+    if ([object]::ReferenceEquals($value, $uia::NotSupported)) {
+        [Console]::Error.WriteLine($property.ProgrammaticName)
+        exit 11
+    }
     return $value
 }
 function Read-Editor($element) {
@@ -101,16 +104,29 @@ function Read-Editor($element) {
     if (!$parent -or ![System.Windows.Automation.Automation]::Compare($parent, $node)) { exit 16 }
     $password = Read-Metadata $element ($uia::IsPasswordProperty)
     if ($password -is [bool] -and $password) { [Console]::WriteLine('password'); exit 0 }
+    $handle = $element.GetCurrentPropertyValue($uia::NativeWindowHandleProperty, $true)
+    $handleSource = 'declared'
+    if ([object]::ReferenceEquals($handle, $uia::NotSupported)) {
+        # A WPF TextBox automation peer does not publish an HWND. Prove its
+        # control type, framework, owning parent and writable Value pattern.
+        if ((Read-Metadata $element ($uia::FrameworkIdProperty)) -cne 'WPF' -or
+            (Read-Metadata $element ($uia::ClassNameProperty)) -cne 'TextBox') { exit 11 }
+        $handle = $element.Current.NativeWindowHandle
+        $handleSource = 'wpf-textbox'
+    }
+    $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    if ($pattern -isnot [System.Windows.Automation.ValuePattern]) { exit 11 }
     return @{
         root = Read-Metadata $parent ($uia::NativeWindowHandleProperty)
         rootPid = Read-Metadata $parent ($uia::ProcessIdProperty)
-        handle = Read-Metadata $element ($uia::NativeWindowHandleProperty)
+        handle = $handle
+        handleSource = $handleSource
         pid = Read-Metadata $element ($uia::ProcessIdProperty)
         editor = (Read-Metadata $element ($uia::ControlTypeProperty)) -eq [System.Windows.Automation.ControlType]::Edit
         password = $password
         focused = Read-Metadata $element ($uia::HasKeyboardFocusProperty)
         enabled = Read-Metadata $element ($uia::IsEnabledProperty)
-        readOnly = Read-Metadata $element ([System.Windows.Automation.ValuePattern]::IsReadOnlyProperty)
+        readOnly = $pattern.Current.IsReadOnly
         runtimeId = $element.GetRuntimeId()
     }
 }
@@ -148,9 +164,10 @@ function virtualEditorVerdict(value: unknown, pid: number, windowId: number): Wi
   if (value.some(sample => sample?.password === true)) return "password";
   const valid = value.every(sample => sample?.root === windowId && sample.rootPid === pid
     && sample.pid === pid && sample.handle === 0 && sample.editor === true
+    && (sample.handleSource === "declared" || sample.handleSource === "wpf-textbox")
     && sample.enabled === true && sample.focused === true && sample.readOnly === false && sample.password === false
     && Array.isArray(sample.runtimeId) && sample.runtimeId.length > 0 && sample.runtimeId.every(Number.isSafeInteger));
-  if (!valid) return "unavailable";
+  if (!valid || value[0].handleSource !== value[1].handleSource) return "unavailable";
   return JSON.stringify(value[0].runtimeId) === JSON.stringify(value[1].runtimeId) ? "ordinary" : "unavailable";
 }
 

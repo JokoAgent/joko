@@ -1,4 +1,4 @@
-param([string]$VerifyImage, [ValidateSet('none','plain','password','mask','virtual','virtual-password')][string]$Editor = 'none')
+param([string]$VerifyImage, [ValidateSet('none','plain','password','mask','virtual','virtual-password','virtual-readonly')][string]$Editor = 'none')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:JOKO_CI_RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:JOKO_CI_WINDOW_DRIVER) {
     throw 'This window is available only in the hosted Windows Computer test.'
@@ -36,15 +36,16 @@ public static class JokoFixtureWindow {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 }
 '@
-if ($Editor -in @('virtual','virtual-password')) {
+if ($Editor -in @('virtual','virtual-password','virtual-readonly')) {
     Add-Type -AssemblyName PresentationCore,PresentationFramework,WindowsBase
     $frame = [System.Windows.Window]::new()
     $frame.Title = 'Joko Computer virtual focus'
     $frame.Width = 380
     $frame.Height = 160
     $frame.Topmost = $true
-    if ($Editor -eq 'virtual') {
+    if ($Editor -in @('virtual','virtual-readonly')) {
         $inputField = [System.Windows.Controls.TextBox]::new()
+        $inputField.IsReadOnly = $Editor -eq 'virtual-readonly'
         $inputField.Add_TextChanged({ [Environment]::Exit(2) })
     } else {
         $inputField = [System.Windows.Controls.PasswordBox]::new()
