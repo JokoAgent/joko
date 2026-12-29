@@ -216,7 +216,7 @@ it("pauses the mobile countdown while hidden, stops at zero, and dispatches Undo
   expect(active.size).toBe(0);
 });
 
-it("restores the original mobile prompt on delivery failure and discards it when the task changes", async () => {
+it.each(["restored", "offline"])("restores the original mobile prompt on delivery failure (%s snapshot) and discards it when the task changes", async outcome => {
   const value = card("Draft", '<button data-joko-action="explain" data-joko-prompt="Reason">Explain</button>');
   const api = apiFixture(value);
   await render(api, "owner", value);
@@ -229,12 +229,34 @@ it("restores the original mobile prompt on delivery failure and discards it when
     input()!.dispatchEvent(new Event("input", { bubbles: true }));
   });
   api.dispatch.mockRejectedValueOnce(new Error("Delivery failed"));
+  if (outcome === "offline") api.get.mockRejectedValueOnce(new Error("Snapshot unavailable"));
   await act(async () => submit().click());
   expect(input()?.value).toBe("  Reason  ");
+  expect(submit().disabled).toBe(false);
   expect(api.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: "Reason", actionId: "explain" }), expect.anything());
   const next = create(ExtensionCardSchema, { ...value, sessionId: "another" });
   await render(apiFixture(next), "owner", next);
   expect(input()).toBeUndefined();
+  expect(api.dispatch).toHaveBeenCalledOnce();
+});
+
+it("follows a pending mail submission from another device after a refused click without replay", async () => {
+  const key = "11111111-1111-4111-8111-111111111111", action = `mail:send:${key}`;
+  const fields = ["to", "cc", "bcc", "subject", "body"].map(name => ({ name, label: name, value: "" }));
+  const mail = { accountId: "mail-account", draftId: "mail-draft", key, from: "owner@example.test", fields,
+    attachments: [], state: "draft", status: "Saved", sendLabel: "Send", fromLabel: "From" };
+  const value = create(ExtensionCardSchema, { ...card(), html: `<div data-joko-mail="${escape(mail)}"></div>`
+    + `<div data-joko-form="${escape(fields)}"></div><button data-joko-action="${action}">Send</button>` });
+  const api = apiFixture(value);
+  await render(api, "owner", value);
+  api.dispatch.mockResolvedValueOnce({ accepted: false });
+  api.get.mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true,
+    pending: { clickId: "original_send", phase: ExtensionCardPendingPhase.SLOW, actionId: action, label: "Sending" } }));
+  const original = poster();
+  await message(original.props, original.id, { type: "action", action });
+  expect(element.textContent).toContain("Still working");
+  const pending = poster();
+  await message(pending.props, pending.id, { type: "action", action });
   expect(api.dispatch).toHaveBeenCalledOnce();
 });
 

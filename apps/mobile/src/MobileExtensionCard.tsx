@@ -57,7 +57,8 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
   const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; pending: ExtensionCardPendingView | null }>();
   const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string; html: string }>();
-  const recoveringPrompt = useRef<typeof prompt>(undefined);
+  const recoveringAction = useRef<{ draft: typeof prompt } | undefined>(undefined);
+  const retryRead = useRef(false);
   const [retryAttachment, setRetryAttachment] = useState<boolean>();
   const [attachmentFailed, setAttachmentFailed] = useState(false);
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
@@ -73,7 +74,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const htmlRef = useRef(html); htmlRef.current = html;
   const busyState = resolveExtensionCardBusy(localClick, hostPending);
   const pendingNotice = busyState ? null : extensionCardPendingNotice(hostPending);
-  const locked = busy || busyState !== null || Boolean(recoveringPrompt.current);
+  const locked = busy || busyState !== null || Boolean(recoveringAction.current);
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
   const picker = !readOnly && pickedAction?.html === html ? pickers.get(pickedAction.action) : undefined;
@@ -102,25 +103,37 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   useEffect(() => {
     if (!api || !foreground) return;
     const abort = new AbortController();
-    const recovery = recoveringPrompt.current;
+    const recovery = recoveringAction.current;
     void api.get({ sessionId: card.sessionId, cardId: card.cardId }, { signal: abort.signal }).then(async result => {
-      if (!abort.signal.aborted && result.card?.cardId === card.cardId && result.card.sessionId === card.sessionId) {
+      if (!abort.signal.aborted && recovery === recoveringAction.current) {
+        if (result.card?.cardId !== card.cardId || result.card.sessionId !== card.sessionId || result.card.extensionId !== card.extensionId) {
+          recoveringAction.current = undefined;
+          retryRead.current = true;
+          setFailed(true);
+          return;
+        }
         // A pre-dispatch read cannot settle an uncertain delivery. Reopen
         // only after a fresh read of the same owner's unchanged declaration.
-        if (recovery === recoveringPrompt.current) {
-          recoveringPrompt.current = undefined;
-          const source = result.card;
-          setPrompt(current => {
-            const draft = current ?? recovery;
-            return result.interactive && !result.hostAuthorization && source.extensionId === card.extensionId
-              && draft?.html === source.html ? draft : undefined;
-          });
-        }
-        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, pending: extensionCardPendingFromProto(result.pending) }); setFailed(false);
+        recoveringAction.current = undefined;
+        const source = result.card;
+        setPrompt(current => {
+          const draft = current ?? recovery?.draft;
+          return result.interactive && !result.hostAuthorization && draft?.html === source.html ? draft : undefined;
+        });
+        const pending = extensionCardPendingFromProto(result.pending);
+        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, pending });
+        retryRead.current = Boolean(recovery && !pending && !recovery.draft);
+        setFailed(retryRead.current);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
         if (!abort.signal.aborted) { mediaCache.current = resolved; setMedia(resolved); }
       }
-    }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    }).catch(() => {
+      if (abort.signal.aborted || recovery !== recoveringAction.current) return;
+      recoveringAction.current = undefined;
+      retryRead.current = Boolean(recovery);
+      if (recovery?.draft && recovery.draft.html === htmlRef.current) setPrompt(recovery.draft);
+      setFailed(true);
+    });
     return () => abort.abort();
   }, [api, foreground, card, attempt]);
   useEffect(() => {
@@ -129,6 +142,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     const timer = setTimeout(() => retry(value => value + 1), pollingPending ? 1000 : 2000); return () => clearTimeout(timer);
   }, [api, foreground, snapshot, attempt]);
   const save = (next: Record<string, string>) => {
+    retryRead.current = false;
     values.current = next; setModel(previous => ({ ...previous, values: next }));
     const actionId = readExtensionCardFormChange(html);
     if (!api || !scope || !actionId || readOnly || AppState.currentState !== "active") return;
@@ -157,6 +171,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
       inFlightClick.current = click;
       setLocalClick(click);
     }
+    let submitted = false;
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
       owner.signal.throwIfAborted();
@@ -178,6 +193,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
           && route.modelId === selection.modelId && (!selection.effortId || route.efforts.some(effort => effort.id === selection.effortId))
           && supportsModelSpeed(route, selection.fastMode))) throw new Error("Card model changed.");
       }
+      submitted = true;
       const response = await api.dispatch({ sessionId: card.sessionId, cardId: card.cardId, actionId,
         ...(selection && { modelSelection: { backendId: selection.backendId, providerId: selection.providerId, modelId: selection.modelId,
           effort: selection.effortId ?? "", ...encodeModelSpeed(selection.fastMode) } }),
@@ -196,13 +212,13 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
       }
     } catch {
       if (click && inFlightClick.current === click) inFlightClick.current = null;
-      if (!lifetime.current.signal.aborted) {
+      if (!owner.signal.aborted) {
         if (click) setLocalClick(existing => existing === click ? null : existing);
-        if (text && prompt && !mail && !owner.signal.aborted && prompt.html === htmlRef.current) {
-          recoveringPrompt.current = prompt;
+        if (submitted && click && click.revision === htmlRef.current) {
+          recoveringAction.current = { draft: text && prompt?.html === click.revision ? prompt : undefined };
+          setFailed(false);
           retry(value => value + 1);
-        }
-        setFailed(true);
+        } else setFailed(true);
       }
     }
     finally { if (!lifetime.current.signal.aborted) setBusy(false); }
@@ -263,7 +279,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{copy.readOnly}</Text>}
     {snapshot?.hostAuthorization && <Text style={[styles.notice, { color: colors.muted }]}>{locale === "zh-CN" ? "请在 Joko 电脑端连接此账户。" : "Open Joko Desktop to connect this account."}</Text>}
     {(failed || attachmentFailed) && <View style={styles.failure}><Text accessibilityRole="alert" style={[styles.failureText, { color: colors.negative }]}>{copy.failed}</Text>
-      <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (recoveringPrompt.current) retry(value => value + 1); else if (attachmentFailed && retryAttachment !== undefined) { tail.current = Promise.resolve(true); attach(retryAttachment); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}><Text style={{ color: colors.accent }}>{copy.retry}</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (recoveringAction.current || retryRead.current) retry(value => value + 1); else if (attachmentFailed && retryAttachment !== undefined) { tail.current = Promise.resolve(true); attach(retryAttachment); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}><Text style={{ color: colors.accent }}>{copy.retry}</Text></Pressable>
       {attachmentFailed && <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (scope) releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); setRetryAttachment(undefined); setAttachmentFailed(false); }}><Text style={{ color: colors.muted }}>{copy.cancel}</Text></Pressable>}
     </View>}
     {!expanded && content}

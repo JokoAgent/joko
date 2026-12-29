@@ -34,7 +34,7 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
-it("recovers a failed prompt only after refreshing its original card and waits for the pending click", async () => {
+it.each(["pending click", "another pending action", "failed snapshot"])("recovers a failed prompt after checking its original card for %s", async outcome => {
   const f = mount(), api = apiFixture(), owner = controller(api);
   const value = create(ExtensionCardSchema, { ...card(), html: '<button data-joko-action="run" data-joko-prompt="Reason">Run</button>' });
   const result = () => create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true });
@@ -59,10 +59,12 @@ it("recovers a failed prompt only after refreshing its original card and waits f
   expect(input()).toBeNull();
   expect(api.dispatch).toHaveBeenCalledOnce();
   vi.useFakeTimers();
-  await act(async () => refresh.resolve(create(ExtensionCardServiceGetResponseSchema, { ...result(),
-    pending: create(ExtensionCardPendingStateSchema, { clickId: "click_original", actionId: "run", label: "Running", phase: ExtensionCardPendingPhase.SLOW }) })));
+  if (outcome === "failed snapshot") await act(async () => refresh.reject(new Error("Connection interrupted")));
+  else await act(async () => refresh.resolve(create(ExtensionCardServiceGetResponseSchema, { ...result(),
+    pending: create(ExtensionCardPendingStateSchema, { clickId: "click_original", actionId: outcome === "pending click" ? "run" : "other",
+      label: "Running", phase: ExtensionCardPendingPhase.SLOW }) })));
   expect(input()?.value).toBe("  Keep draft  ");
-  expect(submit().disabled).toBe(true);
+  expect(submit().disabled).toBe(outcome !== "failed snapshot");
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(submit().disabled).toBe(false);
   expect(api.dispatch).toHaveBeenCalledOnce();
@@ -450,6 +452,35 @@ function mailCard() {
   const mail = { accountId: "account", draftId: "draft", key: "11111111-1111-4111-8111-111111111111", from: "owner@example.test", fields, attachments: [], state: "draft", status: "Saved", sendLabel: "Send", fromLabel: "From" };
   return create(ExtensionCardSchema, { ...card(), html: `<div data-joko-mail="${escape(mail)}"></div><div data-joko-form="${escape(fields)}" data-joko-change="save"></div>` });
 }
+it.each(["send", "now"])("reads the original pending mail %s on refusal without repeating the click", async kind => {
+  vi.useFakeTimers();
+  const f = mount(), api = apiFixture(), source = mailCard(), actionId = `mail:${kind}:11111111-1111-4111-8111-111111111111`;
+  const value = create(ExtensionCardSchema, { ...source, html: source.html + `<button data-joko-action="${actionId}">Send</button>` });
+  const snapshot = create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true });
+  api.get.mockResolvedValue(snapshot);
+  await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={value} t={t} /></ExtensionCardTimelineProvider>));
+  const frame = f.element.querySelector("iframe")!, doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.getAttribute("srcdoc")!); doc.close();
+  const intercept = vi.spyOn(doc, "addEventListener");
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const bridge = intercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  const button = () => doc.querySelector("[data-joko-action]")!;
+  const fire = () => act(async () => bridge.call(doc, { isTrusted: true, target: button(), preventDefault() {} } as unknown as Event));
+  api.dispatch.mockResolvedValueOnce({ accepted: false });
+  api.get.mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, { ...snapshot, pending: {
+    clickId: "click_other_view", actionId, phase: ExtensionCardPendingPhase.PENDING, label: "Sending"
+  } }));
+  await fire();
+  expect(button().getAttribute("data-host-busy")).toBe("Sending");
+  expect(f.element.querySelector('article')?.getAttribute("aria-busy")).toBe("true");
+  expect(f.element.querySelector('[role="alert"]')).toBeNull();
+  await fire();
+  expect(api.dispatch).toHaveBeenCalledOnce();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(button().textContent).toBe("Send");
+  expect(f.element.querySelector('article')?.getAttribute("aria-busy")).toBe("false");
+  expect(api.dispatch).toHaveBeenCalledOnce();
+});
 async function pick(element: HTMLElement) {
   const input = element.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { configurable: true, value: [new File(["private bytes"], "notes.txt", { type: "text/plain" })] });
