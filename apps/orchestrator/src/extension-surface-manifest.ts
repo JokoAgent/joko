@@ -55,6 +55,9 @@ export interface ExtensionHostUiContribution {
   readonly tool?: string;
   readonly arguments?: Readonly<Record<string, unknown>>;
   readonly dynamicItems?: true;
+  readonly messageAccess?: import("@joko/contracts").ExtensionMessagePermission;
+  readonly icon?: string;
+  readonly iconOnly?: true;
   readonly trigger?: "/" | "@";
   readonly accept?: ExtensionComposerAccept;
   readonly visible?: boolean;
@@ -101,6 +104,11 @@ export type { ExtensionHostUiPlacement };
 
 export function extensionHostUiView(hostUi: ExtensionHostUiDescriptor | undefined, placement: ExtensionHostUiPlacement): ExtensionHostUiView | undefined {
   if (placement.kind === "page") return undefined; // Only the stored page binding resolves a page ID.
+  if (placement.kind === "contribution" && placement.messageView) {
+    const control = hostUi?.contributions.find(item => item.id === placement.id);
+    if (!control?.messageAccess || control.messageAccess === "read" || control.visible === false) return;
+    return hostUi?.views.find(view => view.scope === "task" && view.id === placement.messageView!.viewId);
+  }
   const viewId = placement.kind === "composerPet"
     ? hostUi?.composerPet?.view
     : (placement.kind === "command" ? hostUi?.commands : hostUi?.contributions)?.find(item => item.id === placement.id)?.view;
@@ -736,7 +744,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept", "messageAccess", "icon", "iconOnly"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
@@ -770,9 +778,20 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       if (!isExtensionComposerAccept(types)) throw new Error("Invalid attachment types.");
       accept = structuredClone(types);
     }
-    const selection = item.match === undefined ? {} : { match };
+    const { messageAccess, icon, iconOnly } = item;
+    if (messageAccess !== undefined && (messageAccess !== "read" && messageAccess !== "append" && messageAccess !== "transform"
+      || item.position !== "message.actions" || item.tool === undefined || item.kind !== undefined && item.kind !== "button"
+      || match.roles?.some(role => role !== "assistant"))) throw new Error("Message access requires a local assistant action.");
+    if (iconOnly !== undefined && (typeof iconOnly !== "boolean" || !icon)
+      || icon !== undefined && (item.position !== "message.actions" || item.kind !== undefined && item.kind !== "button"
+        || typeof icon !== "string" || icon.length > 64 || !icon.trim() || FORBIDDEN_TEXT.test(icon)))
+      throw new Error("Invalid message action icon.");
+    const selection = { ...(item.match === undefined ? {} : { match }), ...(icon === undefined ? {} : { icon }),
+      ...(iconOnly === true && { iconOnly: true as const }) };
     if (item.tool !== undefined) {
       const tool = hostTool(item);
+      if (messageAccess && tool.arguments && Object.hasOwn(tool.arguments, "message"))
+        throw new Error("Message input is supplied by the host.");
       if ((completion || attachment) && tool.arguments && ["attachment", "trigger", "query"].some(key => Object.hasOwn(tool.arguments!, key)))
         throw new Error("Composer input is supplied by the host.");
       if (item.inline !== undefined || item.position === "settings.section" || item.position === "sidebar.section"
@@ -790,6 +809,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         || (item.dynamicItems || options.length) && tool.arguments && Object.hasOwn(tool.arguments, "value"))
         throw new Error("Extension host choices require distinct, host-selected values.");
       return { id: item.id, title: requireTitle(item.title), position: item.position, ...selection, ...tool,
+        ...(messageAccess === undefined ? {} : { messageAccess: messageAccess as import("@joko/contracts").ExtensionMessagePermission }),
         ...(completion ? { trigger: item.trigger as "/" | "@" } : {}), ...(accept ? { accept } : {}),
         ...(item.dynamicItems === true && { dynamicItems: true as const }), ...(options.length && { kind: "select" as const, options }),
         ...(typeof item.visible === "boolean" && { visible: item.visible }) };

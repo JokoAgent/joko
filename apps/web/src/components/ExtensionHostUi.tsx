@@ -6,6 +6,7 @@ import type { AppController } from "../controller.js";
 import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
 import { ExtensionHostSettings } from "./ExtensionHostSettings.js";
+import { ExtensionMessageActions, ExtensionReplyContext, useReplyActions } from "./ExtensionMessageActions.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -315,6 +316,13 @@ export function ExtensionSelectionActions({ sessionId, acquire }: {
   }))}</>;
 }
 
+export function ExtensionReplyActions({ sessionId, ...props }: Omit<Parameters<typeof ExtensionMessageActions>[0], "owner"> & { readonly sessionId: string }) {
+  const scope = useContext(HostUiContext);
+  const owner = scope?.session?.id === sessionId && scope.entries.some(entry => entry.hostUi.contributions.some(control => control.messageAccess))
+    ? scope.owner : undefined;
+  return <ExtensionMessageActions {...props} owner={owner} />;
+}
+
 export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir }: {
   readonly position: Exclude<ExtensionHostUiPosition, "message.selection">;
   readonly t: Translator;
@@ -323,10 +331,12 @@ export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir 
   readonly workingDir?: string;
 }) {
   const scope = useContext(HostUiContext);
+  const reply = useContext(ExtensionReplyContext);
   if (!scope) return null;
   const { controller, entries, owner, session, selected, select } = scope;
   const controls = entries.flatMap(extension => extension.hostUi.contributions
-    .filter(item => item.position === position && (!item.taskScoped || session) && matches(item, target))
+    .filter(item => item.position === position && (!item.taskScoped || session) && matches(item, target)
+      && (!item.messageAccess || reply && target?.role === "assistant"))
     .map(item => ({ extension, item })));
   if (!controls.length) return null;
   const selectedControl = controls.find(({ extension, item }) => selected?.extensionId === extension.id
@@ -355,7 +365,7 @@ export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir 
         return <Button key={key} tone="ghost" type="button" title={extension.name}
           aria-expanded={inline ? open : undefined} aria-haspopup={inline ? undefined : "dialog"}
           onClick={event => activation(extension, item, open, event.currentTarget.ownerDocument)}>
-          {item.title}
+          <ControlTitle item={item} />
         </Button>;
       })}
     </div>
@@ -363,6 +373,11 @@ export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir 
       controller={controller} extension={selectedControl.extension} session={session} ownerDocument={selected.document}
       placement={{ kind: "contribution", id: selectedControl.item.contributionId }} dismiss={() => select(undefined)} t={t} />}
   </div>;
+}
+
+function ControlTitle({ item }: { readonly item: Contribution }) {
+  return <>{item.icon && <span aria-hidden="true">{item.icon}</span>}
+    <span className={item.iconOnly ? "sr-only" : undefined}>{item.title}</span></>;
 }
 
 function ToolControl({ controller, extension, item, session, t, onInvoke }: {
@@ -376,6 +391,8 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
   const [error, setError] = useState(false), [busy, setBusy] = useState(false);
   const { id: extensionId, revision } = extension, { id: sessionId, generation } = session;
   const id = item.contributionId;
+  const key = JSON.stringify([extensionId, revision.toString(), id]);
+  const reply = useReplyActions(item.messageAccess ? key : undefined);
   useEffect(() => () => running.current?.abort(), []);
   useEffect(() => {
     if (!item.dynamicItems || busy) return;
@@ -386,24 +403,39 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
         if (document.visibilityState === "hidden") return;
         const next = await active.current.runExtensionHostUi?.({ extensionId, revision, sessionId, generation, id,
           kind: "contribution", list: true }, abort.signal);
-        if (!abort.signal.aborted) setChoices(next);
+        if (!abort.signal.aborted) setChoices(next && "items" in next ? next : undefined);
       } catch { if (!abort.signal.aborted) setChoices(undefined); }
       finally { if (!abort.signal.aborted) timer = setTimeout(() => { void refresh(); }, 10_000); }
     };
     void refresh();
     return () => { abort.abort(); clearTimeout(timer); };
   }, [busy, extensionId, generation, id, item.dynamicItems, revision, sessionId]);
-  const invoke = async (value?: string) => {
-    if (running.current || !controller.runExtensionHostUi || !scope || document.visibilityState === "hidden") return;
+  const invoke = async (value?: string, ownerDocument = document) => {
+    const hidden = () => ownerDocument.visibilityState === "hidden";
+    if (running.current || !controller.runExtensionHostUi || !scope || hidden()) return;
     const abort = new AbortController();
     running.current = abort; setBusy(true); setError(false);
     try {
-      await scope.duringTool(extensionId, revision, () => controller.runExtensionHostUi!({
-        extensionId, revision, sessionId, generation, id, kind: "contribution", value,
-        selectionToken: choices?.selectionToken }, abort.signal));
+      const message = reply && await reply.begin(key, item.messageAccess === "transform", abort);
+      if (abort.signal.aborted || item.messageAccess && (!message || hidden())) return;
+      const request = { extensionId, revision, sessionId, generation, id, kind: "contribution" as const, value,
+        selectionToken: choices?.selectionToken, ...(message && { message }) };
+      let response = await scope.duringTool(extensionId, revision, () => controller.runExtensionHostUi!(request, abort.signal));
+      while (reply && message && response && "message" in response && !abort.signal.aborted) {
+        const display = response.message;
+        reply.publish({ key, display, name: extension.name, renderView: (messageView, dismiss) =>
+          <HostPage ownerDocument={ownerDocument} controller={controller} extension={extension} session={session}
+            placement={{ kind: "contribution", id, messageView }} dismiss={dismiss} t={t} /> }, abort);
+        if (!display.busy) break;
+        do {
+          await new Promise<void>(resolve => setTimeout(resolve, 750));
+          if (abort.signal.aborted) return;
+        } while (hidden());
+        response = await controller.runExtensionHostUi({ ...request, message: { ...message, refreshVersion: display.version } }, abort.signal);
+      }
       if (!abort.signal.aborted) onInvoke?.();
     } catch { if (!abort.signal.aborted) setError(true); }
-    finally { running.current = undefined; if (!abort.signal.aborted) setBusy(false); }
+    finally { running.current = undefined; setBusy(false); }
   };
   return <>
     {item.dynamicItems ? choices?.items.map(option =>
@@ -415,7 +447,8 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
       </select>
       : item.position.endsWith(".menu") ? <button type="button" role="menuitem" title={extension.name}
         disabled={busy} onClick={() => { void invoke(); }}>{item.title}</button>
-      : <Button type="button" tone="ghost" title={extension.name} disabled={busy} onClick={() => { void invoke(); }}>{item.title}</Button>}
+      : <Button type="button" tone="ghost" title={item.iconOnly ? item.title : extension.name} disabled={busy}
+        onClick={event => { void invoke(undefined, event.currentTarget.ownerDocument); }}><ControlTitle item={item} /></Button>}
     {error && <span role="alert">{t("extensions.hostUi.actionFailed")}</span>}
   </>;
 }

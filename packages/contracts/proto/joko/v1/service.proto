@@ -3347,6 +3347,8 @@ message OpenExtensionHostUiRequest {
   // Only for a clicked message.selection contribution in the original task.
   // The host supplies any fixed view arguments from the approved package.
   optional string selected_text = 9;
+  // Only for one of the returned, task-scoped views of a message action.
+  ExtensionMessageView message_view = 10;
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
@@ -3387,9 +3389,11 @@ message InvokeExtensionHostUiRequest {
   optional string selection_token = 8;
   // Exclusive of menu choices. Never supplied to a command or list request.
   optional string selected_text = 9;
+  ExtensionMessageInput message = 10;
 }
 message InvokeExtensionHostUiResponse {
   bool completed = 1;
+  ExtensionMessageDisplay message = 2;
 }
 // Composer providers are task-scoped. A file is staged only for one provider
 // on one authenticated connection, never as a workspace path or a reusable blob.

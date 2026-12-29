@@ -67,7 +67,9 @@ import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments, visibleSe
 import { executableRecoveryActions, type RecoveryActionContext } from "./coding-ui-behavior.js";
 import { InlinePlanCard } from "./InlinePlanCard.js";
 import { GeneratedFilesCard } from "./GeneratedFilesCard.js";
-import { ExtensionBodyDisplay, ExtensionHostUiSlot, ExtensionSelectionActions } from "./ExtensionHostUi.js";
+import { ExtensionBodyDisplay, ExtensionHostUiSlot, ExtensionReplyActions, ExtensionSelectionActions } from "./ExtensionHostUi.js";
+import { ExtensionMessageLayout, ExtensionMessageSlot } from "./ExtensionMessageActions.js";
+import { remarkExtensionMessages } from "./extension-message-document.js";
 import { assistantForkBlockedMessageIds, finalAssistantMessageIds, resolveMessageDeleteTarget, resolveMessageForkTarget } from "./message-actions.js";
 import { SelectionQuoteButton } from "./SelectionQuoteButton.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
@@ -2076,7 +2078,9 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
       </RenderedShareSelectionContext.Provider>
     );
   }
-  const assistantContent = <>
+  const assistantContent = <ExtensionReplyActions t={t} sessionId={sessionId} clientId={item.messageId ?? item.id}
+    eventId={searchOnly || selectionActive || item.streaming || item.taskMessageSource || item.assistantPresentationCard
+      || item.partnerPrivateOrigin || item.partnerPackageOpening ? undefined : item.sourceEventId} source={text} displayed={displayText}>
     {item.modelSubstitution && <p className="muted" role="note">{t("timeline.modelSubstitution", {
       selected: item.modelSubstitution.selectedModelId, actual: item.modelSubstitution.actualModelId
     })}</p>}
@@ -2096,7 +2100,7 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     {!searchOnly && !selectionActive && !item.streaming && showActions && <ExtensionHostUiSlot position="turn.footer" t={t}
       target={{ role, plugin: item.assistantPresentationCard?.extensionId }} />}
     {!searchOnly && !selectionActive && !item.streaming && (showActions || partner !== undefined) && <MessageActions ownerKey={personalization.ownerKey} sessionId={sessionId} sessionName={sessionName} item={item} text={richAnswerText(displayText)} align="left" locale={locale} t={t} onAddMessageToComposer={onAddMessageToComposer === undefined ? undefined : () => onAddMessageToComposer({ ...item, text: richAnswerText(displayText) })} onFork={onForkMessage} forking={forking} onStartShareSelection={onStartShareSelection} editable={false} onPreviewMessageRewind={onPreviewMessageRewind} canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported} onDeleteMessage={onDeleteMessage} messageDeleteBlockedReason={messageDeleteBlockedReason} />}
-  </>;
+  </ExtensionReplyActions>;
   return (
     <RenderedShareSelectionContext.Provider value={shareSelected}>
     <article className={cx("message-assistant", partner !== undefined && "message-assistant--partner", selectionActive && "is-share-selecting")} data-message-client-id={item.id} {...(shareable ? { [RENDERED_SHARE_MESSAGE_ATTRIBUTE]: item.id } : {})} data-selection-quote-message-id={item.id} data-selection-quote-source-event-id={item.sourceEventId} data-selection-quote-role="assistant" aria-label={roleLabel}>
@@ -2475,10 +2479,11 @@ export function StreamingMarkdown({ text, streaming, streamFadeKey, preserveGrou
       renderMedia={node => searchOnly ? null : <RichAnswerMedia node={node} actions={{ ownerKey: personalization.ownerKey, sessionId: personalization.sessionId, t,
         onLoadWorkspaceAsset: personalization.onLoadWorkspaceAsset, onOpenHttpLink: personalization.onOpenHttpLink }} />}
       renderMarkdown={(value, id) => <ParsedMarkdown key={id} text={value} t={t} onWordFadeSettled={settleWord} />} />
-    : <ParsedMarkdown key={part.key} text={fade ? repairStreamingMarkdown(part.source) : part.source} t={t}
+    : <ParsedMarkdown key={part.key} messagePart={streaming ? undefined : part.key} text={fade ? repairStreamingMarkdown(part.source) : part.source} t={t}
       wordFade={candidate} onWordFadeSettled={settleWord} />)}</>;
   return <ParsedMarkdown
     text={rendered}
+    messagePart={streamFadeKey !== undefined && !streaming ? 0 : undefined}
     preserveGroupLines={preserveGroupLines}
     t={t}
     wordFade={candidate}
@@ -2486,7 +2491,8 @@ export function StreamingMarkdown({ text, streaming, streamFadeKey, preserveGrou
   />;
 }
 
-const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordFadeSettled, preserveGroupLines }: {
+const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordFadeSettled, preserveGroupLines, messagePart }: {
+  readonly messagePart?: number;
   readonly preserveGroupLines?: boolean;
   readonly text: string;
   readonly t: Translator;
@@ -2506,12 +2512,17 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordF
   }), [personalization.ownerKey, personalization.onLoadWorkspaceAsset, personalization.onOpenHttpLink, personalization.onOpenWorkspaceHtml, personalization.onDownloadWorkspaceDirectory, personalization.onWorkspaceImageToComposer, personalization.sessionId, t]);
   const renderActions = useMemo(() => ({ referenceActions, onWordFadeSettled }), [onWordFadeSettled, referenceActions]);
   const normalized = useMemo(() => normalizeTimelineMathDelimiters(text), [text]);
+  const layout = useContext(ExtensionMessageLayout);
+  const remarkPlugins = useMemo<NonNullable<ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>>(
+    () => preserveGroupLines ? GROUP_MESSAGE_REMARK_PLUGINS : !layout || messagePart === undefined
+      ? TIMELINE_REMARK_PLUGINS : [...TIMELINE_REMARK_PLUGINS, [remarkExtensionMessages, messagePart, layout]],
+    [layout, messagePart, preserveGroupLines]);
   const rehypePlugins = useMemo(() => wordFade === undefined
     ? TIMELINE_REHYPE_PLUGINS
     : [...TIMELINE_REHYPE_PLUGINS, [rehypeTimelineStreamFade, wordFade]] as NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>, [wordFade]);
   return <TimelineMarkdownRenderContext.Provider value={renderActions}>
     <TimelineLinkSourceContext.Provider value={text}>
-      <TimelineMarkdownDocument urlTransform={taskMarkdownUrl} remarkPlugins={preserveGroupLines ? GROUP_MESSAGE_REMARK_PLUGINS : TIMELINE_REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
+      <TimelineMarkdownDocument urlTransform={taskMarkdownUrl} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
     </TimelineLinkSourceContext.Provider>
   </TimelineMarkdownRenderContext.Provider>;
 });
@@ -3221,6 +3232,8 @@ const SAFE_MARKDOWN_COMPONENTS: Components = {
     },
     span: ({ children, className, node, ...props }) => {
       const { referenceActions, onWordFadeSettled } = useTimelineMarkdownRenderActions();
+      const messageSlot = (props as Record<string, unknown>)["data-joko-message"];
+      if (typeof messageSlot === "string") return <ExtensionMessageSlot name={messageSlot} />;
       const wordFadeKey = (props as Record<string, unknown>)["data-wf-key"];
       const startedAt = Number((props as Record<string, unknown>)["data-wf-started-at"]);
       if (typeof wordFadeKey === "string" && Number.isFinite(startedAt)) {

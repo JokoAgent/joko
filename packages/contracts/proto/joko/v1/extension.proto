@@ -918,6 +918,68 @@ message ExtensionHostUiContribution {
   optional string trigger = 13;
   repeated string accept_extensions = 14;
   repeated string accept_mime_types = 15;
+  // Only for explicit tool buttons on a completed local assistant message.
+  ExtensionMessageAccess message_access = 16;
+  optional string icon = 17;
+  bool icon_only = 18;
+}
+
+enum ExtensionMessageAccess {
+  EXTENSION_MESSAGE_ACCESS_UNSPECIFIED = 0;
+  EXTENSION_MESSAGE_ACCESS_READ = 1;
+  EXTENSION_MESSAGE_ACCESS_APPEND = 2;
+  EXTENSION_MESSAGE_ACCESS_TRANSFORM = 3;
+}
+
+// The renderer projects displayed Markdown without URLs, markup or hidden blocks.
+// The service verifies the original visible event and issues a scoped version.
+message ExtensionMessageTarget {
+  string event_id = 1;
+  string client_id = 2;
+  string source_sha256 = 3;
+}
+
+message ExtensionMessageBlock {
+  message Span {
+    string kind = 1;
+    uint32 start = 2;
+    uint32 end = 3;
+  }
+  string id = 1;
+  string kind = 2;
+  string text = 3;
+  repeated Span spans = 4;
+  optional uint32 table = 5;
+  optional uint32 row = 6;
+  optional uint32 column = 7;
+}
+
+message ExtensionMessageInput {
+  ExtensionMessageTarget target = 1;
+  repeated ExtensionMessageBlock blocks = 2;
+  // Refresh only the display of a previously invoked action. Never rerun it.
+  optional string refresh_version = 3;
+}
+
+message ExtensionMessageView {
+  ExtensionMessageTarget target = 1;
+  string view_id = 2;
+  string token = 3;
+}
+
+message ExtensionMessageDisplay {
+  message Item {
+    string block = 1;
+    oneof position {
+      string edge = 2;
+      uint32 offset = 3;
+    }
+    optional string text = 4;
+    ExtensionMessageView view = 5;
+  }
+  string version = 1;
+  repeated Item items = 2;
+  bool busy = 3;
 }
 
 message ExtensionHostUiOption {

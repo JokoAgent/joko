@@ -2,6 +2,7 @@ import { extensionListing } from "./extension-listing.js";
 import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-model.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
+import { EXTENSION_MESSAGE_ACCESS, extensionMessagePermission } from "@joko/contracts";
 
 import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_APPEARANCE_FIELDS, extensionAppearancePermission, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
@@ -898,6 +899,7 @@ export class ExtensionCatalogManager {
             && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
           : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
             || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_HOST_UI_CONTEXT_PERMISSION
+            || EXTENSION_MESSAGE_ACCESS.some(access => permission.id === extensionMessagePermission(access))
             || EXTENSION_APPEARANCE_FIELDS.some(field => permission.id === extensionAppearancePermission(field))
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
@@ -1048,6 +1050,18 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
         : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false
     }] : []),
+    ...EXTENSION_MESSAGE_ACCESS.filter(access => hostUi.contributions.some(control => control.messageAccess === access))
+      .map(access => ({
+        id: extensionMessagePermission(access),
+        label: access === "read" ? "Read a reply · 读取回复"
+          : access === "append" ? "Annotate a reply · 批注回复" : "Change how a reply appears · 调整回复显示",
+        description: access === "read"
+          ? "When clicked, the action reads the displayed blocks of this assistant reply. · 点击操作时，允许插件读取该条助手回复展示的内容块。"
+          : access === "append"
+          ? "When clicked, the action reads this assistant reply and adds temporary notes or views. · 点击操作时，允许插件读取该条助手回复并临时添加批注或视图。"
+          : "When clicked, the action reads this assistant reply and can replace its display. You can restore the original. · 点击操作时，允许插件读取该条助手回复并替换显示内容。你可以恢复原文。",
+        kind: "confirmation" as const, required: false
+      })),
     ...(hostUi.appearance?.fields ?? []).map(field => ({
       id: extensionAppearancePermission(field),
       label: field === "wallpaper" ? "Desktop wallpaper · 桌面壁纸"

@@ -114,6 +114,29 @@
   font-size: var(--text-12);
 }
 
+.extension-message-restore {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-12);
+}
+
+.extension-message-addition {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.extension-message-addition[data-inline] {
+  display: inline;
+}
+
+.extension-message-view {
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+
 .extension-task-pages__row {
   display: grid;
   align-items: center;

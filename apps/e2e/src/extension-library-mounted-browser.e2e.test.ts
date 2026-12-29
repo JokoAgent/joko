@@ -6,7 +6,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
   extensionAppearancePermission, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
-  EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION,
+  EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, extensionMessagePermission,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
@@ -759,6 +759,7 @@ describe("mounted Extension Library main-view bridge", () => {
     const attemptId = (await plugin()).setup?.attemptId;
     if (!attemptId) throw new Error("Missing the Pi package setup.");
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
+      extensionMessagePermission("transform"),
       ...(reading ? [extensionAppearancePermission("reading"), extensionAppearancePermission("bodyFont"), extensionAppearancePermission("codeFont")] : []),
       EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
@@ -1029,6 +1030,22 @@ describe("mounted Extension Library main-view bridge", () => {
       await waitFor(async () => (await owner.clients.extension.listExtensionHostUiItems({ extensionId, sessionId: source,
         expectedRevision: binding.revision, expectedSessionGeneration: generation, contributionId: "options-list" })).items[0]?.title,
       value => value === "Selected text received", "original task and exact untrimmed snippet received by the approved tool");
+      const overlay = timeline.getByRole("button", { name: "Overlay this reply" });
+      expect(await overlay.count()).toBe(1);
+      await overlay.click();
+      const displayApproval = await approval(source);
+      await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click();
+      await decision(displayApproval, InteractionState.RESOLVED);
+      await timeline.getByText("Approved temporary display", { exact: true }).waitFor();
+      expect(await timeline.getByText(answer, { exact: true }).count()).toBe(0);
+      const annotation = timeline.frameLocator(".extension-message-view iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => annotation.textContent(), text => text === source, "approved reply view in the original task");
+      expect(await annotation.evaluate(() => "draft" in Reflect.get(window, "joko").taskContext)).toBe(false);
+      expect(await annotation.evaluate(() => "visibility" in Reflect.get(window, "jokoView"))).toBe(false);
+      expect(await pending(source)).toBeUndefined();
+      await timeline.getByRole("button", { name: "Restore original reply" }).click();
+      await timeline.getByText(answer, { exact: true }).waitFor();
+      expect(await timeline.locator(".extension-message-view").count()).toBe(0);
       expect(await display.count()).toBe(1);
       expect(await display.locator("option").nth(1).textContent()).toContain("Answer details");
       await display.selectOption({ index: 1 });

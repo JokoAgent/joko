@@ -7,6 +7,7 @@ import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
 import { acceptsAssistantSelection, hostActionVisible } from "./extension-surface-manifest.js";
 import { composerArguments, type ComposerInput } from "./extension-composer.js";
+import { projectMessageAction } from "./extension-message-actions.js";
 import { policySnapshotFor } from "./policy-settings.js";
 
 export interface ExtensionHostAction {
@@ -17,6 +18,7 @@ export interface ExtensionHostAction {
   readonly composer?: ComposerInput;
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
   readonly selectedText?: string;
+  readonly message?: import("@joko/contracts").ExtensionMessageInput;
 }
 
 export interface ExtensionHostItems {
@@ -43,6 +45,8 @@ export function resolveHostAction(request: ExtensionHostAction, extension: Exten
     || extension.permissions.some(item => item.required && !item.granted)) throw new Error("The original plugin control is unavailable.");
   const control = request.kind === "contribution" ? host.contributions.find(item => item.id === request.id) : undefined;
   const action = request.kind === "command" ? host.commands?.find(item => item.id === request.id) : control;
+  if (request.message && !control?.messageAccess) throw new Error("Message access was not declared.");
+  const message = control?.messageAccess ? projectMessageAction(request, extension, control.messageAccess, store) : undefined;
   if (control?.position === "message.selection" ? !acceptsAssistantSelection(control) || !isExtensionSelectedText(request.selectedText)
     || request.composer || request.list || request.value !== undefined || request.selectionToken !== undefined
     || !extension.permissions.some(item => item.id === EXTENSION_HOST_UI_CONTEXT_PERMISSION && item.granted)
@@ -62,9 +66,10 @@ export function resolveHostAction(request: ExtensionHostAction, extension: Exten
   } else if (request.list || request.selectionToken !== undefined || (control?.options
     ? !control.options.some(option => option.value === request.value) : request.value !== undefined))
     throw new Error("The plugin choice was not declared.");
-  return { session, tool, dynamic: control?.dynamicItems === true, visible: control?.visible === true,
+  return { session, tool, message, dynamic: control?.dynamicItems === true, visible: control?.visible === true,
     policyGeneration: policySnapshotFor(store, store.getTarget(session.targetId).descriptor).generation,
     args: { ...action.arguments, ...composerArguments(control, request.composer), ...(request.value === undefined ? {} : { value: request.value }),
+      ...(message === undefined ? {} : { message }),
       ...(request.selectedText === undefined ? {} : { selection: request.selectedText }) } };
 }
 

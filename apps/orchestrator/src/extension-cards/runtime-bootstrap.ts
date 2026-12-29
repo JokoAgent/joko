@@ -49,8 +49,11 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
     ...(capabilities.settings ? { settings: (command = { operation: "get" }, callId) => request({ type: "plugin-settings", command, callId }) } : {}),
-    ...(capabilities.hostUi?.length ? { hostUi: Object.freeze({ registerItems: (id, handler) => {
-      if (!capabilities.hostUi.includes(id) || hostControls.has(id) || typeof handler !== "function") throw new Error("Invalid task control.");
+    ...(capabilities.hostUi?.length || capabilities.messageDisplays?.length ? { hostUi: Object.freeze({ registerItems: (id, handler) => {
+      if (!capabilities.hostUi?.includes(id) || hostControls.has(id) || typeof handler !== "function") throw new Error("Invalid task control.");
+      hostControls.set(id, handler);
+    }, registerMessage: (id, handler) => {
+      if (!capabilities.messageDisplays?.includes(id) || hostControls.has(id) || typeof handler !== "function") throw new Error("Invalid message action.");
       hostControls.set(id, handler);
     } }) } : {}),
     ...(capabilities.form ? { form: spec => request({ ...spec, type: "form-request" }) } : {}),
@@ -97,12 +100,12 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     }]))) } : {})
   }), writable: false, configurable: false });
   target.__jokoRuntime = {
-    async hostUi({ callId, id, sessionId }) {
+    async hostUi({ callId, id, sessionId, version, clientId }) {
       const handler = hostControls.get(id);
       if (!handler) throw new Error("Plugin choices are unavailable.");
       const controller = new AbortController();
       calls.set(callId, controller);
-      try { return await handler({ id, sessionId, signal: controller.signal }); }
+      try { return await handler({ id, sessionId, signal: controller.signal, ...(version ? { version, clientId } : {}) }); }
       finally { calls.delete(callId); }
     },
     async liveScreen({ callId, type, ...input }) {

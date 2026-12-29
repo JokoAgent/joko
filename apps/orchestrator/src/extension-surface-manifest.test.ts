@@ -17,6 +17,16 @@ describe("Extension surface manifest", () => {
     const parsed = inspect({ commands: [command], contributions: [dynamic, choice] })[0]!.hostUi!;
     expect(parsed).toMatchObject({ commands: [command], contributions: [dynamic, choice] });
     expect(parseExtensionHostUi(parsed)).toEqual(parsed);
+    const reply = { ...command, position: "message.actions", messageAccess: "transform", icon: "A", iconOnly: true };
+    for (const messageAccess of ["read", "append", "transform"]) {
+      const current = inspect({ contributions: [{ ...reply, messageAccess }] })[0]!.hostUi!;
+      expect(current.contributions[0]).toMatchObject({ ...reply, messageAccess });
+      expect(parseExtensionHostUi(current)).toEqual(current);
+    }
+    for (const patch of [{ arguments: { message: {} } }, { position: "message.selection" }, { tool: "foreign" },
+      { match: { roles: ["user", "assistant"] } }, { messageAccess: "write" }, { remoteSessions: true },
+      { kind: "select", options: choice.options }, { icon: undefined }, { iconOnly: 1 }])
+      expect(() => inspect({ contributions: [{ ...reply, ...patch }] })).toThrow();
     for (const bad of [{ commands: [{ ...command, tool: "unknown" }] }, { commands: [{ ...command, view: "view" }] },
       { commands: [{ ...command, arguments: { dir_deposit: { token: "foreign" } } }] },
       { contributions: [{ ...dynamic, position: "settings.section" }] }, { contributions: [{ ...dynamic, position: "session.menu" }] },

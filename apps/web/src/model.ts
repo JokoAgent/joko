@@ -4844,6 +4844,9 @@ export interface ExtensionHostUiView {
     readonly contributionId: string;
     readonly title: string;
     readonly position: ExtensionHostUiPosition;
+    readonly messageAccess?: import("@joko/contracts").ExtensionMessagePermission;
+    readonly icon?: string;
+    readonly iconOnly?: true;
     readonly status: boolean;
     readonly taskScoped: boolean;
     readonly inline: boolean;
@@ -4896,6 +4899,7 @@ export interface ExtensionHostUiActionView {
   readonly kind: "command" | "contribution"; readonly id: string;
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
   readonly selectedText?: string;
+  readonly message?: import("@joko/contracts").ExtensionMessageInput;
 }
 
 export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
@@ -7539,7 +7543,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   callExtensionComposer?(input: ExtensionComposerRequest, signal: AbortSignal): Promise<ExtensionComposerResponse>;
-  runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string } | undefined>;
+  runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string }
+    | { message: import("@joko/contracts").ExtensionMessageDisplay } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
     sessionId: string | undefined, signal: AbortSignal, generation?: bigint, selectedText?: string): Promise<ExtensionMainViewSurfaceView>;
   listExtensionTaskPages?(signal: AbortSignal): Promise<readonly import("@joko/contracts").ExtensionTaskPage[]>;

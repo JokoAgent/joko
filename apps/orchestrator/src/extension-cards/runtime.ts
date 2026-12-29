@@ -45,6 +45,7 @@ import type { ExtensionLiveScreenProvider } from "../extension-live-screens.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
 import { composerResult, type ComposerReply, type ComposerTransfer } from "../extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction, type ExtensionHostItems } from "../extension-host-actions.js";
+import { projectMessageDisplay } from "../extension-message-actions.js";
 
 interface Authority extends ExtensionCardAuthority {
   readonly surface: ExtensionMainViewAuthority;
@@ -199,7 +200,8 @@ export class ExtensionCardRuntime {
     try { return this.#capture(id); } catch { return; }
   }
 
-  async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | ComposerReply | undefined> {
+  async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | ComposerReply
+    | { message: import("@joko/contracts").ExtensionMessageDisplay } | undefined> {
     const read = () => {
       const extension = this.options.catalog.get(input.extensionId);
       const action = resolveHostAction(input, extension, this.options.store);
@@ -230,6 +232,20 @@ export class ExtensionCardRuntime {
       return hostActionItems(input, instance.connectionId, raw, selected.visible, this.options.redact);
     };
     if (input.list) return choices();
+    const display = (raw: unknown) => {
+      if (!selected.message) throw new Error("Missing message action.");
+      return { message: projectMessageDisplay(input, this.options.catalog.get(input.extensionId),
+        selected.message, raw, this.options.redact) };
+    };
+    if (selected.message && input.message?.refreshVersion !== undefined) {
+      const { version, clientId } = selected.message;
+      const next = await this.#invokeHook(instance, deadline, guard, { id: input.id, sessionId: input.sessionId,
+        version, clientId }, "hostUi");
+      guard(); deadline.throwIfAborted(); validateExtensionEnvelope(next);
+      return display(next);
+    }
+    if (selected.message?.blocks.some(block => this.options.redact(block.text) !== block.text))
+      throw new Error("The message contains a protected value.");
     if (!this.options.authorizeHostAction) throw new Error("Plugin tool approval is unavailable.");
     if (selected.dynamic) await choices();
     await this.options.authorizeHostAction(input.sessionId, extensionRuntimeProviderId(input.extensionId), selected.tool, selected.args, input.signal);
@@ -244,6 +260,7 @@ export class ExtensionCardRuntime {
     }, input.composer?.type === "attachment" ? input.composer.transfer : undefined);
     signal.throwIfAborted(); guard();
     if (response.isError || response.structuredContent?.setup_required) throw new Error("The declared plugin action did not complete.");
+    if (selected.message && response.structuredContent?.message !== undefined) return display(response.structuredContent.message);
     if (input.composer) return composerResult(input.composer, response, () => { signal.throwIfAborted(); guard(); });
   }
 
@@ -577,6 +594,7 @@ export class ExtensionCardRuntime {
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
       hostUi: extension.hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
+      messageDisplays: extension.hostUi?.contributions.filter(item => item.messageAccess && item.messageAccess !== "read").map(item => item.id),
       settings: !!this.options.declaredSettings && !!extension.hostUi?.settings?.length
         && extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted),
       liveScreens: instance.authority.liveScreensApproved })})` });

@@ -89,6 +89,7 @@ export function ExtensionMainViewPage({
 }) {
   const hostUiKind = hostUi?.kind;
   const hostUiId = hostUi?.kind === "composerPet" ? undefined : hostUi?.id;
+  const messageView = hostUi?.kind === "contribution" ? hostUi.messageView : undefined;
   const pet = hostUiKind === "composerPet";
   const controllerOwner = JSON.stringify([liveController.state.activeProfile?.id, liveController.state.activeProfile?.serverId,
     liveController.state.activeProfile?.origin, liveController.state.activeProfile?.endpointPublicKey,
@@ -284,12 +285,13 @@ export function ExtensionMainViewPage({
       const entry = catalog.extensions[0];
       const extension = !entry || taskSessionId === undefined && !hostUiKind ? entry : { ...entry, library: undefined };
       const placement = hostUiKind === "composerPet" ? { kind: "composerPet" as const }
-        : hostUiKind === undefined || hostUiId === undefined ? undefined : { kind: hostUiKind, id: hostUiId };
+        : hostUiKind === undefined || hostUiId === undefined ? undefined : { kind: hostUiKind, id: hostUiId, ...(messageView && { messageView }) };
       const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
         : placement?.kind === "page" ? taskSessionId === undefined && extension?.hostUi?.supportsTaskPages
         : placement?.kind === "command" ? extension?.hostUi?.commands?.some(item => item.commandId === hostUiId)
           : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiId && !item.status
-            && !item.invokesTool && (item.position === "message.selection") === (selectedText !== undefined));
+            && (messageView ? item.invokesTool && item.messageAccess && item.messageAccess !== "read" && taskSessionId !== undefined
+              : !item.invokesTool) && (item.position === "message.selection") === (selectedText !== undefined));
       if (extension === undefined || extension.id !== extensionId || (settings
         ? !extension.installed || !extension.settings || extension.owner.kind !== "resource"
         : placement ? !extension.installed || !extension.enabled || extension.owner.kind !== "resource"
@@ -332,7 +334,7 @@ export function ExtensionMainViewPage({
       sourceWindow?.removeEventListener("pagehide", releaseOnPageHide);
       releaseSurface(surfaceRef.current);
     };
-  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration, selectedText,
+  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration, selectedText, messageView,
     releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
 
   useEffect(() => {

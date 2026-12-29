@@ -35,7 +35,7 @@ export function timelineTableToTsv(node: HTMLElement): string | undefined {
   const mathematicalCells = new Set(cells.flat().filter((cell) =>
     [...cell.querySelectorAll(".katex")].some((math) => mathSource(math) !== undefined)));
   const format = (read: (cell: HTMLElement) => string): string => cells.map((row) => row
-    .map((cell) => read(cell).replace(/\s*\n\s*/gu, " ").trim())
+    .map((cell) => (cell.dataset.jokoOriginal ?? read(cell)).replace(/\s*\n\s*/gu, " ").trim())
     .join("\t")).join("\n");
   if (mathematicalCells.size === 0) return format((cell) => cell.innerText);
 

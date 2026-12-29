@@ -1,6 +1,10 @@
 import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_HOST_UI_PERMISSION,
   EXTENSION_HOST_UI_CONTEXT_PERMISSION } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
+import { createHash } from "node:crypto";
+import { create } from "@bufbuild/protobuf";
+import { extensionMessagePermission, ExtensionMessageInputSchema } from "@joko/contracts";
+import { acceptsMessageView, projectMessageDisplay } from "./extension-message-actions.js";
 import { expect, it, vi } from "vitest";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { ComposerTransfer } from "./extension-composer.js";
@@ -54,6 +58,57 @@ it("resolves only the inspected tool and arguments under a current approved loca
       { selectedText: "x".repeat(128_001) }, { value: "one" }, { selectionToken: "another" }, { list: true as const }])
       expect(() => resolveHostAction({ ...input, ...fields }, approved, store)).toThrow();
     expect(() => resolveHostAction(input, { ...approved, permissions: extension.permissions }, store)).toThrow();
+    const text = "Assistant 🌲 reply";
+    const completion = store.appendEvent({ id: "event", sessionId: "task", backendId: "runtime", targetId: "target", generation: 1,
+      traceId: "event", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] } });
+    const clientId = store.findVisibleSessionMessageOrigin({ sessionId: "task", eventId: completion.id })!.messageId;
+    const target = { eventId: completion.id, clientId, sourceSha256: createHash("sha256").update(text).digest("hex") };
+    const grantReply = (access: "read" | "append" | "transform"): ExtensionCatalogDescriptor => ({ ...extension,
+      permissions: [...extension.permissions, { ...extension.permissions[0]!, id: extensionMessagePermission(access) }],
+      hostUi: { ...extension.hostUi!, views: [{ id: "task", title: "Task", html: "task.html", scope: "task" },
+        { id: "global", title: "Global", html: "global.html", scope: "global" }], contributions: [{
+          ...action, id: "reply", title: "Reply", position: "message.actions", messageAccess: access
+        }] } });
+    const block = { id: "0.0", kind: "paragraph", text, spans: [{ kind: "link", start: 0, end: 9 }] };
+    const message = create(ExtensionMessageInputSchema, { target, blocks: [block] });
+    const clicked = { ...request, id: "reply", message };
+    const edit = grantReply("transform");
+    const projected = resolveHostAction(clicked, edit, store);
+    expect(projected.args.message).toMatchObject({ clientId, role: "assistant", blocks: [block] });
+    const version = projected.message!.version;
+    expect(version).toMatch(/^[a-f0-9]{64}$/u);
+    for (const patch of [{ list: true as const }, { kind: "command" as const }, { value: "extra" }, { selectedText: "snippet" },
+      { message: undefined }, { generation: 2n }, { message: { ...message, refreshVersion: "stale" } }])
+      expect(() => resolveHostAction({ ...clicked, ...patch }, edit, store)).toThrow();
+    for (const patch of [{ eventId: "other" }, { clientId: "other" }, { sourceSha256: "0".repeat(64) }])
+      expect(() => resolveHostAction({ ...clicked, message: create(ExtensionMessageInputSchema, { target: { ...target, ...patch }, blocks: [block] }) }, edit, store)).toThrow();
+    for (const blocks of [[block, block], [{ ...block, id: "unknown" }], [{ ...block, spans: [{ kind: "link", end: 900 }] }],
+      [{ ...block, kind: "tableCell" }], [{ ...block, text: "a".repeat(1_048_577) }]])
+      expect(() => resolveHostAction({ ...clicked, message: create(ExtensionMessageInputSchema, { target, blocks }) }, edit, store)).toThrow();
+    expect(() => resolveHostAction({ ...clicked, message: { ...message, refreshVersion: version } }, edit, store)).toThrow();
+    expect(() => resolveHostAction(clicked, { ...edit, permissions: approved.permissions }, store)).toThrow();
+    const present = (items: unknown[], extension = edit, current = version) => projectMessageDisplay(clicked, extension,
+      projected.message!, { version: current, items }, value => value.replace("secret", "redacted"));
+    const note = { block: block.id, position: "after", text: "secret" };
+    const view = { block: block.id, position: "before", view: "task" };
+    const replace = { ...note, position: "replace" };
+    const result = present([note, { ...note, position: text.length }, replace, view]);
+    const refresh = { ...clicked, message: { ...message, refreshVersion: result.version } };
+    expect(resolveHostAction(refresh, edit, store).message).toEqual(projected.message);
+    expect(() => resolveHostAction({ ...refresh, connectionId: "other" }, edit, store)).toThrow();
+    expect(result.items[0]?.text).toBe("redacted");
+    const token = result.items[3]!.view!;
+    const binding = { ...token, target: token.target! };
+    expect(acceptsMessageView(clicked, binding)).toBe(true);
+    expect(acceptsMessageView({ ...clicked, connectionId: "other" }, binding)).toBe(false);
+    expect(acceptsMessageView(clicked, { ...binding, viewId: "other" })).toBe(false);
+    expect(() => present([note], grantReply("read"))).toThrow();
+    expect(() => present([replace], grantReply("append"))).toThrow();
+    expect(() => present([note], edit, "0".repeat(64))).toThrow();
+    for (const items of [[{ ...note, position: 11 }], [{ ...note, position: 3 }], [{ ...note, block: "0.1" }],
+      [{ ...note, position: 98 }], [{ ...note, text: "a".repeat(524_289) }], [{ ...view, position: 0 }],
+      [{ ...view, view: "global" }], Array(5).fill(view)]) expect(() => present(items)).toThrow();
+    expect(present([note], grantReply("append")).items[0]?.text).toBe("redacted");
     expect(resolveHostAction({ ...request, value: "one" }, extension, store)).toMatchObject({ tool: "approved", args: { scope: "fixed", value: "one" } });
     for (const patch of [{ generation: 2n }, { revision: 2n }, { value: "two" }, { kind: "command" as const, value: "forged" },
       { id: "dynamic", value: "one" }, { id: "missing" }, { signal: AbortSignal.abort() }])

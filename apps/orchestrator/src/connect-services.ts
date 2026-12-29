@@ -269,6 +269,7 @@ import {
   type ExtensionLibraryWriteResult
 } from "./extension-library-vault.js";
 import { acceptsAssistantSelection, extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionMainViewIcon } from "./extension-surface-manifest.js";
+import { acceptsMessageView, assertMessageSource } from "./extension-message-actions.js";
 import {
   ExtensionMainViewError,
   type ExtensionMainViewAuthority as NativeExtensionMainViewAuthority,
@@ -6325,7 +6326,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         kind: action.case === "commandId" ? "command" : "contribution", id: action.value,
         connectionId: connection.id, assertCurrent, signal: context.signal,
         ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken,
-          selectedText: request.selectedText } : { list: true })
+          selectedText: request.selectedText, message: request.message } : { list: true })
       });
       assertCurrent();
       return result;
@@ -6644,8 +6645,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return result;
     },
     invokeExtensionHostUi: async (request, context) => {
-      await hostAction(request, context);
-      return { completed: true };
+      const result = await hostAction(request, context);
+      return { completed: true, ...(result && "message" in result ? { message: result.message } : {}) };
     },
     pushExtensionComposerAttachment: (request, context) => {
       const connection = authenticate(context);
@@ -6700,6 +6701,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
         placement = { kind: selected.case === "commandId" ? "command" : "contribution", id: selected.value };
       } else throw invalidArgument("A declared plugin UI placement is required.");
       const sessionId = request.sessionId === undefined ? undefined : nonBlankRequest(request.sessionId, "session_id");
+      if (request.messageView) {
+        const { target, token, viewId } = request.messageView;
+        if (placement.kind !== "contribution" || !target || !sessionId || !request.expectedRevision
+          || request.expectedSessionGeneration === undefined || !contract.isExtensionHostUiId(viewId)
+          || !acceptsMessageView({ id: placement.id, sessionId, generation: request.expectedSessionGeneration,
+            extensionId: request.extensionId, revision: request.expectedRevision.value, connectionId: connection.id },
+          { target, token, viewId })) throw new ConnectError("The original message view is unavailable.", Code.PermissionDenied);
+        placement = { ...placement, messageView: { target, token, viewId } };
+      }
       context.signal.throwIfAborted();
       const authority = requireExtensionMainViewAuthority(dependencies, nonBlankRequest(request.extensionId, "extension_id"),
         fromProtoRevision(request.expectedRevision, "open_extension_host_ui.expected_revision"), false, undefined, sessionId, placement);
@@ -14650,10 +14660,15 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
   const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
   const contributions = controls ? hostUi.contributions.filter(item => (item.visible !== false || item.dynamicItems)
+    && (!item.messageAccess || allowed(contract.extensionMessagePermission(item.messageAccess)))
     && (item.position !== "message.selection" || allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION))
     && (item.position !== "composer.completion" || allowed(contract.EXTENSION_COMPOSER_COMPLETION_PERMISSION))
     && (item.position !== "composer.attachment" || allowed(contract.EXTENSION_COMPOSER_ATTACHMENT_PERMISSION))).map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
+    messageAccess: item.messageAccess === "transform" ? contract.ExtensionMessageAccess.TRANSFORM
+      : item.messageAccess === "append" ? contract.ExtensionMessageAccess.APPEND : item.messageAccess === "read"
+      ? contract.ExtensionMessageAccess.READ : contract.ExtensionMessageAccess.UNSPECIFIED,
+    icon: item.icon, iconOnly: !!item.iconOnly,
     invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
     trigger: item.trigger, acceptExtensions: [...item.accept?.extensions ?? []], acceptMimeTypes: [...item.accept?.mimeTypes ?? []],
     matchRoles: [...item.match?.roles ?? []], matchTools: [...item.match?.tools ?? []], matchPlugins: [...item.match?.plugins ?? []],
@@ -14948,6 +14963,14 @@ function requireExtensionMainViewAuthority(
     throw new ConnectError("Extension main view is not ready.", Code.FailedPrecondition);
   }
   const task = taskSessionId === undefined ? undefined : localExtensionTaskViewSession(dependencies.store, taskSessionId);
+  if (hostPlacement?.kind === "contribution" && hostPlacement.messageView) {
+    if (!task || task.worktree?.checkoutPending || !dependencies.store.getTarget(task.targetId).descriptor.trusted
+      || !control?.messageAccess || !extension.permissions.some(item =>
+        item.id === contract.extensionMessagePermission(control.messageAccess!) && item.granted))
+      throw new ConnectError("The original assistant reply is unavailable.", Code.PermissionDenied);
+    try { assertMessageSource(dependencies.store, task.id, BigInt(task.binding.generation), hostPlacement.messageView.target); }
+    catch { throw new ConnectError("The original assistant reply changed.", Code.PermissionDenied); }
+  }
   if (control?.position === "message.selection" && (!task || task.worktree?.checkoutPending ||
     !dependencies.store.getTarget(task.targetId).descriptor.trusted)) {
     throw new ConnectError("The original selection task is unavailable.", Code.PermissionDenied);
@@ -15022,15 +15045,15 @@ function requireExtensionMainViewAuthority(
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(hostView === undefined || hostPlacement === undefined ? {} : { hostUi: { placement: hostPlacement, viewId: hostView.id, scope: hostView.scope,
       ...(control?.position === "message.selection" ? { acceptsSelection: true as const } : {}),
-      ...(control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.appearance
+      ...(!control?.messageAccess && control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.appearance
         ? { appearanceFields: hostUi.appearance.fields.filter(field => extension.permissions.some(item =>
           item.id === contract.extensionAppearancePermission(field) && item.granted)) } : {}),
-      ...(control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.capabilities?.includes("visibility")
+      ...(!control?.messageAccess && control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.capabilities?.includes("visibility")
         && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_VISIBILITY_PERMISSION && item.granted)
         ? { visibilityEnabled: true as const } : {}),
       ...(hostView.scope === "task" && task && !task.worktree?.checkoutPending && dependencies.store.getTarget(task.targetId).descriptor.trusted
         && (hostPlacement.kind === "command" || hostPlacement.kind === "contribution"
-          && control?.position !== "message.body" && control?.position !== "tool.body")
+          && !control?.messageAccess && control?.position !== "message.body" && control?.position !== "tool.body")
         && hostUi?.capabilities?.includes("draft")
         && extension.permissions.some(item => item.id === contract.EXTENSION_COMPOSER_DRAFT_PERMISSION && item.granted)
         ? { draftEnabled: true as const } : {}),

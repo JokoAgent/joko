@@ -1,4 +1,5 @@
 import { callExtensionComposer } from "./composer-extensions.js";
+import { ExtensionMessageAccess } from "@joko/contracts";
 import { EXTENSION_APPEARANCE_MAX_BYTES, extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionSelectedText, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, isAcpMediaFailure, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
@@ -8667,6 +8668,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (input.selectedText !== undefined && (!isExtensionSelectedText(input.selectedText) || input.kind !== "contribution"
       || input.list || input.selectionToken !== undefined || input.value !== undefined))
       throw new GatewayError("The selection is unavailable for this action.");
+    if (input.message && (input.kind !== "contribution" || input.list || input.selectedText !== undefined ||
+      input.selectionToken !== undefined || input.value !== undefined || !input.message.target))
+      throw new GatewayError("The reply is unavailable for this action.");
     if (input.list) {
       const result = await client.listExtensionHostUiItems({ ...owner, contributionId: input.id }, { signal: scope.signal });
       scope.signal.throwIfAborted();
@@ -8675,9 +8679,21 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     const result = await client.invokeExtensionHostUi({ ...owner,
       placement: { case: input.kind === "command" ? "commandId" : "contributionId", value: input.id },
-      value: input.value, selectionToken: input.selectionToken, selectedText: input.selectedText }, { signal: scope.signal });
+      value: input.value, selectionToken: input.selectionToken, selectedText: input.selectedText, message: input.message }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!result.completed) throw new GatewayError("The plugin action did not complete.");
+    if (result.message) {
+      const { version, items } = result.message;
+      const target = input.message?.target;
+      if (!target || !/^[a-f0-9]{64}$/u.test(version) || input.message?.refreshVersion && version !== input.message.refreshVersion
+        || items.length > 8192 || items.some(item => item.position.case === undefined
+          || item.position.case === "edge" && !["before", "after", "replace"].includes(item.position.value)
+          || item.view && (!item.view.token || !isExtensionHostUiId(item.view.viewId)
+            || item.view.target?.eventId !== target.eventId || item.view.target.clientId !== target.clientId
+            || item.view.target.sourceSha256 !== target.sourceSha256)))
+        throw new GatewayError("The plugin returned an invalid reply display.");
+      return { message: result.message };
+    }
   }
 
   async openExtensionHostUi(extensionId: string, expectedRevision: bigint, placement: import("./model.js").ExtensionHostUiOpenView,
@@ -8688,6 +8704,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const client = createClient(ExtensionService, scope.transport);
     const response = await client.openExtensionHostUi({
       extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation, selectedText,
+      messageView: placement.kind === "contribution" ? placement.messageView : undefined,
       placement: placement.kind === "composerPet" ? { case: "composerPet", value: true }
         : { case: placement.kind === "command" ? "commandId" : placement.kind === "page" ? "pageId" : "contributionId", value: placement.id }
     }, { signal: scope.signal });
@@ -22644,6 +22661,13 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
     const { contributionId, inline, taskScoped, status, position } = item;
     const options = mapExtensionHostChoices(item.options ?? []);
     const roles = item.matchRoles ?? [], tools = item.matchTools ?? [], plugins = item.matchPlugins ?? [];
+    const messageAccess = item.messageAccess === ExtensionMessageAccess.READ ? "read" as const
+      : item.messageAccess === ExtensionMessageAccess.APPEND ? "append" as const
+      : item.messageAccess === ExtensionMessageAccess.TRANSFORM ? "transform" as const : undefined;
+    if (item.messageAccess && (!messageAccess || position !== "message.actions" || !item.invokesTool
+      || roles.some(role => role !== "assistant") || item.dynamicItems || options.length)
+      || item.iconOnly && !item.icon || item.icon !== undefined && (!title(item.icon, 64) || position !== "message.actions"))
+      throw new GatewayError("Invalid assistant message action.");
     if (roles.some(role => role !== "user" && role !== "assistant") || [roles, tools, plugins].some(values =>
       values.length > 64 || new Set(values).size !== values.length || values.some(value => !title(value, 256))))
       throw new GatewayError("Invalid plugin message filter.");
@@ -22663,6 +22687,7 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
+      ...(messageAccess && { messageAccess }), ...(item.icon && { icon: item.icon }), ...(item.iconOnly && { iconOnly: true as const }),
       ...(trigger === "/" || trigger === "@" ? { trigger: trigger as "/" | "@" } : {}), ...(position === "composer.attachment" && { accept }),
       ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }), ...(match && { match }) }];
   });

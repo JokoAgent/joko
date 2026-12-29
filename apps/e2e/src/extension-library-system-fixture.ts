@@ -376,6 +376,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                   arguments: { scope: "quote" } },
                 { id: "selected-user", title: "User selection only", position: "message.selection", view: "options",
                   match: { roles: ["user"] } },
+                { id: "rewrite", title: "Overlay this reply", position: "message.actions", tool: "host_action", messageAccess: "transform" },
                 { id: "answer", title: "Answer details", position: "message.body", view: "task-view", match: { roles: ["assistant"] } }
               ],
               commands: [
@@ -425,7 +426,21 @@ joko.hostUi.registerItems("options-list", async ({ sessionId }) => {
     { id: "locked", title: result.value.labels ? result.value.prefix : "Locked choice", disabled: true },
     { id: "hidden", title: "Hidden choice", visible: false }] };
 });
+const replies = new Map();
+joko.hostUi.registerMessage("rewrite", async ({ version, clientId, sessionId }) => {
+  const source = replies.get(version);
+  if (!source || clientId !== source.clientId || sessionId !== source.sessionId) throw new Error("Missing original reply");
+  return { version, items: [{ block: source.block, position: "replace", text: "Approved temporary display" },
+    { block: source.block, position: "after", view: "task-view" }] };
+});
 joko.tools.register("host_action", async ({ sessionId, arguments: args, composer }) => {
+  if (args.message) {
+    const { clientId, role, version, blocks } = args.message;
+    if (role !== "assistant" || !clientId || !/^[0-9a-f]{64}$/.test(version) || blocks.length !== 1
+      || blocks[0].kind !== "paragraph" || blocks[0].text !== "Original Pi plugin evidence" || replies.has(version)) return { ok: false };
+    replies.set(version, { clientId, sessionId, block: blocks[0].id });
+    return { ok: true, result: { message: { version, busy: true, items: [] } } };
+  }
   if (args.trigger === "/" && args.query === "preview" && !composer)
     return { ok: true, result: { items: [{ id: "one", label: "Preview plugin note", insertText: "Note selected" }] } };
   if (args.attachment) {

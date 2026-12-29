@@ -1,6 +1,16 @@
 export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
 export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_HOST_UI_VISIBILITY_PERMISSION = "extension-host-ui-visibility";
+export const EXTENSION_MESSAGE_ACCESS = ["read", "append", "transform"] as const;
+export type ExtensionMessagePermission = typeof EXTENSION_MESSAGE_ACCESS[number];
+export function extensionMessagePermission(access: ExtensionMessagePermission): string {
+  return "extension-message-" + access;
+}
+export interface ExtensionMessageViewBinding {
+  readonly target: { readonly eventId: string; readonly clientId: string; readonly sourceSha256: string };
+  readonly viewId: string;
+  readonly token: string;
+}
 export const EXTENSION_APPEARANCE_FIELDS = ["uiFont", "codeFont", "bodyFont", "reading", "wallpaper"] as const;
 export type ExtensionAppearanceField = typeof EXTENSION_APPEARANCE_FIELDS[number];
 export const EXTENSION_APPEARANCE_MAX_BYTES = { font: 10 * 1024 * 1024, image: 20 * 1024 * 1024, video: 100 * 1024 * 1024 } as const;
@@ -64,7 +74,8 @@ export const EXTENSION_HOST_UI_POSITIONS = [
 
 export type ExtensionHostUiPosition = typeof EXTENSION_HOST_UI_POSITIONS[number];
 
-export type ExtensionHostUiPlacement = { readonly kind: "contribution" | "command" | "page"; readonly id: string }
+export type ExtensionHostUiPlacement = { readonly kind: "command" | "page"; readonly id: string }
+  | { readonly kind: "contribution"; readonly id: string; readonly messageView?: ExtensionMessageViewBinding }
   | { readonly kind: "composerPet" };
 
 export const EXTENSION_COMPOSER_FILE_LIMIT = 64 * 1024 * 1024;
