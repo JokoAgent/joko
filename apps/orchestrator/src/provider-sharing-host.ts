@@ -25,7 +25,7 @@ export class ProviderSharingHost {
   #closed = false;
   constructor(readonly options: { readonly store: OperationalStore; readonly serverId: string; readonly origin: string | (() => string); readonly endpointPublicKey: string;
     readonly native: HostedAgentRuntime; readonly now?: () => number; readonly closeNative?: (credentialDigest: string, runId: string) => Promise<void>;
-    readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean }) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
+    readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean; modelId?: string }) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
     readonly readGroupUsage?: (query: ProviderGroupUsageQuery) => readonly ProviderGroupUsageRow[] }) {
     this.records = new ProviderSharingStore(options.store, options.now);
   }
@@ -244,14 +244,18 @@ export class ProviderSharingHost {
         // A recipient catalog can lag behind an owner changing this Provider
         // into a group. Check at the issuer before probing and after the read.
         const single = input.singleAccountOnly || input.cachedQuotaOnly;
+        const modelId = input.quotaModelId;
         const eligible = () => {
+          if (modelId !== undefined && (!input.cachedQuotaOnly || !input.singleAccountOnly || input.includeUsage ||
+            !modelId || modelId.length > 512 || member.modelIds && !member.modelIds.includes(modelId))) return false;
           if (!single) return true;
-          const { catalog } = this.options.native.shareableProvider(share.backendId, share.providerId);
+          const { catalog, models } = this.options.native.shareableProvider(share.backendId, share.providerId);
           const provider = catalog.providers.find(item => item.providerId === share.providerId);
-          return !!provider && !provider.group;
+          return !!provider && !provider.group && (modelId === undefined || models.some(model => model.modelId === modelId));
         };
         if (eligible()) {
-          const accounts = await this.options.readQuota(share.backendId, share.providerId, signal, { cachedOnly: input.cachedQuotaOnly });
+          const accounts = await this.options.readQuota(share.backendId, share.providerId, signal,
+            { cachedOnly: input.cachedQuotaOnly, ...(modelId !== undefined && { modelId }) });
           assertCurrent();
           if (eligible() && (!single || accounts.length === 1)) value.accounts = [...accounts];
         }

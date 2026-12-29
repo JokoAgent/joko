@@ -41,6 +41,7 @@ it.each([
   { credits: { balance: "4.25", hasCredits: false }, failed: true, label: "4.25 · No available credits" },
   { credits: { balance: "4.25", hasCredits: true }, failed: false, label: "4.25" },
   { credits: { balance: "4.25" }, failed: false, label: "4.25" },
+  { credits: { balance: "40.50", currencyCode: "CNY" }, failed: false, label: "40.50 CNY" },
   { credits: { hasCredits: false }, failed: false, label: "No available credits" },
   { credits: { hasCredits: true }, failed: false, label: "Available" },
   { credits: { balance: "4.25", hasCredits: false, unlimited: true }, failed: false, label: "4.25 · Unlimited" }

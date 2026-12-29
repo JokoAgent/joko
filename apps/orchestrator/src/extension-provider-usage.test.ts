@@ -207,6 +207,26 @@ it("does not choose an account for an ambiguous model group or a hidden share", 
   expect(ownerTaskQuota).not.toHaveBeenCalled();
 });
 
+it("reports every granted shared engine window for the selected model and only its declared monetary balance", async () => {
+  const { call, source, task, ownerTaskQuota, insights } = fixture();
+  Object.assign(source, { kind: "share", agentKind: "plugin-acp", received: { joinId: "private-join" }, models: [{ modelId: task.modelId }] });
+  const observedAt = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
+  const buckets = [300, 10_080, 120].map((windowMinutes, index) => ({ id: `window-${index}`, scoped: index === 2,
+    displayName: "private-model", primaryWindow: { usedPercent: index * 10, windowMinutes } }));
+  insights.mockResolvedValue({ visibility: { quota: true }, quotaStatus: "ready", accounts: [{ state: "ready", usage: {
+    providerId: "shared-provider", observedAt, buckets, primaryWindow: buckets[0]?.primaryWindow,
+    secondaryWindow: buckets[1]?.primaryWindow, credits: { balance: "40.50", currencyCode: "CNY", observedAt }, modelWindows: []
+  } }] });
+  const result = await call("inspectProvider", { sessionId: task.id, providerId: task.providerId });
+  expect(result).toMatchObject({ ok: true, result: { topology: "shared", plan: null, quota: { status: "available", windows: [
+    { id: "five_hour", remainingPercent: 100 }, { id: "seven_day", remainingPercent: 90 }, { id: "scoped", remainingPercent: 80 }
+  ], balances: [{ currency: "CNY", remaining: 40.5 }] } } });
+  expect(JSON.stringify(result)).not.toContain("private-");
+  expect(insights).toHaveBeenCalledWith("private-join", false, expect.anything(),
+    { singleAccountOnly: true, cachedQuotaOnly: true, quotaModelId: task.modelId });
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
+});
+
 it("keeps a shared group's single account out of task and plugin quota before and after the membership read", async () => {
   const { call, source, task, ownerTaskQuota, insights } = fixture();
   Object.assign(source, { kind: "share", remoteGroup: true, received: { joinId: "private-join" }, models: [{ modelId: task.modelId }] });

@@ -35,6 +35,21 @@ function received(input: ProviderSharingInsights) {
   return fromBinary(ProviderSharingInsightsSchema, toBinary(ProviderSharingInsightsSchema, input));
 }
 
+it("keeps a shared currency separate from the amount and never discloses a hidden model window", () => {
+  const project = (balance: string, currencyCode: string, quota = true) => projectProviderSharingInsights(received(create(
+    ProviderSharingInsightsSchema, { visibility: { quota }, usageStatus: "disabled", quotaStatus: "ready",
+      accounts: [{ state: "ready", usage: { providerId: "shared-provider", observedAt: { seconds: 2n },
+        credits: { balance, currencyCode }, buckets: [{ id: "window-1", scoped: true, primaryWindow: { usedPercent: 35 } }] } }]
+    })));
+  expect(project("40.50", "CNY").accounts[0]?.usage).toMatchObject({
+    credits: { balance: "40.50", currencyCode: "CNY" }, buckets: [{ scoped: true, primaryWindow: { usedPercent: 35 } }]
+  });
+  expect(project("0", "USD").accounts[0]?.usage?.credits?.balance).toBe("0");
+  expect(project("40.50", "CNY", false).accounts).toEqual([]);
+  for (const [amount, code] of [["40.50 CNY", "CNY"], ["1", "private-name"], ["-4", "USD"], ["", "USD"]] as const)
+    expect(() => project(amount, code)).toThrow("quota is invalid");
+});
+
 it("publishes only a valid active 30-day limit even with usage details disabled", () => {
   const source = original();
   const limit = { state: "recorded", windowStart: "2026-02-07", windowEnd: "2026-03-08",

@@ -46,7 +46,7 @@ export function ProviderSharingInsights({ api, joinId, language, disabled }: {
               {label && `${label} · `}{zh ? "剩余" : "Remaining"} {Math.max(0, 100 - window.usedPercent).toFixed(1)}%
               {window.windowMinutes !== undefined && ` · ${window.windowMinutes} min`}
               {window.resetAt && ` · ${new Date(Number(window.resetAt.seconds) * 1000).toLocaleString(language)}`}</p>)}
-            {quota?.credits?.balance && <p>{zh ? "余额" : "Balance"} {quota.credits.balance}</p>}
+            {quota?.credits?.balance && <p>{zh ? "余额" : "Balance"} {quota.credits.balance}{quota.credits.currencyCode && ` ${quota.credits.currencyCode}`}</p>}
           </div>;
         })}
         <p>{zh ? "我的用量" : "My usage"}: {state(value.usageStatus)}{value.usagePartial && (zh ? "（部分结果）" : " (partial)")}</p>

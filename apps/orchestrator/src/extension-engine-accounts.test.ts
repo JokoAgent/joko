@@ -409,7 +409,13 @@ it("publishes only current anonymous quota for accounts still serving the grante
     expect(await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true })).toEqual(views);
     expect(request).not.toHaveBeenCalled();
     expect(views).toMatchObject([{ state: "ready", usage: { providerId: "shared-provider", buckets: [{ id: "window-1", displayName: "Monthly", primaryWindow: { usedPercent: 58 } }],
-      credits: { balance: "40.50 CNY" } } }]);
+      credits: { balance: "40.50", currencyCode: "CNY" } } }]);
+    const allowed = await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true, modelId: "private.model" });
+    expect(allowed[0]?.usage?.buckets).toMatchObject([{ scoped: true, primaryWindow: { usedPercent: 58 } }]);
+    const different = await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true, modelId: "other.model" });
+    expect(different[0]?.usage?.buckets).toEqual([]);
+    expect(different[0]?.usage?.credits).toMatchObject({ balance: "40.50", currencyCode: "CNY" });
+    expect(request).not.toHaveBeenCalled();
     const publicText = JSON.stringify(views, (_, value) => typeof value === "bigint" ? value.toString() : value);
     for (const privateValue of [backendId, active, moved, "Private identity", "private.model", "Expired", "EUR", "750"]) expect(publicText).not.toContain(privateValue);
     pool.save(accounts.map(row => ({ ...row, paused: true })), layout);

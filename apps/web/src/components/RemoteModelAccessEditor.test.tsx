@@ -41,4 +41,10 @@ it("loads quota only on expansion, requests usage separately and discards an obs
   await act(async () => finish(create(contract.GetReceivedProviderShareInsightsResponseSchema, { insights: { visibility: { quota: false, usage: true }, quotaStatus: "disabled", usageStatus: "not_requested" } })));
   await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
   expect(insights).toHaveBeenLastCalledWith("second", true, expect.any(AbortSignal));
+  await act(async () => finish(create(contract.GetReceivedProviderShareInsightsResponseSchema, { insights: {
+    visibility: { quota: true, usage: true }, quotaStatus: "ready", usageStatus: "ready",
+    accounts: [{ state: "ready", usage: { providerId: "shared-provider", observedAt: { seconds: 2n },
+      credits: { balance: "40.50", currencyCode: "CNY" } } }]
+  } })));
+  expect(container.textContent).toContain("Balance 40.50 CNY");
 });

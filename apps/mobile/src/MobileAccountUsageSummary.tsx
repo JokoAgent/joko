@@ -68,7 +68,8 @@ export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, capac
   const extra = snapshot?.extraUsage;
   const credits = snapshot?.credits;
   const plan = snapshot?.planType;
-  const creditBalance = credits?.balance?.slice(0, 128);
+  const creditBalance = credits?.balance === undefined ? undefined
+    : [credits.balance.slice(0, 128), credits.currencyCode].filter(Boolean).join(" ");
   const creditsDepleted = credits?.unlimited !== true && credits?.hasCredits === false;
   const creditStatus = credits?.unlimited === true ? copy.unlimited : creditsDepleted ? copy.none
     : credits?.hasCredits === true && creditBalance === undefined ? copy.available : undefined;

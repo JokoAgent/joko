@@ -50,14 +50,19 @@ function validMemberBudget(value: ProviderSharingBudgetStatus): boolean {
   }
   return charged <= (total ?? 0n);
 }
+function validCredits(value: ProviderAccountUsageSnapshot["credits"]): boolean {
+  return !value || timestamp(value.observedAt) && (value.balance?.length ?? 0) <= 128 &&
+    (value.currencyCode === undefined || (value.currencyCode === "CNY" || value.currencyCode === "USD") &&
+      value.balance !== undefined && /^\d+(?:\.\d+)?$/u.test(value.balance) && Number.isFinite(Number(value.balance)));
+}
 function account(value: ProviderAccountUsageSnapshot): boolean {
   return value.providerId.length <= 512 && value.observedAt !== undefined && timestamp(value.observedAt)
     && window(value.primaryWindow) && window(value.secondaryWindow) && value.buckets.length <= 32 && value.modelWindows.length <= 32
     && (!value.planType || value.planType.length <= 128)
-    && (!value.credits || timestamp(value.credits.observedAt) && (value.credits.balance?.length ?? 0) <= 128)
+    && validCredits(value.credits)
     && value.buckets.every(bucket => bucket.id.length <= 128 && (bucket.displayName?.length ?? 0) <= 128
       && window(bucket.primaryWindow) && window(bucket.secondaryWindow)
-      && (!bucket.credits || timestamp(bucket.credits.observedAt) && (bucket.credits.balance?.length ?? 0) <= 128))
+      && validCredits(bucket.credits))
     && value.modelWindows.every(scoped => scoped.displayName.length <= 128 && (scoped.modelId?.length ?? 0) <= 512 && window(scoped.window))
     && (!value.extraUsage || [value.extraUsage.usedPercent, value.extraUsage.usedCredits, value.extraUsage.monthlyLimit].every(number => number === undefined || Number.isFinite(number) && number >= 0)
       && (value.extraUsage.usedPercent === undefined || value.extraUsage.usedPercent <= 100))

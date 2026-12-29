@@ -1,5 +1,6 @@
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, SessionDescriptor } from "@joko/core";
 import { z } from "zod";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { EngineProviderInfo } from "./extension-engine-accounts.js";
 import type { ProviderAccountBalanceProvider } from "./provider-account-balance.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
@@ -176,19 +177,34 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   const source = route.source;
   if (!source) return { ...identity, at: new Date().toISOString(), accessKind: "unknown", billingMode: "unknown", plan: null, quota: null };
   const engine = source.kind === "local" ? services.peekEngine(source.backendId, source.providerId, route.selected, query.sessionId) : undefined;
+  let engineWindows = engine?.windows;
   let snapshot: ProviderAccountUsageSnapshot | undefined, unlimited = false;
   let amounts: readonly MonetaryBalance[] | undefined, expired = false;
   if (source.kind === "share") {
     if (!source.received) return denied();
     const view = source.remoteGroup ? undefined : await home.insights(source.received.joinId, false, {
       deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId, signal: context.signal, assertCurrent: context.assertCurrent
-    }, { singleAccountOnly: true, cachedQuotaOnly: true });
+    }, { singleAccountOnly: true, cachedQuotaOnly: true,
+      ...(source.agentKind === ACP_ENGINE_KIND && route.selected && { quotaModelId: route.selected }) });
     if (view?.visibility?.quota && view.quotaStatus === "ready" && !view.quotaPartial && view.accounts.length === 1) {
       const account = view.accounts[0]!;
       unlimited = account.state === "unlimited";
       if (account.state === "ready" && account.usage) {
         const usage = fromGroupAccountUsage(account.usage, { includeBuckets: true });
-        if (usage) snapshot = { ...usage, credits: { balance: account.usage.credits?.balance, observedAt: usage.observedAt } };
+        if (usage) {
+          const { balance, currencyCode } = account.usage.credits ?? {};
+          if (currencyCode && balance) amounts = [{ currency: currencyCode, amount: balance }];
+          const credits = currencyCode ? undefined : { balance, observedAt: usage.observedAt };
+          if (source.agentKind === ACP_ENGINE_KIND) {
+            snapshot = { observedAt: usage.observedAt, providerId: usage.providerId, credits };
+            // The issuer filtered by the authorized model and withheld all
+            // model lists. Its first two buckets also appear in the summary.
+            engineWindows = account.usage.buckets.flatMap((bucket, index) => {
+              const window = usage.buckets?.[index]?.primaryWindow;
+              return window ? [{ ...window, scoped: bucket.scoped === true }] : [];
+            });
+          } else snapshot = { ...usage, credits };
+        }
       }
     }
   } else if (route.peer) {
@@ -219,7 +235,7 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   }
   source.assertCurrent();
   if (resolve(query, services, context).key !== route.key) return denied();
-  const now = Date.now(), quota = usageView(snapshot, route.selected, now, amounts, expired, engine?.windows);
+  const now = Date.now(), quota = usageView(snapshot, route.selected, now, amounts, expired, engineWindows);
   const shared = source.kind === "share";
   const accessKind = shared ? quota.balances ? "managed" : quota.windows.length ? "subscription" : "unknown"
     : engine ? engine.plan ? "subscription" : "unknown"

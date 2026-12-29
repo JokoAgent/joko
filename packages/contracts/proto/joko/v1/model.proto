@@ -428,6 +428,8 @@ message ProviderAccountCreditsSnapshot {
   optional bool unlimited = 2;
   optional string balance = 3;
   google.protobuf.Timestamp observed_at = 4;
+  // Only for a monetary balance. A credit count has no currency.
+  optional string currency_code = 5;
 }
 
 message ProviderAccountUsageSnapshot {
@@ -452,6 +454,8 @@ message ProviderAccountUsageBucket {
   optional bool limit_reached = 5;
   optional string plan_type = 6;
   ProviderAccountCreditsSnapshot credits = 7;
+  // The issuer may confirm model scope without exporting the model list.
+  optional bool scoped = 8;
 }
 
 message ProviderAccountModelUsageWindow {

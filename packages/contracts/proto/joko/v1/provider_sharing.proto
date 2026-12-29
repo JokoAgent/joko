@@ -362,6 +362,9 @@ message ReadProviderShareInsightsRequest {
   bool single_account_only = 3;
   // Reading a snapshot cannot start a login or an upstream quota probe.
   bool cached_quota_only = 4;
+  // Restrict cached windows to an already granted model. Only the issuer
+  // sees the plugin's model lists for each window.
+  optional string quota_model_id = 5;
 }
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }
 message GetReceivedProviderShareInsightsRequest { string join_id = 1; bool include_usage = 2; }

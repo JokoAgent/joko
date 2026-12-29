@@ -46,7 +46,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
   readonly observeWindow?: (tokens: number | undefined) => void;
   readonly readSubscription?: ProviderGroupQuotaReaderOptions["readLocal"];
   readonly endpointPublicKey?: string;
-  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean }) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
+  readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal, options: { cachedOnly: boolean; modelId?: string }) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-provider-sharing-service-"))), database = new OperationalStore(":memory:"), connections = new ConnectionManager(database);
   database.createConnection({ id: "owner", name: "Owner", authKeyDigest: hash("private-owner-key") });
@@ -803,10 +803,17 @@ it("rechecks the original provider when a single-account quota request reaches a
     const snapshot = () => f.home().insights(received.joinId, false, f.authority, { singleAccountOnly: true, cachedQuotaOnly: true });
     expect(await snapshot()).toMatchObject({ quotaStatus: "ready", accounts: [{ state: "unlimited" }] });
     expect(readQuota).toHaveBeenLastCalledWith("native", "provider", expect.anything(), { cachedOnly: true });
+    const scoped = (modelId: string, cachedQuotaOnly: boolean) => f.home().insights(received.joinId, false, f.authority,
+      { singleAccountOnly: true, cachedQuotaOnly, quotaModelId: modelId });
+    expect(await scoped("foreign-model", true)).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(await scoped("model", false)).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(readQuota).toHaveBeenCalledTimes(2);
+    expect(await scoped("model", true)).toMatchObject({ quotaStatus: "ready", accounts: [{ state: "unlimited" }] });
+    expect(readQuota).toHaveBeenLastCalledWith("native", "provider", expect.anything(), { cachedOnly: true, modelId: "model" });
     groupModels = [f.models[0]!];
     expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
     expect(await snapshot()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
-    expect(readQuota).toHaveBeenCalledTimes(2);
+    expect(readQuota).toHaveBeenCalledTimes(3);
     expect(await f.home().insights(received.joinId, false, f.authority)).toMatchObject({
       quotaStatus: "ready", accounts: [{ state: "unlimited" }]
     });
@@ -814,7 +821,15 @@ it("rechecks the original provider when a single-account quota request reaches a
     readQuota.mockImplementationOnce(async () => { groupModels = [f.models[0]!]; return [unlimited]; });
     expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
     expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
-    expect(readQuota).toHaveBeenCalledTimes(4);
+    expect(readQuota).toHaveBeenCalledTimes(5);
+    groupModels = undefined;
+    const updated = f.sharing.list()[0]!;
+    f.sharing.setModelAccess(create(contract.SetProviderShareModelAccessRequestSchema, { operationId: "remove-model",
+      shareId: updated.shareId, expectedRevision: updated.revision, memberId: received.memberId,
+      memberGeneration: BigInt(received.generation), access: contract.toRemoteModelAccess([]) }));
+    await f.home().refresh(f.authority);
+    expect(await scoped("model", true)).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(readQuota).toHaveBeenCalledTimes(5);
   } finally { await f.close(); }
 });
 
