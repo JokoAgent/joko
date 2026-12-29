@@ -224,6 +224,7 @@ mountedIt("opens the right same-title memory from the final Pi reply and recheck
       await footer.locator("li").filter({ hasText: scope }).getByRole("button").click();
       const detail = page.getByRole("dialog").locator(".partner-memory__body");
       await detail.getByText(expected, { exact: true }).waitFor();
+      expect(await timeline.getByRole("dialog").count()).toBe(0);
       expect(await detail.textContent()).not.toContain(excluded);
     };
     await open(2, "Project", project.body, personal.body);

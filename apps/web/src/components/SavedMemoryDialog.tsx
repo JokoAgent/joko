@@ -15,6 +15,7 @@ const unselected = () => idle;
 
 interface SavedMemoryDialogProps {
   api: SavedMemoryApi; zh: boolean; enabled?: boolean; onClose(): void;
+  ownerDocument?: Document;
   initial?: { scope: SavedMemoryScope; detail: SavedMemoryEntry };
 }
 
@@ -26,7 +27,7 @@ export function SavedMemoryDialog(props: SavedMemoryDialogProps) {
   return owner === props.api ? <SavedMemoryBrowser {...props} /> : null;
 }
 
-function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryDialogProps) {
+function SavedMemoryBrowser({ api, zh, enabled, onClose, initial, ownerDocument }: SavedMemoryDialogProps) {
   const labels = partnerMemoryMessages(zh ? "zh-CN" : "en");
   const updated = (entry: SavedMemoryEntry) => {
     const when = entry.updatedAt && timestampDate(entry.updatedAt);
@@ -135,7 +136,7 @@ function SavedMemoryBrowser({ api, zh, enabled, onClose, initial }: SavedMemoryD
     onCompositionStart: () => editor?.compose(true),
     onCompositionEnd: () => editor?.compose(false)
   };
-  return <Modal open showClose closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { void leave(true); }}>
+  return <Modal open showClose ownerDocument={ownerDocument} closeLabel={labels.close} title={zh ? "已保存的记忆" : "Saved memories"} onClose={() => { void leave(true); }}>
     <div className="partner-memory">
       {enabled === false && <p className="memory-settings__notice">{labels.disabled}</p>}
       {projectPath && <p className="saved-memory__path" dir="auto">{projectPath}</p>}

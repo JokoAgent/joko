@@ -61,7 +61,13 @@ it("deduplicates confirmed turn reads, rechecks the owner and opens only the ori
   expect(rpc.listSavedMemoryReads).toHaveBeenCalledTimes(2);
   expect(rpc.browseSavedMemory).toHaveBeenCalledWith(expect.objectContaining({ scope, selection: { case: "entryId", value: note.entryId } }), expect.anything());
   expect(document.body.textContent).toContain(note.body);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(container.contains(dialog)).toBe(false);
+  const edit = Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "Edit")!;
+  await act(async () => edit.click());
+  expect(dialog.querySelector("textarea")?.value).toBe(note.body);
   await act(async () => root.render(<Turn owner="" />));
+  expect(dialog.isConnected).toBe(false);
   expect(document.body.textContent).not.toContain(note.body);
   expect(container.textContent).not.toContain("Read 1 memory");
 });

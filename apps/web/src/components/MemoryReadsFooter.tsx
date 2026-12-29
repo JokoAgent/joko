@@ -34,7 +34,7 @@ export function MemoryReadsFooter({ loaded, sessionId, runId, zh, readOnly }: {
   const rows = loaded.reads.get(runId);
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<SavedMemoryRead>();
-  const [opened, setOpened] = useState<{ api: SavedMemoryApi; initial: Awaited<ReturnType<typeof openSavedMemoryRead>> }>();
+  const [opened, setOpened] = useState<{ api: SavedMemoryApi; ownerDocument: Document; initial: Awaited<ReturnType<typeof openSavedMemoryRead>> }>();
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => request.current?.abort(), []);
@@ -43,13 +43,13 @@ export function MemoryReadsFooter({ loaded, sessionId, runId, zh, readOnly }: {
     request.current?.abort(); request.current = undefined;
     setSelected(undefined); setOpened(undefined); setFailed(false); setBusy(false);
   }, [expanded, readOnly, rows, selected]);
-  const open = async (row: SavedMemoryRead) => {
+  const open = async (row: SavedMemoryRead, ownerDocument: Document) => {
     if (request.current || readOnly) return;
     const abort = new AbortController();
     request.current = abort; setSelected(row); setBusy(true); setFailed(false);
     try {
       const detail = await openSavedMemoryRead(loaded.api, sessionId, row, abort.signal);
-      if (!abort.signal.aborted) setOpened({ api: loaded.api, initial: detail });
+      if (!abort.signal.aborted) setOpened({ api: loaded.api, initial: detail, ownerDocument });
     } catch { if (!abort.signal.aborted) setFailed(true); }
     finally { if (!abort.signal.aborted) { request.current = undefined; setBusy(false); } }
   };
@@ -63,11 +63,11 @@ export function MemoryReadsFooter({ loaded, sessionId, runId, zh, readOnly }: {
       const content = <><span dir="auto">{row.title}</span><small>{row.scope?.targetId
         ? zh ? "项目" : "Project" : zh ? "个人" : "Personal"}</small></>;
       return <li key={JSON.stringify([row.scope?.targetId, row.entryId])}>
-        {readOnly ? <span>{content}</span> : <button type="button" disabled={busy} onClick={() => void open(row)}>{content}</button>}
+        {readOnly ? <span>{content}</span> : <button type="button" disabled={busy} onClick={event => void open(row, event.currentTarget.ownerDocument)}>{content}</button>}
       </li>;
     })}</ul>}
     {failed && <span role="alert">{partnerMemoryMessages(zh ? "zh-CN" : "en").missing}</span>}
-    {!readOnly && opened && <SavedMemoryDialog api={opened.api} zh={zh} initial={opened.initial}
+    {!readOnly && opened && <SavedMemoryDialog {...opened} zh={zh}
       onClose={() => { setSelected(undefined); setOpened(undefined); }} />}
   </div>;
 }
