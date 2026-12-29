@@ -598,7 +598,11 @@
       {"id":"deepseek-v4.1-flash-fast","name":"DeepSeek V4.1 Flash Fast","defaultEnabled":false,"contextWindow":1000000,"maxOutputTokens":384000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-openai-completions"},
       {"id":"tinsel-alpha-free","name":"Tinsel Alpha Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":524288,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
       {"id":"muse-ember-1.1-free","name":"Muse Ember 1.1 Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":270000,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
-      {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free","defaultEnabled":false,"contextWindow":4194304,"maxOutputTokens":4194304,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"}
+      {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free","defaultEnabled":false,"contextWindow":4194304,"maxOutputTokens":4194304,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
+      {"id":"gemini-helium","name":"Gemini Helium","engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-google-generative-ai"},
+      {"id":"muse-ember-1.1","name":"Muse Ember 1.1","requiredInterfaceId":"opencode-inference-openai-responses"},
+      {"id":"glm-5.3-fast","name":"GLM-5.3 Fast","requiredInterfaceId":"opencode-inference-openai-completions"},
+      {"id":"kimi-k3.1-pro-fast","name":"Kimi K3.1 Pro Fast","engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-openai-completions"}
     ]
   },
   {
@@ -633,7 +637,10 @@
       {"id":"mimo-v2.6-flash","name":"MiMo-V2.6-Flash","contextWindow":1048576,"supportsImageInput":true,"engines":["codex","pi"],"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","engines":["codex","pi"]},
       {"id":"deepseek-v4-flash","name":"DeepSeek V4 Flash","engines":["codex","pi"]},
-      {"id":"hy3","name":"Hy3","engines":["codex","pi"]}
+      {"id":"hy3","name":"Hy3","engines":["codex","pi"]},
+      {"id":"kimi-k3.2-flash","name":"Kimi K3.2 Flash","engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-go-inference-openai-completions"},
+      {"id":"subq-savant-1.4","name":"SubQ Savant 1.4","defaultEnabled":false,"requiredInterfaceId":"opencode-go-inference-openai-responses"},
+      {"id":"subq-savant-1.5","name":"SubQ Savant 1.5","defaultEnabled":false,"requiredInterfaceId":"opencode-go-inference-openai-responses"}
     ]
   },
   {

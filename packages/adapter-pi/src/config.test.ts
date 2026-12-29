@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { modelTokenPricesAt } from "@joko/core";
@@ -17,6 +18,36 @@ import { mkdtemp } from "./test-paths.js";
 import { writePiCompactionBudgets } from "./working-context.js";
 
 describe("managed Pi catalog", () => {
+  it("sends the Zen Helium turn through the selected Google interface with exactly one version path", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-zen-google-"));
+    const id = "gemini-helium", provider = "zen-test", baseUrl = "https://opencode.ai/inference/google/v1beta";
+    await provisionManagedCatalog(home, [{ id: provider, catalogPresetId: "opencode", api: "openai-completions",
+      baseUrl: "https://opencode.ai/zen/v1", apiKeyEnv: "TEST_ZEN_KEY", models: [{ id, api: "google-generative-ai", baseUrl,
+        contextWindow: 1_048_576, maxTokens: 65_536, input: ["text", "image"] }] }]);
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    const model = runtime.getModel(provider, id)!;
+    expect(model).toMatchObject({ api: "google-generative-ai", baseUrl, input: ["text", "image"], contextWindow: 1_048_576, maxTokens: 65_536 });
+    const calls: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      const body: Buffer[] = [];
+      for await (const chunk of req) body.push(chunk);
+      calls.push({ path: req.url, key: req.headers["x-goog-api-key"], data: JSON.parse(Buffer.concat(body).toString()) });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"received"}]},"finishReason":"STOP"}]}\n\n');
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test listener.");
+      const result = await runtime.completeSimple({ ...model, baseUrl: `http://127.0.0.1:${address.port}${new URL(model.baseUrl).pathname}` },
+        { messages: [{ role: "user", content: "ping", timestamp: 1 }] }, { env: { TEST_ZEN_KEY: "test-key" }, signal: AbortSignal.timeout(6000) });
+      expect(calls).toMatchObject([{ path: "/inference/google/v1beta/models/gemini-helium:streamGenerateContent?alt=sse", key: "test-key",
+        data: { contents: [{ role: "user", parts: [{ text: "ping" }] }] } }]);
+      expect(result.content).toMatchObject([{ type: "text", text: "received" }]);
+    } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
   it("scopes native compaction retention to the effective window, mounted schemas and exact model", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-retention-"));
     const provider = { id: "local", api: "openai-completions" as const, baseUrl: "http://127.0.0.1:8080/v1", keyless: true,

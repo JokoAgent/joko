@@ -334,7 +334,7 @@ it("keeps both regional routes together and identifies each MiMo plan before sel
   expect(providerPresetMatches(providerPresets.find(preset => preset.id === "xiaomi-token-plan-sgp")!, "新加坡")).toBe(true);
 });
 
-it("keeps Zen catalog suggestions separately routed from the seven selected wizard seeds", () => {
+it("keeps Zen catalog suggestions separately routed from all supported wizard seeds", () => {
   const zen = providerPresets.find(item => item.id === "opencode")!;
   const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
   const ids = ["amazon-ergo-1.0", "gpt-6.3-astra", "deepseek-v4.1-flash-ultra-fast", "deepseek-v4.1-flash-fast", "tinsel-alpha-free", "muse-ember-1.1-free", "subq-savant-1.4-free"];
@@ -347,7 +347,9 @@ it("keeps Zen catalog suggestions separately routed from the seven selected wiza
     const runtime = providerPresetRuntime(zen, backend, fresh)!;
     expect(runtime.endpoint).toBe(root);
     expect(runtime.compatibility).toBe("openaiCompletions");
-    const oldModels = runtime.models.filter(model => !ids.includes(model.modelId));
+    const supported = [...ids, ...(backend === pi ? ["gemini-helium"] : []), "muse-ember-1.1", "glm-5.3-fast", "kimi-k3.1-pro-fast"];
+    expect(runtime.models.slice(0, supported.length).map(row => row.modelId)).toEqual(supported);
+    const oldModels = runtime.models.filter(model => !supported.includes(model.modelId));
     expect({ ...runtime, models: oldModels }).toEqual(previous);
     expect(oldModels.find(model => model.modelId === "claude-opus-4-7")).toMatchObject({
       endpoint: "https://opencode.ai/zen", compatibility: "anthropic", defaultVisible: false
@@ -366,7 +368,7 @@ it("keeps Zen catalog suggestions separately routed from the seven selected wiza
       const replacement = { ...seeds[0]!, name: "My edited row", endpoint: "https://opencode.ai/mine" };
       const moved = updateProviderPresetEndpoint(zen, { ...runtime, models: [replacement, ...seeds.slice(1), ...oldModels] }, backend, other, fresh);
       expect(moved.models.filter(model => ids.includes(model.modelId))).toEqual([replacement]);
-      expect(updateProviderPresetEndpoint(zen, runtime, backend, other, fresh).models.some(model => ids.includes(model.modelId))).toBe(false);
+      expect(updateProviderPresetEndpoint(zen, runtime, backend, other, fresh).models.some(model => supported.includes(model.modelId))).toBe(false);
       // Editing an existing binding has no new-wizard provenance.
       expect(updateProviderPresetEndpoint(zen, runtime, backend, other).models.filter(model => ids.includes(model.modelId))).toEqual(seeds);
       const retargeted = { ...zen, runtimes: { [backend.id]: { baseUrl: other, wireProtocol: "anthropic-messages" } } };
@@ -427,6 +429,40 @@ it.each([claude, codex, pi])("uses the Zen directory and exact model routes for 
   }
 });
 
+it.each([pi, claude, codex])("keeps the added Zen and Go interfaces scoped to the original product and supported protocols on $name", backend => {
+  const withLimits: BackendView = { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
+    fields: [...backend.providerRuntimeSupport!.fields, "modelLimits"] } };
+  for (const [id, modelId, protocol, window, output, images, visible] of [
+    ["opencode", "gemini-helium", "google", 1_048_576, 65_536, backend !== codex, undefined],
+    ["opencode", "muse-ember-1.1", "openaiResponses", 1_048_576, 270_000, true, undefined],
+    ["opencode", "glm-5.3-fast", "openaiCompletions", 1_000_000, 131_072, false, undefined],
+    ["opencode", "kimi-k3.1-pro-fast", "openaiCompletions", 1_048_576, 1_048_576, backend !== codex, undefined],
+    ["opencode-go", "kimi-k3.2-flash", "openaiCompletions", 1_048_576, 1_048_576, backend !== codex, undefined],
+    ["opencode-go", "subq-savant-1.4", "openaiResponses", 4_194_304, 4_194_304, true, false],
+    ["opencode-go", "subq-savant-1.5", "openaiResponses", 4_194_304, 4_194_304, true, false]
+  ] as const) {
+    const preset = providerPresets.find(item => item.id === id)!;
+    const fresh = new WeakSet<ProviderModelConfigurationView>();
+    const runtime = providerPresetRuntime(preset, withLimits, fresh)!;
+    const selected = runtime.models.filter(model => model.modelId === modelId);
+    const other = id === "opencode" ? "https://opencode.ai/zen/go/v1" : "https://opencode.ai/zen/v1";
+    expect(discoveredProviderModelInterface(modelId, withLimits, other, id)).toBeUndefined();
+    if (!backend.providerRuntimeSupport!.protocols.includes(protocol)) {
+      expect(selected).toEqual([]);
+      expect(discoveredProviderModelInterface(modelId, withLimits, runtime.endpoint, id)).toBeUndefined();
+      continue;
+    }
+    const endpoint = protocol === "google" ? "https://opencode.ai/inference/google/v1beta"
+      : id === "opencode" ? "https://opencode.ai/inference/openai/v1" : "https://opencode.ai/inference/go/openai/v1";
+    expect(selected).toMatchObject([{ endpoint, contextWindowTokens: window, maximumOutputTokens: output,
+      supportsTools: true, inputModalities: images ? ["text", "image"] : ["text"] }]);
+    expect(selected[0]!.defaultVisible).toBe(visible);
+    expect(selected[0]!.compatibility ?? runtime.compatibility).toBe(protocol);
+    expect(discoveredProviderModelInterface(modelId, withLimits, runtime.endpoint, id)?.baseUrl).toBe(endpoint);
+    expect(updateProviderPresetEndpoint(preset, runtime, withLimits, other, fresh).models.some(row => row.modelId === modelId)).toBe(false);
+  }
+});
+
 it("requires each OpenCode Go seed's exact same-product inference interface for setup and discovery", () => {
   const go = providerPresets.find(item => item.id === "opencode-go")!;
   const endpoint = "https://opencode.ai/inference/go/openai/v1";
@@ -461,7 +497,7 @@ it("requires each OpenCode Go seed's exact same-product inference interface for 
 
 it("keeps provider defaults specific to the Backend and selects exact model interfaces within that origin", () => {
   expect(providerPresets.length).toBeGreaterThan(38);
-  expect(providerInterfaceProfiles).toHaveLength(92);
+  expect(providerInterfaceProfiles).toHaveLength(93);
   const router = providerPresets.find(item => item.id === "openrouter")!;
   expect(providerPresetRuntime(router, claude)).toMatchObject({ endpoint: "https://openrouter.ai/api", compatibility: "anthropic" });
   expect(providerPresetRuntime(router, codex)).toMatchObject({ endpoint: "https://openrouter.ai/api/v1", compatibility: "openaiResponses" });

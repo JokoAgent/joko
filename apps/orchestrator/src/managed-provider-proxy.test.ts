@@ -240,24 +240,34 @@ describe("Managed Provider native proxy", () => {
     { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: false },
     { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: true },
     { protocol: "openai-completions", modelId: "amazon-ergo-1.0", path: "/inference/openai/v1/chat/completions", legacy: true },
-    { protocol: "openai-responses", modelId: "tinsel-alpha-free", path: "/inference/openai/v1/responses", legacy: true }
-  ] as const)("sends saved Zen $protocol to the declared path (legacy authorization flag: $legacy)", async ({ protocol, modelId, path, legacy }) => {
-    const origin = "https://opencode.ai", baseUrl = origin + "/zen/v1";
-    const openai = origin + "/inference/openai/v1";
+    { protocol: "openai-responses", modelId: "tinsel-alpha-free", path: "/inference/openai/v1/responses", legacy: true },
+    { protocol: "openai-responses", modelId: "muse-ember-1.1", path: "/inference/openai/v1/responses", legacy: false },
+    { protocol: "openai-completions", modelId: "glm-5.3-fast", path: "/inference/openai/v1/chat/completions", legacy: false },
+    { protocol: "openai-completions", modelId: "kimi-k3.1-pro-fast", path: "/inference/openai/v1/chat/completions", legacy: false },
+    { protocol: "openai-completions", modelId: "kimi-k3.2-flash", path: "/inference/go/openai/v1/chat/completions", legacy: false, go: true },
+    { protocol: "openai-responses", modelId: "subq-savant-1.4", path: "/inference/go/openai/v1/responses", legacy: false, go: true },
+    { protocol: "openai-responses", modelId: "subq-savant-1.5", path: "/inference/go/openai/v1/responses", legacy: false, go: true }
+  ] as const)("sends saved Zen or Go $modelId via $protocol to the declared path (authorization flag: $legacy)", async scenario => {
+    const { protocol, modelId, path, legacy } = scenario, go = "go" in scenario;
+    const origin = "https://opencode.ai", baseUrl = origin + (go ? "/zen/go/v1" : "/zen/v1");
+    const openai = origin + (go ? "/inference/go/openai/v1" : "/inference/openai/v1");
     const messages = protocol === "anthropic-messages";
     const f = await fixture(false, protocol, "saved-zen", null, messages ? protocol : undefined, { baseUrl, modelId });
     const { backendId, providerId } = f.owner;
     try {
       await f.providers.upsertConfiguration({
-        providerId, displayName: "OpenCode Zen", kind: "custom_endpoint", enabled: true,
+        providerId, displayName: go ? "OpenCode Go" : "OpenCode Zen", kind: "custom_endpoint", enabled: true,
         expectedVersion: f.providers.get(backendId, providerId).version,
         runtimes: [{ backendId, credentialOrigin: origin, credentialBindings: { PROVIDER_KEY: "credential-0" },
-          provider: { id: providerId, api: "openai-completions", baseUrl, apiKeyEnv: "PROVIDER_KEY", catalogPresetId: "opencode",
+          provider: { id: providerId, api: "openai-completions", baseUrl, apiKeyEnv: "PROVIDER_KEY", catalogPresetId: go ? "opencode-go" : "opencode",
             ...(legacy ? { authHeader: true } : {}),
-            models: [
+            models: go ? [{ id: modelId, api: protocol, baseUrl: openai }] : [
               { id: "claude-opus-4-7", api: "anthropic-messages", baseUrl: origin + "/zen" },
               { id: "amazon-ergo-1.0", api: "openai-completions", baseUrl: openai },
-              { id: "tinsel-alpha-free", api: "openai-responses", baseUrl: openai }
+              { id: "tinsel-alpha-free", api: "openai-responses", baseUrl: openai },
+              { id: "muse-ember-1.1", api: "openai-responses", baseUrl: openai },
+              { id: "glm-5.3-fast", api: "openai-completions", baseUrl: openai },
+              { id: "kimi-k3.1-pro-fast", api: "openai-completions", baseUrl: openai }
             ] } }]
       });
       expect(f.providers.get(backendId, providerId).provider.authHeader).toBe(legacy ? true : undefined);

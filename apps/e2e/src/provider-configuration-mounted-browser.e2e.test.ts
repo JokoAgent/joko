@@ -722,7 +722,30 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
-  for (const withPi of [false, true]) mountedIt("saves only the seven Codex Zen routes " + (withPi
+  mountedIt("writes new Zen seeds to the original Pi model directory with a distinct Google endpoint", { timeout: 90_000 }, async () => {
+    const { add, providers, errors } = await openPresets("pi", "Pi Zen");
+    const key = "mounted-zen-mixed-key";
+    await add("OpenCode Zen", key);
+    const ids = ["gemini-helium", "muse-ember-1.1", "glm-5.3-fast", "kimi-k3.1-pro-fast"];
+    const snapshot = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(fixture!.rootDirectory, "zen-catalog"),
+      modelEnabled: (id, model) => id === "opencode" && ids.includes(model) });
+    const content = await readFile(join(snapshot.agentHome, "models.json"), "utf8");
+    expect(content).not.toContain(key);
+    const provider = JSON.parse(content).providers.opencode;
+    expect(provider.baseUrl).toBe("https://opencode.ai/zen/v1");
+    expect(provider.models).toHaveLength(4);
+    for (const [i, id] of ids.entries()) {
+      const model = provider.models[i];
+      expect(model).toMatchObject({ id, input: i === 2 ? ["text"] : ["text", "image"],
+        contextWindow: [1_048_576, 1_048_576, 1_000_000, 1_048_576][i],
+        maxTokens: [65_536, 270_000, 131_072, 1_048_576][i] });
+      expect(model.api ?? provider.api).toBe(["google-generative-ai", "openai-responses", "openai-completions", "openai-completions"][i]);
+      expect(model.baseUrl).toBe(i === 0 ? "https://opencode.ai/inference/google/v1beta" : "https://opencode.ai/inference/openai/v1");
+    }
+    expect(errors).toEqual([]);
+  });
+
+  for (const withPi of [false, true]) mountedIt("saves the ten supported Codex Zen routes " + (withPi
     ? "after explicit selection without displacing the Pi default" : "on a Codex-only node"), { timeout: 90_000 }, async () => {
     const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
     const key = "mounted-codex-zen-secret", shared = "subq-savant-1.4-free";
@@ -755,7 +778,8 @@ describe("mounted Provider configuration", () => {
     expect(saved.runtimes).toMatchObject([{ backendId, catalogPresetId: "opencode", endpoint: root,
       modelsEndpoint: root + "/models", credentialOrigin: "https://opencode.ai", keyless: false }]);
     const models = saved.runtimes[0]!.models;
-    expect(models).toHaveLength(7);
+    expect(models).toHaveLength(10);
+    expect(models.some(model => model.modelId === "gemini-helium")).toBe(false);
     for (const [modelId, api, defaultVisible, supportsImages] of [
       ["amazon-ergo-1.0", "openai-completions", true, false],
       ["deepseek-v4.1-flash-ultra-fast", "openai-completions", false, false],
@@ -763,9 +787,14 @@ describe("mounted Provider configuration", () => {
       ["deepseek-v4.1-flash-fast", "openai-completions", false, false],
       ["muse-ember-1.1-free", "openai-responses", false, true],
       ["tinsel-alpha-free", "openai-responses", false, true],
-      [shared, "openai-responses", false, true]
+      [shared, "openai-responses", false, true],
+      ["muse-ember-1.1", "openai-responses", undefined, true],
+      ["glm-5.3-fast", "openai-completions", undefined, false],
+      ["kimi-k3.1-pro-fast", "openai-completions", undefined, false]
     ] as const) {
-      expect(models.find(model => model.modelId === modelId)).toMatchObject({ endpoint, defaultVisible });
+      const savedModel = models.find(model => model.modelId === modelId)!;
+      expect(savedModel.endpoint).toBe(endpoint);
+      expect(savedModel.defaultVisible).toBe(defaultVisible);
       expect(providers.resolveInferenceRoute(backendId, saved.providerId, modelId)).toMatchObject({
         api, baseUrl: endpoint, supportsImages, authorization: "Bearer " + key
       });
@@ -808,11 +837,15 @@ describe("mounted Provider configuration", () => {
       ["deepseek-v4.1-flash-fast", "openai-completions", 1_000_000n, 384_000n, false, true],
       ["muse-ember-1.1-free", "openai-responses", 1_048_576n, 270_000n, false, true],
       ["tinsel-alpha-free", "openai-responses", 1_048_576n, 524_288n, false, true],
-      [shared, "openai-responses", 4_194_304n, 4_194_304n, false, true]
+      [shared, "openai-responses", 4_194_304n, 4_194_304n, false, true],
+      ["muse-ember-1.1", "openai-responses", 1_048_576n, 270_000n, undefined, true],
+      ["glm-5.3-fast", "openai-completions", 1_000_000n, 131_072n, undefined, false],
+      ["kimi-k3.1-pro-fast", "openai-completions", 1_048_576n, 1_048_576n, undefined, true]
     ] as const) {
       expect(runtime.models.filter(model => model.modelId === modelId)).toMatchObject([
-        { endpoint, contextWindowTokens, maximumOutputTokens, defaultVisible }
+        { endpoint, contextWindowTokens, maximumOutputTokens }
       ]);
+      expect(runtime.models.find(model => model.modelId === modelId)!.defaultVisible).toBe(defaultVisible);
       const route = providers.resolveInferenceRoute(backendId, saved.providerId, modelId);
       expect(route).toMatchObject({ modelId, api, baseUrl: endpoint, supportsImages, authorization: "Bearer " + key });
       expect(route!.headers["x-api-key"]).toBeUndefined();
@@ -852,11 +885,15 @@ describe("mounted Provider configuration", () => {
       ["minimax-m4", "openai-completions", 1_000_000n, 262_144n, true, true],
       ["beam-contributor", "openai-completions", 1_048_576n, 131_072n, false, false],
       ["muse-ember-1.1-free", "openai-responses", 1_048_576n, 270_000n, false, true],
-      ["subq-savant-1.4-free", "openai-responses", 4_194_304n, 4_194_304n, false, true]
+      ["subq-savant-1.4-free", "openai-responses", 4_194_304n, 4_194_304n, false, true],
+      ["kimi-k3.2-flash", "openai-completions", 1_048_576n, 1_048_576n, undefined, true],
+      ["subq-savant-1.4", "openai-responses", 4_194_304n, 4_194_304n, false, true],
+      ["subq-savant-1.5", "openai-responses", 4_194_304n, 4_194_304n, false, true]
     ] as const) {
       expect(runtime.models.filter(row => row.modelId === modelId)).toMatchObject([
-        { endpoint: baseUrl, contextWindowTokens, maximumOutputTokens, defaultVisible }
+        { endpoint: baseUrl, contextWindowTokens, maximumOutputTokens }
       ]);
+      expect(runtime.models.find(row => row.modelId === modelId)!.defaultVisible).toBe(defaultVisible);
       if (modelId !== "muse-ember-1.1-free") {
         expect(runtime.models.find(row => row.modelId === modelId)?.supportsTools).toBe(true);
         expect(providers.listManaged(backendId).find(entry => entry.provider.id === saved.providerId)?.provider.models
