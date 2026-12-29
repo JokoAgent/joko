@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
@@ -7,17 +8,19 @@ import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
   extensionAppearancePermission, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_LIVE_STATUS_PERMISSION, extensionMessagePermission,
+  CompletePairingResponseSchema, DeviceKind, EXTENSION_REMOTE_STATUS_PERMISSION, OpenExtensionHostUiRequestSchema,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
   PermissionMode, readPluginSettingSnapshot, TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
+import { RunningPeerAgent, authorizePeer, createPeerTargetMutation, requiredRoute, stopPeerBroker, waitForPeer } from "./device-peer-system-fixture.js";
 
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { CallExtensionLibraryRequestSchema, ExtensionLibraryCallSchema, type ExtensionCatalogEntry } from "@joko/contracts";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ExtensionLibrarySystemFixture,
@@ -25,7 +28,7 @@ import {
   writeLibraryPackageCatalog
 } from "./extension-library-system-fixture.js";
 import { closeCompactNavigationDrawer, reconnectSavedMountedNode, waitFor } from "./fixture.js";
-import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
@@ -33,6 +36,9 @@ import type { PairedClient } from "./connect-clients.js";
 const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !== undefined
   && nonBlankEnvironment("JOKO_MOUNTED_WEB_DIR") !== undefined;
 const mountedIt = MOUNTED_CHAIN_ENABLED ? it : it.skip;
+// This additional chain owns live processes on a paired machine. Use only
+// hosts with exact argv and executable inspection for stopPeerBroker.
+const mountedPeerIt = process.platform === "linux" || process.platform === "win32" ? mountedIt : it.skip;
 const screenIt = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") ? it : it.skip;
 
 describe("mounted Extension Library main-view bridge", () => {
@@ -746,9 +752,9 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
-  async function installPiHostViews(pi: RealPiSystemFixture, reading = false, liveStatus = false) {
+  async function installPiHostViews(pi: RealPiSystemFixture, reading = false, liveStatus: boolean | "remote" = false) {
     const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading, liveStatus });
+    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading, liveStatus: !!liveStatus, remoteStatus: liveStatus === "remote" });
     const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
     const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
       const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
@@ -760,6 +766,7 @@ describe("mounted Extension Library main-view bridge", () => {
     if (!attemptId) throw new Error("Missing the Pi package setup.");
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
       ...(liveStatus ? [EXTENSION_LIVE_STATUS_PERMISSION] : []),
+      ...(liveStatus === "remote" ? [EXTENSION_REMOTE_STATUS_PERMISSION] : []),
       extensionMessagePermission("transform"),
       ...(reading ? [extensionAppearancePermission("reading"), extensionAppearancePermission("bodyFont"), extensionAppearancePermission("codeFont")] : []),
       EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
@@ -771,9 +778,9 @@ describe("mounted Extension Library main-view bridge", () => {
     return { owner, binding, extensionId, attemptId, mutate };
   }
 
-  async function createPluginTask(owner: PairedClient, displayName: string) {
+  async function createPluginTask(owner: PairedClient, displayName: string, targetId = "workspace-real-pi") {
     const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
-      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
+      backendId: "pi", targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
     }));
     const result = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
       operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, displayName);
@@ -818,6 +825,103 @@ describe("mounted Extension Library main-view bridge", () => {
       for (const sessionId of [first, second]) expect(pi.application.store.listRuns({ sessionId })).toHaveLength(0);
     } finally { await browser?.close(); browser = undefined; await pi.close(); }
   }, 120_000);
+
+  mountedPeerIt("mounts approved host views for the controlling Device only and retires the remote status on revocation", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: () => ({ kind: "text", text: "Unexpected model request" }) });
+    let agent: RunningPeerAgent | undefined;
+    const peerHome = join(await realpath(pi.rootDirectory), "p");
+    try {
+      const { owner, extensionId } = await installPiHostViews(pi, false, "remote");
+      const local = await createPluginTask(owner, "Local source");
+      const target = await pi.pair("Plugin peer", DeviceKind.SERVICE);
+      await mkdir(peerHome, { mode: 0o700 });
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(13_000);
+      const [pairing] = await Promise.all([
+        page.waitForResponse(item => item.ok() && new URL(item.url()).pathname.endsWith("/CompletePairing")),
+        pairLibraryBrowser(page, pi, "#/tasks/" + local)
+      ]);
+      const result = fromBinary(CompletePairingResponseSchema, await pairing.body()).result;
+      if (!result?.authKey || !result.device?.deviceId || !result.connection?.connectionId) throw new Error("Missing browser Device.");
+      const controller: PairedClient = { clients: pi.clients(result.authKey), authKey: result.authKey,
+        deviceId: result.device.deviceId, connectionId: result.connection.connectionId };
+      const bar = page.locator(".extension-host-statusbar");
+      await bar.getByText("Visible task " + local, { exact: true }).waitFor({ timeout: 30_000 });
+      vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", peerHome);
+      expect(homedir()).toBe(peerHome);
+      agent = await RunningPeerAgent.start({ product: pi, target, recentPath: join(pi.rootDirectory, "peer-recent.json") });
+      await authorizePeer(controller, target);
+      const peer = requiredRoute((await waitForPeer(controller.clients, target.deviceId)).route);
+      const created = await submit(controller.clients.operation, controller.connectionId,
+        createPeerTargetMutation("pi", "Plugin peer project", peer, join(pi.rootDirectory, "peer-project"), true));
+      expect(created.state, created.error?.message).toBe(OperationState.SUCCEEDED);
+      if (created.result?.payload.case !== "target") throw new Error("Missing the approved peer project.");
+      const { targetId, workspaceId } = created.result.payload.value;
+      const trust = await submit(controller.clients.operation, controller.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } }
+      }));
+      expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
+      const sessionId = await createPluginTask(controller, "Peer status task", targetId);
+      await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
+      const status = bar.getByText("Visible task " + sessionId + " on " + target.deviceId, { exact: true });
+      await status.waitFor();
+      expect(await bar.getByText("Plugin connected", { exact: true }).count()).toBe(0);
+      expect(await bar.getByRole("button", { name: "Disabled task view" }).count()).toBe(0);
+      const open = bar.getByRole("button", { name: "View visible task", exact: true });
+      const [opening] = await Promise.all([
+        page.waitForRequest(item => item.method() === "POST" && new URL(item.url()).pathname.endsWith("/OpenExtensionHostUi")), open.click()
+      ]);
+      const request = fromBinary(OpenExtensionHostUiRequestSchema, opening.postDataBuffer()!);
+      expect(request).toMatchObject({ extensionId, sessionId, remoteStatus: { targetDeviceId: target.deviceId },
+        placement: { case: "contributionId", value: "current-page" }, statusSubscriptionId: expect.any(String) });
+      const dialog = page.getByRole("dialog", { name: "View visible task", exact: true });
+      const view = dialog.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => view.textContent(), value => value?.startsWith("{") === true, "paired task context");
+      expect(JSON.parse((await view.textContent())!)).toEqual({ sessionId, deviceId: target.deviceId });
+      await expect(owner.clients.extension.openExtensionHostUi(request)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      const revoke = await submit(target.clients.operation, target.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setDeviceControllerAllowed", value: { controllerDeviceId: controller.deviceId, allowed: false } }
+      }));
+      expect(revoke.state, revoke.error?.message).toBe(OperationState.SUCCEEDED);
+      await dialog.waitFor({ state: "detached" });
+      await status.waitFor({ state: "detached" });
+      expect(await open.count()).toBe(0);
+      await expect(controller.clients.extension.openExtensionHostUi(request)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(pi.application.store.listRuns({ sessionId })).toHaveLength(0);
+      await authorizePeer(controller, target);
+      await waitForPeer(controller.clients, target.deviceId);
+      await expect(controller.clients.extension.openExtensionHostUi(request)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      for (const mutation of [archiveMutation(sessionId, true), deleteMutation(sessionId, true)]) {
+        const receipt = await submit(controller.clients.operation, controller.connectionId, mutation);
+        const completed = await waitFor(async () => {
+          const current = (await controller.clients.operation.getOperation({ operationId: receipt.operationId })).operation;
+          if (current?.state === OperationState.RUNNING) {
+            const cleanup = pi.application.store.getSessionLifecycleCleanup(receipt.operationId);
+            if (cleanup.failure) throw new Error("Cannot retire the original peer task: " + cleanup.failure);
+          }
+          return current;
+        },
+          operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED,
+          "delete archived peer task after reauthorization " + mutation.payload.case, 75_000);
+        expect(completed?.state, completed?.error?.message).toBe(OperationState.SUCCEEDED);
+      }
+    } finally {
+      try { await browser?.close(); browser = undefined; }
+      finally {
+        try { await agent?.stop(); } finally {
+          vi.unstubAllEnvs();
+          try { await pi.close({ removeRoot: false }); }
+          finally { await stopPeerBroker(peerHome); }
+          if (peerHome !== join(await realpath(pi.rootDirectory), "p")) throw new Error("The fixture directory changed.");
+          await rm(pi.rootDirectory, { recursive: true, force: true, maxRetries: 3 });
+        }
+      }
+    }
+  }, 180_000);
 
   mountedIt("mounts approved host views with independent reading and font styles on a real Pi reply", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");

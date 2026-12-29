@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
@@ -12,8 +12,7 @@ import {
   OperationMutationSchema,
   OperationState,
   TerminalStatus,
-  WorkspaceEntryListingPolicy,
-  type DevicePeerRouteIdentity
+  WorkspaceEntryListingPolicy
 } from "@joko/contracts";
 import type {
   AdapterContext,
@@ -24,23 +23,16 @@ import type {
   TargetDescriptor
 } from "@joko/core";
 import {
-  NodeDevicePeerAgentExecutor,
-  createNodeDevicePeerAgentRoutePort,
-  runNodeDevicePeerAgentRoute,
-  type NodeDevicePeerAgentRoutePort,
-  type DevicePeerTerminalTransportPort
-} from "@joko/device-peer";
-import {
   createOrchestratorApplication,
   createPublicServer,
   type OrchestratorApplication,
   type OrchestratorConfig
 } from "@joko/orchestrator";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { spawnTerminalHost, terminalEnvironment } from "@joko/tool-terminal";
 import { expect, it } from "vitest";
 
 import { createE2eClients, type E2eClients, type PairedClient } from "./connect-clients.js";
+import { RunningPeerAgent, authorizePeer, createPeerTargetMutation, requiredRoute, waitForPeer } from "./device-peer-system-fixture.js";
 import {
   archiveMutation,
   createSessionMutation,
@@ -740,160 +732,6 @@ class ProductFixture {
   }
 }
 
-class RunningPeerAgent {
-  readonly #controller: AbortController;
-  readonly #settled: Promise<Error | undefined>;
-  readonly #observation: PeerRouteObservation;
-
-  private constructor(
-    controller: AbortController,
-    settled: Promise<Error | undefined>,
-    observation: PeerRouteObservation
-  ) {
-    this.#controller = controller;
-    this.#settled = settled;
-    this.#observation = observation;
-  }
-
-  static async start(input: {
-    product: ProductFixture;
-    target: PairedClient;
-    recentPath: string;
-    initialRecentDirectory?: string;
-  }): Promise<RunningPeerAgent> {
-    const observation: PeerRouteObservation = {
-      outbound: [], inbound: [], closed: false,
-      terminal: { opened: 0, outputEvents: 0, outputBytes: 0, writes: 0, inputBytes: 0,
-        cursorPositionQueries: 0, cursorPositionReplies: 0, exits: 0 }
-    };
-    const executor = new NodeDevicePeerAgentExecutor({
-      recentDirectoriesPath: input.recentPath,
-      runtimeExecutables: { node: { executable: resolve(process.execPath) } },
-      terminals: terminalPort(observation.terminal)
-    });
-    if (input.initialRecentDirectory !== undefined) {
-      await executor.recordRecentDirectory(await realpath(input.initialRecentDirectory));
-    }
-    const controller = new AbortController();
-    const routePort = createNodeDevicePeerAgentRoutePort();
-    const settled = runNodeDevicePeerAgentRoute({
-      connection: {
-        credentialId: input.target.connectionId,
-        deviceId: input.target.deviceId,
-        serverId: input.product.application.serverId,
-        origin: input.product.baseUrl,
-        expectedDeviceKind: DeviceKind.SERVICE
-      },
-      executor,
-      port: observingRoutePort(observation, routePort),
-      signal: controller.signal,
-      heartbeatIntervalMs: 15_000,
-      readDefaultDeviceName: () => "Fixture service host",
-      readAuthKey: credentialId => Promise.resolve(
-        credentialId === input.target.connectionId ? input.target.authKey : undefined
-      ),
-      isAuthorityCurrent: candidate => !controller.signal.aborted
-        && candidate.credentialId === input.target.connectionId
-        && candidate.deviceId === input.target.deviceId
-        && candidate.serverId === input.product.application.serverId
-        && candidate.origin === input.product.baseUrl
-        && candidate.expectedDeviceKind === DeviceKind.SERVICE
-    }).then(
-      () => undefined,
-      (error: unknown) => error instanceof Error ? error : new Error("Device peer agent route failed.")
-    );
-    return new RunningPeerAgent(controller, settled, observation);
-  }
-
-  async stop(): Promise<void> {
-    this.#controller.abort();
-    const failure = await this.#settled;
-    if (failure !== undefined) {
-      throw new Error(
-        `${failure.message} Route observation: ${JSON.stringify(this.#observation)}.`,
-        { cause: failure }
-      );
-    }
-  }
-
-  observation(): PeerRouteObservation {
-    return {
-      outbound: [...this.#observation.outbound],
-      inbound: [...this.#observation.inbound],
-      closed: this.#observation.closed,
-      terminal: { ...this.#observation.terminal },
-      ...(this.#observation.failure === undefined ? {} : { failure: this.#observation.failure })
-    };
-  }
-}
-
-interface PeerRouteObservation {
-  readonly outbound: string[];
-  readonly inbound: string[];
-  closed: boolean;
-  failure?: string;
-  readonly terminal: PeerTerminalObservation;
-}
-
-interface PeerTerminalObservation {
-  opened: number;
-  lastCommand?: { readonly executable: string; readonly args: readonly string[] };
-  outputEvents: number;
-  outputBytes: number;
-  writes: number;
-  inputBytes: number;
-  cursorPositionQueries: number;
-  cursorPositionReplies: number;
-  exits: number;
-}
-
-function observingRoutePort(
-  observation: PeerRouteObservation,
-  base: NodeDevicePeerAgentRoutePort
-): NodeDevicePeerAgentRoutePort {
-  return {
-    readServerId: (origin, signal) => base.readServerId(origin, signal),
-    verifyIdentity: (origin, authKey, connection, signal) =>
-      base.verifyIdentity(origin, authKey, connection, signal),
-    open(origin, authKey, requests, signal) {
-      const observedRequests = (async function* () {
-        for await (const request of requests) {
-          observation.outbound.push(request.payload.case ?? "empty");
-          yield request;
-        }
-      })();
-      const responses = base.open(
-        origin,
-        authKey,
-        observedRequests,
-        signal
-      );
-      return (async function* () {
-        try {
-          for await (const response of responses) {
-            const detail = response.payload.case === "retire"
-              ? `retire:${response.payload.value.reason}`
-              : response.payload.case === "command"
-                ? `command:${response.payload.value.action.case ?? "empty"}`
-              : response.payload.case ?? "empty";
-            observation.inbound.push(detail);
-            yield response;
-          }
-        } catch (error) {
-          observation.failure = error instanceof Error
-            ? `${error.name}: ${error.message}; cause=${error.cause instanceof Error
-              ? `${error.cause.name}: ${error.cause.message}`
-              : String(error.cause)}`
-            : String(error);
-          throw error;
-        } finally {
-          observation.closed = true;
-        }
-      })();
-    }
-  };
-}
-
 interface PeerProbe {
   readonly backendId: string;
   readonly phase: "create" | "send";
@@ -1070,95 +908,6 @@ function installPeerBackedTestAdapters(application: OrchestratorApplication): Ma
     harnesses.set(backendId, harness);
   }
   return harnesses;
-}
-
-async function authorizePeer(controller: PairedClient, target: PairedClient): Promise<void> {
-  expect((await submit(controller.clients.operation, controller.connectionId, create(OperationMutationSchema, {
-    payload: {
-      case: "setDeviceControlTargetEnabled",
-      value: { targetDeviceId: target.deviceId, enabled: true }
-    }
-  }))).state).toBe(OperationState.SUCCEEDED);
-  expect((await submit(target.clients.operation, target.connectionId, create(OperationMutationSchema, {
-    payload: { case: "setDeviceRemoteControlEnabled", value: { enabled: true } }
-  }))).state).toBe(OperationState.SUCCEEDED);
-  expect((await submit(target.clients.operation, target.connectionId, create(OperationMutationSchema, {
-    payload: {
-      case: "setDeviceControllerAllowed",
-      value: { controllerDeviceId: controller.deviceId, allowed: true }
-    }
-  }))).state).toBe(OperationState.SUCCEEDED);
-}
-
-function createPeerTargetMutation(
-  backendId: string,
-  displayName: string,
-  peer: DevicePeerRouteIdentity,
-  workspacePath: string,
-  createIfMissing: boolean
-) {
-  return create(OperationMutationSchema, {
-    payload: {
-      case: "createDevicePeerTarget",
-      value: { backendId, displayName, peer, workspacePath, createIfMissing }
-    }
-  });
-}
-
-async function waitForPeer(clients: E2eClients, targetDeviceId: string) {
-  const response = await waitFor(
-    () => clients.devicePeer.listDevicePeers({}),
-    value => value.peers.some(peer => peer.route?.targetDeviceId === targetDeviceId),
-    "live Device peer route",
-    15_000
-  );
-  return response.peers.find(peer => peer.route?.targetDeviceId === targetDeviceId)!;
-}
-
-function requiredRoute(route: DevicePeerRouteIdentity | undefined): DevicePeerRouteIdentity {
-  if (route === undefined) throw new Error("Device peer projection returned no route identity.");
-  return route;
-}
-
-function terminalPort(observation: PeerTerminalObservation): DevicePeerTerminalTransportPort {
-  const environment = Object.freeze(terminalEnvironment(process.env));
-  const port: DevicePeerTerminalTransportPort = {
-    async open(request) {
-      const terminal = await spawnTerminalHost(request.executable, [...request.args], {
-      cwd: request.cwd,
-      cols: request.cols,
-      rows: request.rows,
-      env: environment
-      }, request.signal);
-      observation.opened += 1;
-      observation.lastCommand = { executable: (process.platform === "win32" ? win32 : posix).basename(request.executable).toLowerCase(),
-        args: [...request.args] };
-      let queryTail = "";
-      return {
-        pid: terminal.pid,
-        onData: listener => terminal.onData((data) => {
-          observation.outputEvents += 1;
-          observation.outputBytes += Buffer.byteLength(data);
-          const query = queryTail + data;
-          observation.cursorPositionQueries += query.split("\u001b[6n").length - 1;
-          queryTail = query.slice(-3);
-          listener(data);
-        }),
-        onExit: listener => terminal.onExit((event) => { observation.exits += 1; listener(event); }),
-        write: async data => {
-          observation.writes += 1;
-          observation.inputBytes += Buffer.byteLength(data);
-          observation.cursorPositionReplies += [...data.matchAll(/\u001b\[[0-9]+;[0-9]+R/gu)].length;
-          await terminal.write(data);
-        },
-        resize: async (cols, rows) => { await terminal.resize(cols, rows); },
-        kill: async () => { await terminal.kill(); },
-        pause: () => terminal.pause(),
-        resume: () => terminal.resume()
-      };
-    }
-  };
-  return Object.freeze(port);
 }
 
 function pairedAt(baseUrl: string, paired: PairedClient): PairedClient {

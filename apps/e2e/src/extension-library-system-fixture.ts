@@ -299,7 +299,7 @@ export function requireInstalledLibraryExtension(catalog: {
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
   "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean;
-    readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
+    readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
@@ -342,7 +342,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(hostUi && { runtime: { html: "runtime/index.html", tasks: {},
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
-              capabilities: ["context", "draft", "visibility"],
+              capabilities: ["context", "draft", "visibility", ...(options.remoteStatus ? ["history"] : [])],
               ...(options.hostAppearance && { appearance: {
                 fields: ["uiFont", "codeFont", "bodyFont", "reading"],
                 resources: [{ id: "reading", kind: "font", path: "reading.ttf" }, { id: "broken", kind: "font", path: "view/app.js" }]
@@ -363,8 +363,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                 { id: "task-inspection", title: "Inspect this task", position: "composer.header", view: "task-view", inline: true },
                 { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" },
                 ...(options.liveStatus ? [
-                  { id: "current-label", title: "Waiting", position: "statusbar.trailing", kind: "status", liveStatus: true },
-                  { id: "current-page", title: "Open", position: "statusbar", kind: "button", view: "task-view", liveStatus: true },
+                  { id: "current-label", title: "Waiting", position: "statusbar.trailing", kind: "status", liveStatus: true,
+                    ...(options.remoteStatus && { remoteSessions: true }) },
+                  { id: "current-page", title: "Open", position: "statusbar", kind: "button", view: "task-view", liveStatus: true,
+                    ...(options.remoteStatus && { remoteSessions: true, presentation: "popover" }) },
                   { id: "blocked-page", title: "Disabled task view", position: "statusbar", kind: "button", view: "task-view", liveStatus: true },
                   { id: "hidden-page", title: "Hidden task view", position: "statusbar", kind: "button", view: "task-view", liveStatus: true }
                 ] : []),
@@ -431,7 +433,7 @@ const active = new Map();
 joko.onHostMessage(async message => {
   if (message.type !== "ui-consumers" || !message.consumers.length) return;
   const updates = message.consumers.map(({ id, ...target }) => {
-    const state = id === "current-label" ? { title: "Visible task " + target.sessionId }
+    const state = id === "current-label" ? { title: "Visible task " + target.sessionId + (target.deviceId ? " on " + target.deviceId : "") }
       : id === "current-page" ? { title: "View visible task" }
       : id === "blocked-page" ? { disabled: true } : { visible: false };
     return { id, target, state };
@@ -491,6 +493,7 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
       writeFile(join(task, "main.js"), [
         'const output = document.querySelector("output");',
         'output.value = window.joko?.taskContext?.sessionId ?? "missing";',
+        'if (window.joko?.taskContext?.deviceId) output.value = JSON.stringify(window.joko.taskContext);',
         'if (window.joko?.input) output.value += ":" + JSON.stringify(window.joko.input);',
         'window.joko?.taskContext?.presentation?.then(value => { output.value = value.message ? value.message.role + ":" + value.message.content : "directory:" + value.workingDir; });'
       ].join("\n")),
