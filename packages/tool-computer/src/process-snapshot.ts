@@ -83,7 +83,7 @@ export class ComputerProcessSnapshotReader {
         ...(processInfo === undefined ? {} : { identity: this.#identity(window, processInfo, workspaceCache) })
       };
     }));
-    const filtered = enriched.filter((window) => this.#matches(window, arguments_));
+    const filtered = enriched.filter((window) => matchesWindowDetails(window, arguments_, this.#platform));
     const replacement = {
       ...(directWindows === undefined ? { ...data, windows: filtered } : undefined)
     };
@@ -209,53 +209,40 @@ export class ComputerProcessSnapshotReader {
       ...(workspaceRoot === undefined ? {} : { workspace_root: workspaceRoot })
     };
   }
+}
 
-  #matches(
-    window: Readonly<Record<string, unknown>>,
-    arguments_: Readonly<Record<string, unknown>>
-  ): boolean {
-    const processInfo = isRecord(window["process"]) ? window["process"] : undefined;
-    const identity = isRecord(window["identity"]) ? window["identity"] : undefined;
-    const query = normalizedFilter(arguments_["query"]);
-    if (query !== undefined && !JSON.stringify(window).toLowerCase().includes(query)) return false;
-    const processName = normalizedFilter(arguments_["process_name"]);
-    if (processName !== undefined) {
-      const candidates = [
-        window["process_name"],
-        window["processName"],
-        window["app_name"],
-        window["application_name"],
-        processInfo?.["name"],
-        processInfo?.["command"],
-        processInfo?.["executable"]
-      ]
-        .filter((value): value is string => typeof value === "string")
-        .map((value) => value.toLowerCase());
-      if (!candidates.some((value) => value.includes(processName))) return false;
-    }
-    const workspaceRoot = typeof arguments_["workspace_root"] === "string"
-      ? arguments_["workspace_root"].trim()
-      : "";
-    if (workspaceRoot !== "") {
-      const candidates = [
-        window["workspace_root"],
-        window["workspaceRoot"],
-        window["cwd"],
-        window["executable_path"],
-        window["executablePath"],
-        processInfo?.["cwd"],
-        processInfo?.["executable"],
-        identity?.["workspace_root"]
-      ]
-        .filter((value): value is string => typeof value === "string");
-      const command = typeof processInfo?.["command"] === "string" ? processInfo["command"] : undefined;
-      if (
-        !candidates.some((candidate) => sameOrChildPath(candidate, workspaceRoot, this.#platform))
-        && !commandContainsPath(command, workspaceRoot, this.#platform)
-      ) return false;
-    }
-    return true;
+// Host-side filters apply to the same visible values on native and X11 reads.
+// A window's title or application label does not establish process ownership.
+export function matchesWindowDetails(
+  window: Readonly<Record<string, unknown>>,
+  args: Readonly<Record<string, unknown>>,
+  platform: ComputerHostPlatform
+): boolean {
+  const proc = isRecord(window["process"]) ? window["process"] : undefined;
+  const identity = isRecord(window["identity"]) ? window["identity"] : undefined;
+  const name = proc?.["name"] ?? window["process_name"];
+  const executable = proc?.["executable"] ?? window["executable_path"];
+  const command = typeof proc?.["command"] === "string" ? proc["command"] : undefined;
+  const query = normalizedFilter(args["query"]);
+  if (query !== undefined) {
+    const values = [
+      window["window_id"], window["pid"], window["title"], window["app_name"], window["wm_class"],
+      proc?.["pid"], proc?.["parent_pid"], name, command, proc?.["cwd"], executable,
+      identity?.["kind"], identity?.["workspace_root"], ...(Array.isArray(identity?.["labels"]) ? identity["labels"] : [])
+    ].filter(value => typeof value === "number" || typeof value === "string");
+    if (!values.join(" ").toLowerCase().includes(query)) return false;
   }
+  const processName = normalizedFilter(args["process_name"]);
+  if (processName !== undefined) {
+    const basename = typeof executable === "string" ? pathApi(platform).basename(executable) : undefined;
+    if (![name, command, basename].some(value => typeof value === "string" && value.toLowerCase().includes(processName))) return false;
+  }
+  const root = args["workspace_root"];
+  if (typeof root !== "string" || root.trim() === "") return true;
+  const workspace = platform !== "win32" && root.startsWith("/") ? root : root.trim();
+  return [proc?.["cwd"], executable, identity?.["workspace_root"]].some(candidate =>
+    typeof candidate === "string" && candidate.trim() !== "" && sameOrChildPath(candidate, workspace, platform)
+  ) || commandContainsPath(command, workspace, platform);
 }
 
 function parsePosixProcesses(output: string, platform: ComputerHostPlatform): readonly ProcessSnapshotEntry[] {
@@ -356,17 +343,20 @@ function sameOrChildPath(candidate: string, parent: string, platform: ComputerHo
 
 function commandContainsPath(command: string | undefined, parent: string, platform: ComputerHostPlatform): boolean {
   if (command === undefined) return false;
-  const normalizedCommand = comparePath(command, platform).replaceAll("\\", "/");
-  const normalizedParent = comparePath(pathApi(platform).resolve(parent), platform).replaceAll("\\", "/");
+  const normalize = (value: string) => platform === "win32" ? value.toLowerCase().replaceAll("\\", "/") : value;
+  const normalizedCommand = normalize(command);
+  const normalizedParent = normalize(pathApi(platform).resolve(parent));
   for (let at = normalizedCommand.indexOf(normalizedParent); at >= 0; at = normalizedCommand.indexOf(normalizedParent, at + 1)) {
     const before = normalizedCommand[at - 1] ?? " ";
     const after = normalizedCommand[at + normalizedParent.length] ?? " ";
-    if (/[\s='"(]/u.test(before) && (normalizedParent.endsWith("/") || /[\s/'")]/u.test(after))) return true;
+    if (before === '"' || before === "'") {
+      if (after === before || after === "/" || normalizedParent.endsWith("/")) return true;
+    } else if (/[\s=(]/u.test(before) && (normalizedParent.endsWith("/") || /[\s/'")]/u.test(after))) return true;
   }
   return false;
 }
 
-function redactProcessCommand(command: string): string {
+export function redactProcessCommand(command: string): string {
   const redacted = command
     .replace(/\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/giu, "$1[credentials]@")
     .replace(/\b([A-Za-z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|API_KEY)[A-Za-z_]*)=([^\s]+)/giu, "$1=[redacted]")

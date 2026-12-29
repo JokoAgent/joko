@@ -136,6 +136,22 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
     expect(parsed.windows[2]!.pid).toBeUndefined();
   });
 
+  it("filters by a bounded workspace path and searches only public X11 process values", async () => {
+    const snapshot = JSON.parse(EWMH_SNAPSHOT);
+    snapshot.Processes[1].CommandLine = "/usr/bin/firefox --profile=/home/ada/project-extra --token topsecret";
+    const run = vi.fn(async () => ({
+      stdout: JSON.stringify(snapshot), stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 0, signal: null
+    }));
+    const windows = (args: Record<string, unknown>) => callLinuxX11ComputerFallback({ run }, "list_windows", args,
+      { platform: "linux", environment: { DISPLAY: ":0" } });
+    expect(await windows({ workspace_root: "/home/ada/project" })).toMatchObject({ windows: [{ pid: 401 }] });
+    expect(await windows({ workspace_root: "/home/ada/project-extra" })).toMatchObject({ windows: [{ pid: 402 }] });
+    expect(await windows({ query: "1002" })).toMatchObject({ windows: [{ pid: 402 }] });
+    expect(await windows({ process_name: "profile" })).toMatchObject({ windows: [{ pid: 402 }] });
+    expect(await windows({ query: "topsecret" })).toMatchObject({ windows: [] });
+    expect(JSON.stringify(await windows({}))).not.toContain("topsecret");
+  });
+
   it("falls back to wmctrl -lpGx when Python EWMH inspection fails", async () => {
     const wmctrlOutput = [
       "0x04000003  0 401   10   20 1200  800 code.Code workstation project - Visual Studio Code",

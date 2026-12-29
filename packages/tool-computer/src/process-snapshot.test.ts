@@ -53,6 +53,47 @@ describe("ComputerProcessSnapshotReader", () => {
     }));
   });
 
+  it("searches visible values without treating a schema key, directory or app label as a process", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "win32",
+      runner: runnerReturning(result(JSON.stringify([
+        { ProcessId: 7, Name: "editor.exe", ExecutablePath: "C:\\marked\\editor.exe" },
+        { ProcessId: 8, Name: "marked.exe", CommandLine: "marked.exe --port=8123" }
+      ])))
+    });
+    const data = { windows: [
+      { pid: 7, window_id: 9123, app_name: "Marked", title: "marked.exe", other: "confidential-field" },
+      { pid: 8, window_id: 456, title: "Office" }
+    ] };
+    for (const query of ["window_id", "parent_pid", "confidential-field"]) {
+      expect(await reader.enrichAndFilter(data, { query })).toMatchObject({ windows: [] });
+    }
+    for (const query of ["9123", "editor.exe"]) {
+      expect(await reader.enrichAndFilter(data, { query })).toMatchObject({ windows: [{ pid: 7 }] });
+    }
+    for (const query of ["123", "MARKED.EXE"]) {
+      expect(await reader.enrichAndFilter(data, { query })).toMatchObject({ windows: [{ pid: 7 }, { pid: 8 }] });
+    }
+    for (const process_name of ["marked", "8123"]) {
+      expect(await reader.enrichAndFilter(data, { process_name })).toMatchObject({ windows: [{ pid: 8 }] });
+    }
+  });
+
+  it("keeps literal POSIX workspace paths and never includes a similarly named directory", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "darwin",
+      runner: runnerReturning(result([
+        "7 1 /bin/edit /repo/project/file", "8 1 /bin/edit /repo/project-copy/file",
+        '9 1 /bin/edit "/repo/project /file"', "10 1 /bin/edit /repo\\project/file"
+      ].join("\n"))),
+      pathExists: () => false
+    });
+    const data = { windows: [7, 8, 9, 10].map(pid => ({ pid })) };
+    expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/project " })).toMatchObject({ windows: [{ pid: 9 }] });
+    expect(await reader.enrichAndFilter(data, { workspace_root: "/repo\\project" })).toMatchObject({ windows: [{ pid: 10 }] });
+    expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/project" })).toMatchObject({ windows: [{ pid: 7 }] });
+  });
+
   it("marks process-filter enrichment unavailable instead of matching unverified data", async () => {
     const reader = new ComputerProcessSnapshotReader({
       platform: "linux",

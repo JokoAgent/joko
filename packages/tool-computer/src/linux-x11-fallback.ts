@@ -1,4 +1,5 @@
 import type { ComputerCommandRunner } from "./process-runner.js";
+import { matchesWindowDetails, redactProcessCommand } from "./process-snapshot.js";
 import type { ComputerWindowsFallbackTool } from "./windows-fallback.js";
 
 export const LINUX_X11_EWMH_FALLBACK_SOURCE = "linux_x11_ewmh_fallback";
@@ -452,7 +453,7 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
       pid,
       ...(Number.isInteger(parentPid) && parentPid > 0 ? { parent_pid: parentPid } : {}),
       ...(typeof row["Name"] === "string" && row["Name"].length > 0 ? { name: row["Name"] } : {}),
-      ...(typeof row["CommandLine"] === "string" && row["CommandLine"].length > 0 ? { command: row["CommandLine"] } : {}),
+      ...(typeof row["CommandLine"] === "string" && row["CommandLine"].length > 0 ? { command: redactProcessCommand(row["CommandLine"]) } : {}),
       ...(typeof row["ExecutablePath"] === "string" && row["ExecutablePath"].length > 0 ? { executable: row["ExecutablePath"] } : {}),
       ...(typeof row["Cwd"] === "string" && row["Cwd"].length > 0 ? { cwd: row["Cwd"] } : {})
     });
@@ -679,45 +680,10 @@ function filterLinuxX11Windows(
     ? arguments_["pid"]
     : undefined;
   const onScreenOnly = arguments_["on_screen_only"] === true;
-  const query = typeof arguments_["query"] === "string" ? arguments_["query"].trim().toLowerCase() : "";
-  const processName = typeof arguments_["process_name"] === "string" ? arguments_["process_name"].trim().toLowerCase() : "";
-  const workspaceRoot = typeof arguments_["workspace_root"] === "string" ? arguments_["workspace_root"].trim() : "";
-
-  return windows.filter((window) => {
-    if (pid !== undefined && window.pid !== pid) return false;
-    if (onScreenOnly && !window.is_on_screen) return false;
-    if (query) {
-      const haystack = [
-        window.title,
-        window.app_name,
-        window.wm_class,
-        window.process?.name,
-        window.process?.command,
-        window.process?.cwd,
-        window.process?.executable
-      ].filter((value): value is string => typeof value === "string").join(" ").toLowerCase();
-      if (!haystack.includes(query)) return false;
-    }
-    if (processName) {
-      const names = [
-        window.app_name,
-        window.wm_class,
-        window.process?.name,
-        window.process?.executable?.split("/").at(-1)
-      ].filter((value): value is string => typeof value === "string").map((value) => value.toLowerCase());
-      if (!names.some((value) => value.includes(processName))) return false;
-    }
-    if (workspaceRoot) {
-      const normRoot = workspaceRoot.replace(/\/+$/u, "");
-      const paths = [window.process?.cwd, window.process?.executable]
-        .filter((value): value is string => typeof value === "string" && value.length > 0);
-      const command = window.process?.command ?? "";
-      const matchedPath = paths.some((candidate) => candidate === normRoot || candidate.startsWith(`${normRoot}/`));
-      const matchedCmd = command.includes(normRoot);
-      if (!matchedPath && !matchedCmd) return false;
-    }
-    return true;
-  });
+  return windows.filter((window) =>
+    (pid === undefined || window.pid === pid) && (!onScreenOnly || window.is_on_screen)
+    && matchesWindowDetails({ ...window }, arguments_, "linux")
+  );
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
