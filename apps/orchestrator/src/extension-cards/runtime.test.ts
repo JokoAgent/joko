@@ -243,7 +243,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           if (message.arguments.prices) {
             const snapshot = await joko.modelPrices.quote({ models: ["openai/gpt-5.5"] });
             return { ok: true, result: { source: snapshot.source, overrides: !!snapshot.capabilities?.userOverrides,
-              usage: !!joko.usage, quotes: snapshot.quotes.map(row => row.model) } };
+              usage: !!joko.usage, info: !!joko.providerInfo, quotes: snapshot.quotes.map(row => row.model) } };
+          }
+          if (message.arguments.info) {
+            const info = await joko.providerInfo.inspect({ providerId: message.arguments.info }, message.callId);
+            return { ok: true, result: { info } };
           }
           if (message.arguments.quota) {
             try {
@@ -351,7 +355,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     imageModels: () => [{ id: "image-model", providerId: "image-provider" }],
     providerUsage: { request: async (owner, input) => {
       owner.assertCurrent(); usageCalls.push({ source: owner.sourceSessionId, backend: owner.backendId, input });
-      if (usageCalls.length === 2) usageGranted = false;
+      if (usageCalls.length === 3) usageGranted = false;
       return { ok: true, result: { status: "unavailable" as const } };
     } },
     deviceSync: { setActive: syncActive, invalidatePlugin: syncInvalidated, request: async (extensionId, input, signal, current) => {
@@ -452,9 +456,13 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(await readQuota()).toEqual({ quota: { status: "unavailable" },
       methods: ["getSubscriptionUsage", "getProviderUsageHistory", "getProviderGroup", "getSessionQuota"] });
     expect(usageCalls).toEqual([{ source: "task", backend: "runtime", input: { type: "provider-usage", kind: "getSessionQuota", args: { sessionId: "task" } } }]);
+    expect((await provider.callTool("sync", { info: "provider" }, undefined, context)).structuredContent)
+      .toEqual({ info: { status: "unavailable" } });
+    expect(usageCalls[1]).toMatchObject({ source: "task", backend: "runtime", input: { type: "provider-usage",
+      kind: "inspectProvider", args: { providerId: "provider" }, callId: expect.any(String) } });
     expect(await readQuota()).toEqual({ code: "PERMISSION_DENIED" });
     expect(await readQuota()).toEqual({ code: "PERMISSION_DENIED" });
-    expect(usageCalls).toHaveLength(2); usageGranted = true;
+    expect(usageCalls).toHaveLength(3); usageGranted = true;
     expect(syncActive).toHaveBeenCalledWith(true);
     expect(await runtime.deliverDeviceSync(id, { type: "device-sync-request", requestId: "encrypted-request", data: { note: "opaque" } }, new AbortController().signal, () => {})).toBe(true);
     await vi.waitFor(() => expect(syncRequests).toContainEqual({ type: "device-sync-request", op: "reply", requestId: "encrypted-request", data: { received: { note: "opaque" } } }));
@@ -687,8 +695,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     await vi.waitFor(() => expect(providers.has(`${alternateId}-runtime`)).toBe(true));
     const alternateProvider = providers.get(`${alternateId}-runtime`)!;
     expect((await alternateProvider.callTool("sync", { prices: true }, undefined, context)).structuredContent)
-      .toEqual({ source: "model-registry", overrides: false, usage: false, quotes: ["openai/gpt-5.5"] });
-    expect(usageCalls).toHaveLength(2);
+      .toEqual({ source: "model-registry", overrides: false, usage: false, info: false, quotes: ["openai/gpt-5.5"] });
+    expect(usageCalls).toHaveLength(3);
     const discover = await mail.previewMail(mailRequest, owner);
     expect(discover).toMatchObject({ supported: true, error: "MAIL_PROVIDER_AMBIGUOUS", messageJson: "" });
     expect(discover.readerChoices.map(choice => choice.displayName).sort()).toEqual(["Alternate mail", "Fixture mail"]);

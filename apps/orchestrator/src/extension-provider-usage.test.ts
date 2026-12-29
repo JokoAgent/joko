@@ -25,12 +25,15 @@ function fixture() {
   const quotaTask = vi.fn((id: string) => id === task.id ? task : undefined);
   const priceOverrides = vi.fn(() => [{ providerId: "provider", modelId: "model", agents: ["pi"],
     override: { values: { currencyCode: "CNY" as const, input: 20, output: 100 } } }]);
-  const api = new ExtensionProviderUsage({ priceOverrides, groups: { scriptDevices, scriptUsage, taskMember: () => undefined,
-    sources: () => [source], ownerTaskQuota }, home: { insights: vi.fn() }, quotaTask, captureOrigin: () => origin });
+  const taskModels = { list: vi.fn(), binding: vi.fn() };
+  const store = { snapshot: vi.fn(({ backendId, providerId }) => ({ backendId, providerId, revision: 1n, cleanup: [] })) };
+  const insights = vi.fn();
+  const api = new ExtensionProviderUsage({ priceOverrides, groups: { scriptDevices, scriptUsage, store, taskModels, taskMember: () => undefined,
+    sources: () => [source], ownerTaskQuota }, home: { insights }, quotaTask, captureOrigin: () => origin });
   const owner = { backendId: source.backendId, assertCurrent: vi.fn(), signal: new AbortController().signal,
     sourceSessionId: task.id, sourceInput: { id: "input", attemptId: "attempt", runId: "run" } };
   const call = (kind: string, args: object) => api.request(owner, { type: "provider-usage", kind, args });
-  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner };
+  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner, taskModels, store, insights };
 }
 
 it("projects the four approved plugin reads without credentials, private identities or mutation privileges", async () => {
@@ -86,6 +89,63 @@ it("quotes public model prices with aliases, dated bands, independent fast and o
     result: { quotes: [{ model: "unknown", quotes: [] }] }
   });
   expect(quoteExtensionModels(request("invalid"))).toEqual({ ok: false, errorCode: "INVALID_REQUEST" });
+});
+
+it("inspects only the selected account's public plan, model windows, balances and freshness", async () => {
+  const { call, source, task, ownerTaskQuota, account } = fixture();
+  Object.assign(source, { models: [{ modelId: "model" }] });
+  Object.assign(account, {
+    buckets: [
+      { id: "model", primaryWindow: { usedPercent: 33, windowMinutes: 300 }, secondaryWindow: { usedPercent: 99, windowMinutes: 10080 } },
+      { id: "other", primaryWindow: { usedPercent: 66, windowMinutes: 300 } }
+    ],
+    modelWindows: [{ modelId: "model", displayName: "private-name", window: { windowMinutes: 120, usedPercent: 90 } }],
+    credits: { balance: "4.5", observedAt: account.observedAt }
+  });
+  const args = { providerId: "provider", sessionId: task.id, modelId: "model" };
+  const result = await call("inspectProvider", args);
+  expect(result).toMatchObject({ ok: true, result: { providerId: "provider", connected: true, topology: "local",
+    accessKind: "subscription", billingMode: "subscription", plan: { label: "Plus", type: "plus", tier: null },
+    quota: { status: "available", balances: [{ currency: "credits", remaining: 4.5 }], windows: [
+      { id: "five_hour", remainingPercent: 67 }, { id: "seven_day", remainingPercent: 1 }, { id: "scoped", remainingPercent: 10, scoped: true }
+    ] } } });
+  expect(JSON.stringify(result)).not.toMatch(/private-|sourceKey|nodeId|accountId|backendId|nativeSessionId/u);
+  expect(await call("inspectProvider", { ...args, sessionId: "guest" })).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+  expect(await call("inspectProvider", { ...args, modelId: "other" })).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+  expect(ownerTaskQuota).toHaveBeenCalledTimes(1);
+  Object.assign(account, { planType: "private-account", observedAt: Date.now() - 3_600_000 });
+  expect(await call("inspectProvider", args)).toMatchObject({ result: { plan: null, quota: { status: "stale" } } });
+  ownerTaskQuota.mockImplementationOnce(async () => { Object.assign(source, { subscriptionSourceKey: "changed" }); return account; });
+  expect(await call("inspectProvider", args)).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+});
+
+it("does not choose an account for an ambiguous model group or a hidden share", async () => {
+  const { call, source, task, ownerTaskQuota, taskModels, insights } = fixture();
+  Object.assign(source, { models: [{ modelId: "first" }, { modelId: "second" }] });
+  const candidates = ["first", "second"].map(modelId => ({ source: { sourceKey: source.key, backendId: source.backendId,
+    providerId: source.providerId, modelId }, disabled: false }));
+  taskModels.list.mockReturnValue({ config: { revision: 1n, groups: [{ groupId: "models", candidates }] }, automaticGroups: [] });
+  expect(await call("inspectProvider", { providerId: "models" })).toMatchObject({ result: {
+    topology: "group", connected: true, billingMode: "unknown", quota: null
+  } });
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
+  expect(await call("inspectProvider", { providerId: "models", modelId: "first" })).toMatchObject({ result: {
+    topology: "group", connected: true, plan: { type: "plus" }
+  } });
+  Object.assign(source, { kind: "share", received: { joinId: "private-join" }, models: [{ modelId: "model" }] });
+  const query = { sessionId: task.id, providerId: task.providerId };
+  const quota = { quotaStatus: "ready", accounts: [{ state: "unlimited" }] };
+  for (const hidden of [{ visibility: { quota: false } }, { visibility: { quota: true }, quotaPartial: true },
+    { visibility: { quota: true }, accounts: [...quota.accounts, ...quota.accounts] }]) {
+    insights.mockResolvedValueOnce({ ...quota, ...hidden });
+    expect(await call("inspectProvider", query)).toMatchObject({ result: {
+      topology: "shared", plan: null, quota: { status: "unavailable", windows: [] }
+    } });
+  }
+  insights.mockResolvedValueOnce({ ...quota, visibility: { quota: true } });
+  expect(await call("inspectProvider", query)).toMatchObject({ result: { quota: { status: "unlimited" } } });
+  expect(insights).toHaveBeenCalledWith("private-join", false, expect.objectContaining({ deviceId: "controller" }));
+  expect(ownerTaskQuota).toHaveBeenCalledTimes(1);
 });
 
 it("pins a paired plugin read to the original task controller and drops a late response on revocation", async () => {

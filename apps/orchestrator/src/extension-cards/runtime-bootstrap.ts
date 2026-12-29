@@ -110,6 +110,11 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       if (!response.ok) throw Object.assign(new Error("Model prices unavailable."), { code: response.errorCode });
       return response.result;
     } }) } : {}),
+    ...(capabilities.usage ? { providerInfo: Object.freeze({ inspect: async (args, callId) => {
+      const response = await request({ type: "provider-usage", kind: "inspectProvider", args, callId });
+      if (!response.ok) throw Object.assign(new Error("Provider information unavailable."), { code: response.errorCode });
+      return response.result;
+    } }) } : {}),
     ...(capabilities.usage ? { usage: Object.freeze(Object.fromEntries(["getSubscriptionUsage", "getProviderUsageHistory", "getProviderGroup", "getSessionQuota"].map(kind => [kind, async (args = {}, callId) => {
       const response = await request({ type: "provider-usage", kind, args, callId });
       if (!response.ok) throw Object.assign(new Error("Provider usage unavailable."), { code: response.errorCode });

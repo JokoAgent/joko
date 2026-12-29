@@ -147,6 +147,22 @@ function pairedFixture() {
 }
 
 describe("paired Provider script reads", () => {
+  it("binds a plugin account snapshot to the authorized controller, task backend and original read grant", async () => {
+    const { devices, state, service, dispatch, schedule } = pairedFixture();
+    const origin = { signal: new AbortController().signal, schedule, controllerDeviceId: "controller", assertCurrent() {} };
+    const route = devices.usageDevice("peer", undefined, "sub", origin);
+    expect(route).toEqual({ backendId: "paired-pi", deviceId: "peer" });
+    expect(devices.usageDevice(undefined, "paired-pi", "sub", origin)).toEqual(route);
+    expect(() => devices.usageDevice("peer", "moved", "sub", origin)).toThrow();
+    expect(() => devices.usageDevice("peer", undefined, "sub", { ...origin, controllerDeviceId: "other" })).toThrow();
+    expect(() => devices.usageDevice("peer", undefined, "disabled", origin)).toThrow();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await devices.usageAccount("peer", "sub", origin)).toMatchObject({ providerId: "sub", planType: "pro", primaryWindow: { usedPercent: 33 } });
+    state.revokeAfterRead = true;
+    await expect(devices.usageAccount("peer", "sub", origin)).rejects.toThrow();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await service.retire();
+  });
   it("binds member changes to the exact owner and grant without granting mutations to an authorized script", async () => {
     const { devices, host, send, dispatch, state } = pairedFixture();
     const context = { schedule: { backendId: "pi" }, controllerDeviceId: "controller", signal: new AbortController().signal, assertCurrent() {} };

@@ -247,7 +247,32 @@ export class ScheduleScriptDevices {
     return { scope: "device", deviceId, ...providerShareChangeView(request, receipt) };
   }
 
+  /** Resolve the physical device from the same authorized directory used by
+   * scheduled reads. Never substitute a different Backend on that computer. */
+  usageDevice(device: string | undefined, backend: string | undefined, providerId: string, context: ProviderReadContext) {
+    const matches = this.#routes(context.schedule.backendId).filter(entry => (!device || entry.source.targetDeviceId === device)
+      && (!backend || entry.backendId === backend)
+      && (context.controllerDeviceId === undefined || entry.source.controllerDeviceId === context.controllerDeviceId));
+    if (!device && !backend || matches.length !== 1) unavailable();
+    const deviceId = matches[0]!.source.targetDeviceId;
+    const { entry } = this.#select(deviceId, providerId, context);
+    if (entry.backendId !== matches[0]!.backendId) unavailable();
+    this.sources.captureProviderScriptReader(entry.backendId);
+    return { backendId: entry.backendId, deviceId };
+  }
+
+  async usageAccount(deviceId: string, providerId: string, context: ProviderReadContext) {
+    const { result } = await this.#read(deviceId, "usage.get_subscription_usage", providerId, undefined, context);
+    if (result.case !== "subscriptions" || result.value.accounts.length > 1) unavailable();
+    return result.value.accounts[0];
+  }
+
   async read(deviceId: string, method: string, providerId: string | undefined, memberId: string | undefined, context: ProviderReadContext) {
+    const { view } = await this.#read(deviceId, method, providerId, memberId, context);
+    return { scope: "device", deviceId, ...view };
+  }
+
+  async #read(deviceId: string, method: string, providerId: string | undefined, memberId: string | undefined, context: ProviderReadContext) {
     const { entry, providers } = this.#select(deviceId, providerId, context);
     let query: ReadQuery;
     switch (method) {
@@ -267,6 +292,6 @@ export class ScheduleScriptDevices {
     const response = await read(request, context.signal);
     context.assertCurrent();
     context.signal.throwIfAborted();
-    return { scope: "device", deviceId, ...resultView(request, response) as object };
+    return { view: resultView(request, response) as object, result: response.result };
   }
 }

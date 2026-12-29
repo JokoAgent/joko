@@ -1,18 +1,13 @@
-import type { SessionDescriptor } from "@joko/core";
 import { z } from "zod";
 import type { ExtensionTaskOwner, ExtensionTaskSourceInput } from "./extension-tasks.js";
 import { quoteExtensionModels, type ExtensionPriceOverride } from "./extension-model-prices.js";
-import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
-import type { ProviderSharingHome } from "./provider-sharing-home.js";
+import { inspectExtensionProvider, inspectProviderArgs, type ProviderInfoServices } from "./extension-provider-info.js";
 import { isLocalScriptDevice, safeUsageId, type ProviderReadContext } from "./schedule-script-usage.js";
 import { readHelperTaskQuota } from "./session-helper-task-quota.js";
 
 type UsageOwner = Pick<ExtensionTaskOwner, "signal" | "assertCurrent" | "sourceSessionId" | "sourceInput"> &
   { readonly backendId: string };
-interface UsageServices {
-  readonly groups: Pick<ProviderGroupRuntime, "scriptUsage" | "scriptDevices" | "taskMember" | "sources" | "ownerTaskQuota">;
-  readonly home: Pick<ProviderSharingHome, "insights">;
-  quotaTask(id: string): SessionDescriptor | undefined;
+interface UsageServices extends ProviderInfoServices {
   priceOverrides(backendId: string): readonly ExtensionPriceOverride[];
   captureOrigin(id: string, input: ExtensionTaskSourceInput): { connection: { deviceId: string }; assertCurrent(): void };
 }
@@ -25,6 +20,7 @@ const envelope = z.strictObject({
   callId: z.string().min(1).max(256).optional()
 });
 const request = z.discriminatedUnion("kind", [
+  envelope.extend({ kind: z.literal("inspectProvider"), args: inspectProviderArgs }),
   envelope.extend({ kind: z.literal("getSubscriptionUsage"), args: selector.partial() }),
   envelope.extend({ kind: z.literal("getProviderUsageHistory"), args: selector }),
   envelope.extend({ kind: z.literal("getProviderGroup"), args: selector }),
@@ -59,6 +55,10 @@ export class ExtensionProviderUsage {
       const parsed = request.safeParse(input);
       if (!parsed.success) return { ok: false, errorCode: "INVALID_REQUEST" };
       const { kind, args } = parsed.data;
+      if (kind === "inspectProvider") {
+        const result = await inspectExtensionProvider(args, this.services, context);
+        assertCurrent(); return { ok: true, result };
+      }
       if (kind === "getSessionQuota") {
         const result = await readHelperTaskQuota(() => quotaTask(args.sessionId), groups, home, {
           assertCurrent, signal, deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId
