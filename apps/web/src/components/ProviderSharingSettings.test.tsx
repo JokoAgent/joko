@@ -700,9 +700,11 @@ it("previews the member's seven-day model limits and saves only the current memb
   });
   for (const invalid of ["", "0", "50.5", "101"]) {
     await edit(invalid);
+    expect(field.value).toBe(invalid);
     expect(button(container, "Save model access").disabled).toBe(true);
   }
-  await edit("80");
+  await edit("080");
+  expect(field.value).toBe("080");
   await act(async () => {
     const select = editor.querySelector("select")!;
     select.value = "small";

@@ -3,20 +3,22 @@ import { providerBudgetModelKey as key, type ProviderSharingBudgetStatus, type P
 import { randomUuid } from "../web-crypto.js";
 import { Button } from "./ui.js";
 
-export interface BudgetDraft {
+export interface BudgetDraft<Percent = number> {
   basis: "member-input-output-7d";
   enabled: boolean;
   recommendedModel: string;
-  rules: { id: string; modelId: string; maxPercent: number }[];
+  rules: { id: string; modelId: string; maxPercent: Percent }[];
 }
-export function budgetDraft(value: ProviderSharingMemberBudget): BudgetDraft {
+export function budgetDraft(value: ProviderSharingMemberBudget): BudgetDraft<string> {
   const policy = value.policy;
   return { basis: "member-input-output-7d", enabled: policy?.enabled ?? false, recommendedModel: policy?.recommendedModel ?? "",
-    rules: policy?.rules.map(({ id, modelId, maxPercent }) => ({ id, modelId, maxPercent })) ?? [] };
+    rules: policy?.rules.map(({ id, modelId, maxPercent }) => ({ id, modelId, maxPercent: String(maxPercent) })) ?? [] };
 }
-export function validBudgetDraft(value: BudgetDraft): boolean {
-  return value.rules.length <= 32 && new Set(value.rules.map(rule => key(rule.modelId))).size === value.rules.length
-    && value.rules.every(rule => !!key(rule.modelId) && Number.isInteger(rule.maxPercent) && rule.maxPercent >= 1 && rule.maxPercent <= 100);
+export function parseBudgetDraft(value: BudgetDraft<string>): BudgetDraft | undefined {
+  const rules = value.rules.map(rule => ({ ...rule, maxPercent: Number(rule.maxPercent) }));
+  if (rules.length > 32 || new Set(rules.map(rule => key(rule.modelId))).size !== rules.length
+    || rules.some(rule => !key(rule.modelId) || !Number.isInteger(rule.maxPercent) || rule.maxPercent < 1 || rule.maxPercent > 100)) return;
+  return { ...value, rules };
 }
 
 type Model = { readonly id: string; readonly name: string };
@@ -27,8 +29,8 @@ function missing(state: string | undefined, zh: boolean) {
   return state === "empty" ? zh ? "暂无用量" : "No usage yet" : zh ? "用量暂不可用" : "Usage unavailable";
 }
 export function ProviderMemberBudget({ view, value, models, disabled, zh, onChange }: {
-  readonly view: ProviderSharingMemberBudget; readonly value: BudgetDraft; readonly models: readonly Model[];
-  readonly disabled?: boolean; readonly zh: boolean; readonly onChange: (draft: BudgetDraft) => void;
+  readonly view: ProviderSharingMemberBudget; readonly value: BudgetDraft<string>; readonly models: readonly Model[];
+  readonly disabled?: boolean; readonly zh: boolean; readonly onChange: (draft: BudgetDraft<string>) => void;
 }): JSX.Element {
   if (view.clearOnly) {
     const saved = budgetDraft(view);
@@ -51,7 +53,7 @@ export function ProviderMemberBudget({ view, value, models, disabled, zh, onChan
   const next = options.find(model => !taken(model.id));
   const unavailable = (id: string, choices: readonly Model[]) => id && !choices.some(model => model.id === id)
     ? <option value={id} disabled>{id} · {zh ? "不可用" : "Unavailable"}</option> : null;
-  const update = (id: string, changes: Partial<BudgetDraft["rules"][number]>) =>
+  const update = (id: string, changes: Partial<BudgetDraft<string>["rules"][number]>) =>
     onChange({ ...value, rules: value.rules.map(rule => rule.id === id ? { ...rule, ...changes } : rule) });
   return <fieldset className="provider-member-budget" disabled={disabled}>
     <legend>{zh ? "成员模型用量限制" : "Member model limits"}</legend>
@@ -68,8 +70,9 @@ export function ProviderMemberBudget({ view, value, models, disabled, zh, onChan
     {value.rules.map(rule => {
       const total = view.status?.totalTokens;
       const used = view.modelUsage.find(row => row.modelId === key(rule.modelId))?.tokens ?? 0n;
-      const paused = Number.isInteger(rule.maxPercent) && rule.maxPercent >= 1 && rule.maxPercent < 100
-        && (total === undefined || total > 0n && used * 100n >= total * BigInt(rule.maxPercent));
+      const percent = Number(rule.maxPercent);
+      const paused = Number.isInteger(percent) && percent >= 1 && percent < 100
+        && (total === undefined || total > 0n && used * 100n >= total * BigInt(percent));
       return <div key={rule.id} className="provider-member-rule">
         <label>{zh ? "受限模型" : "Limited model"}
           <select value={rule.modelId} onChange={event => update(rule.id, { modelId: event.target.value })}>
@@ -78,8 +81,8 @@ export function ProviderMemberBudget({ view, value, models, disabled, zh, onChan
           </select>
         </label>
         <label>{zh ? "占比上限 (%)" : "Limit (%)"}
-          <input type="number" min={1} max={100} step={1} required value={rule.maxPercent || ""}
-            onChange={event => update(rule.id, { maxPercent: Number(event.target.value) })} />
+          <input type="number" min={1} max={100} step={1} required value={rule.maxPercent}
+            onChange={event => update(rule.id, { maxPercent: event.target.value })} />
         </label>
         <p className="provider-budget-reading" aria-live="polite">
           {total ? (zh ? "当前占比 " : "Current share ") + (Number(used) / Number(total) * 100).toFixed(2) + "%" : missing(view.status?.state, zh)}
@@ -92,14 +95,14 @@ export function ProviderMemberBudget({ view, value, models, disabled, zh, onChan
       </div>;
     })}
     <Button type="button" disabled={disabled || !next || value.rules.length >= 32} onClick={() => {
-      if (next) onChange({ ...value, rules: [...value.rules, { id: randomUuid(), modelId: next.id, maxPercent: 30 }] });
+      if (next) onChange({ ...value, rules: [...value.rules, { id: randomUuid(), modelId: next.id, maxPercent: "30" }] });
     }}>{zh ? "添加模型限制" : "Add model limit"}</Button>
     <label><input type="checkbox" checked={value.enabled} disabled={disabled || !value.rules.length && !value.enabled}
       onChange={event => onChange({ ...value, enabled: event.target.checked })} />{zh ? "启用占比限制" : "Enforce model limits"}</label>
     <p>{value.enabled ? zh ? "达到上限或用量不可用时暂停该模型。100% 不限制。" :
       "A model pauses at its limit or if usage is unavailable. At 100%, only access permissions apply."
       : zh ? "关闭时保留草稿，成员可继续使用已授权的模型。" : "Limits are saved as a draft while enforcement is off."}</p>
-    {!validBudgetDraft(value) && <p role="alert">{zh ? "每个模型限一条规则，请输入 1 至 100 的整数。" : "Use one limit per model and whole percentages from 1 to 100."}</p>}
+    {!parseBudgetDraft(value) && <p role="alert">{zh ? "每个模型限一条规则，请输入 1 至 100 的整数。" : "Use one limit per model and whole percentages from 1 to 100."}</p>}
   </fieldset>;
 }
 

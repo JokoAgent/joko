@@ -1,6 +1,6 @@
 import { useId, useState, type JSX } from "react";
 import type { ProviderSharingMemberBudget } from "@joko/contracts";
-import { budgetDraft, ProviderMemberBudget, validBudgetDraft, type BudgetDraft } from "./ProviderMemberBudget.js";
+import { budgetDraft, parseBudgetDraft, ProviderMemberBudget, type BudgetDraft } from "./ProviderMemberBudget.js";
 import { Button } from "./ui.js";
 import "./provider-sharing.css";
 
@@ -21,10 +21,11 @@ export function RemoteModelAccessEditor({ models, selected, providerSelected, me
   const available = [...models, ...(draft ?? []).filter(id => !models.some(model => model.id === id)).map(id => ({ id, name: id }))];
   const allowed = (id: string) => !member || providerSelected === undefined || providerSelected.includes(id);
   const rows = available.filter(model => `${model.name} ${model.id}`.toLowerCase().includes(search.toLowerCase()));
-  const [policy, setPolicy] = useState<BudgetDraft>();
+  const [policy, setPolicy] = useState<BudgetDraft<string>>();
   const initial = member && budget ? budgetDraft(budget) : undefined;
-  const change = initial && policy && JSON.stringify(initial) !== JSON.stringify(policy) ? policy : undefined;
-  const canSave = !disabled && (!change || validBudgetDraft(change)) && (!!change || JSON.stringify(draft) !== JSON.stringify(selected));
+  const parsed = initial && policy && parseBudgetDraft(policy);
+  const change = initial && parsed && JSON.stringify(parseBudgetDraft(initial)) !== JSON.stringify(parsed) ? parsed : undefined;
+  const canSave = !disabled && (!initial || !policy || !!parsed) && (!!change || JSON.stringify(draft) !== JSON.stringify(selected));
   return <details className="remote-model-access"><summary>{zh ? "模型访问权限" : "Model access"}</summary>
     <p>{member ? zh ? "此成员可用的模型还受供应方的选择限制。" : "This member can use the intersection with the Provider's selection."
       : zh ? "限制所有远端调用及分享成员可用的模型。" : "Choose models available to remote calls and shared members."}</p>
