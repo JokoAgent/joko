@@ -198,8 +198,33 @@ it("does not choose an account for an ambiguous model group or a hidden share", 
   }
   insights.mockResolvedValueOnce({ ...quota, visibility: { quota: true } });
   expect(await call("inspectProvider", query)).toMatchObject({ result: { quota: { status: "unlimited" } } });
-  expect(insights).toHaveBeenCalledWith("private-join", false, expect.objectContaining({ deviceId: "controller" }));
+  expect(insights).toHaveBeenCalledWith("private-join", false, expect.objectContaining({ deviceId: "controller" }), { singleAccountOnly: true });
   expect(ownerTaskQuota).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a shared group's single account out of task and plugin quota before and after the membership read", async () => {
+  const { call, source, task, ownerTaskQuota, insights } = fixture();
+  Object.assign(source, { kind: "share", remoteGroup: true, received: { joinId: "private-join" }, models: [{ modelId: task.modelId }] });
+  const ready = { visibility: { quota: true }, quotaStatus: "ready", accounts: [{ state: "unlimited" }] };
+  insights.mockResolvedValue(ready);
+  const inspect = () => call("inspectProvider", { sessionId: task.id, providerId: task.providerId });
+  const quota = () => call("getSessionQuota", { sessionId: task.id });
+  const unavailable = { result: { topology: "shared", plan: null, quota: { status: "unavailable", windows: [] } } };
+  expect(await inspect()).toMatchObject(unavailable);
+  expect(await quota()).toMatchObject({ result: { status: "unavailable" } });
+  expect(insights).not.toHaveBeenCalled();
+  Object.assign(source, { remoteGroup: false });
+  expect(await inspect()).toMatchObject({ result: { quota: { status: "unlimited" } } });
+  expect(await quota()).toMatchObject({ result: { status: "unlimited", source: "shared" } });
+  insights.mockImplementationOnce(async () => {
+    Object.assign(source, { remoteGroup: true });
+    return ready;
+  });
+  expect(await inspect()).toEqual({ ok: false, errorCode: "UNAVAILABLE" });
+  expect(await inspect()).toMatchObject(unavailable);
+  expect(await quota()).toMatchObject({ result: { status: "unavailable" } });
+  expect(insights).toHaveBeenCalledTimes(3);
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
 });
 
 it("pins a paired plugin read to the original task controller and drops a late response on revocation", async () => {

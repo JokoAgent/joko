@@ -780,6 +780,39 @@ it("keeps unavailable model drafts private and limits only matching models when 
   } finally { await f.close(); }
 });
 
+it("rechecks the original provider when a single-account quota request reaches a newer shared group", async () => {
+  let groupModels: readonly ProviderModel[] | undefined;
+  const unlimited = create(contract.ProviderSharingQuotaAccountSchema, { state: "unlimited" });
+  const readQuota = vi.fn(async () => [unlimited]);
+  const f = await fixture({ readQuota, resolveSharedProvider: (backendId, providerId) => {
+    if (!groupModels || providerId !== "provider") return undefined;
+    return { models: groupModels, assertCurrent() {}, catalog: create(contract.HostedAgentBackendCatalogSchema, {
+      backendId, instanceGeneration: 1n, providers: [{ providerId, remoteInvocationEnabled: true, connected: true, group: { memberCount: 1 },
+        models: groupModels.map(model => toProtoModelDescriptor(backendId, model)) }]
+    }) };
+  } });
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const share = f.sharing.list()[0]!;
+    f.sharing.setVisibility(create(contract.SetProviderShareVisibilityRequestSchema, { operationId: "allow-quota",
+      shareId: share.shareId, expectedRevision: share.revision, visibility: { quota: true } }));
+    await f.home().refresh(f.authority);
+    const single = () => f.home().insights(received.joinId, false, f.authority, { singleAccountOnly: true });
+    expect(await single()).toMatchObject({ quotaStatus: "ready", accounts: [{ state: "unlimited" }] });
+    groupModels = [f.models[0]!];
+    expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(readQuota).toHaveBeenCalledTimes(1);
+    expect(await f.home().insights(received.joinId, false, f.authority)).toMatchObject({
+      quotaStatus: "ready", accounts: [{ state: "unlimited" }]
+    });
+    groupModels = undefined;
+    readQuota.mockImplementationOnce(async () => { groupModels = [f.models[0]!]; return [unlimited]; });
+    expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(await single()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
+    expect(readQuota).toHaveBeenCalledTimes(3);
+  } finally { await f.close(); }
+});
+
 it("reads quota and only the requesting member's numeric usage on demand and fences a late quota after visibility changes", async () => {
   let release!: () => void, delayed = false;
   const readQuota = vi.fn(async () => {

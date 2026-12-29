@@ -354,7 +354,13 @@ message ProviderSharingInsights {
   ProviderSharingBudgetStatus member_budget = 9;
   ProviderSharingTokenLimitStatus member_token_limit = 10;
 }
-message ReadProviderShareInsightsRequest { string share_id = 1; bool include_usage = 2; }
+message ReadProviderShareInsightsRequest {
+  string share_id = 1;
+  bool include_usage = 2;
+  // Task and plugin views cannot identify the original account in a group,
+  // even when the issuer currently has only one visible group member.
+  bool single_account_only = 3;
+}
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }
 message GetReceivedProviderShareInsightsRequest { string join_id = 1; bool include_usage = 2; }
 message GetReceivedProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }

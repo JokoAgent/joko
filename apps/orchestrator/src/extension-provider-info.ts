@@ -108,6 +108,7 @@ function resolve(query: Query, { groups, quotaTask }: ProviderInfoServices, cont
   const peer = source.kind === "device" ? groups.scriptDevices.usageDevice(device, source.backendId, source.providerId, context) : undefined;
   const key = JSON.stringify([revision?.toString(), topology, selected, source.key, source.nodeId, source.backendId, source.providerId,
     source.controllerDeviceId, source.nativeBackendInstanceGeneration, source.subscriptionSourceKey, source.received, source.accessKind,
+    source.kind, source.remoteGroup,
     peer?.deviceId, task && [task.createdAt, task.binding, task.targetId, task.providerId, task.modelId]]);
   return { topology, connected: true, source, selected, peer, key };
 }
@@ -178,9 +179,10 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   let amounts: readonly MonetaryBalance[] | undefined, expired = false;
   if (source.kind === "share") {
     if (!source.received) return denied();
-    const view = await home.insights(source.received.joinId, false, { deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId,
-      signal: context.signal, assertCurrent: context.assertCurrent });
-    if (!source.remoteGroup && view.visibility?.quota && view.quotaStatus === "ready" && !view.quotaPartial && view.accounts.length === 1) {
+    const view = source.remoteGroup ? undefined : await home.insights(source.received.joinId, false, {
+      deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId, signal: context.signal, assertCurrent: context.assertCurrent
+    }, { singleAccountOnly: true });
+    if (view?.visibility?.quota && view.quotaStatus === "ready" && !view.quotaPartial && view.accounts.length === 1) {
       const account = view.accounts[0]!;
       unlimited = account.state === "unlimited";
       if (account.state === "ready" && account.usage) {

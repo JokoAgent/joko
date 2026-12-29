@@ -50,11 +50,13 @@ export async function readHelperTaskQuota(
     if (!providerId || !modelId) return;
     const source = groups.sources().find(row => row.backendId === backendId && row.providerId === providerId &&
       (!member || row.key === member.memberKey && row.nodeId === member.nodeId));
-    if (!source?.available || source.kind === "device" && (!source.remotelyEnabled || !task.binding.nativeSessionId ||
+    if (!source?.available || source.kind === "share" && source.remoteGroup ||
+      source.kind === "device" && (!source.remotelyEnabled || !task.binding.nativeSessionId ||
       source.controllerDeviceId !== authority.deviceId)) return;
     source.assertCurrent();
     const key = JSON.stringify([task.id, task.createdAt, task.targetId, task.backendId, task.providerId, task.modelId, task.binding,
-      member, source.key, source.nodeId, source.nativeBackendInstanceGeneration, source.subscriptionSourceKey, source.received]);
+      member, source.key, source.nodeId, source.nativeBackendInstanceGeneration, source.subscriptionSourceKey, source.received,
+      source.kind, source.accessKind, source.controllerDeviceId, source.remoteGroup]);
     return { source, key, backendId, providerId, modelId };
   };
   try {
@@ -63,7 +65,7 @@ export async function readHelperTaskQuota(
     const { source, backendId, providerId, modelId } = route;
     if (source.kind === "share") {
       if (!source.received) return unavailable;
-      const details = await home.insights(source.received.joinId, false, authority);
+      const details = await home.insights(source.received.joinId, false, authority, { singleAccountOnly: true });
       source.assertCurrent();
       if (current()?.key !== route.key || !details.visibility?.quota || details.quotaStatus !== "ready" ||
         details.quotaPartial || details.accounts.length !== 1) return unavailable;

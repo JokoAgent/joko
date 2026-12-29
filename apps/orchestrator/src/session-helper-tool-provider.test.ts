@@ -154,6 +154,22 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(await readQuota()).toMatchObject({ status: "available", source: "shared", balance: { remaining: 4.5 } });
     insights.mockResolvedValueOnce(create(contract.ProviderSharingInsightsSchema, { visibility: { quota: false }, quotaStatus: "disabled" }));
     expect(await readQuota()).toEqual({ status: "unavailable" });
+    const shared = current;
+    current = { ...shared, remoteGroup: true };
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    expect(insights).toHaveBeenCalledTimes(2);
+    current = shared;
+    insights.mockImplementationOnce(async () => {
+      current = { ...shared, remoteGroup: true };
+      return create(contract.ProviderSharingInsightsSchema, { visibility: { quota: true },
+        quotaStatus: "ready", accounts: [{ state: "unlimited" }] });
+    });
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    expect(insights).toHaveBeenCalledTimes(3);
+    expect(ownerTaskQuota).toHaveBeenCalledTimes(2);
+    current = shared;
+    expect(await readQuota()).toMatchObject({ status: "available", source: "shared", balance: { remaining: 4.5 } });
     current = source;
     const pause = { memberId, status: "pause" };
     expect(errorData(await callNested(provider, "set_provider_share_member_status", pause, { ...input(), ...context() })))

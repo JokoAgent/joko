@@ -240,8 +240,22 @@ export class ProviderSharingHost {
     const value = create(contract.ProviderSharingInsightsSchema, { visibility,
       quotaStatus: visibility.quota ? "unavailable" : "disabled", usageStatus: visibility.usage ? input.includeUsage ? "unavailable" : "not_requested" : "disabled" });
     if (visibility.quota && this.options.readQuota) {
-      try { value.accounts = [...await this.options.readQuota(share.backendId, share.providerId, signal)];
-        value.quotaStatus = value.accounts.length ? "ready" : "unavailable"; value.quotaPartial = value.accounts.some(account => !["ready", "unlimited"].includes(account.state));
+      try {
+        // A recipient catalog can lag behind an owner changing this Provider
+        // into a group. Check at the issuer before probing and after the read.
+        const eligible = () => {
+          if (!input.singleAccountOnly) return true;
+          const { catalog } = this.options.native.shareableProvider(share.backendId, share.providerId);
+          const provider = catalog.providers.find(item => item.providerId === share.providerId);
+          return !!provider && !provider.group;
+        };
+        if (eligible()) {
+          const accounts = await this.options.readQuota(share.backendId, share.providerId, signal);
+          assertCurrent();
+          if (eligible() && (!input.singleAccountOnly || accounts.length === 1)) value.accounts = [...accounts];
+        }
+        value.quotaStatus = value.accounts.length ? "ready" : "unavailable";
+        value.quotaPartial = value.accounts.some(account => !["ready", "unlimited"].includes(account.state));
       } catch { value.quotaStatus = "unavailable"; }
     }
     assertCurrent();
