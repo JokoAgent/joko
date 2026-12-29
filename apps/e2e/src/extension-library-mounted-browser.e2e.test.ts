@@ -1032,6 +1032,8 @@ describe("mounted Extension Library main-view bridge", () => {
       value => value === "Selected text received", "original task and exact untrimmed snippet received by the approved tool");
       const overlay = timeline.getByRole("button", { name: "Overlay this reply" });
       expect(await overlay.count()).toBe(1);
+      // The desktop action row is pointer-inert until its owning reply is hovered.
+      await timeline.getByText(answer, { exact: true }).hover();
       await overlay.click();
       const displayApproval = await approval(source);
       await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click();
