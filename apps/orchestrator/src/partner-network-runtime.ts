@@ -11,6 +11,7 @@ import { networkReplyLinks, networkReplyFileName, networkReplyBytes, ingestNetwo
 import { groupDeliveryArtifact, type GroupFileDelivery } from "./file-delivery.js";
 import { networkRoom, type PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
+import type { TaskGroupThread } from "./task-group-reply.js";
 import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./partner-group-runtime.js";
 import type { PartnerGroupSession } from "./partner-group-manager.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
@@ -198,6 +199,38 @@ export class PartnerNetworkRuntime {
     return { profile: work.partner, roomId: work.job.roomId, joinId: work.joinId, hostServerId: room.hostServerId,
       actorId: actor.id, ownerId: actor.ownerId, sourceMessageId: work.job.sourceMessageId, accessRevision: work.job.accessRevision.toString(),
       executionId: work.job.id, executionLease: work.job.lease.toString(), assertCurrent: () => this.#assert(work) };
+  }
+  captureTaskThread(senderId: string, partnerId: string): TaskGroupThread | undefined {
+    const owner = this.ownerTaskScope(senderId);
+    if (!owner) return;
+    const work = this.#sessions.get(senderId);
+    if (!work || work.job.kind !== "reply" || work.job.id !== owner.executionId || work.job.requesterId !== owner.ownerId) return;
+    const source = work.snapshot.messages.find(message => message.id === owner.sourceMessageId && !message.deleted);
+    const threadRootId = source && networkReplyThread(source);
+    const actor = work.snapshot.room?.members.find(member => member.kind === "partner" && member.state === "joined"
+      && member.partnerId === partnerId && member.ownerId === owner.ownerId && member.homeServerId === this.options.host.options.serverId);
+    if (!actor || !threadRootId) return;
+    owner.assertCurrent();
+    return { roomId: owner.roomId, hostServerId: owner.hostServerId, joinId: owner.joinId, ownerId: owner.ownerId,
+      threadRootId, speakerId: owner.actorId, actorId: actor.id, actorAccessRevision: actor.accessRevision.toString(),
+      executionId: owner.executionId, executionLease: owner.executionLease };
+  }
+  async publishTaskThread(thread: TaskGroupThread, request: contract.PublishPartnerNetworkActorRequest) {
+    const { host, home } = this.options;
+    const room = thread.joinId ? home.currentRoom(thread.joinId, thread.roomId)
+      : networkRoom(host.storage.get(thread.roomId), host.selfId);
+    const actor = room.members.find(member => member.id === thread.actorId && member.kind === "partner" && member.state === "joined");
+    const reply = request.threadReply;
+    if (!actor || actor.homeServerId !== host.options.serverId || actor.ownerId !== thread.ownerId
+      || actor.accessRevision.toString() !== thread.actorAccessRevision || room.hostServerId !== thread.hostServerId
+      || room.selfId !== thread.ownerId || room.state !== "active" || room.availability !== "available"
+      || request.roomId !== room.id || request.actorId !== actor.id || !reply || reply.threadRootId !== thread.threadRootId
+      || reply.mentionActorId !== thread.speakerId || reply.executionId !== thread.executionId
+      || reply.executionLease.toString() !== thread.executionLease || reply.actorAccessRevision !== actor.accessRevision) {
+      throw new ConnectError("The original group actor changed.", Code.PermissionDenied);
+    }
+    this.#lifetime.signal.throwIfAborted();
+    return thread.joinId ? home.publish(thread.joinId, request) : host.publish(request, room.selfId);
   }
   async start(): Promise<void> {
     this.options.host.storage.recover(); await this.options.lanes.recover(this.options.laneStore.lanes());

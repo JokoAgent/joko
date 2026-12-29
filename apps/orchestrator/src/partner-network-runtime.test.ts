@@ -40,6 +40,7 @@ import type { OrchestratorApplication } from "./application.js";
 import type { ModelRouteCatalog } from "./personalization-inference.js";
 import { createIdentity } from "@jokoagent/linkspan-noise";
 import { attachTestLinkspanTransport } from "./test-linkspan-transport.js";
+import { TaskGroupReplies } from "./task-group-reply.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.restoreAllMocks(); });
@@ -1462,6 +1463,68 @@ describe("Built-in conversation authority and execution", () => {
     const read = await f.foreign.media(create(contract.MediaPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, action: "read", mediaId: reply.attachments[0]!.id }), authority());
     expect(read.data).toEqual(bytes); await f.network.tick(); expect(f.host.storage.messages(f.room.id).filter(message => message.id === reply.id)).toHaveLength(1);
   }, 15_000);
+  it("limits a local thread reply to the original companion handoff and active input", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const reviewer = await f.partners.createPartner({ requestId: "network-task-reviewer", expectedDirectoryRevision: f.profiles.directoryState().revision,
+      displayName: "Reviewer", avatar: "mint-crane", templateId: "general", identitySource: "Review", description: "Reviews",
+      usesDirectoryDefaults: false, capabilities: f.partner.capabilities });
+    const room = (await f.manage("add-partner", reviewer.id)).room!;
+    const receiver = room.members.find(member => member.partnerId === reviewer.id)!;
+    await f.manage("reply-mode", "", "mentioned");
+    const root = (await f.owner.sendPartnerNetwork({ operationId: "review-root", roomId: room.id, text: "Topic" })).message!;
+    await f.network.tick(); await finished(f);
+    let active!: AdapterContext;
+    f.adapter.beforeGroupSend = async context => {
+      active = context;
+      await new Promise<void>(resolve => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+    };
+    await f.owner.sendPartnerNetwork({ operationId: "request-review", roomId: room.id, threadRootId: root.id, text: "Review this", mentions: [actor.id] });
+    await f.network.tick(); await vi.waitFor(() => expect(active).toBeDefined());
+    const sessionId = reviewer.canonicalSessionId!, senderId = active.sessionId;
+    let otherRoom = false;
+    const replies = new TaskGroupReplies(f.store, f.profiles, () => f.network, () => otherRoom
+      ? { roomId: "other", hostServerId: room.hostServerId, joinId: "" } : undefined);
+    let target!: AdapterContext;
+    let finish!: () => void;
+    const send = f.adapter.send.bind(f.adapter);
+    vi.spyOn(f.adapter, "send").mockImplementationOnce(async (input, context) => {
+      target = context;
+      await new Promise<void>(resolve => { finish = resolve; context.signal.addEventListener("abort", () => resolve(), { once: true }); });
+      return send(input, context);
+    });
+    const result = f.sessions.enqueueServiceInput({ operationId: "handoff-thread", sessionId, source: "system", originSessionId: senderId,
+      taskMessageOrigin: { senderSessionId: senderId }, prompt: { text: "Review", disposition: "prompt", images: [], files: [], mentions: [] },
+      onAdmitted: (_store, item) => replies.admit(senderId, item) }).value;
+    await vi.waitFor(() => expect(target).toBeDefined());
+    const inputQueueItem = { id: result.queueItemId, runId: result.runId, attemptId: result.attemptId };
+    const context = { sessionId, generation: target.generation, targetId: target.target.id, inputQueueItem,
+      assertCurrent() {}, assertNativeRoot() {} };
+    const hint = replies.hint(sessionId, inputQueueItem.id, senderId, false)!;
+    expect(hint).toContain("reply_group_thread");
+    expect(hint).toContain(root.id);
+    expect(hint).toContain(actor.id);
+    expect(hint).not.toContain(active.sessionId);
+    const reply = replies.capture(context)!;
+    const args = { group_id: room.id, target_message_id: root.id, as_teammate: true, mention_actor_ids: [actor.id], text: "Reviewed." };
+    for (const change of [{ group_id: "other" }, { target_message_id: "other" }, { as_teammate: false }, { mention_actor_ids: [receiver.id] }]) {
+      await expect(reply({ ...args, ...change })).rejects.toThrow();
+    }
+    expect(() => replies.capture({ ...context, inputQueueItem: { ...inputQueueItem, attemptId: "stale" } })).toThrow();
+    otherRoom = true;
+    await expect(reply(args)).rejects.toThrow();
+    expect(replies.hint(sessionId, inputQueueItem.id, senderId, true)).toContain("无法回复原话题");
+    otherRoom = false;
+    const sent = await reply(args);
+    expect(await reply(args)).toEqual(sent);
+    await expect(reply({ ...args, text: "Unexpected second reply." })).rejects.toThrow();
+    expect(f.host.storage.messages(room.id).filter(row => row.authorId === receiver.id && row.threadRootId === root.id))
+      .toEqual([expect.objectContaining({ id: sent.message_id, text: args.text, mentions: [actor.id] })]);
+    finish();
+    await vi.waitFor(() => expect(f.store.getRun(result.runId).descriptor.state).toBe("completed"));
+    await expect(reply(args)).rejects.toThrow();
+    await f.owner.managePartnerNetwork({ operationId: "stop-thread", roomId: room.id,
+      expectedRevision: BigInt(f.host.storage.get(room.id).revision), action: "stop", threadRootId: root.id });
+  }, 30_000);
   it("keeps two live Threads of the same companion in distinct native Sessions and stops only the selected conversation", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const rootA = (await f.owner.sendPartnerNetwork({ operationId: "native-root-a", roomId: f.room.id, text: "Topic A", mentions: [actor.id] })).message!;
