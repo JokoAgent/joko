@@ -18,9 +18,10 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
   if (!field) return payload;
   const rows = payload[field] as unknown[];
   const isResult = (part: unknown) => record(part) && (part.type === "tool_result" || record(part.functionResponse));
-  if (!rows.some(row => record(row) && (row.role === "tool" || row.type === "function_call_output"
+  const latest = rows.findLastIndex(row => record(row) && (row.role === "tool" || row.type === "function_call_output"
     || (Array.isArray(row.content) && row.content.some(isResult))
-    || (Array.isArray(row.parts) && row.parts.some(isResult))))) return payload;
+    || (Array.isArray(row.parts) && row.parts.some(isResult))));
+  if (latest < 0) return payload;
 
   const config = field === "contents" && record(payload.config) ? payload.config : undefined;
   const limitKey = config?.maxOutputTokens != null ? "maxOutputTokens"
@@ -52,8 +53,8 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
     return Math.ceil(units / 4);
   }
 
-  function preview(text: string, units: number): string {
-    const notice = "\n[Tool output shortened to fit context. Request a smaller range if needed.]";
+  const notice = "\n[Tool output shortened to fit context. Request a smaller range if needed.]";
+  function previewText(text: string, units: number): string {
     if (text.length * 8 <= units) return text;
     let keep = 0;
     for (let i = 0; i < text.length; i++) {
@@ -65,6 +66,34 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
       }
     }
     return text;
+  }
+
+  // A history page is consumed again via its cursor. Keep every original
+  // message identity and shorten only text blocks, never a partial JSON token.
+  const pages = new Map<string, Row | null>();
+  function preview(text: string, units: number): string {
+    if (!units && pages.get(text)) return notice.trim();
+    const clipped = previewText(text, units || 32 * 4);
+    if (clipped === text || !text.startsWith("{") || !text.includes('"nextCursor"')) return clipped;
+    if (!pages.has(text)) {
+      let page: Row | null = null;
+      try {
+        const value: unknown = JSON.parse(text);
+        if (record(value) && value.ok === true && record(value.data) && Array.isArray(value.data.messages)
+          && typeof value.data.hasMore === "boolean" && value.data.messages.every((message: unknown) =>
+            record(message) && typeof message.id === "string" && typeof message.sessionId === "string")) page = value;
+      } catch { /* Ordinary non-JSON tool text still uses the bounded preview. */ }
+      pages.set(text, page);
+    }
+    const page = pages.get(text);
+    if (!page || !record(page.data) || !Array.isArray(page.data.messages)) return clipped;
+    const messages = page.data.messages.map((message: Row) => !Array.isArray(message.content) ? message : {
+      ...message, content: message.content.map((block: unknown) =>
+        record(block) && block.kind === "text" && typeof block.text === "string"
+          ? { ...block, text: previewText(block.text, units) } : block)
+    });
+    try { return JSON.stringify({ ...page, data: { ...page.data, messages } }); }
+    catch { return clipped; }
   }
 
   function shorten(row: unknown, units: number): unknown {
@@ -93,9 +122,7 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
     }) };
   }
 
-  let projected = rows;
-  let cap = Math.max(32, Math.floor(contextWindow / 4));
-  for (;;) {
+  const fit = (projected: unknown[]): unknown => {
     const available = contextWindow - estimate(projected);
     if (available >= reserve) {
       if (hasImages) observeImageRequest?.(contextWindow - available, contextWindow);
@@ -104,9 +131,23 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
       return limitKey === "maxOutputTokens" ? { ...result, config: { ...config, maxOutputTokens: available } }
         : { ...result, [limitKey]: available };
     }
-    if (cap === 0) return null;
-    const units = cap * 4;
-    projected = rows.map(row => shorten(row, units));
-    cap = cap === 32 ? 0 : Math.max(32, Math.floor(cap / 2));
+    return null;
+  };
+
+  const full = fit(rows);
+  if (full !== null) return full;
+  // The next operation may depend on the exact latest schema or page.
+  // Spend space on that receipt before projecting the older tool results.
+  const firstCap = Math.max(32, Math.floor(contextWindow / 4));
+  const canKeepLatest = latest > 0 && contextWindow - estimate([rows[latest]]) >= reserve;
+  for (const keepLatest of canKeepLatest ? [true, false] : [false]) {
+    for (let cap = firstCap; ; cap = Math.max(32, Math.floor(cap / 2))) {
+      const fitted = fit(rows.map((row, i) => keepLatest && i === latest ? row : shorten(row, cap * 4)));
+      if (fitted !== null) return fitted;
+      if (cap === 32) break;
+    }
   }
+  // When the page identifiers alone cannot fit, report the omission. An
+  // incomplete list of IDs would make the original cursor skip messages.
+  return pages.size ? fit(rows.map(row => shorten(row, 0))) : null;
 }

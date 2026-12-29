@@ -100,6 +100,40 @@ describe("managed Pi bridge boundaries", () => {
     await expect(loader.execute("partner", { name: message })).rejects.toThrow("unavailable");
   });
 
+  it("keeps the newest schema complete before trimming it alongside older tool results", () => {
+    const schema = JSON.stringify({ ok: true, data: { tool: { name: "pin_sessions", description: "detail ".repeat(600),
+      inputSchema: { required: ["session_ids"] } } } });
+    const history = { messages: [
+      { role: "user", content: "Inspect this schema" },
+      { role: "tool", tool_call_id: "old", content: "previous ".repeat(900) },
+      { role: "assistant", tool_calls: [{ id: "new", function: { name: "describe" } }] },
+      { role: "tool", tool_call_id: "new", content: schema }
+    ] };
+    expect(fitPiToolRequest(history, 2048)).toMatchObject({ messages: [
+      history.messages[0], { content: expect.stringContaining("Tool output shortened") }, history.messages[2], history.messages[3]
+    ] });
+  });
+
+  it("keeps history message identities, page boundaries and cursors usable while shortening the text within a page", () => {
+    const messages = Array.from({ length: 8 }, (_, index) => ({
+      id: "message-" + index, sessionId: "computer::task", role: "user", content: [{ kind: "text", text: "😀note ".repeat(1600) }]
+    }));
+    const page = JSON.stringify({ ok: true, data: { messages, hasMore: true, nextCursor: "original-cursor" } });
+    const request = { messages: [{ role: "tool", tool_call_id: "history", content: page }], max_completion_tokens: 1024 };
+    const result = fitPiToolRequest(request, 4096) as typeof request;
+    const projected = result.messages[0]!.content;
+    expect(JSON.parse(projected)).toEqual({ ok: true, data: {
+      messages: messages.map(message => ({ ...message, content: [{ kind: "text", text: expect.stringContaining("Tool output shortened") }] })),
+      hasMore: true, nextCursor: "original-cursor"
+    } });
+    expect(projected).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
+    expect(request.messages[0]!.content).toBe(page);
+    expect(result.max_completion_tokens).toBeGreaterThanOrEqual(512);
+    const tiny = fitPiToolRequest(request, 300) as typeof request;
+    expect(tiny.messages[0]).toEqual({ role: "tool", tool_call_id: "history",
+      content: "[Tool output shortened to fit context. Request a smaller range if needed.]" });
+  });
+
   it("fits Chat, Responses, Messages and Gemini tool text without changing calls, images or original results", () => {
     const text = "😀中文".repeat(4_000);
     const user = { role: "user", content: "unchanged" };
