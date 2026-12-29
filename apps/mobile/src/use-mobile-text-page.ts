@@ -12,21 +12,26 @@ export function useMobileTextPage(preview: Extract<MobileFilePreview, { kind: "t
   const { pages, focusLine, focusColumn } = preview;
   const initial = useMemo(() => pages && focusLine ? pages.locate(focusLine, focusColumn) : undefined, [pages, focusLine, focusColumn]);
   const [index, setIndex] = useState(initial?.page ?? 0);
+  const [showInitial, setShowInitial] = useState(true);
   const [match, setMatch] = useState(0);
+  const [matchShown, setMatchShown] = useState(false);
   const [result, setResult] = useState<Matches>();
   const current = result?.pages === pages && result?.query === needle ? result : undefined;
   const selected = current?.matches[match];
+  useEffect(() => {
+    if (selected?.page === index) setMatchShown(true);
+  }, [selected, index]);
   const rows = useMemo(() => pages && mobileTextPageRows(pages.read(index)), [pages, index]);
   useEffect(() => {
     setResult(undefined);
     setMatch(0);
+    setMatchShown(false);
     if (!pages || !needle) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void findMobileTextPages(pages, needle, controller.signal).then(found => {
         if (controller.signal.aborted) return;
         setResult({ ...found, query: needle, pages });
-        if (found.matches.length) setIndex(found.matches[0]!.page);
       }, () => {
         if (!controller.signal.aborted) setResult({ pages, query: needle, matches: [], truncated: false });
       });
@@ -54,18 +59,23 @@ export function useMobileTextPage(preview: Extract<MobileFilePreview, { kind: "t
     return () => clearTimeout(timer);
   }, [notice, scope]);
   if (!pages || !rows) return;
-  const active = needle ? selected : initial;
+  const active = needle ? selected : showInitial ? initial : undefined;
   return { index, count: pages.count, rows, notice,
     focus: active?.page === index ? active.row : undefined,
+    offset: active?.page === index ? active.offset : undefined,
+    markdownLine: showInitial && initial?.page === index && focusLine ? focusLine - rows.firstLine + 1 : undefined,
     total: current?.matches.length ?? 0, match, truncated: current?.truncated, searching: !!needle && !current,
     move(step: number) {
       if (!current?.matches.length || owner.current !== scope) return;
       const total = current.matches.length;
-      const next = (match + step + total) % total;
+      const next = step > 0 && !matchShown && selected?.page !== index ? match : (match + step + total) % total;
+      setMatchShown(true);
+      setShowInitial(false);
       setIndex(current.matches[next]!.page); setMatch(next);
     },
     turn(offset: number) {
       if (owner.current !== scope || index + offset < 0 || index + offset >= pages.count) return;
+      setShowInitial(false);
       setIndex(index + offset);
     },
     async copy() {

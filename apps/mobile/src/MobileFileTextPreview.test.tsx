@@ -769,6 +769,48 @@ describe("native file reading", () => {
     } finally { await act(async () => root.unmount()); vi.useRealTimers(); }
   });
 
+  it("keeps the original Markdown line distinct from the folded source row on a later page", async () => {
+    const bytes = new TextEncoder().encode("a".repeat(65_535) + "\n" + "b".repeat(7_500) + "\n## Selected\n## Next\n" + "c".repeat(1_048_576));
+    const preview = { ...base, fileName: "lines.md", ...await mobileTextDocument(bytes, new AbortController().signal),
+      byteSize: BigInt(bytes.length), focusLine: 3 };
+    const host = document.createElement("div"); const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en" })));
+      const doc = new DOMParser().parseFromString(native.web!.source.html, "text/html");
+      const headings: string[] = [];
+      for (const element of Array.from(doc.querySelectorAll("[data-source-line]"))) {
+        Object.defineProperty(element, "scrollIntoView", { value: () => headings.push(element.textContent ?? "") });
+      }
+      new Function("document", "window", doc.querySelector("script")!.textContent!)(doc, { addEventListener: vi.fn() });
+      expect(headings).toEqual(["Selected"]);
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click());
+      expect(native.list!.data[2]).toBe("## Selected");
+      expect(host.textContent).toContain("Line 3");
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("shows a first off-page match before advancing, including the source row before a hard break", async () => {
+    const bytes = new TextEncoder().encode("a".repeat(131_070) + "Needle" + "b".repeat(68_000) + "needle" + "x".repeat(1_048_576));
+    const preview = { ...base, ...await mobileTextDocument(bytes, new AbortController().signal), byteSize: BigInt(bytes.length) };
+    const host = document.createElement("div"); const root = createRoot(host);
+    const press = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click()); };
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en" })));
+      await press("Find");
+      await act(async () => native.address!.onChangeText("needle"));
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+      expect(host.textContent).toContain("1/2");
+      expect(host.textContent).toContain("1 / " + preview.pages!.count);
+      await press("Next match");
+      expect(native.list!.data[15]!.endsWith("Ne")).toBe(true);
+      expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 15 }));
+      await press("Next match");
+      expect(host.textContent).toContain("2/2");
+      expect(native.list!.data[0]).toContain("needle");
+    } finally { await act(async () => root.unmount()); vi.useRealTimers(); }
+  });
+
   it("finds distant rows in both directions and keeps the selected match as wrap and numbers change", async () => {
     const container = document.createElement("div"); const root = createRoot(container);
     const rows = ["a Match", ...Array.from({ length: 5_003 }, () => "b"), "MATCH"];

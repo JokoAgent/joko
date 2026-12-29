@@ -18,6 +18,7 @@ import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
 import { mobileDiagramTransfer } from "./mobile-paged-diagram";
 import { useMobileTextPage, type MobilePageCopy } from "./use-mobile-text-page";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
+import { mobileTextMatchOffset } from "./mobile-text-pages";
 import { MobileStaticHtmlPreview } from "./MobileStaticHtmlPreview";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
 import { mobileRadius } from "./mobile-surface-style";
@@ -87,7 +88,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const [match, setMatch] = useState(0);
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
-  const needle = view === "source" ? query?.toLowerCase() : undefined;
+  const needle = view === "source" ? query?.toLocaleLowerCase() : undefined;
   const page = useMobileTextPage(preview, view, needle, copyPage);
   const visibleSource = useMemo(() => page?.rows ?? mobileFileTextSource(preview.text), [preview.text, page?.rows]);
   const lines = visibleSource.lines;
@@ -95,7 +96,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     && preview.focusLine > 0 && preview.focusLine <= lines.length ? preview.focusLine - 1 : undefined;
   const hits = useMemo(() => {
     const indexes: number[] = [];
-    if (needle && !preview.pages) lines.forEach((line, index) => { if (line.toLowerCase().includes(needle)) indexes.push(index); });
+    if (needle && !preview.pages) lines.forEach((line, index) => { if (line.toLocaleLowerCase().includes(needle)) indexes.push(index); });
     return indexes;
   }, [needle, lines, preview.pages]);
   const total = page?.total ?? hits.length;
@@ -120,7 +121,10 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   }, [focus, focusIndex, needle, numbers, view, wrap, page?.index]);
   const onFocusLayout = (event: TextLayoutEvent) => {
     if (focusIndex === undefined || jumped.current) return;
-    const text = lines[focusIndex]!; const column = needle ? text.toLowerCase().indexOf(needle) : Math.min(text.length, Math.max(0, (preview.focusColumn ?? 1) - 1));
+    const text = lines[focusIndex]!;
+    const folded = needle && !page ? text.toLocaleLowerCase() : undefined;
+    const column = page?.offset ?? (folded && needle ? mobileTextMatchOffset(text, folded, folded.indexOf(needle))
+      : Math.min(text.length, Math.max(0, (preview.focusColumn ?? 1) - 1)));
     let cursor = 0;
     for (const line of event.nativeEvent.lines) {
       const start = line.text ? text.indexOf(line.text, cursor) : cursor;
@@ -199,7 +203,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader key={page?.index} preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={page && preview.truncated ? undefined : client}
       actions={actions}
-      focusLine={focusIndex === undefined ? undefined : page ? focusIndex + 1 : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
+      focusLine={focusIndex === undefined ? undefined : page ? page.markdownLine : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
         {mobileMessage(locale, "preview.emptyFile")}</Text> : wrap ? sourceList : <ScrollView horizontal style={styles.fill} contentContainerStyle={styles.unwrapped}
         keyboardShouldPersistTaps="handled">{sourceList}</ScrollView>}
     {page && (view === "source" || markdown) && <>
