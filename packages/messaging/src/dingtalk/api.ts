@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
+import { MessagingTransportError, omittedImageNotice, type MessagingEffectCertainty } from "../types.js";
 import { aiParams, cardMarkdown, DINGTALK_CARD_TOPIC } from "./cards.js";
 import {
   DINGTALK_MAX_OUTBOUND_IMAGES,
@@ -326,7 +326,8 @@ export class DingTalkApi {
   async uploadImage(
     bytes: Uint8Array,
     fileName?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
     if (bytes.byteLength < 1 || bytes.byteLength > DINGTALK_MAXIMUM_ATTACHMENT_BYTES) {
       throw tooLarge("DingTalk image attachment size is invalid.");
@@ -342,16 +343,17 @@ export class DingTalkApi {
       fileName: resolvedFileName,
       mimeType: detectedMime
     });
-    return this.#uploadMedia(normalized, signal);
+    return this.#uploadMedia(normalized, signal, assertCurrent);
   }
 
   async sendUploadedImage(
     target: DingTalkOutboundTarget,
     mediaId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
     const normalizedId = requiredSecret(mediaId.startsWith("@") ? mediaId.slice(1) : mediaId, "media id", 4_096);
-    const payload = await this.#sendProactive(target, "sampleImageMsg", { photoURL: `@${normalizedId}` }, signal);
+    const payload = await this.#sendProactive(target, "sampleImageMsg", { photoURL: `@${normalizedId}` }, signal, assertCurrent);
     return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
   }
 
@@ -360,6 +362,7 @@ export class DingTalkApi {
     input: {
       readonly text: string;
       readonly attachments?: readonly DingTalkOutboundAttachment[];
+      readonly omittedImages?: number;
       readonly signal?: AbortSignal;
       readonly fallbackAlt?: string;
       readonly streamMessageId?: string;
@@ -369,18 +372,22 @@ export class DingTalkApi {
     const signal = input.signal;
     const assertCurrent = input.assertCurrent;
     const uploadedMedia: Array<{ readonly mediaId: string; readonly fallbackUrl?: string }> = [];
-    let failedAttachmentCount = 0;
+    let failedAttachmentCount = input.omittedImages ?? 0;
 
     for (const attachment of input.attachments ?? []) {
       if (attachment.kind !== "image") continue;
-      if (uploadedMedia.length >= DINGTALK_MAX_OUTBOUND_IMAGES) break;
+      if (uploadedMedia.length >= DINGTALK_MAX_OUTBOUND_IMAGES) {
+        failedAttachmentCount += 1;
+        continue;
+      }
       signal?.throwIfAborted();
       assertCurrent?.();
       try {
-        const mediaId = await this.uploadImage(attachment.bytes, attachment.fileName, signal);
+        const mediaId = await this.uploadImage(attachment.bytes, attachment.fileName, signal, assertCurrent);
         uploadedMedia.push({ mediaId });
       } catch (error) {
         if (isCancellationError(error, signal)) throw error;
+        assertCurrent?.();
         failedAttachmentCount += 1;
       }
     }
@@ -397,11 +404,13 @@ export class DingTalkApi {
         assertCurrent?.();
         try {
           const fetched = await this.#fetchPublicRemoteImage(image.url, signal);
-          const mediaId = await this.uploadImage(fetched.bytes, fetched.fileName, signal);
+          assertCurrent?.();
+          const mediaId = await this.uploadImage(fetched.bytes, fetched.fileName, signal, assertCurrent);
           uploadedMedia.push({ mediaId, fallbackUrl: image.url });
           uploadedRemoteUrls.add(image.url);
         } catch (error) {
           if (isCancellationError(error, signal)) throw error;
+          assertCurrent?.();
           failedRemoteUploadUrls.push(image.url);
         }
       }
@@ -453,9 +462,10 @@ export class DingTalkApi {
       signal?.throwIfAborted();
       assertCurrent?.();
       try {
-        imageMessageIds.push(await sendWithPartialGuard(() => this.sendUploadedImage(target, media.mediaId, signal)));
+        imageMessageIds.push(await sendWithPartialGuard(() => this.sendUploadedImage(target, media.mediaId, signal, assertCurrent)));
       } catch (error) {
         if (isCancellationError(error, signal)) throw error;
+        assertCurrent?.();
         if (media.fallbackUrl !== undefined) {
           failedRemoteSendUrls.push(media.fallbackUrl);
         } else {
@@ -469,8 +479,20 @@ export class DingTalkApi {
       signal?.throwIfAborted();
       assertCurrent?.();
       fallbackMessageId = await sendWithPartialGuard(() =>
-        this.sendText(target, failedRemoteSendUrls.join("\n"), signal, { plainText: true })
+        this.sendText(target, failedRemoteSendUrls.join("\n"), signal, { plainText: true, ...(assertCurrent && { assertCurrent }) })
       );
+    }
+
+    if (failedAttachmentCount > 0) {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      try {
+        await this.sendText(target, omittedImageNotice(failedAttachmentCount), signal, { plainText: true, ...(assertCurrent && { assertCurrent }) });
+      } catch (error) {
+        if (isCancellationError(error, signal)) throw error;
+        assertCurrent?.();
+        // A failed notice must not replay text or media already sent.
+      }
     }
 
     const firstId = textMessageIds[0] ?? imageMessageIds[0] ?? fallbackMessageId;
@@ -594,9 +616,11 @@ export class DingTalkApi {
 
   async #uploadMedia(
     attachment: DingTalkOutboundAttachment,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
     const token = await this.#legacyAccessToken(signal);
+    assertCurrent?.();
     const url = new URL("/media/upload", this.#oapiBaseUrl);
     url.searchParams.set("access_token", token);
     url.searchParams.set("type", attachment.kind === "image" ? "image" : "file");

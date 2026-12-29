@@ -222,6 +222,7 @@ export class DingTalkTransport {
     readonly address: MessagingAddress;
     readonly text: string;
     readonly attachments: readonly DingTalkOutboundAttachment[];
+    readonly omittedImages?: number;
     readonly replyToMessageId?: string;
     readonly signal?: AbortSignal;
     readonly assertCurrent?: () => void;
@@ -232,6 +233,7 @@ export class DingTalkTransport {
     const completedReceipt = await this.#api.deliverCompletedReply(target, {
       text: input.text,
       attachments: input.attachments,
+      ...(input.omittedImages ? { omittedImages: input.omittedImages } : {}),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       ...(input.assertCurrent === undefined ? {} : { assertCurrent: input.assertCurrent }),
       ...(input.streamMessageId ? { streamMessageId: input.streamMessageId } : {}),
@@ -247,9 +249,14 @@ export class DingTalkTransport {
   async sendAttachments(input: {
     readonly address: MessagingAddress;
     readonly attachments: readonly DingTalkOutboundAttachment[];
+    readonly omittedImages?: number;
+    readonly assertCurrent?: () => void;
     readonly replyToMessageId?: string;
     readonly signal?: AbortSignal;
   }): Promise<MessagingSendReceipt> {
+    if ((input.attachments.length || input.omittedImages) && input.attachments.every(file => file.kind === "image")) {
+      return this.sendRichReply({ ...input, text: "" });
+    }
     const target = this.#target(input.address);
     if (input.attachments.length !== 1) {
       throw invalidInput("DingTalk attachment delivery must contain exactly one file.");

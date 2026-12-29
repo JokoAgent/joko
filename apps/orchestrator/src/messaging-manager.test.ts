@@ -3865,6 +3865,32 @@ describe("MessagingManager", () => {
     expect(transport.sentText).toHaveLength(0);
   });
 
+  it.each([true, false])("keeps the original DingTalk reply and counts unavailable images once (inline: %s)", async inline => {
+    const transport = new FakeDingTalkTransport(), adapter = new AttachmentFakeAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    const send = vi.spyOn(transport, inline ? "sendRichReply" : "sendAttachments");
+    const blobs = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      fixture.artifacts.ingestBytes(i === 1 ? new Uint8Array([0, 1, 2]) : pngBytes(), { fileName: i + ".png", mimeType: "image/png" })));
+    adapter.events = blobs.map(generatedImageResult);
+    const text = inline ? "Result ![Trend](https://cdn.example.test/trend.png)" : "Result";
+    adapter.blocks = [{ kind: "text", text }];
+    const read = fixture.artifacts.readBlob.bind(fixture.artifacts);
+    vi.spyOn(fixture.artifacts, "readBlob").mockImplementation(async blob => {
+      if (blob.id === blobs[3]!.id) throw new Error("private local path");
+      return read(blob);
+    });
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, created, "dingtalk", true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(send.mock.calls[0]![0]).toMatchObject({ omittedImages: 2, ...(inline && { text }) });
+    expect(send.mock.calls[0]![0].attachments.map(a => a.fileName)).toEqual(
+      ["0.png", "2.png", "4.png", "5.png", "6.png", "7.png", "8.png", "9.png", "10.png", "11.png"]);
+    expect(transport.sentText.map(entry => entry.text)).toEqual(inline ? [] : [text]);
+    expect(fixture.store.listMessagingDeliveries().map(entry => [entry.status, entry.attempts])).toEqual(
+      inline ? [["sent", 1]] : [["sent", 1], ["sent", 1]]);
+  });
+
   it.each(["mp4", "spoofed"])("checks DingTalk direct video bytes under the original request without its download code (%s)", async kind => {
     const batch = normalizeDingTalkUpdates([{ callbackMessageId: "ding-video", payload: {
       conversationId: "direct", conversationType: "1", msgId: "clip", msgtype: "video", robotCode: "ding-app-key",

@@ -450,6 +450,67 @@ describe("DingTalkApi", () => {
     await transport.close();
   });
 
+  it("reports managed DingTalk image omissions once after the original reply and never replays it on notice failure", async () => {
+    let uploaded = 0, rejectNotice = false;
+    const writes: string[] = [];
+    const transport = new DingTalkTransport({
+      connectionId: "conn", generation: 1, ownerUserId: "owner", groupActivation: {},
+      appKey: APP_KEY, appSecret: APP_SECRET, apiBaseUrl: BASE, oapiBaseUrl: BASE,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/gettoken") return json({ errcode: 0, access_token: "legacy-token", expires_in: 7_200 });
+        if (path === "/media/upload") return json({ errcode: 0, media_id: "@img-" + ++uploaded });
+        if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+        if (path !== "/v1.0/robot/oToMessages/batchSend") throw new Error("Unexpected route");
+        const { msgParam } = JSON.parse(String(init?.body)) as { msgParam: string };
+        const { content, photoURL } = JSON.parse(msgParam) as { content?: string; photoURL: string };
+        writes.push(content ?? photoURL);
+        return photoURL === "@img-2" || rejectNotice && content ? json({ code: "Rejected" }, 400)
+          : json({ processQueryKey: "msg-" + writes.length });
+      }
+    });
+    const image = { kind: "image" as const, fileName: "private-name.png", mimeType: "image/png",
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]) };
+    const address = transport.ownerAddress();
+    const receipt = await transport.sendRichReply({ address, text: "Result", omittedImages: 2,
+      attachments: [image, { ...image, bytes: new Uint8Array() }, image, image, image, image] });
+    expect(uploaded).toBe(4);
+    expect(writes).toEqual(["Result", "@img-1", "@img-2", "@img-3", "@img-4", "5 images were unavailable and omitted."]);
+    expect(receipt.completedReceipt).toMatchObject({ providerMessageId: "msg-1", imageMessageIds: ["msg-2", "msg-4", "msg-5"],
+      failedAttachmentCount: 5 });
+    rejectNotice = true;
+    await expect(transport.sendAttachments({ address, attachments: [image], omittedImages: 1 }))
+      .resolves.toMatchObject({ providerMessageId: "msg-7" });
+    expect(writes.slice(6)).toEqual(["@img-5", "1 image was unavailable and omitted."]);
+    rejectNotice = false;
+    await expect(transport.sendAttachments({ address, attachments: [], omittedImages: 2 }))
+      .rejects.toMatchObject({ code: "provider_rejected", options: { retryable: false } });
+    expect(writes.slice(8)).toEqual(["2 images were unavailable and omitted."]);
+    await transport.close();
+  });
+
+  it.each(["/gettoken", "/v1.0/oauth2/accessToken"])("retires DingTalk image delivery during %s without sending a notice", async revokeAt => {
+    let active = true;
+    const calls: string[] = [];
+    const api = createApi(async input => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === revokeAt) active = false;
+      if (path === "/gettoken") return json({ errcode: 0, access_token: "legacy-token", expires_in: 7_200 });
+      if (path === "/media/upload") return json({ errcode: 0, media_id: "@img" });
+      if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+      throw new Error("Unexpected route");
+    });
+    const target = { kind: "direct" as const, id: "owner", sessionWebhook: null, sessionWebhookExpiresAt: null };
+    await expect(api.deliverCompletedReply(target, { text: "", omittedImages: 1, assertCurrent: () => {
+      if (!active) throw new Error("The original connection was removed.");
+    }, attachments: [{ kind: "image", fileName: "result.png", mimeType: "image/png",
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]) }] }))
+      .rejects.toThrow("The original connection was removed.");
+    expect(calls.at(-1)).toBe(revokeAt);
+    api.close();
+  });
+
   it("uses native markdown msgtype and sampleMarkdown for formatted Markdown replies while keeping raw image syntax literal", async () => {
     const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
     let webhookAttempts = 0;

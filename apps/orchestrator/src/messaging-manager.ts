@@ -10,6 +10,7 @@ import {
   DISCORD_MAXIMUM_INBOUND_FILE_BYTES,
   DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES,
   DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES,
+  DINGTALK_MAXIMUM_ATTACHMENT_BYTES,
   FEISHU_MAXIMUM_IMAGE_BYTES,
   TELEGRAM_MAXIMUM_INBOUND_FILE_BYTES,
   TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES,
@@ -2627,7 +2628,9 @@ export class MessagingManager {
         }
         const images = output.attachments.filter((attachment) => attachment.kind === "image");
         const files = output.attachments.filter((attachment) => attachment.kind === "file");
-        const imageBatchSize = channel === "dingtalk" || channel === "feishu" || channel === "lark"
+        // DingTalk applies its upload limit and one omission notice to the whole reply.
+        const imageBatchSize = channel === "dingtalk" ? MAXIMUM_OUTBOUND_ATTACHMENTS
+          : channel === "feishu" || channel === "lark"
           || channel === "wecom" || channel === "wechat" || channel === "slack" || channel === "imessage" ? 1 : 10;
         for (let index = 0; !feishu && !dingtalkInlineImages && index < images.length; index += imageBatchSize) {
           const partIndex = deliveries.length;
@@ -7287,13 +7290,14 @@ export class MessagingManager {
 // Prepare only managed, identity-checked blobs. A rejected item must not
 // trigger another provider write or change the original delivery identity.
 async function prepareMessagingImages(
-  channel: "feishu" | "lark" | "telegram" | "discord",
+  channel: "feishu" | "lark" | "telegram" | "discord" | "dingtalk",
   sources: readonly Pick<MessagingOutboundFile, "blob" | "fileName">[],
   artifacts: Pick<ArtifactStore, "readBlob">,
   signal: AbortSignal,
   assertCurrent: () => void
 ) {
   const maximum = channel === "discord" ? DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES
+    : channel === "dingtalk" ? DINGTALK_MAXIMUM_ATTACHMENT_BYTES
     : channel === "telegram" ? TELEGRAM_PHOTO_MAXIMUM_BYTES : FEISHU_MAXIMUM_IMAGE_BYTES;
   let remaining = channel === "discord" ? DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES
     : channel === "telegram" ? TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES : 100 * 1024 * 1024;
@@ -7401,38 +7405,22 @@ async function dispatchMessagingDelivery(
       || (value["replyToMessageId"] !== undefined && typeof value["replyToMessageId"] !== "string")) {
       throw invalid("The DingTalk answer payload is invalid.");
     }
-    const attachments: Array<{
-      readonly kind: "image" | "file";
-      readonly bytes: Uint8Array;
-      readonly fileName: string;
-      readonly mimeType: string;
-    }> = [];
+    const sources: Array<{ readonly blob: BlobRef; readonly fileName: string }> = [];
     for (const file of value["files"]) {
       if (!isRecord(file) || file["kind"] !== "image" || !validBlobRef(file["blob"]) || typeof file["fileName"] !== "string"
         || !file["fileName"] || file["fileName"].length > 256 || /[\u0000-\u001f\u007f]/u.test(file["fileName"])) {
         throw invalid("The DingTalk answer image is invalid.");
       }
-      signal.throwIfAborted();
-      const resolved = await artifacts.readBlob({ ...file["blob"] }).catch(() => {
-        throw new MessagingTransportError("invalid_input", "A Messaging attachment is unavailable or changed.", {
-          retryable: false,
-          effect: "none"
-        });
-      });
-      attachments.push({ kind: "image", bytes: resolved.data, fileName: file["fileName"], mimeType: resolved.mimeType });
+      sources.push({ blob: { ...file["blob"] }, fileName: file["fileName"] });
     }
-    if (signal.aborted) {
-      throw new MessagingTransportError("cancelled", "Messaging delivery was cancelled before sending DingTalk reply.", {
-        retryable: false, effect: "none"
-      });
-    }
-    assertCurrent();
     if (!transport.sendRichReply) throw invalid("DingTalk rich reply delivery is unavailable.");
+    const { images, omittedImages } = await prepareMessagingImages(transport.channel, sources, artifacts, signal, assertCurrent);
     return (await transport.sendRichReply({
       address: value["address"],
       ...(streamCarrierMessageId ? { streamMessageId: streamCarrierMessageId } : {}),
       text: value["text"],
-      attachments,
+      attachments: images,
+      omittedImages,
       assertCurrent,
       ...(typeof value["replyToMessageId"] === "string" ? { replyToMessageId: value["replyToMessageId"] } : {}),
       signal
@@ -7497,9 +7485,10 @@ async function dispatchMessagingDelivery(
   }
   if (delivery.kind === "file") {
     if (payload.files === undefined) throw invalid("Messaging file delivery payload is invalid.");
-    if ((transport.channel === "telegram" || transport.channel === "discord") && payload.files.every(file => file.kind === "image")) {
+    if ((transport.channel === "telegram" || transport.channel === "discord" || transport.channel === "dingtalk")
+      && payload.files.every(file => file.kind === "image")) {
       const { images, omittedImages } = await prepareMessagingImages(transport.channel, payload.files, artifacts, signal, assertCurrent);
-      if (!images.length) throw missingDeliveryImages();
+      if (!images.length && transport.channel !== "dingtalk") throw missingDeliveryImages();
       const receipt = await transport.sendAttachments({ address: payload.address, attachments: images, omittedImages, signal,
         ...(payload.replyToMessageId === undefined ? {} : { replyToMessageId: payload.replyToMessageId }) });
       return receipt.providerMessageId;
@@ -7621,7 +7610,8 @@ function deliveryPayload(value: unknown):
       ...(edit === undefined ? {} : { editMessageId: edit })
     };
   }
-  if (Array.isArray(value["files"]) && value["files"].length >= 1 && value["files"].length <= 10) {
+  const maxFiles = value["address"].channel === "dingtalk" ? MAXIMUM_OUTBOUND_ATTACHMENTS : 10;
+  if (Array.isArray(value["files"]) && value["files"].length >= 1 && value["files"].length <= maxFiles) {
     const files: MessagingOutboundFile[] = [];
     for (const candidate of value["files"]) {
       if (!isRecord(candidate) || !isOneOf(candidate["kind"], ["image", "file"] as const)
