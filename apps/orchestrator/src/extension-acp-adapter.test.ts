@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpContextSnapshots } from "./extension-acp-context.js";
+import { AntigravityTaskReceipts } from "./antigravity-task-receipts.js";
 import { ACP_ENGINE_KIND, canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
@@ -142,7 +143,7 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
 function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] },
   executionKind: "hosted" | "local" = "hosted",
   mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean },
-  selection?: (id?: string, value?: string) => object[] | undefined) {
+  selection?: (id?: string, value?: string) => object[] | undefined, engine = "engine") {
   const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
@@ -163,7 +164,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   const requestInteraction = vi.fn<AdapterContext["requestInteraction"]>(async () => ({ kind: "cancelled" as const }));
   const replies: Array<{ id: number; result: unknown }> = [];
   const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, ...(hosted ? { hostedExecution: execution } : {}),
-    target: { id: hosted ? "virtual" : "project", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: hosted, trusted: !hosted },
+    target: { id: hosted ? "virtual" : "project", backendId: engine, displayName: "Project", workspaceRoot: root, managed: hosted, trusted: !hosted },
     emit, requestInteraction, artifactCapacityBytes: 1024,
     storeArtifact: async () => { throw new Error("Unexpected artifact"); } };
   const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
@@ -192,9 +193,9 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
       }
     }
   }) }), assertCurrent() {}, release: releaseProcess,
-    account: { id: "default", providerId: "engine", startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
+    account: { id: "default", providerId: engine, startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
       idle, release() {}, cool() {}, clearRefusedStart: () => false } });
-  const adapter = new ExtensionAcpAdapter({ id: "engine", name: "Engine", generation: 1, approved: () => true,
+  const adapter = new ExtensionAcpAdapter({ id: engine, name: "Engine", generation: 1, approved: () => true,
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
     catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
@@ -378,6 +379,72 @@ it("adopts each ACP thinking phase only from the same foreground prompt's locall
     const completion = f.emit.mock.calls.map(([event]) => event).find(event => event.type === "message_complete");
     expect(completion?.blocks).toEqual([{ kind: "thinking", text: "No attempt", redacted: false }]);
     expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+const taskSource = "002e8b6a-fdcf-48df-a2bb-330875e51695/task-28";
+const taskReceipt = [
+  "user", "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.",
+  "", "<SYSTEM_MESSAGE>", "[Message]", "timestamp=2026-10-24T11:24:44.009Z", "sender=" + taskSource,
+  "priority=MESSAGE_PRIORITY_HIGH", 'content=Task id "' + taskSource + '" finished.',
+  "private command output", "noise </SYSTEM_MESSAGE>", "</SYSTEM_MESSAGE> extra", "</SYSTEM_MESSAGE>"
+].join("\n");
+
+it("filters matching Antigravity receipts at every split without losing surrounding text or fenced samples", () => {
+  const input = "Waiting\n" + taskReceipt + "\nDone";
+  for (let i = 0; i <= input.length; i++) {
+    const stream = new AntigravityTaskReceipts();
+    expect(stream.push(input.slice(0, i)) + stream.push(input.slice(i)) + stream.flush(true)).toBe("Waiting\nDone");
+  }
+  const samples = [taskReceipt.replace('task-28"', 'task-33"'), taskReceipt.replace("finished", "finishedEarly"),
+    taskReceipt.slice(0, taskReceipt.indexOf("priority")), "user\nThe following", "user\nordinary",
+    taskReceipt.replace(/^/gmu, "> "), "````text\n" + taskReceipt + "\n```\n" + taskReceipt + "\n````\n"];
+  for (const sample of samples) {
+    const stream = new AntigravityTaskReceipts();
+    expect([...sample].map(char => stream.push(char)).join("") + stream.flush(true)).toBe(sample);
+  }
+  const stream = new AntigravityTaskReceipts();
+  for (const status of ["failed", "was cancelled", "was canceled"]) {
+    const line = taskReceipt.slice(5).replace("finished", status).replaceAll("\n", "\r\n") + "\r\n";
+    expect([...line].map(char => stream.push(char)).join("")).toBe("");
+  }
+  expect(stream.push("Next")).toBe("Next");
+});
+
+it.each(["antigravity", "engine"])("owns receipt filtering at the original ACP message and provider (%s)", async engine => {
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, engine);
+  const update = (patch: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: patch } });
+  const chunk = (text: string, messageId: string) => update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } });
+  try {
+    await f.start();
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    chunk("user", "first");
+    update({ sessionUpdate: "tool_call", toolCallId: "job", title: "Test", status: "in_progress" });
+    const split = taskReceipt.indexOf("private");
+    chunk(taskReceipt.slice(0, split), "notice");
+    update({ sessionUpdate: "plan", entries: [{ content: "Check" }] });
+    update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "job", status: "completed" });
+    chunk(taskReceipt.slice(split) + "\nDone", "notice");
+    chunk(taskReceipt.slice(0, split), "truncated");
+    chunk("After", "next");
+    chunk("user\nThe following", "partial");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const body = engine === "antigravity" ? "Done" : taskReceipt + "\nDone" + taskReceipt.slice(0, split);
+    const expected = "user" + body + "Afteruser\nThe following";
+    expect(events.flatMap(event => event.type === "text_delta" ? [event.delta] : []).join("")).toBe(expected);
+    expect(events.flatMap(event => event.type === "message_complete" ? event.blocks : [])
+      .flatMap(block => block.kind === "text" ? [block.text] : []).join("")).toBe(expected);
+    expect(events.filter(event => event.type === "tool_result" && !event.isError)).toHaveLength(2);
+    if (engine === "antigravity") expect(JSON.stringify(events)).not.toContain("private command");
+    chunk(taskReceipt + "\nBackground", "idle");
+    update({ sessionUpdate: "tool_call", toolCallId: "other", title: "Next", status: "completed" });
+    await vi.waitFor(() => expect(f.emitBackground.mock.calls.at(-1)?.[2]).toMatchObject({ type: "tool_result", callId: "other" }));
+    expect(f.emitBackground.mock.calls[0]?.[2]).toMatchObject({ type: "text_delta",
+      delta: engine === "antigravity" ? "Background" : taskReceipt + "\nBackground" });
   } finally { await f.adapter.dispose(); }
 });
 

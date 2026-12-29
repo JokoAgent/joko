@@ -25,6 +25,7 @@ import {
 } from "./extension-acp-skills.js";
 import { recoverAntigravityVerification, type StartVerification } from "./antigravity-verification.js";
 import { isAntigravityProviderId } from "./session-runtime-recovery.js";
+import { AntigravityTaskReceipts } from "./antigravity-task-receipts.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
   assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
@@ -141,6 +142,8 @@ interface AcpReply {
 }
 
 interface AcpTurn extends AcpReply {
+  readonly receipts?: AntigravityTaskReceipts;
+  pendingTextOwned?: boolean;
   readonly context: AdapterContext;
   readonly controller: AbortController;
   cancelTimer?: ReturnType<typeof setTimeout>;
@@ -201,6 +204,7 @@ interface AcpLiveSession {
   turn?: AcpTurn;
   openToolTimer?: ReturnType<typeof setTimeout>;
   backgroundReply?: AcpReply;
+  readonly backgroundReceipts?: AntigravityTaskReceipts;
   replyTimer?: ReturnType<typeof setTimeout>;
   closing?: Promise<void>;
 }
@@ -555,7 +559,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const outcome = result?.["outcome"];
     switch (outcome) {
       case "injected":
-        if (session.turn === turn && turn!.blocks.length > 0) {
+        if (session.turn === turn && (turn!.blocks.length > 0 || turn!.receipts?.pending)) {
           await this.flushTurnSegment(session, turn!);
         }
         context.onNativeTurnDispatch?.();
@@ -590,10 +594,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (session.pendingFallbackSystemPrompt && !this.options.hosted?.hostToolsOnly) {
       prompt.unshift({ type: "text", text: session.pendingFallbackSystemPrompt });
     }
-    await this.flushBackgroundReply(session);
+    await this.flushBackgroundReply(session, "end");
     assertSending();
     const turn: AcpTurn = {
       context, controller: new AbortController(), blockId: randomUUID(),
+      ...(session.backgroundReceipts && { receipts: new AntigravityTaskReceipts() }),
       blocks: [], totalCharacters: 0, dispatched: false, cancelled: false
     };
     const model = config(session, "model")?.value;
@@ -973,8 +978,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
       owner.assertCurrent(); context.signal.throwIfAborted();
       const configurations = configOptions(result["configOptions"]);
+      const providerId = owner.account?.providerId ?? this.providerId;
       live = {
-        id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
+        id, owner, providerId, drainNotifications: () => delivered,
+        ...(isAntigravityProviderId(providerId) && { backgroundReceipts: new AntigravityTaskReceipts() }),
         ...(needsBriefing && !supportsSystemPrompt ? { needsSkillBriefing: true,
           ...(this.options.hosted ? { needsWorkspaceNote: true } : {}),
           ...(resolvedPrompt ? { pendingFallbackSystemPrompt: resolvedPrompt } : {}) } : {}),
@@ -1054,7 +1061,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         if (turn !== undefined && !turn.dispatched) this.clearTurn(session, turn);
         // Output authority may already be retired. Native cleanup still owns the process.
         await session.children?.close().catch(() => undefined);
-        await this.flushBackgroundReply(session).catch(() => undefined);
+        await this.flushBackgroundReply(session, "end").catch(() => undefined);
         if (turn?.dispatched) {
           await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.").catch(() => undefined);
         }
@@ -1358,7 +1365,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await session.children.update(owner, update, {
         signal: promptOwner?.controller.signal, attempt: promptOwner?.context.inputAttemptId
       }, async () => {
-        if (owner !== session.binding.nativeSessionId || !promptOwner || session.turn !== promptOwner || !promptOwner.blocks.length) return true;
+        if (owner !== session.binding.nativeSessionId || !promptOwner || session.turn !== promptOwner) return true;
         return this.flushTurnSegment(session, promptOwner);
       });
       return;
@@ -1401,7 +1408,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const input = acpPlanInput(update);
       const previous = turn.plan;
       if (input === undefined || previous?.input === input) return;
-      if (foreground && foreground.blocks.length && !await this.flushTurnSegment(session, foreground)) return;
+      if (foreground && !await this.flushTurnSegment(session, foreground)) return;
       const callId = previous?.callId ?? session.planPrefix + turn.blockId;
       turn.plan = { callId, input };
       const snapshot = { callId, name: "update_plan", input, nativeHistory: {} };
@@ -1450,20 +1457,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       else await this.options.emitBackground(session.id, session.binding, event);
     } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       const content = record(update["content"]);
-      const text = content?.["type"] === "text" ? content["text"] : undefined;
-      if (typeof text !== "string" || text.length === 0) return;
-      const reply = turn ?? (session.backgroundReply ??= { blockId: randomUUID(), blocks: [], totalCharacters: 0 });
-      if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
-      reply.totalCharacters += text.length;
+      const rawText = content?.["type"] === "text" ? content["text"] : undefined;
+      if (typeof rawText !== "string" || rawText.length === 0) return;
       const blockKind = kind === "agent_message_chunk" ? "text" : "thinking";
       const ownedPrompt = foreground !== undefined;
       const ownedText = blockKind === "text" && ownedPrompt;
+      const messageId = blockKind === "text" ? safeIdentifier(update["messageId"]) : undefined;
       if (turn && ownedPrompt) {
         // An optional native ID is a segment boundary, not a durable identity.
         // Omitted IDs continue the current text; only two known IDs can differ.
-        const messageId = ownedText ? safeIdentifier(update["messageId"]) : undefined;
         const endText = ownedText ? messageId !== undefined && turn.textMessageId !== undefined && messageId !== turn.textMessageId
-          : turn.blocks.at(-1)?.kind === "text";
+          : turn.blocks.at(-1)?.kind === "text" || !!turn.receipts?.pending;
         const endThought = ownedText ? this.closeThinking(turn) : undefined;
         if (endText || endThought) {
           if (endThought) await turn.context.emit(endThought);
@@ -1474,29 +1478,50 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         }
         if (messageId !== undefined) turn.textMessageId = messageId;
       } else if (turn) turn.textMessageId = undefined;
-      const previous = reply.blocks.at(-1);
-      const index = previous?.kind === blockKind ? reply.blocks.length - 1 : reply.blocks.length;
-      // Text is replaced by attempt; thinking is adopted by its exact local
-      // source block. Never adopt a phase that started outside this prompt.
-      const blockId = ownedText ? `assistant-${reply.blockId}-1-${index}` : `${reply.blockId}-${index + 1}`;
-      const ownedThought = ownedPrompt && blockKind === "thinking" && (previous?.kind !== "thinking" || previous.streamBlockId === blockId);
-      if (turn && ownedThought && previous?.kind !== "thinking") turn.thinkingStartedAt = Date.now();
-      const nextText = previous?.kind === blockKind ? previous.text + text : text;
-      const block = blockKind === "text" ? { kind: "text" as const, text: nextText }
-        : { kind: "thinking" as const, text: nextText, redacted: false, ...(ownedThought ? { streamBlockId: blockId } : {}) };
-      if (previous?.kind === blockKind) reply.blocks[reply.blocks.length - 1] = block;
-      else reply.blocks.push(block);
-      const event = { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
-        blockId, delta: text, nativeHistory: {} };
+      const receipts = turn ? turn.receipts : session.backgroundReceipts;
+      if (blockKind === "thinking" && receipts?.pending) {
+        if (!turn) await this.flushBackgroundReply(session);
+        else await this.releaseTurnText(turn);
+      }
+      const text = blockKind === "text" && receipts ? receipts.push(rawText, messageId) : rawText;
+      if (turn && receipts?.pending) turn.pendingTextOwned = ownedText;
+      if (!text) return;
+      const reply = turn ?? (session.backgroundReply ??= { blockId: randomUUID(), blocks: [], totalCharacters: 0 });
+      const event = this.appendChunk(reply, blockKind, text, ownedPrompt, turn);
       if (turn) await turn.context.emit(event);
       else {
         clearTimeout(session.replyTimer);
-        session.replyTimer = setTimeout(() => { void this.flushBackgroundReply(session).catch(() => undefined); }, BACKGROUND_REPLY_IDLE_MS);
+        session.replyTimer = setTimeout(() => { void this.flushBackgroundReply(session, "idle").catch(() => undefined); }, BACKGROUND_REPLY_IDLE_MS);
         session.replyTimer.unref?.();
         this.armOpenToolTimer(session);
         await this.options.emitBackground(session.id, session.binding, event);
       }
     }
+  }
+
+  private appendChunk(reply: AcpReply, blockKind: "text" | "thinking", text: string, ownedPrompt: boolean, turn?: AcpTurn) {
+    if (reply.totalCharacters + text.length > MAXIMUM_REPLY_CHARS) throw acpError("ACP_REPLY_OVERSIZED", "The task engine reply exceeded the supported size.");
+    reply.totalCharacters += text.length;
+    const ownedText = blockKind === "text" && ownedPrompt;
+    const previous = reply.blocks.at(-1);
+    const index = previous?.kind === blockKind ? reply.blocks.length - 1 : reply.blocks.length;
+    // Text is replaced by attempt; thinking is adopted by its exact local
+    // source block. Never adopt a phase that started outside this prompt.
+    const blockId = ownedText ? `assistant-${reply.blockId}-1-${index}` : `${reply.blockId}-${index + 1}`;
+    const ownedThought = ownedPrompt && blockKind === "thinking" && (previous?.kind !== "thinking" || previous.streamBlockId === blockId);
+    if (turn && ownedThought && previous?.kind !== "thinking") turn.thinkingStartedAt = Date.now();
+    const nextText = previous?.kind === blockKind ? previous.text + text : text;
+    const block = blockKind === "text" ? { kind: "text" as const, text: nextText }
+      : { kind: "thinking" as const, text: nextText, redacted: false, ...(ownedThought ? { streamBlockId: blockId } : {}) };
+    if (previous?.kind === blockKind) reply.blocks[reply.blocks.length - 1] = block;
+    else reply.blocks.push(block);
+    return { type: blockKind === "text" ? "text_delta" as const : "thinking_delta" as const,
+      blockId, delta: text, nativeHistory: {} };
+  }
+
+  private async releaseTurnText(turn: AcpTurn): Promise<void> {
+    const tail = turn.receipts?.flush();
+    if (tail) await turn.context.emit(this.appendChunk(turn, "text", tail, turn.pendingTextOwned === true));
   }
 
   private syncSelectionCompactionBaseline(session: AcpLiveSession): void {
@@ -1526,6 +1551,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       try { session.owner.assertCurrent(); return true; } catch { return false; }
     };
     if (!current()) return false;
+    if (turn.receipts?.pending) {
+      await this.releaseTurnText(turn);
+      if (!current()) return false;
+    }
     if (turn.blocks.length === 0) return true;
     const final = this.closeThinking(turn);
     if (final) {
@@ -1579,8 +1608,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     session.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private async flushBackgroundReply(session: AcpLiveSession): Promise<void> {
+  private async flushBackgroundReply(session: AcpLiveSession, reason: "boundary" | "idle" | "end" = "boundary"): Promise<void> {
     clearTimeout(session.replyTimer);
+    const tail = reason === "idle" ? "" : session.backgroundReceipts?.flush(reason === "end");
+    if (tail) {
+      const reply = session.backgroundReply ??= { blockId: randomUUID(), blocks: [], totalCharacters: 0 };
+      await this.options.emitBackground(session.id, session.binding, this.appendChunk(reply, "text", tail, false));
+    }
     const reply = session.backgroundReply;
     if (!reply) return;
     session.backgroundReply = undefined;
@@ -1596,7 +1630,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (tool === undefined) {
       const turn = session.turn;
       if (turn?.cancelled) return;
-      if (foreground && foreground === turn && foreground.blocks.length && !await this.flushTurnSegment(session, foreground)) return;
+      if (foreground && foreground === turn && !await this.flushTurnSegment(session, foreground)) return;
       const name = redactSecrets(safeIdentifier(update["title"]) ?? "Task engine tool");
       tool = { name, turn, attemptId: turn?.context.inputAttemptId, input: rawInput ?? "",
         work: acpToolWorkDetails(update, {}), content: "", rawOutput: "" };
@@ -1621,7 +1655,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const settled = status === "completed" || status === "failed";
     const changed = replacesInput || replacesWork || (!settled && output !== previous);
     // A previous prompt's background tool, duplicate progress or a rejected ID cannot split the current answer.
-    if ((changed || settled) && foreground && tool.turn === foreground && foreground.blocks.length) {
+    if ((changed || settled) && foreground && tool.turn === foreground) {
       if (!await this.flushTurnSegment(session, foreground) || session.tools.get(id) !== tool) return;
     }
     if (changed) await this.emitTool(session, tool, {
@@ -1817,6 +1851,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
     }
     if (!this.clearTurn(session, turn)) return;
+    if (turn.receipts?.pending) await this.releaseTurnText(turn);
     // A trailing phase settles in the message itself, including on replay.
     this.closeThinking(turn);
     // Unlike an ordinary ACP tool, a plan never carries over as a background operation.
@@ -1847,7 +1882,7 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
 }
 
 function verificationWarning(turn: AcpTurn): boolean {
-  const text = turn.blocks.map(block => block.kind === "text" ? block.text : "").join("").trim();
+  const text = (turn.blocks.map(block => block.kind === "text" ? block.text : "").join("") + (turn.receipts?.pending ?? "")).trim();
   return text ? /^⚠\uFE0F?\s+Verification Required$/u.test(text) : turn.lastVerificationWarning === true;
 }
 
