@@ -72,8 +72,14 @@ it.each(["android", "ios"] as const)("asks the original phone viewing the task a
       [{ at: now - 1, name: "js.stall", fields: { elapsedMs: 1_234 } },
         ...(source === "ios" ? [{ at: now, name: "hold.interrupted" as const, fields: {
           source: "audioInterruption", tapMode: false, targetInWindow: true, nativeElapsedMs: 100, touchElapsedMs: 404, audioReason: 1
+        } }, { at: now, name: "hold.interrupted" as const, fields: {
+          source: "touchCancelled", tapMode: false, targetInWindow: true, nativeElapsedMs: 234, touchElapsedMs: 538, resumed: true,
+          touchX: 47, touchY: 820, touchTravel: 13, touchRadius: 12, touchCount: 2, windowWidth: 430, windowHeight: 932
         } }] : [])], now);
     const bytes = journal(platform);
+    if (platform === "ios") expect(JSON.parse(new TextDecoder().decode(bytes)).events[2].fields).toMatchObject({
+      source: "touchCancelled", resumed: true, touchTravel: 13, touchCount: 2
+    });
     const approve = { ...start(), requestId: pending.requestId, expectedRevision: pending.revision,
       decision: PhoneDiagnosticDecision.SHARE, diagnosticsJson: bytes };
     await expect(bystander.resolvePhoneDiagnosticRequest(approve)).rejects.toMatchObject({ code: Code.NotFound });

@@ -18,8 +18,13 @@ final class HoldToTalkPresenter {
     panel.accessibilityViewIsModal = true
     panel.isHidden = false
     window = panel
-    if controller.tapMode { UIAccessibility.post(notification: .screenChanged, argument: host.view) }
+    if controller.tapMode { announceTapControls() }
     return true
+  }
+
+  func announceTapControls() {
+    guard let view = window?.rootViewController?.view else { return }
+    UIAccessibility.post(notification: .screenChanged, argument: view)
   }
 
   func dismiss() {

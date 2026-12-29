@@ -99,7 +99,7 @@ enum HoldToTalkLimit {
 @MainActor @Observable
 final class HoldToTalkController {
   let voice: HoldToTalkDictation
-  let tapMode: Bool
+  private(set) var tapMode: Bool
   let strings: HoldToTalkStrings
   let palette: HoldToTalkPalette
   private(set) var zone: HoldToTalkZone = .send
@@ -178,7 +178,15 @@ final class HoldToTalkController {
     if next != zone { zone = next }
   }
 
+  func continueHandsFree(after source: HoldToTalkInterruption, activeTarget: Bool) -> Bool {
+    guard !finished, source.canContinueHandsFree(tapMode: tapMode, closing: closing, activeTarget: activeTarget) else { return false }
+    zone = .send
+    tapMode = true
+    return true
+  }
+
   func release(at point: CGPoint? = nil) {
+    guard !tapMode else { return }
     if let point { move(to: point) }
     choose(zone)
   }
@@ -296,10 +304,16 @@ final class HoldToTalkDriver {
     guard current === session else { return }
     if !session.closing {
       let target = owner as? JokoHoldToTalkTarget
-      let fields = source.fields(now: ProcessInfo.processInfo.systemUptime, started: overlayStart,
-                                 touch: target?.touchStart, tapMode: session.tapMode,
+      var fields = source.fields(now: ProcessInfo.processInfo.systemUptime, started: overlayStart,
+                                 touch: target?.touchMetrics, tapMode: session.tapMode,
                                  inWindow: target?.window != nil, audioReason: audioReason)
+      let resumed = session.continueHandsFree(after: source, activeTarget: target?.canContinueHandsFree == true)
+      if resumed { fields["resumed"] = true }
       NotificationCenter.default.post(name: HoldToTalkInterruption.notification, object: nil, userInfo: fields)
+      if resumed {
+        HoldToTalkPresenter.shared.announceTapControls()
+        return
+      }
     }
     // Even while finalizing, an interruption must turn a pending send into a draft.
     session.interrupt()

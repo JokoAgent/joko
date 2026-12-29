@@ -36,14 +36,23 @@ describe("iOS composer dictation", () => {
     const emit = addListener.mock.calls[0]![1];
     const fields = { source: "windowDetached", tapMode: false, targetInWindow: false, nativeElapsedMs: 200, touchElapsedMs: 504 };
     emit(fields);
+    const resumed = { ...fields, source: "touchCancelled", targetInWindow: true, resumed: true, touchX: 47, touchY: 820,
+      touchTravel: 13, touchRadius: 12, touchCount: 2, windowWidth: 430, windowHeight: 932 };
+    emit(resumed);
+    for (const extra of [{ source: "gestureCancelled" }, { targetInWindow: false }, { resumed: "true" }, { tapMode: true },
+      { touchElapsedMs: undefined }, { touchX: 0.1 }, { touchY: Number.NaN }, { touchRadius: -1 }, { touchTravel: Infinity },
+      { touchCount: 0 }, { touchCount: 65 }, { windowWidth: 65_536 }, { windowHeight: undefined }, { finger: "private" }]) {
+      emit({ ...resumed, ...extra });
+    }
     for (const extra of [{ source: "private" }, { holdId: "ABCDEF12" }, { text: "private" }, { audioReason: 1 },
+      { resumed: true }, { touchRadius: 15 },
       { tapMode: true }, { nativeElapsedMs: 1.1 }, { touchElapsedMs: -1 }, { targetInWindow: "true" },
       { source: "audioInterruption", audioReason: 256 }, { nativeElapsedMs: 86_400_001 }]) emit({ ...fields, ...extra });
     stop!();
     expect(remove).toHaveBeenCalledOnce();
     emit(fields);
     await diagnostics.flush();
-    expect(JSON.parse(saved!).events).toEqual([{ name: "hold.interrupted", at: expect.any(Number), fields }]);
+    expect(JSON.parse(saved!).events).toEqual([fields, resumed].map(fields => ({ name: "hold.interrupted", at: expect.any(Number), fields })));
     expect(diagnostics.hasTaskEvents("recent")).toBe(false);
     expect(diagnostics.hasTaskEvents("recent", true)).toBe(true);
     const metadata = { platform: "ios" as const, appVersion: "1" };

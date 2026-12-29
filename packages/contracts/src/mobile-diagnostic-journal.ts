@@ -7,6 +7,7 @@ const appStates = ["active", "inactive", "background", "unknown"] as const;
 
 const holdSources = ["touchCancelled", "gestureCancelled", "gestureFailed", "windowDetached", "windowChanged",
   "releaseWhileDetached", "appBackground", "audioInterruption"] as const;
+const holdTouchFields = ["touchX", "touchY", "touchTravel", "touchRadius", "touchCount", "windowWidth", "windowHeight"] as const;
 
 export type MobileDiagnosticEventName = "app.started" | "app.lifecycle" | "connection.state" | "js.stall" | "hold.interrupted";
 export type MobileDiagnosticField = boolean | number | string;
@@ -49,13 +50,22 @@ export function projectMobileDiagnosticEvent(value: unknown, now = Date.now()): 
         || typeof fields.foreground !== "boolean") return undefined;
       return { at, name, fields: { foreground: fields.foreground, state: fields.state } };
     case "hold.interrupted": {
-      const { source, tapMode, targetInWindow, nativeElapsedMs, touchElapsedMs, audioReason } = fields;
+      const { source, tapMode, targetInWindow, nativeElapsedMs, touchElapsedMs, audioReason, resumed } = fields;
       const duration = (ms: unknown): ms is number => typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 && ms <= 86_400_000;
       if (!includes(holdSources, source) || typeof tapMode !== "boolean" || typeof targetInWindow !== "boolean"
         || !duration(nativeElapsedMs) || (touchElapsedMs !== undefined && (tapMode || !duration(touchElapsedMs)))
+        || (resumed !== undefined && (resumed !== true || source !== "touchCancelled" || tapMode || !targetInWindow || touchElapsedMs === undefined))
         || (audioReason !== undefined && (source !== "audioInterruption" || !duration(audioReason) || audioReason > 255))) return undefined;
-      const projected = { source, tapMode, targetInWindow, nativeElapsedMs,
-        ...(touchElapsedMs !== undefined && { touchElapsedMs }), ...(audioReason !== undefined && { audioReason }) };
+      const projected: Record<string, MobileDiagnosticField> = { source, tapMode, targetInWindow, nativeElapsedMs,
+        ...(touchElapsedMs !== undefined && { touchElapsedMs }), ...(audioReason !== undefined && { audioReason }),
+        ...(resumed !== undefined && { resumed }) };
+      if (touchElapsedMs !== undefined && holdTouchFields.some(key => fields[key] !== undefined)) {
+        for (const key of holdTouchFields) {
+          const value = fields[key];
+          if (!duration(value) || (key === "touchCount" ? value < 1 || value > 64 : value > 65_535)) return undefined;
+          projected[key] = value;
+        }
+      }
       if (!exactKeys(fields, Object.keys(projected).sort())) return undefined;
       return { at, name, fields: projected };
     }

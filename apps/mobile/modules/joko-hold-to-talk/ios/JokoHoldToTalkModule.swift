@@ -41,22 +41,44 @@ public final class JokoHoldToTalkModule: Module {
 }
 
 private final class ComposerHoldGesture: UILongPressGestureRecognizer {
-  private(set) var touchStart: TimeInterval?
+  private weak var finger: UITouch?
+  private(set) var metrics: HoldToTalkTouchMetrics?
   private(set) var touchCancelled = false
 
+  private func record(_ event: UIEvent) {
+    guard let finger else { return }
+    metrics?.record(finger.location(in: nil), radius: finger.majorRadius, count: event.allTouches?.count ?? 1)
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    if touchStart == nil { touchStart = touches.first?.timestamp }
+    if finger == nil, let first = touches.first, let window = first.window {
+      finger = first
+      metrics = HoldToTalkTouchMetrics(started: first.timestamp, origin: first.location(in: nil), window: window.bounds.size)
+    }
+    record(event)
     super.touchesBegan(touches, with: event)
   }
 
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    record(event)
+    super.touchesMoved(touches, with: event)
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    record(event)
+    super.touchesEnded(touches, with: event)
+  }
+
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    touchCancelled = true
+    record(event)
+    if let finger, touches.contains(finger) { touchCancelled = true }
     super.touchesCancelled(touches, with: event)
   }
 
   override func reset() {
     super.reset()
-    touchStart = nil
+    finger = nil
+    metrics = nil
     touchCancelled = false
   }
 }
@@ -76,7 +98,11 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
   }
   private weak var composer: UIView?
   private weak var boundWindow: UIWindow?
-  var touchStart: TimeInterval? { press.touchStart }
+  var touchMetrics: HoldToTalkTouchMetrics? { press.metrics }
+  var canContinueHandsFree: Bool {
+    enabled && window != nil && window === boundWindow && superview === composer
+      && window?.windowScene?.activationState == .foregroundActive && UIApplication.shared.applicationState == .active
+  }
   private lazy var press: ComposerHoldGesture = {
     let press = ComposerHoldGesture(target: self, action: #selector(held(_:)))
     press.minimumPressDuration = 0.3

@@ -16,7 +16,7 @@ import { mobileExtensionMessages } from "./mobile-extension-messages";
 
 const phoneDiagnosticsEnglish = {
   "phoneDiagnostics.title": "{computer} requests phone diagnostics",
-  "phoneDiagnostics.hold": "Logs can include why hold-to-talk stopped and how long it ran. Audio and transcripts are excluded.",
+  "phoneDiagnostics.hold": "Logs can include the reason and duration of hold-to-talk interruptions, hands-free continuation, touch position, movement, size, finger count and window size. Audio and transcripts are excluded.",
   "phoneDiagnostics.shareBody": "Your redacted logs will be attached to a new message in this task.",
   "phoneDiagnostics.recordBody": "Keep up to 500 events on this phone for 7 days. After reproducing the issue, you can choose to share the new logs.",
   "phoneDiagnostics.recent": "Last 30 minutes",
@@ -34,7 +34,7 @@ const phoneDiagnosticsEnglish = {
 } as const;
 const phoneDiagnosticsChinese: Readonly<Record<keyof typeof phoneDiagnosticsEnglish, string>> = {
   "phoneDiagnostics.title": "{computer} 请求手机诊断日志",
-  "phoneDiagnostics.hold": "日志可包含按住说话中断的原因和时长，不含音频和转写。",
+  "phoneDiagnostics.hold": "日志可包含按住说话中断的原因、时长、是否转为免提、触点位置、移动距离、接触半径、触点数及窗口大小，不含音频和转写。",
   "phoneDiagnostics.shareBody": "脱敏日志将作为附件发送到此任务的新消息。",
   "phoneDiagnostics.recordBody": "手机本地最多保留 7 天内的 500 条事件。复现问题后，可自行决定是否发送新日志。",
   "phoneDiagnostics.recent": "最近 30 分钟",
@@ -395,7 +395,7 @@ const en = {
   "settings.diagnostics.on": "On · {count} retained events",
   "settings.diagnostics.off": "Off · no new events are recorded",
   "settings.diagnostics.recordingTitle": "Device-private diagnostic recording",
-  "settings.diagnostics.privacy": "Off by default. Joko keeps at most 500 allowlisted events about app activity, connection state, timing, and hold-to-talk interruptions for 7 days. Message text, files, paths, IDs, credentials, raw errors, audio, and transcripts are never included.",
+  "settings.diagnostics.privacy": "Off by default. Joko keeps at most 500 allowlisted events about app activity, connection state, timing, and hold-to-talk interruptions for 7 days. Interrupted holds may include touch position, movement, size, finger count and window size. Message text, files, paths, IDs, credentials, raw errors, audio, and transcripts are never included.",
   "settings.diagnostics.record": "Record local diagnostics",
   "settings.diagnostics.loading": "Loading device preference…",
   "settings.diagnostics.recording": "Recording allowlisted events on this phone",
@@ -778,7 +778,7 @@ const zhCN: MobileMessageCatalog = {
   "settings.diagnostics.on": "已开启 · 保留 {count} 个事件",
   "settings.diagnostics.off": "已关闭 · 不记录新事件",
   "settings.diagnostics.recordingTitle": "设备私有诊断记录",
-  "settings.diagnostics.privacy": "默认关闭。Joko 最多在本机保留 500 个经许可的生命周期、连接状态、计时及按住说话中断事件，期限为 7 天。消息正文、文件、路径、ID、凭据、原始错误、音频和转写绝不会包含在内。",
+  "settings.diagnostics.privacy": "默认关闭。Joko 最多在本机保留 500 个经许可的生命周期、连接状态、计时及按住说话中断事件，期限为 7 天。中断事件可包含触点位置、移动距离、接触半径、触点数及窗口大小。消息正文、文件、路径、ID、凭据、原始错误、音频和转写绝不会包含在内。",
   "settings.diagnostics.record": "记录本地诊断",
   "settings.diagnostics.loading": "正在载入设备偏好…",
   "settings.diagnostics.recording": "正在这部手机上记录经许可的事件",
