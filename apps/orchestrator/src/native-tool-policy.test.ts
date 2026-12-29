@@ -1,9 +1,9 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OrderedPolicyRule, PolicySnapshot } from "@joko/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { reviewNativeToolPolicy } from "./native-tool-policy.js";
+import { reviewNativeToolPolicy, reviewReadOnlyProjectTool } from "./native-tool-policy.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -14,6 +14,37 @@ function snapshot(rules: readonly OrderedPolicyRule[], workspaceRoot = "/project
 const signal = () => new AbortController().signal;
 
 describe("ordinary native ordered tool policy", () => {
+  it("only grants native writes to the exact POSIX source or move destination", () => {
+    const policy = snapshot([rule({ subjectKind: "file_write", workspaceRelativePathPrefix: "notes", effect: "allow" })]);
+    const review = (path: string, move_path?: string) => reviewNativeToolPolicy(policy, {
+      toolName: "file_change", input: { changes: [{ path, kind: { move_path } }] }, signal: signal()
+    }, { remote: true, pathStyle: "posix" }).verdict;
+    expect(review("/project/notes")).toBe("allow");
+    expect(review("/project/notes ")).toBe("default");
+    expect(review(" notes")).toBe("default");
+    expect(review("other", "/project/notes ")).toBe("default");
+    expect(review("other", "/project/notes")).toBe("default");
+    expect(review("/project/notes/a", "/project/notes/b")).toBe("allow");
+    const patch = (text: string) => reviewNativeToolPolicy(policy, {
+      toolName: "apply_patch", input: text, signal: signal()
+    }, { remote: true, pathStyle: "posix" }).verdict;
+    expect(patch("*** Update File: notes\r\n")).toBe("allow");
+    expect(patch("*** Update File: notes \r\n")).toBe("default");
+  });
+  it.skipIf(process.platform === "win32")("keeps literal guest roots and checks symlinks before authorizing a read", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-policy-"))); roots.push(root);
+    const project = join(root, "project"), selected = project + " ";
+    await mkdir(project); await mkdir(selected);
+    const review = (path: string) => reviewReadOnlyProjectTool(selected, {
+      toolName: "Read", input: { file_path: path }, signal: signal()
+    }).verdict;
+    expect(review(selected)).toBe("default");
+    expect(review(project)).toBe("block");
+    for (const name of ["report ", " ", " document"]) {
+      await symlink(project, join(selected, name));
+      expect(review(name)).toBe("block");
+    }
+  });
   it.each(["Read", "read", "read_file"])('denies automatic %s reads while leaving unrelated paths available', toolName => {
     const policy = snapshot([rule({ workspaceRelativePathPrefix: "private" })]);
     expect(reviewNativeToolPolicy(policy, { toolName, input: { file_path: "/project/private/key.txt" }, signal: signal() }, { remote: true, pathStyle: "posix" }).verdict).toBe("block");

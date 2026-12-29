@@ -2501,6 +2501,10 @@ describe("Built-in conversation authority and execution", () => {
     await expect(auth.review({ toolName: "mcp__memory__memory_read", input: {}, signal })).resolves.toMatchObject({ verdict: "block" });
     await expect(auth.review({ toolName: "Read", input: { path: ".env" }, signal })).resolves.toMatchObject({ verdict: "block" });
     await expect(auth.review({ toolName: "Read", input: { path: join(outsideDir, "secret.txt") }, signal })).resolves.toMatchObject({ verdict: "block" });
+    const sibling = projectDir + " ";
+    if (process.platform !== "win32") await mkdir(sibling);
+    await expect(auth.review({ toolName: "Grep", input: { path: sibling, pattern: "doc" }, signal }))
+      .resolves.toMatchObject({ verdict: "block", authorizationRevision: revision });
     if (symlinkCreated) {
       await expect(auth.review({ toolName: "Read", input: { path: "escape.txt" }, signal })).resolves.toMatchObject({ verdict: "block" });
     }

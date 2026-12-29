@@ -2,7 +2,7 @@ import { posix, win32 } from "node:path";
 import {
   classifyToolCall, evaluateOrderedPolicyRules, policyObservationForToolCall, workspaceSubtreePolicyObservations,
   type NativeToolAuthorizationDecision, type NativeToolAuthorizationRequest, type PolicyObservation,
-  type PolicySnapshot, type ToolCall
+  type PolicyRuleDecision, type PolicySnapshot, type ToolCall
 } from "@joko/core";
 import { realPathOrAncestor } from "./hosted-agent-workspace.js";
 import { isShareCredentialPath } from "./hosted-agent-credentials.js";
@@ -23,7 +23,7 @@ function callsFor(request: NativeToolAuthorizationRequest, root: string): readon
     const calls = input.changes.flatMap(change => {
       const item = record(change), kind = record(item.kind);
       return [item.path, kind.move_path].filter((path): path is string => typeof path === "string" && path.trim() !== "")
-        .map(path => ({ name: "write", args: { path: path.trim() } }));
+        .map(path => ({ name: "write", args: { path } }));
     });
     return calls.length > 0 ? calls : [{ name: "write", args: { path: root } }];
   }
@@ -32,8 +32,8 @@ function callsFor(request: NativeToolAuthorizationRequest, root: string): readon
     if (typeof patch === "string") {
       const normalized = patch.replace(/\r\n?/gu, "\n");
       const calls = [...normalized.matchAll(/^\*\*\* (?:Add File: |Delete File: |Update File: |Move to: )(.+)$/gmu)]
-        .map(match => match[1]!.trim())
-        .filter(path => path.length > 0)
+        .map(match => match[1]!)
+        .filter(path => path.trim().length > 0)
         .map(path => ({ name: "write", args: { path } }));
       return calls.length > 0 ? calls : [{ name: "write", args: { path: root } }];
     }
@@ -57,15 +57,25 @@ export function reviewNativeToolPolicy(snapshot: PolicySnapshot, request: Native
   const paths = options.pathStyle === "win32" ? win32 : options.pathStyle === "posix" ? posix : process.platform === "win32" ? win32 : posix;
   const context = { workspaceRoot: snapshot.workspaceRoot, extraReadOnlyRoots: options.extraReadOnlyRoots ?? [],
     ...(options.pathStyle ? { pathStyle: options.pathStyle } : {}) };
-  const observations: PolicyObservation[] = [];
+  const fileChange = request.toolName === "file_change" || request.toolName === "apply_patch";
+  const matches: PolicyRuleDecision[] = [];
+  let allDestinationsGranted = true;
   for (const call of callsFor(request, snapshot.workspaceRoot)) {
     const candidates: ToolCall[] = [call];
     const rawPath = call.args.path;
-    if (typeof rawPath === "string" && !options.remote) {
-      const canonical = realPathOrAncestor(paths.resolve(snapshot.workspaceRoot, rawPath));
-      candidates.push({ ...call, args: { ...call.args, path: canonical } });
+    if (typeof rawPath === "string") {
+      // Structured POSIX paths are literal. A patch parser or Win32 may also
+      // normalize padding, so require any explicit grant to cover both names.
+      const names = new Set([rawPath]);
+      if (fileChange && (request.toolName === "apply_patch" || paths === win32)) names.add(rawPath.trim());
+      if (!options.remote) {
+        for (const name of [...names]) names.add(realPathOrAncestor(paths.resolve(snapshot.workspaceRoot, name)));
+      }
+      names.delete(rawPath);
+      for (const path of names) candidates.push({ ...call, args: { ...call.args, path } });
     }
     for (const candidate of candidates) {
+      const observations: PolicyObservation[] = [];
       const observation = policyObservationForToolCall(candidate, context, classifyToolCall(candidate, context));
       const network = ["WebFetch", "WebSearch", "web_search"].includes(candidate.name);
       const current: PolicyObservation = network ? { ...observation, subjectKind: "network" } : observation;
@@ -81,13 +91,18 @@ export function reviewNativeToolPolicy(snapshot: PolicySnapshot, request: Native
           if (request.toolName !== candidate.name) observations.push({ ...covered, toolName: request.toolName });
         }
       }
+      // A matching source cannot authorize an unrelated move destination,
+      // another entry in the batch, or a different canonical target.
+      const start = matches.length;
+      for (const observation of observations) {
+        const decision = evaluateOrderedPolicyRules(snapshot, observation);
+        if (decision) matches.push(decision);
+      }
+      if (fileChange && matches.length === start) allDestinationsGranted = false;
     }
   }
-  const matches = observations.flatMap(observation => {
-    const decision = evaluateOrderedPolicyRules(snapshot, observation);
-    return decision ? [decision] : [];
-  });
-  const selected = matches.find(match => match.action === "deny") ?? matches.find(match => match.action === "ask") ?? matches[0];
+  const selected = matches.find(match => match.action === "deny") ?? matches.find(match => match.action === "ask")
+    ?? (allDestinationsGranted ? matches[0] : undefined);
   return selected === undefined ? { verdict: "default" }
     : { verdict: selected.action === "deny" ? "block" : selected.action, reason: `Ordered policy rule '${selected.ruleId}' requires ${selected.action}.` };
 }
@@ -118,7 +133,7 @@ export function reviewReadOnlyProjectTool(workspaceRoot: string, request: Native
     if (!READ_ONLY_PROJECT_TOOLS.has(call.name)) {
       return { verdict: "block", reason: "Read-only project access allows only read-only workspace inspection tools." };
     }
-    const rawPath = typeof call.args.path === "string" && call.args.path.trim() !== "" ? call.args.path.trim() : canonicalRoot;
+    const rawPath = typeof call.args.path === "string" && call.args.path !== "" ? call.args.path : canonicalRoot;
     const resolved = paths.resolve(canonicalRoot, rawPath);
     const canonical = realPathOrAncestor(resolved);
     if (!isInsideProjectRoot(paths, canonicalRoot, resolved) || !isInsideProjectRoot(paths, canonicalRoot, canonical)) {
