@@ -81,9 +81,9 @@ const colors: MobilePartnersScreenProps["colors"] = {
 };
 
 const partners = [
-  { partnerId: "alpha", revision: 2n, displayName: "Ada", avatar: "A", lifecycle: "active" as const,
+  { partnerId: "alpha", revision: 2n, displayName: "Ada", avatar: "mint-crane", lifecycle: "active" as const,
     initializationState: "ready" as const, profileVersion: 1 },
-  { partnerId: "beta", revision: 2n, displayName: "Bo", avatar: "B", lifecycle: "active" as const,
+  { partnerId: "beta", revision: 2n, displayName: "Bo", avatar: "nightfall", lifecycle: "active" as const,
     initializationState: "ready" as const, profileVersion: 1 }
 ];
 const thread = {
@@ -259,7 +259,7 @@ describe("MobilePartnersScreen", () => {
     expect(own).toHaveLength(2);
     expect(own[0]?.textContent).toContain("Bo");
     expect(own[0]?.textContent).toContain("First private body");
-    expect(own[0]?.querySelector('[data-testid="partner.avatar.B"]')).toBeTruthy();
+    expect(own[0]?.querySelector('[data-testid="partner.avatar.nightfall"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="partner.privateMessage.peer"]')?.textContent)
       .toContain("Second private body");
     render(state({ selectedPartnerId: "beta", selectedThreadId: "thread-1", threads: [thread],
