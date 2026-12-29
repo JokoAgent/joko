@@ -100,6 +100,9 @@ message ProviderSettingsRequest {
 message ProviderSettingsPolicy {
   optional bool allow_fast = 1;
   optional ProviderVisibilityChange visibility = 2;
+  // A read failure is distinct from an unsupported switch or a missing share.
+  bool fast_unavailable = 3;
+  bool visibility_unavailable = 4;
 }
 message ProviderSettingsResponse {
   string node_id = 1;

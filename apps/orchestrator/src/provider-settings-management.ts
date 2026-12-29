@@ -143,17 +143,37 @@ export class ProviderSettingsManager {
       const updated = await service.update(key, config, saved.revision, signal, verify);
       return reply(snapshotView(updated, supported), version);
     }
-    const fast = portableProviderFastPolicies(store, [store.getBackend(backendId).descriptor]).entries.find(row => row.providerId === providerId);
-    const shares = sharing?.list().filter(row => row.backendId === backendId && row.providerId === providerId) ?? [];
-    const share = shares.length === 1 ? shares[0] : undefined;
-    const policy = create(contract.ProviderSettingsPolicySchema, {
-      ...(fast && { allowFast: fast.allowFast ?? true }),
-      ...(share && { visibility: { quota: share.visibility?.quota ?? false, usage: share.visibility?.usage ?? false } })
-    });
+    const policy = create(contract.ProviderSettingsPolicySchema);
+    let share: contract.ProviderSharingOwned | undefined;
+    if (action.case !== "visibility") {
+      try {
+        const fast = portableProviderFastPolicies(store, [store.getBackend(backendId).descriptor]).entries.find(row => row.providerId === providerId);
+        if (fast) policy.allowFast = fast.allowFast ?? true;
+      } catch {
+        guard();
+        if (action.case !== "getPolicy") invalid();
+        policy.fastUnavailable = true;
+      }
+    }
+    if (action.case !== "allowFast") {
+      try {
+        if (!sharing) invalid();
+        const shares = sharing.list().filter(row => row.backendId === backendId && row.providerId === providerId);
+        if (shares.length > 1) invalid();
+        share = shares[0];
+        if (share) policy.visibility = create(contract.ProviderVisibilityChangeSchema, {
+          quota: share.visibility?.quota ?? false, usage: share.visibility?.usage ?? false
+        });
+      } catch {
+        guard();
+        if (action.case !== "getPolicy") invalid();
+        policy.visibilityUnavailable = true;
+      }
+    }
     if (action.case === "getPolicy") return reply({ case: "policy", value: policy });
     if (action.case === "allowFast") {
-      if (!fast) invalid();
-      const version = review([providerFastPolicyRevision(store), fast.allowFast]);
+      if (policy.allowFast === undefined) invalid();
+      const version = review([providerFastPolicyRevision(store), policy.allowFast]);
       policy.allowFast = action.value;
       if (apply) {
         guard();

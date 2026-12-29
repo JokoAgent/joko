@@ -10,7 +10,7 @@ import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMes
   TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema, TaskControlPeerModelQuerySchema,
   TaskControlPeerProjectActionSchema, type TaskControlPeerProjectAction, type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import { requiresNativeRootCall, type Capability, type PartnerPrivateMessageOrigin, type SessionDescriptor, type TaskMessageOrigin } from "@joko/core";
-import { OperationalStore, type OperationExecution } from "@joko/store";
+import { OperationalStore, type OperationExecution, type ProviderGroupSnapshot } from "@joko/store";
 import { serveProjectGit } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -50,6 +50,7 @@ import { HELPER_PROVIDER_TOOLS, SessionHelperProviderAccess } from "./session-he
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { ScheduleScriptDevices } from "./schedule-script-device.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { ProviderSettingsManager } from "./provider-settings-management.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
 const openStores: OperationalStore[] = [];
@@ -67,8 +68,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     const input = (key = "1") => ({ ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
       inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn(),
       requestIdentity: key.repeat(64), effectIdentity: "f".repeat(64) });
-    let active = true;
-    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: () => {
+    let active = true, planMode = false;
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, planMode, assertCurrent: () => {
       if (!active) throw new Error("owner retired");
     } }) };
     const account = { observedAt: Date.now(), providerId: "provider-a", primaryWindow: { usedPercent: 12 }, planType: "plus",
@@ -80,7 +81,24 @@ describe("SessionHelperToolBridgeProvider", () => {
       subscriptionSourceKey: "private-source", assertCurrent() {} };
     let current = source;
     const ownerTaskQuota = vi.fn(async () => account);
+    let snapshot: ProviderGroupSnapshot = { backendId: source.backendId, providerId: source.providerId, revision: 0n, cleanup: [] };
+    const peer = { ...source, nodeId: "office", kind: "device" as const, key: "office-key", nativeBackendId: "office-a" };
+    const sources = () => [current, peer];
+    const save = vi.fn<ConstructorParameters<typeof ProviderSettingsManager>[0]["service"]["update"]>(
+      async (key, config, revision, signal, guard) => {
+        signal.throwIfAborted(); guard?.();
+        return snapshot = { ...key, ...(config && { config }), revision: revision + 1n, cleanup: [] };
+      });
+    const visibility = vi.fn((request: contract.SetProviderShareVisibilityRequest) => {
+      share.visibility = request.visibility;
+      share.revision++;
+      return share;
+    });
     const groups = {
+      providerSettings: new ProviderSettingsManager({ nodeId: "home", sources, ownerGeneration: () => "original", store,
+        assertRemoteAllowed() { throw new Error("local only"); },
+        service: { snapshot: () => snapshot, candidates: async () => sources(), update: save, supportsFastPolicy: () => true },
+        sharing: { list: () => [share], setVisibility: visibility } }),
       sources: () => [current], taskMember: () => undefined, ownerTaskQuota,
       scriptUsage: new ScheduleScriptUsage({ nodeId: "home", ownerGeneration: () => "original", sources: () => [current],
         readAccountUsage: async () => account, group: (backendId, providerId) => ({ backendId, providerId, revision: 1n, cleanup: [] }),
@@ -157,6 +175,49 @@ describe("SessionHelperToolBridgeProvider", () => {
     share.members.length = 0;
     expect(errorData(await call("set_provider_share_member_status", pause))).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
     expect(member).toHaveBeenCalledTimes(1);
+    approve.mockClear();
+    const group = (change: object, key = "5") => call("configure_provider_group", { providerId, change }, key);
+    const policy = (change: object, key = "6") => call("configure_provider_policy", { providerId, change }, key);
+    planMode = true;
+    expect(resultData(await group({ action: "get" }))).toMatchObject({ group: { config: null } });
+    expect(errorData(await group({ action: "delete" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await policy({ action: "set", setting: "allowFast", value: false }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    planMode = false;
+    const candidates = resultData(await group({ action: "candidates" }));
+    expect(candidates).toMatchObject({ scope: "local", candidates: [{ key: "key" }, { key: "office-key", blocked: false }] });
+    expect(JSON.stringify(candidates)).not.toContain("private");
+    const change = { action: "save", strategy: "order", autoSwitch: false, add: [peer.key], allowFast: false,
+      update: [{ key: "key", limit: null }, { key: peer.key, limit: 3, paused: true }], order: ["key", peer.key] };
+    for (const invalid of [{ ...change, add: [peer.key, peer.key] }, { ...change, unknown: true },
+      { ...change, update: [{ key: peer.key, limit: 17 }] }, { action: "save" }]) {
+      expect(errorData(await group(invalid))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await call("configure_provider_group", { device: "peer", providerId, change })))
+      .toMatchObject({ errorCode: "PROVIDER_UNAVAILABLE" });
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await group(change))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(save).not.toHaveBeenCalled();
+    expect(approve.mock.calls[0]![0]).toMatchObject({ risk: "high", queueId: "owner-input", summary: expect.stringContaining(peer.key) });
+    const result = resultData(await group(change));
+    expect(result).toMatchObject({ saved: true, group: { revision: "1", config: { strategy: "order", autoSwitch: false, allowFast: false,
+      members: [{ limit: null }, { key: peer.key, paused: true, limit: 3 }] } } });
+    expect(JSON.stringify(result)).not.toMatch(/private|reviewId|operationId/u);
+    expect(resultData(await group(change))).toEqual(result);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(resultData(await group({ action: "delete" }, "7"))).toMatchObject({ deleted: true, group: { config: null } });
+    expect(errorData(await group(change))).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
+    expect(save).toHaveBeenCalledTimes(2);
+    const set = { action: "set", setting: "shareVisibility", value: { usage: true } };
+    expect(resultData(await policy({ action: "get" }))).toMatchObject({ shareVisibility: { quota: false, usage: false } });
+    const changed = resultData(await policy(set));
+    expect(changed).toMatchObject({ setting: set.setting, shareVisibility: { quota: false, usage: true } });
+    expect(resultData(await policy(set))).toEqual(changed);
+    expect(visibility).toHaveBeenCalledTimes(1);
+    approve.mockImplementationOnce(async () => { share.revision++; return true; });
+    expect(errorData(await policy({ ...set, value: { quota: true } }, "8"))).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
+    expect(visibility).toHaveBeenCalledTimes(1);
   });
 
   it("requests a native parent proof for the actual paired queue, local execution control and workspace handoff", () => {
@@ -183,11 +244,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(89);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(89);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(91);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(91);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings",
-        "list_provider_share_members", "set_provider_share_member_status", "get_provider_share_model_access", "set_provider_share_model_access"]);
+        "list_provider_share_members", "set_provider_share_member_status", "get_provider_share_model_access", "set_provider_share_model_access",
+        "configure_provider_group", "configure_provider_policy"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "usage").map(tool => tool.name))
       .toEqual(["get_subscription_usage", "get_provider_usage_history", "get_provider_group", "get_session_quota"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
@@ -209,7 +271,7 @@ describe("SessionHelperToolBridgeProvider", () => {
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 },
-        { name: "settings", tool_count: 9 },
+        { name: "settings", tool_count: 11 },
         { name: "usage", tool_count: 4 }
       ],
       hint: expect.stringMatching(/pin_sessions.*unpin_sessions.*snooze_sessions.*deviceId::sessionId/u)

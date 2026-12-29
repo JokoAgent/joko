@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { create as message, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { ProviderSettingsManager } from "./provider-settings-management.js";
+import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
+import { pairedProviderSettings, ProviderSettingsManager } from "./provider-settings-management.js";
+import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import { subscriptionFastAllowed } from "./provider-fast-policy.js";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -129,6 +131,63 @@ it("reviews helper Provider settings against the exact accounts, revision and pe
   await endpoint(remove, operation("5"), latest.reviewId);
   expect(groups.service.snapshot(key)).toMatchObject({ revision: 3n });
   expect(groups.service.snapshot(key).config).toBeUndefined();
+});
+
+it("reviews helper Provider settings on one live paired route without borrowing member or execution grants", async () => {
+  const { groups, store, key, members } = await fixture(false);
+  const signal = new AbortController().signal;
+  const manager = new ProviderSettingsManager({ service: groups.service, store, nodeId: "group-node", ownerGeneration: () => "original",
+    sources: () => groups.sources(), assertRemoteAllowed: vi.fn(), sharing: {
+      list() { throw new Error("private sharing failure"); }, setVisibility() { throw new Error("private write"); }
+    } });
+  const port = withProviderGroupPeerPort({ invoke: async () => { throw new Error("wrong method"); }, retire: async () => {} }, {
+    ...groups.connectOptions(() => { throw new Error("wrong principal"); }),
+    manageProviderSettings: (bytes, apply, active, check) => manager.serve(bytes, apply, active, check)
+  });
+  let live = true, forged = false, revoke = false;
+  const authority: DevicePeerAuthority = { controllerDeviceId: "desktop", capabilities: ["native_agents", "provider_settings_manage"],
+    identity: { targetDeviceId: "peer", targetDeviceRevision: 1n, relationId: "relation", relationRevision: 1n, routeGeneration: 4 },
+    assertCurrent(required) {
+      expect(required).toEqual(["native_agents", "provider_settings_manage"]);
+      if (!live) throw new Error("revoked");
+    } };
+  const dispatch = vi.fn<DevicePeerOwner["dispatch"]>(async (captured, input) => {
+    const command = input.payload as contract.DevicePeerCommand;
+    expect(captured).toBe(authority);
+    expect(input.capability).toBe("provider_settings_manage");
+    expect(command.capability).toBe(contract.DevicePeerCapabilityKind.PROVIDER_SETTINGS_MANAGE);
+    if (command.action.case !== "invokeHostedAgent") throw new Error("wrong port");
+    const { method, requestBytes } = command.action.value;
+    const apply = method === contract.HostedAgentPeerMethod.PROVIDER_SETTINGS_APPLY;
+    if (!apply) expect(method).toBe(contract.HostedAgentPeerMethod.PROVIDER_SETTINGS_REVIEW);
+    expect(input.effectKind).toBe(apply ? "side_effect" : "read_only");
+    const bytes = await port.invoke(method, requestBytes, input.signal!, { controllerDeviceId: captured.controllerDeviceId });
+    const response = fromBinary(contract.ProviderSettingsResponseSchema, bytes);
+    if (forged) response.instanceGeneration++;
+    if (revoke) live = false;
+    return { kind: "response", protocolVersion: 1, requestId: "id", targetDeviceId: "peer", routeGeneration: 4, outcome: "completed",
+      value: { case: "hostedAgent", value: message(contract.DevicePeerHostedAgentResultSchema, {
+        responseBytes: toBinary(contract.ProviderSettingsResponseSchema, response)
+      }) } };
+  });
+  const send = pairedProviderSettings({ dispatch }, authority, () => {});
+  const endpoint = manager.capture(key.backendId, key.providerId, signal, () => {});
+  const action = { case: "getPolicy" as const, value: true };
+  const { nodeId, instanceGeneration } = await endpoint(action, "");
+  const get = message(contract.ProviderSettingsRequestSchema, { ...key, nodeId, instanceGeneration, action });
+  expect((await send(get, signal)).view).toMatchObject({ case: "policy", value: { fastUnavailable: false, visibilityUnavailable: true } });
+  const save = message(contract.ProviderSettingsRequestSchema, { ...key, nodeId, instanceGeneration, operationId: "helper-settings-" + "7".repeat(64),
+    action: { case: "saveGroup", value: { add: [members[1]!.key] } } });
+  const reviewed = await send(save, signal);
+  expect(groups.service.snapshot(key).revision).toBe(0n);
+  expect((await send({ ...save, reviewId: reviewed.reviewId }, signal)).view).toMatchObject({ case: "group", value: { revision: 1n } });
+  forged = true;
+  await expect(send(get, signal)).rejects.toThrow();
+  forged = false; revoke = true;
+  await expect(send(get, signal)).rejects.toThrow("revoked");
+  await expect(send(save, signal)).rejects.toThrow("revoked");
+  expect(dispatch).toHaveBeenCalledTimes(5);
+  expect(groups.service.snapshot(key).revision).toBe(1n);
 });
 
 it("reviews helper Provider settings without overwriting visibility, a changed account or a retired owner", async () => {

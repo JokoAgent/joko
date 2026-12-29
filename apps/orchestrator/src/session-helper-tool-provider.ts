@@ -50,6 +50,7 @@ import { readSessionControls } from "./session-helper-catalog.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { HELPER_SETTINGS_ACTIONS, HELPER_SETTINGS_TOOLS, type SessionHelperSettings } from "./session-helper-settings.js";
 import { HELPER_PROVIDER_TOOLS, type SessionHelperProviderAccess } from "./session-helper-provider-access.js";
+import { isProviderSettingsRead } from "./session-helper-provider-settings.js";
 import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
@@ -1855,7 +1856,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     const providerTool = HELPER_PROVIDER_TOOLS.find(tool => tool.name === name);
     if (providerTool) {
-      const owner = this.#taskControlOwner(caller, context, signal, providerTool.readOnly);
+      const owner = this.#taskControlOwner(caller, context, signal, providerTool.readOnly || isProviderSettingsRead(name, input));
       const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
       assertCurrent();
       const service = this.#providerAccess?.();
