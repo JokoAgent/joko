@@ -5,11 +5,20 @@ import { expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 function fixture() {
+  const groupReads: contract.ListTaskModelGroupsRequest[] = [];
+  const groupSaves: contract.SaveTaskModelGroupsRequest[] = [];
   const payloads: contract.OperationMutation["payload"][] = [];
   let generation = 23n, unknown = false, reject = false;
   const transport = { unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
     let value: unknown;
     if (method.localName === "getSnapshot") value = { snapshot: { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } } };
+    else if (method.localName === "listTaskModelGroups") {
+      groupReads.push(create(contract.ListTaskModelGroupsRequestSchema, input));
+      value = { config: { revision: 3n } };
+    } else if (method.localName === "saveTaskModelGroups") {
+      groupSaves.push(create(contract.SaveTaskModelGroupsRequestSchema, input));
+      value = { config: { revision: input.expectedRevision + 1n, groups: input.groups, autoReservePercent: input.autoReservePercent } };
+    }
     else if (method.localName === "getSessionRuntimeControl") value = { control: { generation, handoffState: unknown ? "unknown" : "pending",
       effective: { backendId: "current", providerId: "account", modelId: "same-name", fastMode: false },
       pending: { backendId: "opaque-source", providerId: "account", modelId: "same-name", fastMode: true } } };
@@ -22,8 +31,31 @@ function fixture() {
     return { stream: false, method, service: method.parent, header: new Headers(), trailer: new Headers(), message: create(method.output, value as any) };
   }), stream: vi.fn() } as unknown as Transport;
   const gateway = createOrchestratorGateway({ id: "owner", serverId: "node", deviceId: "browser", name: "Node", origin: "https://node.invalid" }, "private-key", {}, () => transport);
-  return { gateway, payloads, unknown: () => { unknown = true; }, reject: () => { reject = true; } };
+  return { gateway, payloads, groupReads, groupSaves, unknown: () => { unknown = true; }, reject: () => { reject = true; } };
 }
+it("requests subscription pools only when asked through the current owner gateway", async () => {
+  const f = fixture(); await f.gateway.connect({ snapshotOnly: true });
+  try {
+    const models = f.gateway.providerGroupSettingsApi().taskModels!;
+    await models.list(undefined, true);
+    await models.list();
+    expect(f.groupReads.map(input => input.includeSubscriptionPools)).toEqual([true, false]);
+  } finally { f.gateway.disconnect(); }
+});
+it("preserves automatic reserve percentages and cancellation through the current owner gateway", async () => {
+  const f = fixture(); await f.gateway.connect({ snapshotOnly: true });
+  try {
+    const models = f.gateway.providerGroupSettingsApi().taskModels!;
+    const automatic = { openai: 17 };
+    const scope = new AbortController();
+    const updated = await models.save(3n, [], automatic, scope.signal);
+    expect(updated).toMatchObject({ revision: 4n, autoReservePercent: automatic });
+    expect(f.groupSaves).toMatchObject([{ expectedRevision: 3n, autoReservePercent: automatic }]);
+    scope.abort();
+    await expect(models.save(4n, [], {}, scope.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(f.groupSaves).toHaveLength(1);
+  } finally { f.gateway.disconnect(); }
+});
 it("reads the real runtime-control generation and submits a complete exact source configuration through the owner Gateway", async () => {
   const f = fixture(); await f.gateway.connect({ snapshotOnly: true });
   try {
