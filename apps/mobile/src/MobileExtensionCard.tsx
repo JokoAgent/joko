@@ -43,19 +43,23 @@ export function MobileExtensionCardsProvider({ ownerKey, bind, openSession, chil
   return <Context.Provider value={host}>{children}</Context.Provider>;
 }
 type Colors = MobileInteractionSheetColors & { readonly dark: boolean };
-interface Props { readonly card: ExtensionCard; readonly colors: Colors; readonly locale: MobileSupportedLocale; readonly enabled: boolean; readonly readOnly: boolean }
+interface Props {
+  readonly card: ExtensionCard; readonly colors: Colors; readonly locale: MobileSupportedLocale; readonly enabled: boolean; readonly readOnly: boolean;
+  readonly onShortcut?: (item: import("@joko/contracts").ExtensionCardTaskShortcut) => boolean;
+}
 export function MobileExtensionCard(props: Props) {
   const host = useContext(Context);
   return <CardBody key={JSON.stringify([host.ownerKey, props.card.sessionId, props.card.extensionId, props.card.cardId, props.enabled, props.readOnly])} {...props} host={host} />;
 }
-function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }: Props & { host: Host }) {
+function CardBody({ card, colors, locale, enabled, readOnly: restricted, onShortcut, host }: Props & { host: Host }) {
   const previewMail = useMobileMailLink();
   const api = useMemo(() => enabled && !restricted ? host.bind(card.sessionId) : undefined, [host, card.sessionId, enabled, restricted]);
   const copy = mobileExtensionCardMessages(locale), lifetime = useRef(new AbortController()), tail = useRef(Promise.resolve(true));
   const [foreground, setForeground] = useState(AppState.currentState === "active"), [attempt, retry] = useState(0), [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [expanded, setExpanded] = useState(false);
   const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
   const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
-  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; pending: ExtensionCardPendingView | null }>();
+  const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean;
+    taskShortcut?: import("@joko/contracts").ExtensionCardTaskShortcut; pending: ExtensionCardPendingView | null }>();
   const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string; html: string }>();
   const recoveringAction = useRef<{ draft: typeof prompt } | undefined>(undefined);
   const retryRead = useRef(false);
@@ -121,7 +125,8 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
           return result.interactive && !result.hostAuthorization && draft?.html === source.html ? draft : undefined;
         });
         const pending = extensionCardPendingFromProto(result.pending);
-        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, pending });
+        setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive,
+          taskShortcut: result.taskShortcut, hostAuthorization: result.hostAuthorization, pending });
         retryRead.current = Boolean(recovery && !pending && !recovery.draft);
         setFailed(retryRead.current);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
@@ -251,7 +256,12 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const content = <>
     {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || locked} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
     {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || locked} busyState={busyState} pendingSend={mail?.pendingSend && busyState?.actionId !== `mail:now:${mail.key}` ? mail.pendingSend : null} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
-      onAction={(action, placeholder, pendingLabel) => { if (!canAct || locked) return; if (pickers.has(action)) setPickedAction({ action, html });
+      onAction={(action, placeholder, pendingLabel) => { if (!canAct || locked) return;
+        if (onShortcut && snapshot?.taskShortcut?.actionId === action && snapshot.taskShortcut.cardId === card.cardId) {
+          if (!onShortcut(snapshot.taskShortcut)) setFailed(true);
+          return;
+        }
+        if (pickers.has(action)) setPickedAction({ action, html });
         else if (placeholder !== undefined) setPrompt({ action, html, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => {
         if (!canAct || locked || lifetime.current.signal.aborted || AppState.currentState !== "active") return;
         const target = parseExtensionCardSessionLink(url);

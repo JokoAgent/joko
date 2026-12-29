@@ -1012,6 +1012,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
     ...formPermission,
     ...(runtime.card ? [{ id: "runtime-card", label: "Interactive cards", description: "Publishes inert cards and receives explicit card actions.", required: true }] : []),
     ...(runtime.card?.externalLinks ? [{ id: "runtime-card-links", label: "External card links", description: "Opens card links after owner confirmation.", required: true }] : []),
+    ...(runtime.card?.mobilePreview ? [{ id: "runtime-card-preview", label: "Interactive mobile previews", description: "Displays a script-enabled, offline page on the phone after a task shortcut tap.", required: true }] : []),
     ...(runtime.mail ? [{ id: "runtime-mail", label: "Mail drafts", description: "Uses the host mail editor with its provider account adapters.", required: true }] : []),
     ...(runtime.network ? [{ id: `runtime-network:${digest(runtime.network)}`, label: "Network access", description: `HTTPS requests to: ${[...runtime.network.hosts, ...(runtime.network.connections?.length ? ["addresses configured in connection settings"] : [])].join(", ")}. Protected credentials stay in the host.`, required: true }] : []),
     ...(runtime.node ? [NODE_WORKER_SETUP] : []),

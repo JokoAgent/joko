@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+import { createRequire } from "node:module";
+import { act, createElement, StrictMode, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import { ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema } from "@joko/contracts";
+import { afterEach, expect, it, vi } from "vitest";
+import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
+import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
+
+const { JSDOM } = createRequire(import.meta.url)("jsdom");
+const native = vi.hoisted(() => ({
+  listeners: new Set<(value: string) => void>(), state: "active", web: {} as Record<string, any>,
+  inject: vi.fn(), back: vi.fn(), remove: vi.fn()
+}));
+vi.mock("react-native", () => {
+  const box = ({ children, pointerEvents }: { children?: ReactNode; pointerEvents?: string }) => createElement("div", { "data-events": pointerEvents }, children);
+  return { View: box, Text: box, ActivityIndicator: box, Keyboard: { dismiss: vi.fn() },
+    StyleSheet: { create: (rules: object) => rules, hairlineWidth: 1, absoluteFill: {} },
+    BackHandler: { addEventListener: (_: string, handler: () => void) => { native.back = vi.fn(handler); return { remove: native.remove }; } },
+    Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => createElement("button", { onClick: onPress }, children),
+    AppState: { get currentState() { return native.state; }, addEventListener: (_: string, listener: (state: string) => void) => {
+      native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) };
+    } } };
+});
+vi.mock("react-native-webview", async () => {
+  const { useImperativeHandle } = await import("react");
+  return { WebView: (props: Record<string, any>) => {
+    useImperativeHandle(props.ref, () => ({ injectJavaScript: native.inject }));
+    native.web = props;
+    return createElement("section", { "data-preview": "page" });
+  } };
+});
+
+const hint = create(ExtensionCardTaskShortcutSchema, { cardId: "card", actionId: "play", revision: "a".repeat(64), label: "Play", icon: "gamepad" });
+const revision = "f".repeat(64);
+const html = '<button onclick="this.textContent=2">One</button><script>window.addEventListener("joko:visibility",e=>document.title=String(e.detail.visible))</script>';
+const body = (immersive = true) => create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
+  active: true, extensionName: "Example", html, revision, immersive
+});
+const colors = { background: "#fff", border: "#aaa", ink: "#111", muted: "#666" };
+let dispose: (() => void) | undefined;
+afterEach(() => {
+  dispose?.(); dispose = undefined; native.inject.mockReset(); native.listeners.clear(); native.state = "active";
+  vi.useRealTimers(); vi.unstubAllGlobals();
+});
+
+async function mount() {
+  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let live = "original";
+  const element = document.body.appendChild(document.createElement("main")), root = createRoot(element);
+  dispose = () => { act(() => root.unmount()); element.remove(); };
+  const poll = vi.fn(async (known: string, _signal: AbortSignal) => known
+    ? create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision }) : body());
+  const close = vi.fn(), failed = vi.fn(), owner = new AbortController();
+  const dispatch = vi.fn(async () => ({ accepted: true, clickId: "click",
+    preview: { poll, current: () => live === "original", sessionId: "task", clickId: "click", close } }));
+  const client = {
+    taskHeaderSourceKey: () => live,
+    taskShortcuts: (sessionId: string) => ({ sessionId, list: async () => [hint], dispatch, owner: owner.signal })
+  };
+  function Host() {
+    const shortcuts = useMobileTaskShortcuts({ client, sessionId: "task", sourceKey: live, events: [],
+      locale: "en", disabled: false, onError: failed, retainMinimized: true });
+    return <>
+      <button onClick={shortcuts.actions[0]?.onPress}>Header</button>
+      <button onClick={() => shortcuts.launch(hint)}>Card</button>
+      <button onClick={() => shortcuts.launch({ ...hint, revision: "old" })}>Stale</button>
+      {shortcuts.preview && <MobileTaskShortcutPreview preview={shortcuts.preview} colors={colors} locale="en"
+        onClose={shortcuts.close} onMinimize={shortcuts.minimize} onError={failed}/>}
+    </>;
+  }
+  const render = async (source: string) => act(async () => { live = source; root.render(<StrictMode><Host /></StrictMode>); });
+  await render("original");
+  const click = async (title: string) => act(async () => {
+    const button = Array.from(element.querySelectorAll("button")).find(node => node.textContent === title);
+    expect(button, title).toBeDefined(); button!.click();
+  });
+  const state = async (value: string) => act(async () => { native.state = value; for (const listener of native.listeners) listener(value); });
+  return { element, render, click, dispatch, failed, poll, close, state };
+}
+
+it("runs an isolated interactive document and restores the original minimized page without repeating the click", async () => {
+  const f = await mount();
+  await f.click("Stale");
+  expect(f.dispatch).not.toHaveBeenCalled();
+  await f.click("Card");
+  const source = native.web.source;
+  expect(f.element.textContent).toContain("Example");
+  expect(native.web).toMatchObject({ incognito: true, allowFileAccess: false, domStorageEnabled: false,
+    mediaCapturePermissionGrantType: "deny", javaScriptCanOpenWindowsAutomatically: false, geolocationEnabled: false });
+  expect(native.web.onMessage).toBeUndefined();
+  expect(source.html.indexOf("Content-Security-Policy")).toBeLessThan(source.html.indexOf(html));
+  expect(source.html).toContain("connect-src 'none'");
+  for (const url of ["https://example.com", "file:///data", "http://127.0.0.1:9700", "joko://task/other"]) {
+    expect(native.web.onShouldStartLoadWithRequest({ url })).toBe(false);
+  }
+  const page = f.element.querySelector("[data-preview]");
+  const dom = new JSDOM(source.html, { pretendToBeVisual: true, runScripts: "dangerously" });
+  native.inject.mockImplementation((script: string) => dom.window.eval(script));
+  try {
+    native.web.onLoadEnd();
+    dom.window.document.querySelector("button").click();
+    expect(dom.window.document.querySelector("button").textContent).toBe("2");
+    await f.click("Minimize");
+    expect(dom.window.document.title).toBe("false");
+    expect(f.element.querySelector('[data-events="none"]')).toBeTruthy();
+    await f.state("background"); await f.state("active");
+    expect(dom.window.document.title).toBe("false");
+    await f.click("Header");
+    expect(dom.window.document.title).toBe("true");
+    expect(dom.window.document.querySelector("button").textContent).toBe("2");
+    expect(f.element.querySelector("[data-preview]")).toBe(page);
+    expect(native.web.source).toBe(source);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.poll).toHaveBeenLastCalledWith(revision, expect.any(AbortSignal));
+    await f.click("Reload");
+    expect(f.element.querySelector("[data-preview]")).not.toBe(page);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    await act(async () => { native.back(); });
+    expect(f.element.querySelector("[data-preview]")).toBeNull();
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.failed).not.toHaveBeenCalled();
+  } finally { dom.window.close(); }
+});
+
+it("retires the original preview on revocation and rejects a late read after a task switch", async () => {
+  const f = await mount();
+  f.poll.mockResolvedValueOnce(body(false));
+  await f.click("Header");
+  expect(f.element.textContent).not.toContain("Minimize");
+  f.poll.mockResolvedValueOnce(create(ExtensionCardServicePollShortcutPreviewResponseSchema));
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.failed).toHaveBeenCalledOnce();
+  let resolve!: (value: ReturnType<typeof body>) => void;
+  f.poll.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await f.click("Header");
+  const signal = f.poll.mock.calls.at(-1)![1];
+  await f.render("other");
+  expect(signal.aborted).toBe(true);
+  await act(async () => { resolve(body()); });
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.close).toHaveBeenCalledTimes(2);
+  expect(f.failed).toHaveBeenCalledOnce();
+});

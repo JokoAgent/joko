@@ -18,10 +18,12 @@ import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-r
 import { extensionCardMediaUris, type ExtensionCardMedia, type ExtensionMailAttachment, type ExtensionMailUploadMetadata } from "./media.js";
 import type { ExtensionOAuthCards } from "./oauth-cards.js";
 import { readTaskShortcut, type TaskShortcut } from "./task-shortcuts.js";
+import { TaskShortcutPreviews } from "./task-shortcut-previews.js";
 import { CardActionPendingTracker, type CardActionPendingTrackerDeps } from "./pending-tracker.js";
 
 export interface ExtensionCardAuthority {
   readonly key: string;
+  readonly mobilePreviewApproved?: boolean;
   readonly name: string;
   readonly runtime: ExtensionRuntimeDescriptor;
   readonly installationKey?: string;
@@ -33,6 +35,7 @@ export interface ExtensionCardAction {
   readonly spawnCallId: string;
   readonly actionId: string;
   readonly clickId?: string;
+  readonly supportsPreview?: true;
   readonly prompt?: string;
   readonly modelSelection?: ExtensionCardModelSelection;
   readonly formValues?: Record<string, string>;
@@ -68,6 +71,7 @@ export class ExtensionCardsManager {
   readonly cards: ExtensionCardService;
   readonly mail: MailCardService;
   readonly pending: CardActionPendingTracker;
+  readonly previews = new TaskShortcutPreviews();
   readonly #transient = new Map<string, ExtensionCardPush>();
   readonly #actions = new Set<string>();
   readonly #restores = new Map<string, { extensionId: string; abort: AbortController; done: Promise<void> }>();
@@ -155,7 +159,7 @@ export class ExtensionCardsManager {
     }
     return items;
   }
-  async dispatchTaskShortcut(input: { sessionId: string; cardId: string; actionId: string; revision: string },
+  async dispatchTaskShortcut(input: { sessionId: string; cardId: string; actionId: string; revision: string; supportsPreview?: boolean },
     assertCaller: () => void, connectionId: string, signal?: AbortSignal) {
     assertCaller(); signal?.throwIfAborted();
     const { sessionId, cardId, actionId, revision } = input;
@@ -163,7 +167,12 @@ export class ExtensionCardsManager {
       || !this.listTaskShortcuts(sessionId, connectionId).some(item => item.cardId === cardId
         && item.actionId === actionId && item.revision === revision && !item.pending)) return { accepted: false };
     return this.dispatchAction({ sessionId, cardId, actionId, prompt: "", formValues: {}, change: false },
-      assertCaller, connectionId, { revision, signal });
+      assertCaller, connectionId, { revision, signal, supportsPreview: input.supportsPreview === true });
+  }
+  offerShortcutPreview(extensionId: string, authorityKey: string, payload: Record<string, unknown>) {
+    if (!this.previews.offer(extensionId, authorityKey, payload, this.options.redact)) return false;
+    this.pending.acknowledge(extensionId, { clickId: payload.clickId, status: "done" });
+    return true;
   }
   archiveCard(sessionId: string, cardId: string): ExtensionCardRow | undefined {
     const row = this.#read(sessionId, cardId).row;
@@ -271,14 +280,16 @@ export class ExtensionCardsManager {
   }
   async dispatchAction(input: { readonly sessionId: string; readonly cardId: string; readonly actionId: string; readonly prompt: string;
     readonly formValues: Readonly<Record<string, string>>; readonly change: boolean; readonly uploadId?: string; readonly modelSelection?: AppDefaultModelRouteValue;
-    readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = "", shortcut?: { revision: string; signal: AbortSignal | undefined }): Promise<{ readonly accepted: boolean; readonly clickId?: string }> {
+    readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = "", shortcut?: {
+      revision: string; signal: AbortSignal | undefined; supportsPreview: boolean;
+    }): Promise<{ readonly accepted: boolean; readonly clickId?: string; readonly previewToken?: string }> {
     assertCaller();
     if (!EXTENSION_CARD_ACTION_ID_RE.test(input.actionId) || input.prompt.length > EXTENSION_CARD_ACTION_PROMPT_MAX_LEN || input.prompt.includes("\0")) return { accepted: false };
     const saved = this.#read(input.sessionId, input.cardId), scope = saved.row;
     // A closed/restarted host setup card never becomes an author event.
     if (isHostAuthorization(scope.html)) return { accepted: false };
     if (this.options.store.findSessionRuntimePolicy(scope.sessionId)?.policy === "review_read_only") return { accepted: false };
-    this.assertAuthority(scope);
+    const source = this.assertAuthority(scope);
     if (!input.change && this.pending.isLocked(scope.callId)) return { accepted: false };
     const form = readExtensionCardForm(scope.html);
     let values = Object.keys(input.formValues).length ? parseExtensionCardFormValues(input.formValues) : {};
@@ -315,6 +326,7 @@ export class ExtensionCardsManager {
     if (this.#actions.size >= 32 || this.#actions.has(actionKey)) return { accepted: false };
     this.#actions.add(actionKey);
     let clickId: string | undefined;
+    let previewToken: string | undefined;
     let delivered = false;
     let restoring = false;
     try {
@@ -385,9 +397,24 @@ export class ExtensionCardsManager {
           ...(pendingLabel ? { label: pendingLabel } : {}),
           ...(restore ? { restoreLabel: restore.label } : {}),
         });
+        if (shortcut?.supportsPreview && source.runtime.card?.mobilePreview && source.mobilePreviewApproved) {
+          const original = clickId;
+          previewToken = this.previews.begin({ extensionId: scope.extensionId, authorityKey: scope.authorityKey, connectionId,
+            sessionId: scope.sessionId, cardId: scope.callId, clickId: original, extensionName: this.options.redact(source.name),
+            assertCurrent: () => {
+              assertCurrent();
+              const phase = this.pending.view(scope.callId);
+              if (!this.assertAuthority(scope).mobilePreviewApproved
+                || phase && (phase.clickId !== original || phase.phase === "rejected" || phase.phase === "unconfirmed")
+                || !this.listTaskShortcuts(scope.sessionId, connectionId).some(item => item.cardId === scope.callId
+                  && item.revision === shortcut.revision && item.actionId === input.actionId)) {
+                throw new Error("The original plugin preview is unavailable.");
+              }
+            } });
+        }
       }
       const deliver = () => this.options.dispatch(scope, { type: "event", name: "card-action", callId: scope.callId, actionId: input.actionId,
-        spawnCallId, ...(clickId ? { clickId } : {}),
+        spawnCallId, ...(clickId ? { clickId } : {}), ...(previewToken ? { supportsPreview: true } : {}),
         ...(input.prompt.trim() ? { prompt: input.prompt.trim() } : {}),
         ...(modelSelection ? { modelSelection: input.modelGroup ? { ...modelSelection, modelGroup: input.modelGroup.groupId } : modelSelection } : {}),
         ...(hasValues ? { formValues: values! } : {}), ...(mailAttachment ? { mailAttachment } : {}), change: input.change, ts: Date.now() }, assertCurrent, connectionId, beforeDelivery);
@@ -404,6 +431,7 @@ export class ExtensionCardsManager {
           beforeDelivery();
           await deliver();
         }).catch(() => {
+          this.previews.cancel(held);
           this.pending.acknowledge(scope.extensionId, { clickId: held, status: "rejected" });
         }).finally(() => {
           this.pending.finishRestore(scope.callId, held, pendingLabel);
@@ -411,14 +439,17 @@ export class ExtensionCardsManager {
           this.#actions.delete(actionKey);
         });
         this.#restores.set(actionKey, { extensionId: scope.extensionId, abort, done });
-        return { accepted: true, clickId: held };
+        return { accepted: true, clickId: held, ...(previewToken && { previewToken }) };
       }
       await deliver();
       delivered = true;
-      assertCurrent(); return { accepted: true, ...(clickId ? { clickId } : {}) };
+      assertCurrent(); return { accepted: true, ...(clickId ? { clickId } : {}), ...(previewToken && { previewToken }) };
     } finally {
       if (!restoring) {
-        if (!delivered && clickId !== undefined) this.pending.cancel(scope.callId, clickId);
+        if (!delivered && clickId !== undefined) {
+          this.pending.cancel(scope.callId, clickId);
+          this.previews.cancel(clickId);
+        }
         this.#actions.delete(actionKey);
       }
     }
@@ -428,12 +459,14 @@ export class ExtensionCardsManager {
     return source.runtime.card?.externalLinks === true && isExtensionCardLinkAllowed(url) && cardDeclarations(saved.row.html).links.has(url);
   }
   revoke(extensionId: string): void {
+    this.previews.revoke(extensionId);
     for (const restore of this.#restores.values()) if (restore.extensionId === extensionId) restore.abort.abort();
     this.cards.revoke(extensionId);
     this.pending.revokeExtension(extensionId);
     for (const [id, card] of this.#transient) if (card.extensionId === extensionId) this.#transient.delete(id);
   }
   async dispose(): Promise<void> {
+    this.previews.revoke();
     this.oauthCards()?.dispose(); this.#closed = true; this.pending.clear();
     for (const restore of this.#restores.values()) restore.abort.abort();
     await Promise.allSettled(Array.from(this.#restores.values(), restore => restore.done));

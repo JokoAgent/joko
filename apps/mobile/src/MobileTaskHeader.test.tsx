@@ -71,7 +71,7 @@ it("keeps two distinct contextual icons, remembers a used file entry and fences 
     taskShortcuts: (sessionId: string) => ({ sessionId, list, dispatch, owner: owner.signal })
   };
   function Host({ source }: { source: string }) {
-    const shortcuts = useMobileTaskShortcuts({ client, sessionId: source, sourceKey: source,
+    const { actions: shortcuts } = useMobileTaskShortcuts({ client, sessionId: source, sourceKey: source,
       events: changed ? [create(EventSchema, { eventId: "replacement", identity: { sessionId: source },
         payload: { kind: { case: "extensionCardChanged", value: {} } } })] : [],
       disabled: false, onError: failed, locale: "en" });

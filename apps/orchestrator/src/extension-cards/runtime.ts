@@ -364,6 +364,8 @@ export class ExtensionCardRuntime {
     const liveScreensApproved = runtime.liveScreens === true
       && extension.permissions.some(permission => permission.id === EXTENSION_LIVE_SCREEN_PERMISSION && permission.granted);
     return { key, installationKey, name: extension.name, runtime, surface, approvedAt: resource.approvedAt ?? 0, nodeApproved,
+      mobilePreviewApproved: runtime.card?.mobilePreview === true
+        && extension.permissions.some(item => item.id === "runtime-card-preview" && item.granted),
       revision: extension.revision, liveScreensApproved,
       ...(taskViewInstallation === undefined ? {} : { taskViewInstallation }) };
   }
@@ -591,6 +593,7 @@ export class ExtensionCardRuntime {
     const extension = this.options.catalog.get(instance.authority.surface.extensionId);
     await page.addInitScript({ content: `(${EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE})(${JSON.stringify(instance.projectRead ? { network: true } : {
       agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
+      mobilePreview: instance.authority.mobilePreviewApproved,
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
       hostUi: extension.hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
@@ -808,6 +811,10 @@ export class ExtensionCardRuntime {
       case "card-action-ack": {
         current();
         return { ok: this.options.cards.acknowledgeAction(id, request) };
+      }
+      case "card-preview": {
+        current();
+        return { ok: instance.authority.mobilePreviewApproved === true && this.options.cards.offerShortcutPreview(id, instance.authority.key, request) };
       }
       case "mail-draft-update":
         if (!instance.authority.runtime.mail) return { ok: false };

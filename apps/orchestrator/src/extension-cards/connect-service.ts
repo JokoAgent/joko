@@ -48,6 +48,16 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
         return create(contract.ExtensionCardServiceDispatchTaskShortcutResponseSchema, result);
       });
     },
+    pollShortcutPreview(request, context) {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      validate(request.sessionId, request.cardId); context.signal.throwIfAborted();
+      return effect(() => {
+        connections.fence(connection);
+        const result = required().previews.poll(request, connection.id);
+        connections.fence(connection); context.signal.throwIfAborted();
+        return create(contract.ExtensionCardServicePollShortcutPreviewResponseSchema, result);
+      });
+    },
     reviewArchive: async (request, context) => {
       const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       validate(request.sessionId, request.cardId);
@@ -61,7 +71,10 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
       return effect(() => {
         connections.fence(connection);
         const result = required().get(request.sessionId, request.cardId), card = result.card;
+        const shortcut = result.interactive && card.html.includes('data-joko-task-shortcut="')
+          ? required().listTaskShortcuts(request.sessionId, connection.id).find(item => item.cardId === request.cardId) : undefined;
         return create(contract.ExtensionCardServiceGetResponseSchema, { animatedHtml: result.animatedHtml, working: result.working,
+          ...(shortcut && { taskShortcut: shortcut }),
           interactive: result.interactive, mediaUris: result.mediaUris, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured,
           ...(result.pending ? { pending: contract.extensionCardPendingToProto(result.pending) } : {}),
           card: { cardId: card.id, sessionId: card.sessionId, extensionId: card.extensionId,

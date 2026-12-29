@@ -20,6 +20,31 @@ function mount(owner = new AbortController().signal, report?: (failure: string) 
 }
 afterEach(() => { vi.useRealTimers(); });
 
+it("delivers a private preview only to an opted-in owner and retires a late or replaced document", async () => {
+  const owner = new AbortController(), current = vi.fn(), late = deferred<unknown>();
+  const dispatchTaskShortcut = vi.fn().mockResolvedValue({ accepted: true, clickId: "click-id", previewToken: "private" });
+  const pollShortcutPreview = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ active: false });
+  const client = { listTaskShortcuts: vi.fn().mockResolvedValue({ shortcuts: [hint] }), dispatchTaskShortcut, pollShortcutPreview };
+  const desktop = createTaskShortcutAccess(client, "task", owner.signal, current)!;
+  expect((await desktop.dispatch(hint, owner.signal)).preview).toBeUndefined();
+  expect(dispatchTaskShortcut.mock.calls[0]![0]).not.toHaveProperty("supportsPreview");
+  const mobile = createTaskShortcutAccess(client, "task", owner.signal, current, () => !owner.signal.aborted)!;
+  const data = await mobile.dispatch(hint, owner.signal);
+  expect(dispatchTaskShortcut.mock.calls[1]![0]).toMatchObject({ supportsPreview: true });
+  const read = data.preview!.poll("", owner.signal);
+  data.preview!.close(); data.preview!.close();
+  expect(pollShortcutPreview).toHaveBeenCalledTimes(2);
+  expect(pollShortcutPreview.mock.calls[0]![1].signal.aborted).toBe(true);
+  expect(pollShortcutPreview.mock.calls[1]![0]).toEqual({ sessionId: "task", cardId: "card", clickId: "click-id",
+    previewToken: "private", close: true });
+  late.resolve({ active: true, html: "stale" });
+  await expect(read).rejects.toThrow();
+  const original = await mobile.dispatch(hint, owner.signal);
+  owner.abort();
+  await expect(original.preview!.poll("original", new AbortController().signal)).rejects.toThrow();
+  expect(pollShortcutPreview).toHaveBeenCalledTimes(2);
+});
+
 it("merges event bursts, retires old reads and ignores malformed or duplicate shortcuts", async () => {
   vi.useFakeTimers();
   const f = mount(), delayed = deferred<[typeof hint]>();

@@ -3330,12 +3330,20 @@ export class MobileClient {
 
   taskShortcuts(sessionId: string, sourceKey: string) {
     const credential = this.#credential, owner = this.#abort?.signal;
+    const presentation = this.#taskAuthorityKey();
     const current = () => this.#foreground && credential === this.#credential && this.#state.selectedId === sessionId
       && sourceKey === this.taskHeaderSourceKey() && !this.#joinedTask && !this.#selectedSession()?.archived;
     if (!credential || !owner || !current()) return;
     const api = this.network.extensionCardApi?.(credential);
     return api && createTaskShortcutAccess(api, sessionId, owner, () => {
       if (!current()) throw new Error("Extension shortcut owner changed.");
+    }, () => {
+      // Only a previously admitted offline document may outlive the foreground
+      // command epoch. It has no plugin bridge, credentials or command access.
+      const selected = this.#selectedSession();
+      return !!presentation && !this.#disposed && this.#credential === credential && !this.#joinedTask
+        && selected?.sessionId === sessionId && !selected.archived && !selected.collaborationWorker && !selected.derivationOrigin?.sideChat
+        && this.#localTaskAuthorityKey(false) === presentation;
     });
   }
 

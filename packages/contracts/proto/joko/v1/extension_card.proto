@@ -53,6 +53,8 @@ message ExtensionCardServiceGetResponse {
   ExtensionAuthorizationPhase authorization_phase = 7;
   bool authorization_client_configured = 8;
   optional ExtensionCardPendingState pending = 9;
+  // An in-card tap must match the same approved occurrence as the task header.
+  ExtensionCardTaskShortcut task_shortcut = 10;
 }
 // The service owns eligibility, ordering and the card occurrence. These are
 // display hints only. Invoking a shortcut always rechecks its original target.
@@ -79,10 +81,32 @@ message ExtensionCardServiceDispatchTaskShortcutRequest {
   string card_id = 2;
   string action_id = 3;
   string revision = 4;
+  bool supports_preview = 5;
 }
 message ExtensionCardServiceDispatchTaskShortcutResponse {
   bool accepted = 1;
   string click_id = 2;
+  // Private to this delivery. Never published in card state or history.
+  string preview_token = 3;
+}
+
+// Only the original connection can read an offer from this exact click.
+// The first read transfers a self-contained document. Later probes carry
+// its revision to keep that same document alive without retransmission.
+message ExtensionCardServicePollShortcutPreviewRequest {
+  string session_id = 1;
+  string card_id = 2;
+  string click_id = 3;
+  string preview_token = 4;
+  string known_revision = 5;
+  bool close = 6;
+}
+message ExtensionCardServicePollShortcutPreviewResponse {
+  bool active = 1;
+  string revision = 2;
+  string extension_name = 3;
+  string html = 4;
+  bool immersive = 5;
 }
 
 message ExtensionCardFormValue {
@@ -189,6 +213,7 @@ message ExtensionCardServiceReviewArchiveResponse {
 service ExtensionCardService {
   rpc ListTaskShortcuts(ExtensionCardServiceListTaskShortcutsRequest) returns (ExtensionCardServiceListTaskShortcutsResponse);
   rpc DispatchTaskShortcut(ExtensionCardServiceDispatchTaskShortcutRequest) returns (ExtensionCardServiceDispatchTaskShortcutResponse);
+  rpc PollShortcutPreview(ExtensionCardServicePollShortcutPreviewRequest) returns (ExtensionCardServicePollShortcutPreviewResponse);
   rpc ReviewArchive(ExtensionCardServiceReviewArchiveRequest) returns (ExtensionCardServiceReviewArchiveResponse);
   rpc Get(ExtensionCardServiceGetRequest) returns (ExtensionCardServiceGetResponse);
   rpc Dispatch(ExtensionCardServiceDispatchRequest) returns (ExtensionCardServiceDispatchResponse);

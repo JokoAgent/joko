@@ -141,10 +141,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     mcpApps: { ui: { resources: [{ uri: "ui://sample/review", file: "ui/review/index.html", assetRoot: "ui/review",
       localOnly: true, browserFeatures: ["worker", "wasm"] }],
       tools: { inspect: { resourceUri: "ui://sample/review", visibility: ["model"] }, usage: { visibility: ["app"] } } } },
-    card: { externalLinks: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
+    card: { externalLinks: true, mobilePreview: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
   const residentDeclaration = parseExtensionRuntime({ html: declaration.html, tools: [] }, true);
   const extension = (extensionId = id) => ({ id: extensionId, revision: 1n, name: extensionId === id ? "Fixture mail" : "Alternate mail", installed: true,
+    permissions: [{ id: "runtime-card-preview", granted: true }],
     enabled: extensionId === id ? enabled : alternateEnabled,
     owner: { kind: "resource", resourceId: extensionId === id ? "resource" : "alternate-resource", resourceVersion: 1n, discoveredRevision: revision },
     setup: { state: "not_required" }, runtime: { ...(extensionId === alternateId && residentTaskViewOnly ? residentDeclaration : declaration), extensionEntry: "extensions/main.js" },
@@ -238,6 +239,10 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           return { ok: true, result: { accountId: 'one', messageId: 'one', from: 'Sender', to: 'Owner', cc: '', bcc: '', date: 'Today', subject: message.arguments.markRead ? 'Opened' : 'Unread', bodyHtml: '<p>Hello</p>', bodyText: mailSource, attachments: [] } };
         });
         joko.onHostMessage(async message => {
+          if (message.actionId === 'verify' && message.supportsPreview) {
+            await joko.card.preview({ clickId: message.clickId, immersive: true, html: '<button onclick="this.textContent=2">One</button>' });
+            return;
+          }
           if (message.actionId === 'verify') await joko.card.ack({ clickId: message.clickId, status: 'rejected', note: 'Not ready' });
           if (message.actionId === 'pick' || message.actionId === 'inherit') modelActions.push({ actionId: message.actionId, ...(message.modelSelection ? { route: message.modelSelection } : {}) });
           if (message.type === 'device-sync-request') await joko.deviceSync.reply(message.requestId, { received: message.data });
@@ -499,6 +504,19 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(clicked.clickId).not.toBe(verification.clickId);
     await vi.waitFor(async () => expect((await mail.get({ sessionId: "task", cardId }, owner)).pending)
       .toMatchObject({ clickId: clicked.clickId, actionId: "verify", phase: ExtensionCardPendingPhase.REJECTED, note: "Not ready" }));
+    expect(clicked.previewToken).toBe("");
+    const card = await mail.get({ sessionId: "task", cardId }, owner);
+    expect(card.taskShortcut?.revision).toBe(shortcut.revision);
+    const opened = await mail.dispatchTaskShortcut({ ...shortcut, supportsPreview: true }, owner);
+    expect(opened.previewToken).toBeTruthy();
+    const probe = { sessionId: "task", cardId, clickId: opened.clickId, previewToken: opened.previewToken };
+    expect((await mail.pollShortcutPreview(probe, otherOwner)).active).toBe(false);
+    await vi.waitFor(async () => expect((await mail.pollShortcutPreview(probe, owner)).html).toContain("this.textContent=2"));
+    const preview = await mail.pollShortcutPreview(probe, owner);
+    expect(preview).toMatchObject({ active: true, immersive: true, extensionName: "Fixture mail" });
+    expect(await mail.pollShortcutPreview({ ...probe, knownRevision: preview.revision }, owner)).toMatchObject({ active: true, html: "" });
+    expect((await mail.pollShortcutPreview({ ...probe, close: true }, owner)).active).toBe(false);
+    expect((await mail.pollShortcutPreview(probe, owner)).active).toBe(false);
     const selectedModel = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", ultrafastMode: true };
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh", modelSelection: selectedModel }, owner)).accepted).toBe(false);
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "pick", modelSelection: selectedModel }, owner)).accepted).toBe(true);

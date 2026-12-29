@@ -70,6 +70,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     } }) } : {}),
     tools: Object.freeze({ register: (name, handler) => { if (typeof name !== "string" || typeof handler !== "function" || handlers.has(name) || handlers.size >= 64) throw new Error("Invalid tool handler."); handlers.set(name, handler); } }),
     card: Object.freeze({
+      ...(capabilities.mobilePreview ? { preview: payload => request({ ...payload, type: "card-preview" }) } : {}),
       update: payload => request({ ...payload, type: "card-update", version: 1 }),
       ack: payload => request({ ...payload, type: "card-action-ack" })
     }),

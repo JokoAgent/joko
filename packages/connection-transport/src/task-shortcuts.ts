@@ -1,7 +1,14 @@
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 import { extensionCardPendingFromProto, extensionCardShortcutIcon, type ExtensionCardService, type ExtensionCardShortcutIcon, type ExtensionCardTaskShortcut } from "@joko/contracts";
 
-type Rpc = Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut">;
+type Rpc = Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut" | "pollShortcutPreview">;
+export interface TaskShortcutPreview {
+  readonly sessionId: string;
+  readonly clickId: string;
+  current(): boolean;
+  poll(knownRevision: string, signal: AbortSignal): ReturnType<Rpc["pollShortcutPreview"]>;
+  close(): void;
+}
 export interface TaskShortcutItem {
   readonly cardId: string;
   readonly actionId: string;
@@ -15,12 +22,12 @@ export interface TaskShortcutAccess {
   readonly sessionId: string;
   readonly owner: AbortSignal;
   list(signal: AbortSignal): Promise<readonly ExtensionCardTaskShortcut[]>;
-  dispatch(item: TaskShortcutItem, signal: AbortSignal): Promise<{ accepted: boolean; clickId: string }>;
+  dispatch(item: TaskShortcutItem, signal: AbortSignal): Promise<{ accepted: boolean; clickId: string; preview?: TaskShortcutPreview }>;
 }
 
 export function createTaskShortcutAccess(client: Partial<Rpc>, sessionId: string, owner: AbortSignal,
-  assertCurrent: () => void): TaskShortcutAccess | undefined {
-  const { listTaskShortcuts, dispatchTaskShortcut } = client;
+  assertCurrent: () => void, previewCurrent?: () => boolean): TaskShortcutAccess | undefined {
+  const { listTaskShortcuts, dispatchTaskShortcut, pollShortcutPreview } = client;
   if (!listTaskShortcuts || !dispatchTaskShortcut || owner.aborted || !sessionId) return;
   const guard = (signal: AbortSignal) => { signal.throwIfAborted(); owner.throwIfAborted(); assertCurrent(); };
   return {
@@ -33,7 +40,36 @@ export function createTaskShortcutAccess(client: Partial<Rpc>, sessionId: string
     },
     async dispatch({ cardId, actionId, revision }, signal) {
       guard(signal);
-      const result = await dispatchTaskShortcut({ sessionId, cardId, actionId, revision }, { signal: AbortSignal.any([signal, owner]) });
+      const read = previewCurrent && pollShortcutPreview;
+      const result = await dispatchTaskShortcut({ sessionId, cardId, actionId, revision, ...(read && { supportsPreview: true }) },
+        { signal: AbortSignal.any([signal, owner]) });
+      if (read && result.accepted && result.clickId && result.previewToken) {
+        const { clickId, previewToken } = result;
+        const key = { sessionId, cardId, clickId, previewToken };
+        const closed = new AbortController();
+        const current = () => !closed.signal.aborted && previewCurrent();
+        const requirePreview = (signal: AbortSignal) => {
+          signal.throwIfAborted(); closed.signal.throwIfAborted();
+          if (!current()) throw new Error("The original plugin preview ended.");
+        };
+        const preview: TaskShortcutPreview = {
+          sessionId, clickId, current,
+          async poll(knownRevision, signal) {
+            requirePreview(signal);
+            const response = await read({ ...key, knownRevision }, { signal: AbortSignal.any([signal, closed.signal]), timeoutMs: 8_000 });
+            requirePreview(signal);
+            return response;
+          },
+          close() {
+            if (closed.signal.aborted) return;
+            closed.abort();
+            // Release through the original credential, never through a newly selected task.
+            void read({ ...key, close: true }, { timeoutMs: 3_000 }).catch(() => undefined);
+          }
+        };
+        try { guard(signal); } catch (error) { preview.close(); throw error; }
+        return { accepted: true, clickId, preview };
+      }
       guard(signal);
       return { accepted: result.accepted, clickId: result.clickId };
     }
@@ -160,7 +196,7 @@ export class TaskShortcutFeed {
       this.#update({ ...this.#state, refreshing: false, items: [] });
     }
   }
-  async send(item: TaskShortcutItem) {
+  async send(item: TaskShortcutItem, openPreview?: (preview: TaskShortcutPreview) => void) {
     const { sessionId, owner } = this.api;
     const tasks = sending.get(owner) ?? new Set<string>();
     if (!this.#current() || this.#state.refreshing || item.pending || !this.#state.items.includes(item) || tasks.has(sessionId)) return;
@@ -171,6 +207,10 @@ export class TaskShortcutFeed {
     try {
       try {
         const response = await this.api.dispatch(item, this.#lifetime.signal);
+        if (response.preview) {
+          if (openPreview && this.#current() && response.accepted) openPreview(response.preview);
+          else response.preview.close();
+        }
         if (!response.accepted) failure = "rejected";
         else if (response.clickId && this.#current()) this.#observing.set(item.cardId, response.clickId);
       } catch { failure = "unconfirmed"; }

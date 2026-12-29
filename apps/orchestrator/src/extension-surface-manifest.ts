@@ -469,9 +469,10 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   let card: ExtensionRuntimeDescriptor["card"];
   if (raw.card !== undefined) {
     const declaration = requirePlainObject(raw.card, "Extension card");
-    requireExactKeys(declaration, ["externalLinks"], [], "Extension card");
+    requireExactKeys(declaration, ["externalLinks", "mobilePreview"], [], "Extension card");
     if (declaration.externalLinks !== undefined && declaration.externalLinks !== true) throw new Error("External links capability must be true when present.");
-    card = declaration.externalLinks === true ? { externalLinks: true } : {};
+    if (declaration.mobilePreview !== undefined && declaration.mobilePreview !== true) throw new Error("Mobile preview capability must be true when present.");
+    card = { ...(declaration.externalLinks === true && { externalLinks: true }), ...(declaration.mobilePreview === true && { mobilePreview: true }) };
   }
   if (raw.mail !== undefined && raw.mail !== true) throw new Error("Extension mail capability must be true when present.");
   if (raw.agent !== undefined && raw.agent !== true) throw new Error("Extension task continuation capability must be true when present.");
@@ -1092,7 +1093,7 @@ export interface ExtensionRuntimeDescriptor {
   readonly form?: true;
   readonly liveScreens?: true;
   readonly tools: readonly { readonly name: string; readonly description: string; readonly inputSchema: Readonly<Record<string, unknown>>; readonly readOnly: boolean }[];
-  readonly card?: { readonly externalLinks?: true };
+  readonly card?: { readonly externalLinks?: true; readonly mobilePreview?: true };
   readonly mail?: true;
   readonly mailReader?: MailReaderDeclaration;
   readonly agent?: true;

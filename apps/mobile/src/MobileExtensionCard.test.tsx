@@ -117,6 +117,22 @@ async function render(api: ReturnType<typeof apiFixture>, ownerKey = "owner", va
 }
 function poster() { const props = [...native.documents.values()].filter(props => props.injectedJavaScript?.includes("var id=" )).at(-1)!; return { props, id: Number(/var id=(\d+)/u.exec(props.injectedJavaScript)![1]) }; }
 async function message(props: Record<string, any>, id: number, input: object) { await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ id, ...input }) } })); }
+it("routes a declared in-card shortcut to its original header occurrence without an extra card dispatch", async () => {
+  const value = card("subject", '<button data-joko-task-shortcut="gamepad" data-joko-action="play">Play</button>');
+  const api = apiFixture(value), launch = vi.fn(() => true);
+  const taskShortcut = { actionId: "play", cardId: value.cardId, revision: "a".repeat(64), label: "Play", icon: "gamepad" };
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true, taskShortcut }));
+  await act(async () => root.render(<MobileExtensionCardsProvider ownerKey="one" bind={() => api as unknown as MobileExtensionCardApi}>
+    <MobileExtensionCard card={value} colors={colors} locale="en" enabled readOnly={false} onShortcut={launch} />
+  </MobileExtensionCardsProvider>));
+  const { props, id } = poster();
+  await message(props, id, { type: "action", action: "play" });
+  expect(launch).toHaveBeenCalledWith(expect.objectContaining(taskShortcut));
+  launch.mockReturnValue(false);
+  await message(props, id, { type: "action", action: "play" });
+  expect(api.dispatch).not.toHaveBeenCalled();
+  expect(element.textContent).toContain("Retry");
+});
 it("routes current card links internally, without executing the button or opening an external URL", async () => {
   const value = card("subject", '<button data-joko-action="run" data-joko-session-link="joko://session/same?device=other">Open task</button>'
     + '<a data-joko-link="joko://session/same">Current</a>');

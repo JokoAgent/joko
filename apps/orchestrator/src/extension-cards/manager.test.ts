@@ -164,6 +164,88 @@ it("projects one unambiguous plain shortcut per approved task card and rechecks 
   expect(f.dispatch).toHaveBeenCalledTimes(1);
 });
 
+it("keeps an interactive shortcut preview private to one approved click, package, task and connection", async () => {
+  const f = await fixture(), cardId = f.register();
+  await f.publish(cardId, shortcutButton);
+  const owner = "owner", sessionId = "task", extension = "extension-one";
+  const request = { ...f.manager.listTaskShortcuts(sessionId, owner)[0]!, sessionId, supportsPreview: true };
+  const call = (supportsPreview: boolean) => f.manager.dispatchTaskShortcut({ ...request, supportsPreview }, () => {}, owner);
+  const source = f.source(), key = source.key;
+  f.setSource({ ...source, runtime: { ...source.runtime, card: { mobilePreview: true } } });
+  const declined = await call(true);
+  expect(declined).not.toHaveProperty("previewToken");
+  expect(f.manager.offerShortcutPreview(extension, key, { clickId: declined.clickId, html: "Hidden" })).toBe(false);
+  f.manager.acknowledgeAction(extension, { clickId: declined.clickId, status: "done" });
+  f.setSource({ ...f.source(), mobilePreviewApproved: true });
+  const desktop = await call(false);
+  expect(desktop).not.toHaveProperty("previewToken");
+  f.manager.acknowledgeAction(extension, { clickId: desktop.clickId, status: "done" });
+  const result = await call(true);
+  const clickId = result.clickId!, previewToken = result.previewToken!;
+  expect(previewToken).toBeTruthy();
+  expect(f.dispatch.mock.calls.at(-1)![1]).toMatchObject({ clickId, supportsPreview: true });
+  const probe = { sessionId, cardId, clickId, previewToken, knownRevision: "", close: false };
+  const poll = (change: Partial<typeof probe> = {}, connection = owner) => f.manager.previews.poll({ ...probe, ...change }, connection);
+  expect(poll()).toEqual({ active: true });
+  const html = '<button onclick="this.textContent=2">One</button>';
+  const input = { clickId, html, immersive: true };
+  expect(f.manager.offerShortcutPreview("other", key, input)).toBe(false);
+  expect(f.manager.offerShortcutPreview(extension, "new", input)).toBe(false);
+  for (const change of [{ html: "private-credential" }, { html: "文".repeat(350_000) }, { html: "\ud800" },
+    { clickId: desktop.clickId }, { url: "http://127.0.0.1" }, { immersive: 1 }]) {
+    expect(f.manager.offerShortcutPreview(extension, key, { ...input, ...change })).toBe(false);
+  }
+  expect(f.manager.offerShortcutPreview(extension, key, input)).toBe(true);
+  expect(f.manager.offerShortcutPreview(extension, key, { ...input, html: "replacement" })).toBe(false);
+  expect(f.manager.pending.view(cardId)).toBeNull();
+  for (const change of [{ sessionId: "other-task" }, { cardId: "other" }, { previewToken: "wrong" }, { clickId: "later" }])
+    expect(poll({ ...change, close: true })).toEqual({ active: false });
+  expect(poll({ close: true }, "other")).toEqual({ active: false });
+  const snapshot = poll();
+  expect(snapshot).toMatchObject({ active: true, extensionName: "Calendar", immersive: true, html, revision: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+  if (!("revision" in snapshot)) throw new Error("Missing preview");
+  expect(poll({ knownRevision: snapshot.revision })).not.toHaveProperty("html");
+  for (const secret of [previewToken, "onclick"]) expect(JSON.stringify([f.dispatch.mock.calls, f.events(), f.manager.get(sessionId, cardId)],
+    (_k, value: unknown) => typeof value === "bigint" ? String(value) : value)).not.toContain(secret);
+  f.setSource({ ...f.source(), mobilePreviewApproved: false });
+  expect(poll()).toEqual({ active: false });
+  f.setSource({ ...f.source(), mobilePreviewApproved: true });
+  expect(poll()).toEqual({ active: false });
+});
+
+it("retires an unclaimed shortcut preview, lost permission, changed button and late response without a second dispatch", async () => {
+  const f = await fixture(), cardId = f.register(), owner = "phone";
+  f.setSource({ ...f.source(), mobilePreviewApproved: true, runtime: { ...f.source().runtime, card: { mobilePreview: true } } });
+  await f.publish(cardId, shortcutButton);
+  let valid = true;
+  const open = async () => {
+    const { clickId, previewToken } = await f.manager.dispatchTaskShortcut({ ...f.manager.listTaskShortcuts("task", owner)[0]!,
+      sessionId: "task", supportsPreview: true }, () => { if (!valid) throw new Error("Gone"); }, owner);
+    expect(previewToken).toBeTruthy();
+    const offer = () => f.manager.offerShortcutPreview("extension-one", f.source().key, { clickId, html: "<h1>Preview</h1>" });
+    const read = (close = false) => f.manager.previews.poll({ sessionId: "task", cardId, clickId: clickId!, previewToken: previewToken!, knownRevision: "", close }, owner);
+    return { offer, read, clickId };
+  };
+  const first = await open();
+  expect(first.read(true)).toEqual({ active: false });
+  expect(first.offer()).toBe(false);
+  f.manager.acknowledgeAction("extension-one", { clickId: first.clickId, status: "done" });
+  const second = await open();
+  expect(second.offer()).toBe(true);
+  valid = false;
+  expect(second.read()).toEqual({ active: false });
+  valid = true;
+  const third = await open();
+  expect(third.offer()).toBe(true);
+  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+  try { expect(third.read()).toEqual({ active: false }); } finally { clock.mockRestore(); }
+  const fourth = await open();
+  expect(fourth.offer()).toBe(true);
+  await f.publish(cardId, "<p>retired</p>");
+  expect(fourth.read()).toEqual({ active: false });
+  expect(f.dispatch).toHaveBeenCalledTimes(4);
+});
+
 it("drops task shortcut hints from composite controls and refuses card-wide forms or conditional PR sections", async () => {
   const f = await fixture(), id = f.register();
   const unsafe = ["disabled", 'data-joko-prompt=""', 'data-joko-submit="true"', 'data-joko-link="https://example.test/"',

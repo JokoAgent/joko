@@ -70,6 +70,34 @@ The event contains `callId`, `spawnCallId`, `actionId`, optional `prompt` and
 `formValues`, `change:boolean`, `ts` and the original `sessionId`. Keep host IDs
 unchanged. `change` is an edit notification, not permission for a background write.
 
+### Mobile task previews
+
+Mark one ordinary card button with `data-joko-task-shortcut="gamepad"` or
+`data-joko-task-shortcut="panel"` alongside its unique `data-joko-action`.
+Declare `runtime.card.mobilePreview` as `true` for the extra installation
+permission. When the user taps this shortcut, check `event.supportsPreview`
+before offering a document for this click.
+
+```js
+joko.onHostMessage(async event => {
+  if (event.name !== "card-action" || event.actionId !== "count" || !event.supportsPreview) return
+  const result = await joko.card.preview({
+    clickId: event.clickId,
+    html: '<button onclick="this.textContent=Number(this.textContent)+1">0</button>',
+    immersive: true
+  })
+  if (!result.ok) await joko.card.ack({clickId: event.clickId, status: "rejected"})
+})
+```
+
+Send a self-contained HTML document of up to 1 MiB in UTF-8. Include inline
+scripts, styles and data URLs for local resources. The phone blocks outbound
+network requests, file access, subframes, host commands and navigation.
+Successful delivery settles this click. Closing or replacing the preview
+ends its lease. Immersive pages can be minimized and restored through the
+same shortcut. Listen for `joko:visibility` and use `event.detail.visible`
+to suspend or resume application work.
+
 With `runtime.agent:true`, a non-change user action may also carry a one-use
 `userActionToken`. Only that event may continue its original task:
 

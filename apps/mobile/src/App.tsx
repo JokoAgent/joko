@@ -16,6 +16,7 @@ import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
+import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
 import { mobileLiveScreenKey, useMobileExtensionLiveScreens } from "./mobile-extension-live-screens";
 import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
@@ -6922,7 +6923,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     client, sessionId: state.selectedId, events: state.window ?? taskTimelineEvents, locale, onError: setLocalError,
     sourceKey: ordinaryReadingTask && !session?.derivationOrigin?.sideChat && state.taskSource?.kind !== "joined" && state.status === "connected" && !session?.archived
       && voiceSurfaceActive && !conversationShare.active && !drawerMounted ? headerSourceKey : undefined,
-    disabled: state.busy || voice.busy || attachmentBusy
+    disabled: state.busy || voice.busy || attachmentBusy,
+    retainMinimized: !conversationShare.active && state.taskSource?.kind !== "joined" && !session?.archived
+      && !partnerIdentity.partner && !headerRole.failed && (!headerRole.role || headerRole.role === "ordinary")
   });
   const liveScreenSource = ordinaryReadingTask && voiceSurfaceActive && !conversationShare.active && !drawerMounted
     ? client.taskExtensionLiveScreenSource() : undefined;
@@ -9016,7 +9019,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             && <Action label={partnerSessionTaskMessages(locale).open} colors={colors} compact
               disabled={state.status !== "connected" || state.busy || voice.busy || attachmentBusy || navigationBusy}
               onPress={() => { requestTaskHomeNavigation({ kind: "session", sessionId: receiptChild }, drawerMountedRef.current); }} />}
-        </View> : item.extensionCard ? <MobileExtensionCard card={item.extensionCard} colors={colors} locale={locale}
+        </View> : item.extensionCard ? <MobileExtensionCard card={item.extensionCard} colors={colors} locale={locale} onShortcut={taskShortcuts.launch}
             enabled={state.status === "connected" && !conversationShare.active} readOnly={state.taskSource?.kind === "joined"} /> : item.mcpApp ? <MobileMcpAppCard card={item.mcpApp} colors={colors} locale={locale}
             visible={focused || visibleTimelineRows?.has(item.id) === true}
             enabled={state.status === "connected" && !conversationShare.active} readOnly={state.taskSource?.kind === "joined"} /> : item.messageParts ? item.messageParts.map((part) => {
@@ -9149,7 +9152,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         modelId={usageModelId} providerName={usageProvider.displayName} loading={taskAccountUsage.loading}
         failed={taskAccountUsage.failed} now={taskAccountUsage.now} colors={colors} locale={locale} />}
       actions={([
-        ...taskShortcuts,
+        ...taskShortcuts.actions,
         ...taskLiveScreens.map((screen): MobileTaskHeaderAction => {
           const key = "screen:" + mobileLiveScreenKey(screen);
           return { id: `shortcut:${key}`, label: screen.name, shortcut: { icon: "screen", key }, disabled: !liveScreenSource,
@@ -10229,6 +10232,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileTaskTagsSheet visible={taskTagsVisible && state.status === "connected"} session={session}
       catalog={state.owner?.taskTagCatalog} client={client} colors={colors} locale={locale}
       onClose={() => setTaskTagsVisible(false)} />
+    {taskShortcuts.preview && <MobileTaskShortcutPreview key={taskShortcuts.preview.access.clickId}
+      preview={taskShortcuts.preview} colors={colors} locale={locale} onClose={taskShortcuts.close} onMinimize={taskShortcuts.minimize}
+      onError={setLocalError} />}
     {openedLiveScreen && <MobileExtensionLiveScreen key={JSON.stringify([openedLiveScreen.source.ownerKey, mobileLiveScreenKey(openedLiveScreen.screen)])}
       source={openedLiveScreen.source} screen={openedLiveScreen.screen} colors={colors} locale={locale}
       {...(state.saved.some(profile => profile.profileId === state.activeProfileId) ? { preferences: mobilePlainStorage } : {})}
