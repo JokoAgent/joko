@@ -15,7 +15,7 @@ import { InputHandoffCoordinator, presentationDigest } from "./input-handoff/coo
 import type { NativeInputHandoffHost } from "./input-handoff/native-host.js";
 import { fakeDesktop } from "./input-handoff/__tests__/fakeDesktop.js";
 
-async function fixture() {
+async function fixture(signIn = false) {
   const root = await mkdtemp(join(tmpdir(), "joko-handoff-owner-")), store = new OperationalStore(":memory:");
   const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
   await credentials.initialize();
@@ -23,7 +23,7 @@ async function fixture() {
   const connect = () => { const value = connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(),
     defaultDeviceName: "Owner", platform: "win32", appVersion: "0.1.0", desktopHostAuthKey: randomBytes(32).toString("base64url") });
     connections.confirmTrustedDesktopConnection(value.connection.id, value.authKey); return value; };
-  const owner = connect(), other = connect(), desktop = fakeDesktop({ live: true });
+  const owner = connect(), other = connect(), desktop = fakeDesktop({ live: true, start: signIn ? "password" : "account" });
   let current = true, nativeDeviceId: string | null = "original-main";
   const continuation = vi.fn(async () => {});
   const coordinator = new InputHandoffCoordinator({ credentials, native: { createDriver: () => ({ driver: desktop.driver, hostPid: 1 }) },
@@ -32,11 +32,11 @@ async function fixture() {
   const peer = { targetDeviceId: "original-main", targetDeviceRevision: 2n, relationId: "current-owner-relation", relationRevision: 3n, routeGeneration: 4 };
   const capture = vi.fn(() => ({ assertCurrent: () => { if (!current) throw new Error("The route changed."); } }));
   const peers = { listForCapabilities: () => [peer, { ...peer, targetDeviceId: "another-computer" }], capture } as unknown as DevicePeerOwner;
-  const native = { currentDeviceId: () => nativeDeviceId } as unknown as NativeInputHandoffHost;
+  const native = { currentDeviceId: () => nativeDeviceId, ownsConnection: (connection: { id: string }) => !!nativeDeviceId && connection.id === owner.connection.id } as unknown as NativeInputHandoffHost;
   const client = createClient(contract.InputHandoffService, createRouterTransport(({ service }) => service(contract.InputHandoffService,
     createInputHandoffConnectService({ coordinator, connections, peers, native }))));
   const headers = { authorization: `Bearer ${owner.authKey}` }, otherHeaders = { authorization: `Bearer ${other.authKey}` };
-  const started = await coordinator.start({ sessionId: "task", targetId: "workspace", generation: 1 }, { purpose: "Sign in", target: { app: "Example" } });
+  const started = await coordinator.start({ sessionId: "task", targetId: "workspace", generation: 1 }, { purpose: "Sign in", target: { app: signIn ? "Google Chrome" : "Example" } });
   expect(started.ok).toBe(true);
   await vi.waitFor(() => expect(coordinator.list("task")[0]?.phase).toBe("ready"));
   const step = () => coordinator.list("task")[0]!;
@@ -45,6 +45,34 @@ async function fixture() {
     close: async () => { await coordinator.close(); store.close();
       if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test directory."); await rm(root, { recursive: true, force: true }); } };
 }
+
+it("offers the same sign-in and remote form but only the original Desktop may raise the current presentation", async () => {
+  const f = await fixture(true);
+  try {
+    const list = async (headers: typeof f.headers) => (await f.client.listInputHandoffs({ sessionId: "task" }, { headers })).states[0]!;
+    expect(await list(f.headers)).toMatchObject({ directSignIn: true, preferRemoteForm: true, canBringToFront: true });
+    expect(await list(f.otherHeaders)).toMatchObject({ directSignIn: true, preferRemoteForm: true, canBringToFront: false });
+    const owner = { deviceId: f.owner.connection.deviceId, connectionId: f.owner.connection.id, assertCurrent: () => f.connections.fence(f.owner.connection) };
+    const step = f.step(), digest = presentationDigest(step);
+    const raise = (revision: number, key: string) => f.coordinator.bringToFront(step.requestId, revision, key, owner);
+    expect(await raise(step.revision, "0".repeat(64))).toBe(false);
+    expect(f.step().holder).toBeUndefined();
+    const [opened, raced] = await Promise.all([raise(step.revision, digest), raise(step.revision, digest)]);
+    expect([opened, raced]).toEqual([true, false]);
+    const held = f.step();
+    expect(held).toMatchObject({ revision: step.revision + 1, holder: { deviceId: owner.deviceId } });
+    expect(await raise(step.revision, digest)).toBe(false);
+    expect(await raise(held.revision, presentationDigest(held))).toBe(true);
+    expect(f.step().revision).toBe(held.revision);
+    await f.client.decideInputHandoff({ requestId: step.requestId, expectedRevision: BigInt(held.revision),
+      decision: contract.InputHandoffDecisionKind.CLAIM }, { headers: f.otherHeaders });
+    expect(await raise(step.revision, digest)).toBe(false);
+    expect(await raise(f.step().revision, presentationDigest(f.step()))).toBe(false);
+    expect(f.desktop.raised).toEqual([20, 20, 20]);
+    f.invalidate();
+    await expect(raise(step.revision, digest)).rejects.toThrow();
+  } finally { await f.close(); }
+});
 
 it("binds a one-use private submission to the current owner and original presentation without storing values", async () => {
   const f = await fixture();

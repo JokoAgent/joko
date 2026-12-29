@@ -69,6 +69,7 @@ export interface NativeWindowList {
     pid: number;
     app: string;
     bundleId: string;
+    controlDenied?: true;
     windows: Array<NativeWindowRef & { frame: number[]; focused: boolean; minimized: boolean }>;
   }>;
 }
@@ -147,13 +148,14 @@ export interface HandoffTarget {
   app: string;
   bundleId: string;
   window: NativeWindowRef;
+  minimized?: true;
 }
 
 /** Private native surface used by the service-owned handoff state machine. */
 export interface HandoffDriver {
   permission(): Promise<'granted' | 'missing' | 'unknown'>;
   requestPermission(): Promise<void>;
-  windows(target?: { pid?: number; app?: string }): Promise<NativeWindowList>;
+  windows(target?: { pid?: number; app?: string; background?: true }): Promise<NativeWindowList>;
   snapshot(pid: number, window?: NativeWindowRef, exposePage?: true): Promise<NativeAxSnapshot | { error: string }>;
   act(request: NativeActRequest): Promise<NativeActResult>;
   commandLine(pid: number): Promise<string>;
@@ -161,5 +163,5 @@ export interface HandoffDriver {
   focusedField?(pid: number): Promise<{ editable: boolean; secure: boolean }>;
   pointer?(request: PointerRequest): Promise<NativeActResult>;
   qr?(target: { pid: number; window: NativeWindowRef }, frame: number[] | null): Promise<FoundQr | null | { error: WindowCaptureError }>;
-  raise?(target: { pid: number; window: NativeWindowRef }): Promise<{ frame: number[]; windowId: number } | { error: WindowCaptureError }>;
+  raise?(target: { pid: number; window: NativeWindowRef }): Promise<{ frame: number[]; windowId: number; activated?: boolean } | { error: WindowCaptureError }>;
 }

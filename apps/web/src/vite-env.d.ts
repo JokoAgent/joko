@@ -684,6 +684,9 @@ interface JokoDesktopApi {
     onRequest(listener: (request: DesktopRuntimeProcessMonitorRequest) => void): () => void;
     respond(response: DesktopRuntimeProcessMonitorResponse): Promise<void>;
   };
+  readonly inputHandoff?: {
+    bringToFront(requestId: string, revision: number, digest: string): Promise<boolean>;
+  };
   readonly remoteDesktopViewer?: {
     bind(owner: import("@joko/contracts").DesktopRemoteDesktopViewerOwner): Promise<void>;
     retire(owner: import("@joko/contracts").DesktopRemoteDesktopViewerOwner): Promise<void>;

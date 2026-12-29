@@ -63,6 +63,7 @@ interface HandoffRun {
   isActionable(revision: number): boolean;
   /** Live view of the window (screen steps only; terminal prompts have no window). */
   liveWindow?(): Promise<LiveHandoffWindow | null>;
+  bringToFront?(): Promise<boolean>;
   afterLiveView?(): Promise<void>;
   /** Screenshot of the current step, when the step is answered on a picture. */
   pictureFor?(revision: number): InputHandoffPrivatePicture | null;
@@ -196,6 +197,7 @@ export class InputHandoffService {
       publish: (snapshot) => this.publish(entry, snapshot),
       finish: (result) => this.finish(entry, result),
       onSecretEntered: ({ url }) => markSecretEntered(url),
+      onSignInPage: ({ url }) => markSecretEntered(url),
       ...this.deps.sessionTiming,
     }));
   }
@@ -293,6 +295,12 @@ export class InputHandoffService {
     const entry = this.entries.get(requestId);
     if (!entry?.snapshot?.liveView || entry.snapshot.terminal) return null;
     return (await entry.session.liveWindow?.()) ?? null;
+  }
+
+  async bringToFront(requestId: string, revision: number): Promise<boolean> {
+    const entry = this.entries.get(requestId);
+    if (!entry?.snapshot?.directSignIn || entry.snapshot.revision !== revision || !entry.session.isActionable(revision)) return false;
+    return await entry.session.bringToFront?.() ?? false;
   }
 
   /** The live view closed; the card catches up with the window. */

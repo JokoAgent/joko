@@ -1335,7 +1335,8 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   readMemoryTidyStatus?(signal: AbortSignal): Promise<import("@joko/contracts").GlobalMemoryTidyStatus | undefined>;
   setMemoryTidyCadence?(cadence: import("@joko/contracts").MemoryTidyCadence | undefined): Promise<void>;
   runGlobalMemoryTidy?(id: string, signal: AbortSignal): Promise<Operation>;
-  inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi;
+  inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>,
+    bringToFront?: (requestId: string, revision: number, digest: string) => Promise<boolean>): InputHandoffApi;
   providerSharingApi(): ProviderSharingApi;
   partnerNetworkApi(): PartnerNetworkApi;
   partnerIdentityApi(): PartnerIdentityApi;
@@ -1510,13 +1511,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   readonly #partnerReadSender = new PartnerConversationReadSender();
   #stopEndpointTrustWatch = () => {};
 
-  inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
+  inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>,
+    bringToFront?: (requestId: string, revision: number, digest: string) => Promise<boolean>): InputHandoffApi {
     if (this.#taskSharing) throw new GatewayError("The computer owner must authorize input handoff.", { code: "ACCESS_DENIED" });
     const scope = this.captureActionScope();
     const assertCurrent = () => { scope.signal.throwIfAborted(); if (this.#transport !== scope.transport) throw new Error("The input handoff connection changed."); };
     return createInputHandoffGateway({ transport: scope.transport, signal: scope.signal, assertCurrent,
       upload: (value, ticket, signal) => { assertCurrent(); return this.uploadCredentialTicket(value, ticket, { ...scope, signal }); },
-      ...(openLive ? { openLive } : {}) });
+      ...(bringToFront ? { bringToFront } : {}), ...(openLive ? { openLive } : {}) });
   }
   providerSharingApi(): ProviderSharingApi {
     if (this.#taskSharing) throw new GatewayError("The computer owner must manage Provider shares.", { code: "ACCESS_DENIED" });

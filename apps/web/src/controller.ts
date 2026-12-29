@@ -4318,6 +4318,11 @@ export function useAppController(): AppController {
       await openDesktopRemoteDesktopViewer({ get state() { return currentState(); } }, expected,
         { deviceId: peer.targetDeviceId, name: "Input window", inputHandoffRequestId: requestId });
       signal.throwIfAborted(); catalogGateway();
+    } : undefined, window.jokoDesktop?.inputHandoff ? async (requestId, revision, digest) => {
+      catalogGateway();
+      const raised = await window.jokoDesktop!.inputHandoff!.bringToFront(requestId, revision, digest);
+      catalogGateway();
+      return raised;
     } : undefined), providerSharing: artifactGateway.providerSharingApi(), partnerNetwork: artifactGateway.partnerNetworkApi(), partnerIdentity: artifactGateway.partnerIdentityApi(), providerGroups: artifactGateway.providerGroupSettingsApi(),
     readProviderSharingCatalog: (signal: AbortSignal) => catalogGateway().providerSharingCatalog(signal) };
   }, [artifactGateway, state.connectionState, state.activeProfile, linkGatewayGeneration, catalogGateway]);

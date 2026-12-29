@@ -7,6 +7,7 @@ export interface InputHandoffApi {
   decideInputHandoff(requestId: string, decision: InputHandoffDecision, signal?: AbortSignal): Promise<boolean>;
   submitInputHandoff(snapshot: InputHandoffSnapshot, submission: InputHandoffSubmission, signal?: AbortSignal): Promise<boolean>;
   readInputHandoffPicture(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<InputHandoffPrivatePicture | null>;
+  bringInputHandoffToFront?(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<boolean>;
   openInputHandoffLiveView?(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<void>;
 }
 const phases: Readonly<Partial<Record<InputHandoffStatePhase, InputHandoffSnapshot["phase"]>>> = {
@@ -37,6 +38,8 @@ export function inputHandoffSnapshotFromProto(value: InputHandoffState): InputHa
     ...(value.finishingUntilMs === undefined ? {} : { finishingUntil: Number(value.finishingUntilMs) }), ...(value.failure === undefined ? {} : { failure: value.failure as InputHandoffSnapshot["failure"] }),
     ...(value.agentControlled ? { agentControlled: true as const } : {}), ...(value.remoteInput ? { remoteInput: true as const } : {}), ...(value.terminal ? { terminal: true as const } : {}),
     ...(value.picture ? { picture: true as const } : {}), ...(value.liveView ? { liveView: true as const } : {}), ...(value.deviceCode ? { deviceCode: { code: value.deviceCode.code, url: value.deviceCode.url, origin: value.deviceCode.origin } } : {}),
+    ...(value.directSignIn ? { directSignIn: true as const } : {}), ...(value.preferRemoteForm ? { preferRemoteForm: true as const } : {}),
+    ...(value.directSignIn && value.canBringToFront ? { canBringToFront: true as const } : {}),
     ...(value.accountVerification ? { accountVerification: true as const } : {}),
     ...(["scan", "scanned"].includes(value.qr ?? "") ? { qr: value.qr as "scan" | "scanned" } : {})
   };

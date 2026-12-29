@@ -761,6 +761,10 @@ const desktopApi = Object.freeze({
       return () => ipcRenderer.removeListener(DESKTOP_CHANNELS.menuBarSettingsChanged, wrapped);
     }
   }),
+  ...(mainDocumentOccurrence === undefined ? {} : { inputHandoff: Object.freeze({
+    bringToFront: (requestId: string, revision: number, digest: string): Promise<boolean> =>
+      ipcRenderer.invoke("joko:input-handoff:bring-to-front", mainDocumentOccurrence, requestId, revision, digest)
+  }) }),
   ...(mainDocumentOccurrence === undefined ? {} : { remoteDesktopViewer: Object.freeze({
     bind: (owner: DesktopRemoteDesktopViewerOwner): Promise<void> =>
       ipcRenderer.invoke("joko:remote-desktop-viewer:bind", mainDocumentOccurrence, owner),

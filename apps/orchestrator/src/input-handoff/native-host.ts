@@ -8,12 +8,13 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import type { ConnectionRecord } from "@joko/store";
 import type { ComputerSecureInputTarget } from "@joko/tool-computer";
 import type { ConnectionManager } from "../connection-manager.js";
-import type { InputHandoffNativePort } from "./coordinator.js";
+import type { InputHandoffNativePort, InputHandoffOwner } from "./coordinator.js";
 import type { HostWakeRecovery, SleepState } from "../sleep-aware.js";
 import type { LiveHandoffWindow } from "./session.js";
 import { NativeHandoffInputOwnership } from "./native-input-ownership.js";
 
 export interface NativeInputHandoffLivePort {
+  bringToFront(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): Promise<boolean>;
   liveWindow(requestId: string, controllerDeviceId: string): Promise<LiveHandoffWindow | null>;
   isLiveViewCurrent(requestId: string, controllerDeviceId: string, windowId: number, processId: number): boolean;
   liveViewEnded(requestId: string, controllerDeviceId: string): void;
@@ -88,6 +89,10 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     }
   }
   currentDeviceId(): string | null { const host = this.#host; if (!host || host.idleOnly) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
+  ownsConnection(connection: ConnectionRecord): boolean {
+    const host = this.#host;
+    return !!host && host.authority.connection.id === connection.id && this.currentDeviceId() === connection.deviceId;
+  }
   currentDesktopProcessId(): number | undefined {
     const host = this.#host;
     if (!host || host.idleOnly) return undefined;
@@ -211,9 +216,9 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     return { hostPid: host.pid, driver: {
       permission: () => call(Method.PERMISSION), requestPermission: () => call(Method.REQUEST_PERMISSION), windows: query => call(Method.WINDOWS, query),
       snapshot: (pid, window, exposePage) => call(Method.SNAPSHOT, { ...target(pid, window), exposePage }), act: request => call(Method.ACT, request),
-      commandLine: pid => call(Method.COMMAND_LINE, { pid }), capture: value => call(Method.CAPTURE, value),
+      commandLine: pid => call(Method.COMMAND_LINE, { pid }), capture: value => call(Method.CAPTURE, target(value.pid, value.window)),
       focusedField: pid => call(Method.FOCUSED_FIELD, { pid }), pointer: request => call(Method.POINTER, request),
-      qr: (value, frame) => call(Method.QR, { ...value, frame }), raise: value => call(Method.RAISE, value)
+      qr: (value, frame) => call(Method.QR, { ...target(value.pid, value.window), frame }), raise: value => call(Method.RAISE, target(value.pid, value.window))
     } };
   }
   service(): ServiceImpl<typeof contract.DesktopInputHandoffHostService> {
@@ -224,6 +229,19 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       } catch { throw new ConnectError("Committed Desktop host authentication is required.", Code.Unauthenticated); }
     };
     return {
+      bringInputHandoffToFront: async (request, context) => {
+        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration);
+        if (!this.#live || host.idleOnly) throw unavailable();
+        const revision = Number(request.expectedRevision);
+        if (!request.requestId || request.requestId.length > 512 || !Number.isSafeInteger(revision) || revision < 1
+          || !/^[a-f0-9]{64}$/u.test(request.presentationSha256)) throw unavailable();
+        const assertCurrent = () => { context.signal.throwIfAborted(); this.#current(host); };
+        const { id: connectionId, deviceId } = host.authority.connection;
+        const activated = await this.#live.bringToFront(request.requestId, revision, request.presentationSha256,
+          { connectionId, deviceId, assertCurrent });
+        assertCurrent();
+        return create(contract.BringInputHandoffToFrontResponseSchema, { activated });
+      },
       registerNativeInputHandoffHost: (request, context) => {
         const authority = auth(context);
         const idleOnly = request.platform !== "darwin";

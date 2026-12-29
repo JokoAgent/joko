@@ -160,6 +160,7 @@ export function mobileInputHandoffSnapshot(value: InputHandoffState): InputHando
       ...(value.holder.name === undefined ? {} : { name: value.holder.name }), ...(["mobile", "desktop"].includes(value.holder.platform ?? "") ? { platform: value.holder.platform as "mobile" | "desktop" } : {}) } } : {}),
     ...(value.finishingUntilMs === undefined ? {} : { finishingUntil: Number(value.finishingUntilMs) }), ...(value.failure === undefined ? {} : { failure: value.failure as InputHandoffSnapshot["failure"] }),
     ...(value.agentControlled ? { agentControlled: true as const } : {}), ...(value.remoteInput ? { remoteInput: true as const } : {}), ...(value.terminal ? { terminal: true as const } : {}),
+    ...(value.directSignIn ? { directSignIn: true as const } : {}), ...(value.preferRemoteForm ? { preferRemoteForm: true as const } : {}),
     ...(value.picture ? { picture: true as const } : {}), ...(value.liveView ? { liveView: true as const } : {}),
     ...(value.deviceCode ? { deviceCode: { code: value.deviceCode.code, url: value.deviceCode.url, origin: value.deviceCode.origin } } : {}),
     ...(value.accountVerification ? { accountVerification: true as const } : {}),

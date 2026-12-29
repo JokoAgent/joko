@@ -16,7 +16,7 @@ import { HumanDesktopInput } from './input-ownership.js';
 import type { HandoffDriver } from './driver.js';
 import { isBrowserBundle } from './originPolicy.js';
 import { qrContent } from './qrCode.js';
-import { applyFieldPlan, extractStep, type ExtractedStep } from './stepExtractor.js';
+import { applyFieldPlan, extractStep, IncompleteFormError, type ExtractedStep } from './stepExtractor.js';
 import type {
   ControlBinding,
   FoundQr,
@@ -40,6 +40,9 @@ interface PictureStep extends WindowCapture {
 
 /** How often a QR code on screen is looked at again, to follow a refresh or see that it was scanned. */
 const QR_WATCH_MS = 2000;
+const WINDOW_WATCH_MS = 2000;
+const WINDOW_GONE_READS = 2;
+const FORM_GONE_READS = 3;
 
 /** Where the flow stood when its QR code was first shown; leaving it means the scan went through. */
 interface QrBaseline {
@@ -154,6 +157,9 @@ export interface HandoffSessionOptions {
   sleep?: (ms: number) => Promise<void>;
   finishingDelayMs?: number;
   settleTimeoutMs?: number;
+  windowWatchMs?: number;
+  /** Cover the page before showing it, even when the owner types outside the card. */
+  onSignInPage?(target: { pid: number; url?: string }): void;
 }
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -265,7 +271,16 @@ export class InputHandoffSession {
   private qrChecking = false;
   private lastShown: HandoffResult['shown'];
   private fieldPlanUnmatched = false;
-  private fieldPlanApplied = false;
+  private fieldPlanSurface?: string;
+  private fieldPlanRetired = false;
+  private signInMode = false;
+  private guardedPage?: { pid: number; url?: string };
+  private incompletePage?: IncompleteFormError['page'];
+  private askedStep?: HandoffStep;
+  private awaitingHint = false;
+  private watchTimer?: ReturnType<typeof setTimeout>;
+  private windowGoneReads = 0;
+  private formGoneReads = 0;
   private liveViewOpened = false;
   private ambiguousTitles: string[] | undefined;
   private readonly now: () => number;
@@ -339,9 +354,32 @@ export class InputHandoffSession {
       ...(this.ended ? { terminal: true as const } : {}),
       ...(picture ? { picture: true as const } : {}),
       ...(this.liveViewOffered() ? { liveView: true as const } : {}),
+      ...(this.directSignInOffered() ? { directSignIn: true as const, preferRemoteForm: true as const } : {}),
       ...(!picture && !qr && this.phase === 'ready' && step?.deviceCode ? { deviceCode: { ...step.deviceCode } } : {}),
       ...(qr ? { qr } : {}),
     };
+  }
+
+  private directSignInOffered(): boolean {
+    return !this.ended && this.phase === 'ready' && !this.picture && !this.qrState && !!this.options.driver.raise
+      && this.signInMode && !!this.step?.signIn && !this.step.deviceCode;
+  }
+
+  private async raiseTarget(target: HandoffTarget, live: boolean) {
+    const driver = this.options.driver, revision = this.revision;
+    const valid = () => !this.ended && this.target === target && this.revision === revision && (!live || this.liveViewOffered());
+    if (!driver.raise || this.busy || !valid()) return null;
+    this.busy = true;
+    try {
+      const raised = await withDesktopTurn(async () => valid() ? driver.raise!(target) : null).catch(() => null);
+      if (!valid() || !raised || 'error' in raised || raised.activated === false) return null;
+      if (target.window.windowId !== undefined && raised.windowId !== target.window.windowId) return null;
+      return raised;
+    } finally { this.busy = false; }
+  }
+
+  async bringToFront(): Promise<boolean> {
+    return !!this.target && !!await this.raiseTarget(this.target, false);
   }
 
   private liveViewOffered(): boolean {
@@ -354,12 +392,10 @@ export class InputHandoffSession {
    * where it is. Only while this request is waiting for the owner.
    */
   async liveWindow(): Promise<LiveHandoffWindow | null> {
-    const driver = this.options.driver;
     const target = this.target;
-    if (!target || !driver.raise || !this.liveViewOffered() || this.busy) return null;
-    const raised = await withDesktopTurn(() => driver.raise!(target)).catch(() => null);
-    if (!raised || 'error' in raised || this.ended || this.target !== target) return null;
-    if (target.window.windowId !== undefined && raised.windowId !== target.window.windowId) return null;
+    if (!target) return null;
+    const raised = await this.raiseTarget(target, true);
+    if (!raised) return null;
     this.liveViewOpened = true;
     return {
       pid: target.pid,
@@ -412,8 +448,12 @@ export class InputHandoffSession {
         }
       }
       const { pid, app } = this.options.target;
-      const windows = await this.options.driver.windows(pid === undefined && app === undefined ? undefined : { pid, app });
+      const windows = await this.options.driver.windows({ background: true, pid, app });
       const target = this.resolveTarget(windows);
+      if (target === 'permission') {
+        this.end('failed', 'failure', 'permission');
+        return;
+      }
       const ambiguous = target ? ambiguousWindowTitles(windows, this.options.target, target, this.options.hostPid) : null;
       if (!target || ambiguous) {
         if (ambiguous) this.ambiguousTitles = [...new Set(ambiguous)].slice(0, 8);
@@ -422,9 +462,22 @@ export class InputHandoffSession {
       }
       await this.useTarget(target);
       this.initial = target;
-      const step = await this.read(true).catch(() => null);
+      let restored = false;
+      if (target.minimized && this.options.driver.raise) {
+        const before = await this.readOpeningPage(false);
+        if (before?.signIn) this.protectLogin(before.url);
+        restored = await this.bringToFront();
+      }
+      const step = await this.readOpeningPage(restored);
+      if (this.ended) return;
       if (this.target?.pid === target.pid) this.initial = this.target;
+      this.watchWindow();
       if (step && actionable(step)) {
+        if (step.signIn && !restored) {
+          this.protectLogin(step.url);
+          await this.bringToFront();
+          if (this.ended) return;
+        }
         this.present(step);
         return;
       }
@@ -627,17 +680,56 @@ export class InputHandoffSession {
     this.options.publish(snapshot);
   }
 
-  private present(step: ExtractedStep, suppressAutoFinish = false): void {
+  private protectLogin(url?: string): void {
+    if (!this.target) return;
+    this.guardedPage = { pid: this.target.pid, url };
+    this.options.onSignInPage?.(this.guardedPage);
+  }
+
+  private unknownPage(step: ExtractedStep): boolean {
+    return !!step.pageMissing || !step.url && isBrowserBundle(this.target?.bundleId ?? '');
+  }
+
+  private hasSecret(step: ExtractedStep): boolean {
+    return step.shown.some(c => c.kind === 'text' && (c.contentType === 'password' || c.contentType === 'one-time-code'));
+  }
+
+  private afterSignIn(step: ExtractedStep): boolean {
+    return this.signInMode && !step.signIn && !step.deviceCode && !this.hasSecret(step) && !this.unknownPage(step);
+  }
+
+  private hintPending(step: ExtractedStep): boolean {
+    const hints = this.options.completeWhen;
+    return !!(hints?.textAppears || hints?.urlContains) && !this.hintsMet(step);
+  }
+
+  private present(read: HandoffStep, suppressAutoFinish = false): void {
+    if (this.ended) return;
     this.stopQr();
     this.dropPicture();
+    this.formGoneReads = 0;
+    this.windowGoneReads = 0;
+    if (read.signIn) {
+      this.signInMode = true;
+      this.protectLogin(read.url);
+    }
+    const step = this.afterSignIn(read) ? { ...read, shown: [] } : read;
+    const external = !!this.askedStep && !this.submissions && !actionable(step) && !step.pageMissing;
+    this.awaitingHint = external && this.hintPending(step);
+    if (this.askedStep && (this.awaitingHint || this.signInMode && this.unknownPage(step) && !this.hasSecret(step))) {
+      this.step = this.askedStep;
+      this.publish('ready');
+      return;
+    }
     this.step = step;
-    if (this.submissions === 0 && !actionable(step)) {
+    if (this.submissions === 0 && !actionable(step) && !external) {
       // Nothing was asked of the owner yet and there is nothing to type: hand the screen back to the agent.
       this.end('cancelled', 'detected', 'nothing_to_fill');
       return;
     }
     if (this.stepNumber === 0) this.stepNumber = 1;
-    if (!suppressAutoFinish && this.shouldFinish(step)) {
+    if (actionable(step)) this.askedStep = step;
+    if ((!suppressAutoFinish || external) && this.shouldFinish(step)) {
       this.finishingUntil = this.now() + (this.options.finishingDelayMs ?? 3000);
       this.publish('finishing');
       this.finishingTimer = setTimeout(() => {
@@ -658,7 +750,7 @@ export class InputHandoffSession {
 
   private shouldFinish(step: ExtractedStep): boolean {
     if (this.stayedOn !== undefined && this.stayedOn === step.signature) return false;
-    if (this.hintsMet(step)) return true;
+    if (this.hintsMet(step) || this.submissions === 0 && !!this.askedStep && !actionable(step) && !step.pageMissing) return true;
     // A sign-in code is still waiting to be used on the owner's device; they say when they are done.
     if (step.deviceCode) return false;
     // Generic end: after the owner answered, nothing is left to type. Buttons from here on are the agent's.
@@ -667,6 +759,7 @@ export class InputHandoffSession {
 
   /** What the card says it shows: the page when it can be read, otherwise the window. */
   private source(): InputHandoffSource {
+    if (this.incompletePage) return this.incompletePage.source;
     if (this.step) return this.step.source;
     const app = this.target?.app ?? this.options.target.app ?? '';
     return this.target?.window.title ? { app, window: this.target.window.title } : { app };
@@ -677,9 +770,10 @@ export class InputHandoffSession {
     const driver = this.options.driver;
     const target = this.target;
     if (!target || !driver.capture) return false;
-    const shot = await withDesktopTurn(() => driver.capture!(target)).catch(() => null);
+    const shot = await withDesktopTurn(async () => this.ended || this.target !== target ? null : driver.capture!(target)).catch(() => null);
     if (!shot || 'error' in shot) return false;
     const focus = await driver.focusedField?.(target.pid).catch(() => null);
+    if (this.ended || this.target !== target) { shot.jpeg.fill(0); return false; }
     this.stopQr();
     this.dropPicture();
     this.picture = { ...shot, ...(focus?.editable ? { field: focus.secure ? 'password' : 'text' } : {}) };
@@ -696,14 +790,17 @@ export class InputHandoffSession {
    * Scan-to-sign-in: looks for a QR code in the target window and, when there
    * is one, makes it this step. Works on any app or page; nothing product-specific.
    */
-  private async showQr(): Promise<boolean> {
+  private async showQr(frame: number[] | null = null, page = this.step): Promise<boolean> {
     const driver = this.options.driver;
     const target = this.target;
     if (!target || !driver.qr || this.pictureChosen) return false;
-    const found = await withDesktopTurn(() => driver.qr!(target, null)).catch(() => null);
+    const revision = this.revision;
+    const look = async () => this.ended || this.revision !== revision || this.target !== target
+      ? null : driver.qr!(target, frame);
+    const found = await (frame ? look() : withDesktopTurn(look)).catch(() => null);
     if (!found || 'error' in found) return false;
     const qr = qrContent(found.text);
-    if (!qr || this.ended) {
+    if (!qr || this.ended || this.revision !== revision || this.target !== target || this.pictureChosen || frame && !this.observing()) {
       found.capture.jpeg.fill(0);
       return false;
     }
@@ -715,7 +812,7 @@ export class InputHandoffSession {
       pid: current.pid,
       windowIndex: current.window.index,
       windowTitle: current.window.title,
-      ...(this.step?.url ? { url: this.step.url } : {}),
+      ...(page?.url ? { url: page.url } : {}),
     };
     if (this.stepNumber === 0) this.stepNumber = 1;
     this.watchQr();
@@ -960,7 +1057,14 @@ export class InputHandoffSession {
       if (!picture.field || (action.kind === 'fill' && !value)) return false;
       const secure = picture.field === 'password';
       const step = this.step;
-      if (secure && step?.url && !(await this.sameSurface(step))) return 'origin_changed';
+      if (secure && this.incompletePage?.url) {
+        const raw = await driver.snapshot(target.pid, target.window);
+        if ('error' in raw || this.ended || raw.pid !== target.pid || !sameNativeWindow(target.window, raw.window)) return 'origin_changed';
+        let url: string | undefined;
+        try { url = extractStep(raw).url; }
+        catch (error) { if (error instanceof IncompleteFormError) url = error.page.url; }
+        if (url !== this.incompletePage.url) return 'origin_changed';
+      } else if (secure && step?.url && !(await this.sameSurface(step))) return 'origin_changed';
       result = await driver.pointer({ kind: 'type', ...base, value, submit: action.kind === 'submit', secure });
       if (secure && value && this.agentControlled && nativeTextMayHaveReachedField(result)) {
         this.options.onSecretEntered?.({ pid: target.pid, ...(step?.url ? { url: step.url } : {}) });
@@ -979,6 +1083,7 @@ export class InputHandoffSession {
   private end(status: HandoffResult['status'], reason: HandoffEndReason, failure?: InputHandoffFailure): void {
     if (this.ended) return;
     this.ended = true;
+    if (this.watchTimer) clearTimeout(this.watchTimer);
     this.clearFinishing();
     this.stopQr();
     this.dropPicture();
@@ -1003,19 +1108,20 @@ export class InputHandoffSession {
     });
   }
 
-  private resolveTarget(list: NativeWindowList): HandoffTarget | null {
+  private resolveTarget(list: NativeWindowList): HandoffTarget | 'permission' | null {
     const spec = this.options.target;
-    const others = list.apps.filter((app) => app.pid !== this.options.hostPid && app.windows.length > 0);
+    const others = list.apps.filter((app) => app.pid !== this.options.hostPid && (app.windows.length > 0 || app.controlDenied));
     const showing = (app: NativeWindowList['apps'][number]) => app.windows.some((w) => !w.minimized);
     const candidates = [...others.filter(showing), ...others.filter((app) => !showing(app))];
     let app = spec.pid !== undefined ? candidates.find((entry) => entry.pid === spec.pid) : undefined;
-    if (!app && spec.app) {
+    if (!app && spec.app && spec.pid === undefined) {
       const wanted = spec.app.trim().toLowerCase();
       app = candidates.find((entry) => entry.app.toLowerCase() === wanted || entry.bundleId.toLowerCase() === wanted)
         ?? candidates.find((entry) => entry.app.toLowerCase().includes(wanted));
     }
     if (!app && spec.pid === undefined && !spec.app) app = candidates.find((entry) => entry.pid === list.frontmost);
     if (!app) return null;
+    if (app.controlDenied) return 'permission';
     const title = spec.windowTitle?.toLowerCase();
     const named = (w: { title: string }) => !!title && w.title.toLowerCase().includes(title);
     if (title && spec.pid === undefined && !app.windows.some(named)) {
@@ -1029,7 +1135,7 @@ export class InputHandoffSession {
       ?? visibleWindows[0]
       ?? app.windows[0];
     if (!window) return null;
-    return { pid: app.pid, app: app.app, bundleId: app.bundleId, window: nativeWindowRef(window) };
+    return { pid: app.pid, app: app.app, bundleId: app.bundleId, window: nativeWindowRef(window), ...(window.minimized ? { minimized: true } : {}) };
   }
 
   private async useTarget(target: HandoffTarget): Promise<void> {
@@ -1039,32 +1145,153 @@ export class InputHandoffSession {
     this.target = target;
   }
 
-  private async read(applyPlan = false): Promise<HandoffStep | null> {
+  private async readOpeningPage(restored: boolean): Promise<HandoffStep | null> {
+    const until = this.now() + (restored ? 6000 : 3000);
+    let previous: HandoffStep | null = null, stable: HandoffStep | undefined;
+    while (!this.ended) {
+      const current = await this.read(true).catch(() => null);
+      if (restored && current && !current.pageMissing) {
+        if (stable && (stable.url !== current.url || stable.source.window !== current.source.window)) return stable;
+        if (readable(current) && previous?.signature === current.signature) stable = current;
+      }
+      if (this.now() >= until || (restored ? current && actionable(current) : !current?.pageMissing)) return current;
+      previous = current;
+      await this.sleep(350);
+    }
+    return null;
+  }
+
+  private watchWindow(): void {
+    if (this.ended) return;
+    this.watchTimer = setTimeout(() => {
+      void this.observeWindow().catch(() => {
+        this.formGoneReads = this.windowGoneReads = 0;
+      }).finally(() => this.watchWindow());
+    }, this.options.windowWatchMs ?? WINDOW_WATCH_MS);
+    this.watchTimer.unref?.();
+  }
+
+  private observing(): boolean {
+    if (this.ended || this.busy || this.phase !== 'ready' || this.qrState || !this.target) return false;
+    if (this.holder && !this.directSignInOffered() && !this.awaitingHint) return false;
+    return this.picture ? !this.pictureChosen : !!this.step && actionable(this.step) && !this.step.deviceCode;
+  }
+
+  /** Passive observation never follows the active app or an unrelated foreground window. */
+  private async observeWindow(): Promise<void> {
+    const target = this.target, revision = this.revision;
+    if (!target || !this.observing()) {
+      this.formGoneReads = this.windowGoneReads = 0;
+      return;
+    }
+    if (this.guardedPage) this.options.onSignInPage?.(this.guardedPage);
+    const current = () => this.observing() && this.revision === revision;
+    const list = await this.options.driver.windows({ pid: target.pid, background: true });
+    if (!current() || target !== this.target) return;
+    const app = list.apps.find(row => row.pid === target.pid);
+    if (app?.controlDenied) return this.end('failed', 'failure', 'permission');
+    if (app && app.bundleId !== target.bundleId) return this.end('failed', 'failure', 'target_gone');
+    const windows = app?.windows ?? [];
+    const id = target.window.windowId;
+    const matches = windows.filter(window => id !== undefined ? window.windowId === id
+      : target.window.title ? window.title === target.window.title : window.index === target.window.index);
+    const window = matches.length === 1 ? matches[0] : undefined;
+    if (!window) {
+      this.formGoneReads = 0;
+      if (matches.length || id !== undefined && windows.some(row => row.windowId === undefined)
+        || windows.length && list.frontmost !== target.pid) {
+        this.windowGoneReads = 0;
+        return;
+      }
+      if (++this.windowGoneReads >= WINDOW_GONE_READS) {
+        if (this.options.completeWhen?.windowClosed) this.end('succeeded', 'detected');
+        else this.end('failed', 'failure', 'target_gone');
+      }
+      return;
+    }
+    this.windowGoneReads = 0;
+    if (window.minimized) { this.formGoneReads = 0; return; }
+    const original = this.step;
+    const step = await this.read(false, current, nativeWindowRef(window));
+    if (!current()) return;
+    if (!step || step.pageMissing || this.signInMode && this.unknownPage(step) && !this.hasSecret(step)) {
+      this.formGoneReads = 0;
+      return;
+    }
+    if (this.picture) {
+      if (actionable(step)) this.present(step, true);
+      return;
+    }
+    if (!original) return;
+    if (step.deviceCode) { this.present(step, true); return; }
+    if (this.signInMode ? step.signIn || this.hasSecret(step) : actionable(step)) {
+      this.formGoneReads = 0;
+      this.awaitingHint = false;
+      if (step.signIn) this.protectLogin(step.url);
+      const shape = (value: HandoffStep) => JSON.stringify([value.source, value.url, value.signIn,
+        value.shown.map(c => c.kind === 'text' ? [c.id, c.label, c.contentType] : [c.id, c.text])]);
+      if (shape(step) === shape(original)) {
+        this.step = this.askedStep = step;
+      } else if (!this.holder || !step.signIn) {
+        this.present(step, true);
+      }
+      return;
+    }
+    if (step.fieldsOutOfView) { this.formGoneReads = 0; return; }
+    if (++this.formGoneReads < FORM_GONE_READS) return;
+    this.formGoneReads = 0;
+    if (!this.hintsMet(step)) {
+      const waiting = this.hintPending(step);
+      // A passive QR probe must never cover another application or switch focus.
+      if (list.frontmost === target.pid && window.focused && window.frame.length === 4
+        && await this.showQr(window.frame, step)) {
+        this.step = step;
+        this.publish('ready');
+        return;
+      }
+      if (!current()) return;
+      if (waiting) { this.awaitingHint = true; return; }
+    }
+    this.present(step, true);
+  }
+
+  private async read(applyPlan = false, current = () => true, observed?: NativeWindowRef): Promise<HandoffStep | null> {
     const target = this.target;
     if (!target) return null;
     const snapshot = (window: NativeWindowRef, exposePage?: true) => exposePage
       ? this.options.driver.snapshot(target.pid, window, true) : this.options.driver.snapshot(target.pid, window);
-    const currentSnapshot = (result: NativeAxSnapshot | { error: string }): result is NativeAxSnapshot => !this.ended
+    const currentSnapshot = (result: NativeAxSnapshot | { error: string }): result is NativeAxSnapshot => !this.ended && current()
       && this.target === target && !('error' in result) && result.pid === target.pid
       && (target.window.windowId === undefined || result.window.windowId === target.window.windowId);
-    let raw = await snapshot(target.window);
+    let raw = await snapshot(observed ?? target.window);
     if (!currentSnapshot(raw)) return null;
-    let step: HandoffStep = extractStep(raw);
+    const extract = (value: NativeAxSnapshot) => {
+      try { return extractStep(value); }
+      catch (error) {
+        if (error instanceof IncompleteFormError) {
+          this.incompletePage = error.page;
+          if (error.page.protect) this.protectLogin(error.page.url);
+        }
+        throw error;
+      }
+    };
+    this.incompletePage = undefined;
+    let step: HandoffStep = extract(raw);
     if (!step.url && !raw.window.modal && isBrowserBundle(raw.bundleId)) {
       const source = nativeWindowRef(raw.window);
       const exposed = await snapshot(source, true).catch(() => null);
-      if (this.ended || this.target !== target) return null;
+      if (this.ended || this.target !== target || !current()) return null;
       if (exposed && currentSnapshot(exposed) && sameNativeWindow(source, exposed.window)) {
-        const page = extractStep(exposed);
+        const page = extract(exposed);
         if (page.url) { raw = exposed; step = { ...page, exposePage: true }; }
       }
     }
     this.target = { ...target, window: nativeWindowRef(raw.window) };
-    if (applyPlan && !this.fieldPlanApplied && this.options.fields?.length) {
-      this.fieldPlanApplied = true;
-      if (!applyFieldPlan(step, this.options.fields)) {
-        this.fieldPlanUnmatched = true;
-      }
+    if ((applyPlan || this.fieldPlanSurface) && !this.fieldPlanRetired && this.options.fields?.length && step.shown.length) {
+      const surface = JSON.stringify([target.pid, raw.window.windowId, raw.window.title, step.url]);
+      this.fieldPlanSurface ??= surface;
+      if (surface !== this.fieldPlanSurface) this.fieldPlanRetired = true;
+      else this.fieldPlanUnmatched = !applyFieldPlan(step, this.options.fields);
     }
     return step;
   }
@@ -1218,6 +1445,10 @@ export class InputHandoffSession {
   private followTarget(list: NativeWindowList, before: NativeWindowList | null, currentAsks = false): HandoffTarget | 'ended' | null {
     const current = this.target;
     if (!current) return null;
+    if (list.apps.find(app => app.pid === current.pid)?.controlDenied) {
+      this.end('failed', 'failure', 'permission');
+      return 'ended';
+    }
     const hints = this.options.completeWhen;
     const app = (pid: number) => list.apps.find((entry) => entry.pid === pid);
     const toTarget = (entry: NativeWindowList['apps'][number], window: NativeWindowList['apps'][number]['windows'][number]): HandoffTarget => ({

@@ -32,6 +32,24 @@ it("opens only an available private input window held here and drops the action 
     snapshot={snapshot({ revision: 2, liveView: true, holder: { deviceId: "other" } })} viewer={viewer} />));
   expect(mounted.container.textContent).not.toContain("查看这个窗口");
 });
+it("opens only the original local sign-in window and keeps the form on a remote device", async () => {
+  const bringInputHandoffToFront = vi.fn(async () => false), value = { ...api().value, bringInputHandoffToFront };
+  const page = (step: InputHandoffSnapshot) => <InputHandoffCard t={t} api={value} snapshot={step} viewer={{ deviceId: "owner" }} />;
+  const original = snapshot({ directSignIn: true, preferRemoteForm: true, canBringToFront: true });
+  const mounted = await mount(page(original));
+  expect(mounted.container.textContent).not.toContain("在此设备填写");
+  await act(async () => button("打开登录窗口").click());
+  expect(bringInputHandoffToFront).toHaveBeenCalledExactlyOnceWith(original, expect.any(AbortSignal));
+  expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain("无法打开登录窗口");
+  await act(async () => mounted.root.render(page({ ...original, holder: { deviceId: "another" } })));
+  expect(mounted.container.textContent).not.toContain("打开登录窗口");
+  await act(async () => mounted.root.render(page(snapshot({ directSignIn: true, preferRemoteForm: true }))));
+  expect(mounted.container.textContent).not.toContain("打开登录窗口");
+  await act(async () => button("在此设备填写").click());
+  expect(document.querySelector('input[type="password"]')).not.toBeNull();
+  expect(bringInputHandoffToFront).toHaveBeenCalledOnce();
+});
+
 it("claims one private form on first edit and cannot repeat an accepted step", async () => {
   const f = api(), viewer = { deviceId: "owner" };
   const page = (step: InputHandoffSnapshot) => <InputHandoffCard t={t} api={f.value} snapshot={step} viewer={viewer} />;

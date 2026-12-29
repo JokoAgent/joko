@@ -691,6 +691,15 @@ describe("main application preload deep-link occurrence fence", () => {
     await expect(loaded.deepLinks.takePending()).rejects.toThrow(/invalid/u);
   });
 
+  it("binds private sign-in activation to the original main document without a renderer-selected window", async () => {
+    const main = loadPreload("document-current"), auxiliary = loadPreload("");
+    expect(auxiliary.exposed["inputHandoff"]).toBeUndefined();
+    const bridge = main.exposed["inputHandoff"] as { bringToFront(id: string, revision: number, digest: string): Promise<boolean> };
+    main.invoke.mockResolvedValueOnce(true);
+    await expect(bridge.bringToFront("request", 4, "a".repeat(64))).resolves.toBe(true);
+    expect(main.invoke).toHaveBeenCalledWith("joko:input-handoff:bring-to-front", "document-current", "request", 4, "a".repeat(64));
+  });
+
   it("exposes the remote desktop opening bridge only to a captured primary document", async () => {
     const primary = loadPreload("document-current"), auxiliary = loadPreload("");
     expect(primary.exposed["capabilities"]).toContain("remote.desktopViewer");

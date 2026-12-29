@@ -11,6 +11,15 @@ import { createMobileInputHandoffApi, mobileInputHandoffPresentationDigest, mobi
 const credential: PairedCredential = { profileId: "profile", origin: "https://node.example.test", serverId: "node", connectionId: "connection", deviceId: "phone", displayName: "Phone", authKey: "synthetic-owner-key" };
 const step: contract.InputHandoffSnapshot = { kind: "input_handoff", requestId: "request-1", revision: 3, phase: "ready", remoteInput: true, purpose: "登录 🗝️", source: { app: "终端", origin: "https://example.test" },
   controls: [{ id: "secret", kind: "text", label: "密码", contentType: "password" }], stepNumber: 1 };
+it("prefers the remote form and never adopts desktop activation rights", () => {
+  const value = mobileInputHandoffSnapshot(create(contract.InputHandoffStateSchema, {
+    requestId: step.requestId, revision: 3n, phase: contract.InputHandoffStatePhase.READY, purpose: step.purpose, source: step.source,
+    directSignIn: true, preferRemoteForm: true, canBringToFront: true, stepNumber: 1
+  }));
+  expect(value).toMatchObject({ directSignIn: true, preferRemoteForm: true });
+  expect(value.canBringToFront).toBeUndefined();
+});
+
 function ticket(relativeEndpoint = "/private-input/one") { return create(contract.CredentialUploadTicketSchema, { ticketId: "single-ticket", relativeEndpoint,
   maximumBytes: 128_000n, expiresAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 60) } }); }
 function fixture(input: { readonly begin?: () => void; readonly upload?: () => void; readonly endpoint?: string; readonly uncertain?: boolean; readonly open?: () => void; readonly wrongWindow?: boolean } = {}) {

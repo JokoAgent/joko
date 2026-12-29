@@ -194,6 +194,31 @@ export class InputHandoffCoordinator {
     if (inputHandoffHeldElsewhere(step, this.#actor(owner))) return null;
     return this.#service.picture(requestId, revision);
   }
+  /** Called by the authenticated, registered Desktop Main only. A window is never supplied by a client. */
+  async bringToFront(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): Promise<boolean> {
+    owner.assertCurrent();
+    const entry = this.#request(requestId);
+    const read = () => this.#service.currentSnapshots(entry.scope.sessionId).find(item => item.requestId === requestId);
+    const step = read();
+    if (!entry.native || entry.operationOwner || !step?.directSignIn || step.terminal || step.revision !== revision
+      || presentationDigest(step) !== digest || inputHandoffHeldElsewhere(step, this.#actor(owner))) return false;
+    const heldRevision = step.holder ? revision : revision + 1;
+    if (!step.holder && !await this.decide(requestId, { kind: "input_handoff", action: "claim", expectedRevision: revision }, owner)) return false;
+    const matches = () => {
+      owner.assertCurrent();
+      const held = read();
+      return this.#request(requestId) === entry && !!held?.directSignIn && !held.terminal && !!held.holder
+        && held.revision === heldRevision && !inputHandoffHeldElsewhere(held, this.#actor(owner))
+        && presentationDigest({ ...held, revision }) === digest;
+    };
+    if (entry.operationOwner || !matches()) return false;
+    const current = () => { if (!matches()) throw new Error("Input handoff owner changed."); };
+    entry.operationOwner = current;
+    try {
+      const raised = await this.#service.bringToFront(requestId, heldRevision);
+      return raised && matches();
+    } finally { if (entry.operationOwner === current) delete entry.operationOwner; }
+  }
   async authorizeLiveView(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): Promise<boolean> {
     owner.assertCurrent();
     const entry = this.#request(requestId);

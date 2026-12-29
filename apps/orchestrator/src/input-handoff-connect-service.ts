@@ -50,7 +50,11 @@ export function createInputHandoffConnectService(options: {
       const nativeDeviceId = options.native.currentDeviceId();
       const canView = nativeDeviceId && options.peers.listForCapabilities(actor.connection, ["remote_desktop"]).some(peer => peer.targetDeviceId === nativeDeviceId);
       return create(contract.ListInputHandoffsResponseSchema, { states: options.coordinator.list(identity(request.sessionId))
-        .map(value => { const { liveView, ...rest } = value; return inputHandoffState({ ...rest, ...(liveView && canView ? { liveView: true as const } : {}) }); }) });
+        .map(value => {
+          const { liveView, ...rest } = value;
+          return inputHandoffState({ ...rest, ...(liveView && canView ? { liveView: true as const } : {}),
+            ...(value.directSignIn && options.native.ownsConnection(actor.connection) ? { canBringToFront: true as const } : {}) });
+        }) });
     }),
     decideInputHandoff: (request, context) => invoke(context, async actor => {
       const action = kinds.get(request.decision); if (!action) throw new ConnectError("Invalid input handoff decision.", Code.InvalidArgument);
@@ -109,5 +113,6 @@ export function inputHandoffState(value: contract.InputHandoffSnapshot): contrac
       : { case: "errorNote" as const, value: control.text } })),
     ...(value.finishingUntil === undefined ? {} : { finishingUntilMs: BigInt(value.finishingUntil) }), ...(value.failure === undefined ? {} : { failure: value.failure }),
     agentControlled: value.agentControlled === true, remoteInput: value.remoteInput === true, terminal: value.terminal === true, picture: value.picture === true,
+    directSignIn: value.directSignIn === true, preferRemoteForm: value.preferRemoteForm === true, canBringToFront: value.canBringToFront === true,
     accountVerification: value.accountVerification === true, liveView: value.liveView === true, ...(value.deviceCode ? { deviceCode: value.deviceCode } : {}), ...(value.qr ? { qr: value.qr } : {}) });
 }

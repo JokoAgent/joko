@@ -9934,6 +9934,16 @@ function registerIpc(): void {
     });
   });
   desktopRemoteDesktopViewers.register();
+  ipcMain.handle("joko:input-handoff:bring-to-front", async (event, occurrence: unknown, ...args: unknown[]) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    assertFocusedTrustedIpcSender(event);
+    const [requestId, revision, digest] = args;
+    if (args.length !== 3 || typeof requestId !== "string" || typeof revision !== "number" || typeof digest !== "string"
+      || powerMonitor.getSystemIdleState(1) === "locked") return false;
+    const raised = await desktopInputHandoffHost?.bringToFront(requestId, revision, digest);
+    assertCurrentMainApplicationDocumentSender(event, document);
+    return raised === true;
+  });
   ipcMain.handle("joko:remote-desktop-consent:read", (event, occurrence: unknown) =>
     remoteDesktopConsentPrompt.read(assertCurrentMainApplicationDocumentSender(event, occurrence)));
   ipcMain.handle("joko:remote-desktop-consent:answer", (event, occurrence: unknown, requestId: unknown, approve: unknown) => {

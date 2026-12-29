@@ -24,6 +24,38 @@ function fixture(platform = "darwin") {
   return { host, client, headers, desktop, connections, registration };
 }
 
+it("admits a raise only on the exact Main and strips all unapproved selectors from its native window commands", async () => {
+  const f = fixture();
+  const bringToFront = vi.fn(async () => true);
+  f.host.setLiveHandoffPort({ bringToFront, liveWindow: async () => null, isLiveViewCurrent: () => false, liveViewEnded: vi.fn() });
+  const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  const scope = { hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  expect(f.host.ownsConnection(f.desktop.connection)).toBe(true);
+  expect(f.host.ownsConnection({ ...f.desktop.connection, id: randomUUID() })).toBe(false);
+  expect(f.host.ownsConnection({ ...f.desktop.connection, deviceId: randomUUID() })).toBe(false);
+  const request = { ...scope, requestId: "signin", expectedRevision: 3n, presentationSha256: "a".repeat(64) };
+  await expect(f.client.bringInputHandoffToFront(request, { headers: { authorization: f.headers.authorization } })).rejects.toThrow();
+  for (const change of [{ hostGeneration: 2n }, { expectedRevision: 0n }, { presentationSha256: "invalid" }]) {
+    await expect(f.client.bringInputHandoffToFront({ ...request, ...change }, { headers: f.headers })).rejects.toThrow();
+  }
+  expect(bringToFront).not.toHaveBeenCalled();
+  expect((await f.client.bringInputHandoffToFront(request, { headers: f.headers })).activated).toBe(true);
+  expect(bringToFront).toHaveBeenCalledWith("signin", 3, request.presentationSha256, expect.objectContaining({ connectionId: f.desktop.connection.id }));
+  const { driver } = f.host.createDriver(() => {})!;
+  const target = { pid: 97, window: { windowId: 121, index: 0, title: "Sign in" }, app: "Browser", bundleId: "untrusted", minimized: true };
+  for (const [invoke, qr] of [[() => driver.raise!(target), false], [() => driver.capture!(target), false],
+    [() => driver.qr!(target, null), true]] as const) {
+    const pending = invoke();
+    const { command } = await f.client.pollNativeInputHandoffCommand(scope, { headers: f.headers });
+    const data = JSON.parse(Buffer.from(command!.payload).toString("utf8"));
+    expect(data).toEqual({ pid: target.pid, window: target.window, ...(qr ? { frame: null } : {}) });
+    const claim = { ...scope, commandId: command!.commandId };
+    expect((await f.client.admitNativeInputHandoffCommand(claim, { headers: f.headers })).current).toBe(true);
+    await f.client.completeNativeInputHandoffCommand({ ...claim, success: true, payload: Buffer.from('{"error":"target_gone"}') }, { headers: f.headers });
+    await expect(pending).resolves.toEqual({ error: "target_gone" });
+  }
+});
+
 it("uses ordered power observations only from the current authenticated macOS host for shadow decisions", async () => {
   const f = fixture();
   const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
@@ -330,7 +362,7 @@ it("admits the secure field read only on its original Main mailbox and discards 
 
 it("checks the Source's exact live request before a human batch and releases it only on Main acknowledgement", async () => {
   const f = fixture(), controllerDeviceId = "controller", requestId = "request";
-  const live = { liveWindow: vi.fn(async () => null), isLiveViewCurrent: vi.fn((request: string, controller: string, window: number, pid: number) => request === requestId && controller === controllerDeviceId && window === 91 && pid === 80), liveViewEnded: vi.fn() };
+  const live = { bringToFront: vi.fn(), liveWindow: vi.fn(async () => null), isLiveViewCurrent: vi.fn((request: string, controller: string, window: number, pid: number) => request === requestId && controller === controllerDeviceId && window === 91 && pid === 80), liveViewEnded: vi.fn() };
   f.host.setLiveHandoffPort(live);
   const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
   const window = { hostInstanceId: f.registration.hostInstanceId, hostGeneration, requestId, controllerDeviceId, windowId: 91, processId: 80 }, inputOwnerId = randomUUID();

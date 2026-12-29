@@ -33,6 +33,8 @@ export interface ExtractedStep {
   /** Stable when the visible structure is unchanged; used for settle and change detection. */
   signature: string;
   hasSecure: boolean;
+  pageMissing?: true;
+  signIn?: true;
   /** Full page URL of the scoped web content, for completion hints only. */
   url?: string;
   /** All visible text, for completion hints only. Never shown to the agent. */
@@ -41,6 +43,12 @@ export interface ExtractedStep {
   deviceCode?: InputHandoffDeviceCode;
   /** Editable text fields exist in the window's AX tree outside the currently visible frame. */
   fieldsOutOfView?: true;
+}
+
+export class IncompleteFormError extends Error {
+  constructor(readonly page: { source: InputHandoffSource; url?: string; protect: boolean }) {
+    super('Incomplete input handoff form.');
+  }
 }
 
 const SKIPPED_SUBROLES = new Set([
@@ -145,7 +153,7 @@ function nearbyLabel(field: NativeAxNode, texts: Array<{ node: NativeAxNode; ind
 export function contentTypeFor(node: NativeAxNode, label: string): InputHandoffContentType {
   if (node.secure) return 'password';
   const hint = [label, node.placeholder, node.domId, node.desc, node.title].filter(Boolean).join(' ');
-  if (/(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|验证码|动态码|校验码|安全码)/i.test(hint))
+  if (/(one[- ]?time|\botp\b|verification code|security code|auth(entication)? code|2fa|two[- ]?(factor|step)|\d+[- ]?digit\s+(?:(?:verification|security|login|sign-?in|authentication|auth|confirmation|one-time|access)\s+)*(?:code|pin|otp)|验证码|动态码|校验码|安全码)/i.test(hint))
     return 'one-time-code';
   if (/(e-?mail|邮箱|邮件)/i.test(hint)) return 'email';
   if (/(phone|mobile|\btel\b|手机|电话)/i.test(hint)) return 'tel';
@@ -185,7 +193,9 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   const topWeb = webAreas
     .filter((area) => !webAreas.some((other) => other !== area && isWithin(area.ref, other.ref)))
     .sort((a, b) => area(b) - area(a))[0];
-  const scoped = topWeb ? nodes.filter((node) => isWithin(node.ref, topWeb.ref)) : nodes;
+  const pageMissing = browser && !topWeb && !snapshot.window.modal;
+  // A browser toolbar is not an owner form while its page is unavailable.
+  const scoped = topWeb ? nodes.filter((node) => isWithin(node.ref, topWeb.ref)) : pageMissing ? [] : nodes;
 
   // Modal sheets take over the window.
   const sheet = scoped.find((node) => node.role === 'AXSheet');
@@ -375,6 +385,20 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     ...(origin?.warning ? { warning: origin.warning } : {}),
   };
   warnForEmbeddedPasswords(source, controls, bindings);
+  const fields = controls.filter(isOwnerField);
+  const webLogin = /^https?:\/\//i.test(topWeb?.url ?? '');
+  let login = inScope.some(node => !TEXT_ROLES.has(node.role) && /(?:\bsign ?in\b|\blog ?(?:in|on)\b|登录|登入|登陆)/i.test(textOf(node) ?? ''));
+  if (!login && webLogin) {
+    try {
+      const url = new URL(topWeb!.url!);
+      login = /(?:^|[./_-])(?:log-?in|sign-?in|auth|sso|oauth\d*|passport|accounts?)(?=$|[./_-])/i.test(url.host + url.pathname);
+    } catch { /* No trustworthy address cue. */ }
+  }
+  const signIn = (!browser || webLogin) && fields.some(field => field.contentType === 'password'
+    || field.contentType === 'one-time-code' || login && (field.contentType === 'username' || field.contentType === 'email'));
+  if (snapshot.truncated || fields.length > INPUT_HANDOFF_MAX_CONTROLS) {
+    throw new IncompleteFormError({ source, url: topWeb?.url, protect: signIn || webLogin });
+  }
   const capped = capControls(controls, bindings, away);
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
   const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
@@ -391,6 +415,8 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     source,
     signature: signatureOf(source, capped),
     hasSecure,
+    ...(signIn ? { signIn: true as const } : {}),
+    ...(pageMissing ? { pageMissing: true as const } : {}),
     ...(topWeb?.url ? { url: topWeb.url } : {}),
     texts,
     ...(deviceCode ? { deviceCode } : {}),
@@ -488,6 +514,7 @@ export function applyFieldPlan(step: ExtractedStep, plan: readonly HandoffFieldP
   for (const id of used) step.bindings.delete(id);
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
+  if (step.hasSecure || replacements.some(r => r.control.contentType === 'one-time-code')) step.signIn = true;
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

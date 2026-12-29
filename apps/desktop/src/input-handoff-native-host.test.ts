@@ -65,6 +65,35 @@ it("reports independent wake decisions through the registered host and re-regist
   } finally { host.close(); stop(); }
 });
 
+it("forwards a local sign-in only through its registered Main and rejects lost authority", async () => {
+  let allowed = true, activated = false;
+  const send = vi.fn((_request: contract.BringInputHandoffToFrontRequest) => ({ activated }));
+  wakeTransport = createRouterTransport(router => {
+    router.service(contract.ConnectionService, { getServerInfo: () => ({ server: { serverId: "local" } }) });
+    router.service(contract.DesktopInputHandoffHostService, {
+      registerNativeInputHandoffHost: () => ({ hostGeneration: 42n }),
+      bringInputHandoffToFront: send,
+      pollNativeInputHandoffCommand: (_request, context) => new Promise(resolve => {
+        context.signal.addEventListener("abort", () => resolve({}), { once: true });
+      })
+    });
+  });
+  const host = new DesktopInputHandoffHost({ platform: "darwin", readAuthKey: async () => "connection",
+    readHostKey: async () => "host", isAuthorityCurrent: () => allowed });
+  const request = () => host.bringToFront("original", 3, "a".repeat(64));
+  try {
+    expect(await request()).toBe(false);
+    host.setConnection({ profileId: "test", deviceId: "device", serverId: "local", name: "Desktop", origin: "http://127.0.0.1:4123" });
+    await vi.waitFor(async () => { expect(await request()).toBe(false); expect(send).toHaveBeenCalled(); });
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ hostGeneration: 42n, requestId: "original", expectedRevision: 3n });
+    activated = true;
+    expect(await request()).toBe(true);
+    allowed = false;
+    expect(await request()).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally { host.close(); }
+});
+
 it("reads system idle seconds as milliseconds without invoking an input driver", async () => {
   const driver = new Proxy({} as contract.HandoffDriver, { get() { throw new Error("unexpected input driver access"); } });
   const command = { method: NativeInputHandoffMethod.GET_SYSTEM_IDLE_TIME, payload: Buffer.from("{}") };

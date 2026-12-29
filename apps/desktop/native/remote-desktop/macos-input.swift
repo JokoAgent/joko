@@ -638,6 +638,15 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
 func handoffWindowList(_ request: [String: Any]) -> [String: Any] {
   let infos = handoffWindowServerMetadata()
   var pids = Set(infos.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
+  if request["background"] as? Bool == true {
+    if let pid = handoffPid(request) {
+      pids = [pid]
+    } else {
+      for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+        pids.insert(app.processIdentifier)
+      }
+    }
+  }
   // A minimized regular app may have AX windows before Window Server publishes a matching frame.
   if let pid = handoffPid(request) { pids.insert(pid) }
   if let name = (request["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty {
@@ -654,7 +663,16 @@ func handoffWindowList(_ request: [String: Any]) -> [String: Any] {
     guard let running = NSRunningApplication(processIdentifier: pid), running.activationPolicy == .regular else { continue }
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, 0.3)
-    let axWindows = handoffWindows(element)
+    var rawWindows: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &rawWindows)
+    if status == .apiDisabled {
+      apps.append(["pid": Int(pid), "app": running.localizedName ?? "", "bundleId": running.bundleIdentifier ?? "",
+                   "windows": [], "controlDenied": true])
+      continue
+    }
+    // A busy application must not look like the user closed its last window.
+    if status != .success && status != .noValue && handoffPid(request) == pid { return ["error": "unavailable"] }
+    let axWindows = (rawWindows as? [AXUIElement]) ?? []
     guard !axWindows.isEmpty else { continue }
     let focused = handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
     let frames = axWindows.map { handoffFrame($0) ?? [] }
@@ -872,11 +890,11 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   let app = AXUIElementCreateApplication(pid)
   handoffPrepare(app)
   guard let window = handoffResolveWindow(app, request)?.0 else { return ["error": "target_gone"] }
-  handoffActivate(pid, app, window)
+  let activated = handoffActivate(pid, app, window)
   usleep(180000)
   guard handoffBool(window, kAXMinimizedAttribute) != true,
     let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
-  var result: [String: Any] = ["frame": frame]
+  var result: [String: Any] = ["frame": frame, "activated": activated && handoffWindowTakesKeys(pid, app, window)]
   if let id = handoffUniqueWindowID(pid, app, window, frame) {
     if let bound = handoffBoundWindowID(request), bound != id { return ["error": "target_gone"] }
     result["windowId"] = Int(id)

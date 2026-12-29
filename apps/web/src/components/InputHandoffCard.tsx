@@ -39,13 +39,14 @@ export function InputHandoffCard({ api, snapshot, viewer, t }: { readonly t: Tra
   const [following, setFollowing] = useState(false);
   const held = inputHandoffHeldElsewhere(snapshot, viewer);
   useEffect(() => { if (held || snapshot.terminal) setFollowing(false); }, [held, snapshot.terminal]);
-  const stepKey = JSON.stringify([inputHandoffStepKey(snapshot), snapshot.source, snapshot.failure, snapshot.command, held]);
+  const stepKey = JSON.stringify([inputHandoffStepKey(snapshot), snapshot.source, snapshot.failure, snapshot.command, snapshot.canBringToFront, held]);
   return <InputHandoffStep key={stepKey} following={following} setFollowing={setFollowing} api={api} snapshot={snapshot} viewer={viewer} t={t} />;
 }
 function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }: { readonly following: boolean; readonly setFollowing: (value: boolean) => void; readonly t: Translator; readonly api: InputHandoffApi; readonly snapshot: InputHandoffSnapshot; readonly viewer: InputHandoffPanelProps["viewer"] }): JSX.Element {
   const [accepted, setAccepted] = useState<number>(), started = useRef(false);
   const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
-  const [open, setOpen] = useState(following), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({}), [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const raise = snapshot.directSignIn && snapshot.canBringToFront && api.bringInputHandoffToFront;
+  const [open, setOpen] = useState(following && !raise), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({}), [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [picture, setPicture] = useState<InputHandoffPrivatePicture | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
   const current = useRef({ active: true, snapshot, api, pending: false, operation: 0, lifetime: new AbortController() });
   current.current.snapshot = snapshot; current.current.api = api;
@@ -110,11 +111,14 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
     {held && <p className="input-handoff-muted">{t("inputHandoff.heldElsewhere")}</p>}
     {snapshot.qr === "scanned" && <p>{t("inputHandoff.qrScanned")}</p>}
     <div className="input-handoff-actions">
-      {actionable && !held && !waiting && snapshot.qr !== "scanned" && <Button onClick={() => setOpen(true)} disabled={busy}>{snapshot.qr === "scan" ? t("inputHandoff.viewQr") : t("inputHandoff.fillHere")}</Button>}
+      {actionable && !held && !waiting && raise && <Button disabled={busy} onClick={() => void act(async (latest, signal) => {
+        if (!await raise(latest, signal) && !signal.aborted) setError(t("inputHandoff.raiseFailed"));
+      })}>{t("inputHandoff.openWindow")}</Button>}
+      {actionable && !held && !waiting && !raise && snapshot.qr !== "scanned" && <Button onClick={() => setOpen(true)} disabled={busy}>{snapshot.qr === "scan" ? t("inputHandoff.viewQr") : t("inputHandoff.fillHere")}</Button>}
       {actionable && held && <Button onClick={() => void decide("claim")} disabled={busy}>{t("inputHandoff.takeOver")}</Button>}
       {snapshot.phase === "finishing" && <Button onClick={() => void decide("stay")} disabled={busy}>{t("inputHandoff.keepWaiting")}</Button>}
       {!snapshot.terminal && !waiting && !held && <Button onClick={() => void decide("refresh")} disabled={busy} tone="secondary">{t("inputHandoff.refresh")}</Button>}
-      {snapshot.liveView && api.openInputHandoffLiveView && !snapshot.terminal && !waiting && !held && <Button tone="secondary" disabled={busy} onClick={() => void act((latest, signal) => api.openInputHandoffLiveView!(latest, signal))}>{t("inputHandoff.viewWindow")}</Button>}
+      {!raise && snapshot.liveView && api.openInputHandoffLiveView && !snapshot.terminal && !waiting && !held && <Button tone="secondary" disabled={busy} onClick={() => void act((latest, signal) => api.openInputHandoffLiveView!(latest, signal))}>{t("inputHandoff.viewWindow")}</Button>}
       {!snapshot.terminal && !waiting && !held && <Button tone="ghost" disabled={busy} onClick={() => void decide("done")}>{t(snapshot.accountVerification ? "inputHandoff.checkAccount" : "inputHandoff.done")}</Button>}
       {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("cancel")}>{t("inputHandoff.cancel")}</Button>}
     </div>

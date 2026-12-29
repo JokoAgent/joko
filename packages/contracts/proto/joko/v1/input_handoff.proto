@@ -79,6 +79,10 @@ message InputHandoffState {
   optional string qr = 20;
   // Done requests a new provider check. Only the original engine can report success.
   bool account_verification = 21;
+  bool direct_sign_in = 22;
+  bool prefer_remote_form = 23;
+  // Only for the original Desktop connection. Main authorizes activation separately.
+  bool can_bring_to_front = 24;
 }
 message ListInputHandoffsRequest { string session_id = 1; }
 message ListInputHandoffsResponse { repeated InputHandoffState states = 1; }
@@ -210,7 +214,16 @@ message FinishNativeInputHandoffInputRequest {
   bool closed = 4;
 }
 message FinishNativeInputHandoffInputResponse {}
+message BringInputHandoffToFrontRequest {
+  string host_instance_id = 1;
+  uint64 host_generation = 2;
+  string request_id = 3;
+  uint64 expected_revision = 4;
+  string presentation_sha256 = 5;
+}
+message BringInputHandoffToFrontResponse { bool activated = 1; }
 service DesktopInputHandoffHostService {
+  rpc BringInputHandoffToFront(BringInputHandoffToFrontRequest) returns (BringInputHandoffToFrontResponse);
   rpc RegisterNativeInputHandoffHost(RegisterNativeInputHandoffHostRequest) returns (RegisterNativeInputHandoffHostResponse);
   rpc PollNativeInputHandoffCommand(PollNativeInputHandoffCommandRequest) returns (PollNativeInputHandoffCommandResponse);
   rpc AdmitNativeInputHandoffCommand(AdmitNativeInputHandoffCommandRequest) returns (AdmitNativeInputHandoffCommandResponse);

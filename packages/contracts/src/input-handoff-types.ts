@@ -154,6 +154,11 @@ export interface InputHandoffSnapshot {
    * allowed on this computer); input there stays inside the window.
    */
   liveView?: true;
+  /** Sign in in the original window. Other computers retain their private form. */
+  directSignIn?: true;
+  preferRemoteForm?: true;
+  /** A hint for the original desktop only. Main checks authority on each use. */
+  canBringToFront?: true;
   /**
    * The step only shows a sign-in code and a link to open (device-code
    * sign-in). The owner copies the code and opens the link on their own

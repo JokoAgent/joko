@@ -32,6 +32,9 @@ it("preserves the original Window Server identity and process filters on the pri
   expect(windows).toHaveBeenCalledExactlyOnceWith({ pid: 7, app: undefined });
   await execute({ method: Method.WINDOWS, payload: payload({ pid: 7, app: "Browser" }) }, driver);
   expect(windows).toHaveBeenLastCalledWith({ pid: 7, app: "Browser" });
+  await execute({ method: Method.WINDOWS, payload: payload({ pid: 7, background: true }) }, driver);
+  expect(windows).toHaveBeenLastCalledWith({ pid: 7, app: undefined, background: true });
+  await expect(execute({ method: Method.WINDOWS, payload: payload({ background: "true" }) }, driver)).rejects.toThrow("invalid");
 });
 
 it("accepts the Source's absolute point only inside its reviewed image area", async () => {

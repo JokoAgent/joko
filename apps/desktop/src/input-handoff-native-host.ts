@@ -92,6 +92,18 @@ export class DesktopInputHandoffHost {
       if (this.#registered === owner && this.#sleepSequence === sequence) this.#sleepRetry = true;
     });
   }
+  async bringToFront(requestId: string, expectedRevision: number, presentationSha256: string): Promise<boolean> {
+    const owner = this.#registered;
+    if (!owner || (this.options.platform ?? process.platform) !== "darwin" || !requestId || requestId.length > 512
+      || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || !/^[a-f0-9]{64}$/u.test(presentationSha256)) return false;
+    try {
+      if (!await this.options.isAuthorityCurrent(owner.connection) || owner !== this.#registered) return false;
+      const result = await owner.client.bringInputHandoffToFront({
+        ...owner.scope, requestId, expectedRevision: BigInt(expectedRevision), presentationSha256
+      }, { signal: owner.signal });
+      return result.activated && await this.options.isAuthorityCurrent(owner.connection) && owner === this.#registered;
+    } catch { return false; }
+  }
   async resolveLiveWindow(requestId: string, controllerDeviceId: string, signal: AbortSignal): Promise<RemoteDesktopHandoffWindow | null> {
     const owner = this.#registered; if (!owner || (this.options.platform ?? process.platform) !== "darwin") return null;
     const response = await owner.client.resolveNativeInputHandoffWindow({ ...owner.scope, requestId, controllerDeviceId }, { signal: AbortSignal.any([signal, owner.signal]) });
@@ -264,9 +276,11 @@ export async function executeNativeInputHandoffCommand(
     case Method.PERMISSION: exact(body, []); return driver.permission();
     case Method.REQUEST_PERMISSION: exact(body, []); await driver.requestPermission(); return null;
     case Method.WINDOWS: {
-      exact(body, [], ["pid", "app"]);
+      exact(body, [], ["pid", "app", "background"]);
+      if (body.background !== undefined && body.background !== true) throw invalid();
       if (body.app !== undefined && !text(body.app, 300)) throw invalid();
       const processId = body.pid === undefined ? undefined : pid(body.pid);
+      if (body.background === true) return driver.windows({ pid: processId, app: body.app, background: true });
       return processId === undefined && body.app === undefined ? driver.windows() : driver.windows({ pid: processId, app: body.app });
     }
     case Method.SNAPSHOT: {

@@ -8,6 +8,7 @@ export function createInputHandoffGateway(options: {
   readonly signal: AbortSignal;
   readonly assertCurrent: () => void;
   readonly upload: (value: string, ticket: CredentialUploadTicket | undefined, signal: AbortSignal) => Promise<string>;
+  readonly bringToFront?: (requestId: string, revision: number, digest: string) => Promise<boolean>;
   readonly openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>;
 }): InputHandoffApi {
   const client = createClient(InputHandoffService, options.transport);
@@ -40,6 +41,11 @@ export function createInputHandoffGateway(options: {
       return { mime: "image/jpeg", data: base64Encode(value.jpeg), width: value.width, height: value.height,
         ...(value.qrText === undefined ? {} : { qr: { text: value.qrText, ...(value.qrUrl === undefined ? {} : { url: value.qrUrl }) } }) };
     }),
+    ...(options.bringToFront ? { bringInputHandoffToFront: (snapshot, signal) => invoke(signal, async active => {
+      if (!snapshot.directSignIn || !snapshot.canBringToFront || snapshot.terminal || snapshot.phase !== "ready") return false;
+      const digest = await inputHandoffPresentationDigest(snapshot); active.throwIfAborted(); options.assertCurrent();
+      return options.bringToFront!(snapshot.requestId, snapshot.revision, digest);
+    }) } : {}),
     ...(options.openLive ? { openInputHandoffLiveView: (snapshot, signal) => invoke(signal, async active => {
       const presentationSha256 = await inputHandoffPresentationDigest(snapshot); active.throwIfAborted(); options.assertCurrent();
       const value = await client.openInputHandoffLiveView({ requestId: snapshot.requestId, expectedRevision: BigInt(snapshot.revision), presentationSha256 }, { signal: active });

@@ -165,11 +165,12 @@ async function windowIdAt(target: { pid: number; window: NativeWindowRef }, fram
 }
 
 async function raiseWindow(target: { pid: number; window: NativeWindowRef }, signal?: AbortSignal): Promise<
-  { frame: number[]; windowId?: number } | { error: WindowCaptureError }
+  { frame: number[]; windowId?: number; activated: boolean } | { error: WindowCaptureError }
 > {
   const raised = (await runHelper({ op: 'raise', pid: target.pid, window: target.window }, 6000, signal)) as {
     frame?: unknown;
     windowId?: unknown;
+    activated?: unknown;
     error?: string;
   };
   const frame = raised.frame;
@@ -177,7 +178,7 @@ async function raiseWindow(target: { pid: number; window: NativeWindowRef }, sig
     return { error: captureError(raised.error) };
   const windowId = raised.windowId;
   return {
-    frame: frame as number[],
+    frame: frame as number[], activated: raised.activated === true,
     ...(typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId > 0 && windowId <= 0xffff_ffff ? { windowId } : {}),
   };
 }
@@ -224,7 +225,7 @@ export function createMacHandoffDriver(signal?: AbortSignal): HandoffDriver {
     async raise(target) {
       const raised = await raiseWindow(target, signal);
       if ('error' in raised) return raised;
-      return raised.windowId ? { frame: raised.frame, windowId: raised.windowId } : { error: 'unavailable' };
+      return raised.windowId ? { frame: raised.frame, windowId: raised.windowId, activated: raised.activated } : { error: 'unavailable' };
     },
     async focusedField(pid) {
       const result = (await runHelper({ op: 'focused', pid }, 3000, signal)) as { editable?: unknown; secure?: unknown };

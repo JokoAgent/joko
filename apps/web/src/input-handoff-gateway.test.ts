@@ -39,6 +39,28 @@ it("drops an old owner response before any private upload when the connection re
   expect(upload).not.toHaveBeenCalled(); expect(submit).not.toHaveBeenCalled();
 });
 
+it("uses the current original owner's native activation and passes only request, revision and presentation", async () => {
+  const lifetime = new AbortController(), bringToFront = vi.fn(async () => true);
+  const transport = createRouterTransport(({ service }) => service(contract.InputHandoffService, {
+    listInputHandoffs: () => ({ states: [create(contract.InputHandoffStateSchema, {
+      requestId: step.requestId, revision: 3n, phase: contract.InputHandoffStatePhase.READY, purpose: step.purpose, source: step.source,
+      directSignIn: true, preferRemoteForm: true, canBringToFront: true, stepNumber: 1
+    })] })
+  }));
+  const options = { transport, signal: lifetime.signal, assertCurrent: () => {}, upload: async () => "" };
+  expect(createInputHandoffGateway(options).bringInputHandoffToFront).toBeUndefined();
+  const api = createInputHandoffGateway({ ...options, bringToFront });
+  const [original] = await api.listInputHandoffs("task");
+  expect(original).toMatchObject({ directSignIn: true, preferRemoteForm: true, canBringToFront: true });
+  expect(await api.bringInputHandoffToFront!(step)).toBe(false);
+  expect(await api.bringInputHandoffToFront!(original!)).toBe(true);
+  const digest = createHash("sha256").update(JSON.stringify(contract.inputHandoffPresentation(original!))).digest("hex");
+  expect(bringToFront).toHaveBeenCalledExactlyOnceWith("request-1", 3, digest);
+  lifetime.abort();
+  await expect(api.bringInputHandoffToFront!(original!)).rejects.toBeDefined();
+  expect(bringToFront).toHaveBeenCalledOnce();
+});
+
 it("uses only the server-resolved original peer and the same handoff request for the native viewer", async () => {
   const openLive = vi.fn(async () => {}), lifetime = new AbortController();
   const transport = createRouterTransport(({ service }) => service(contract.InputHandoffService, {
