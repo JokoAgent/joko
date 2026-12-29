@@ -178,7 +178,7 @@ nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-w
   inset: 3px 4px auto;
   transform: none;
   display: grid;
-  grid-template-columns: auto repeat(4, minmax(0, 1fr));
+  grid-template-columns: auto repeat(4, minmax(max-content, 1fr));
   width: auto;
   max-width: none;
   gap: 3px;
@@ -194,6 +194,9 @@ nav > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-w
   text-overflow: ellipsis;
 }
 nav:has(#live-move:not([hidden])) button { padding: 4px; min-height: 28px; }
+@media (max-width: 315px) {
+  nav:has(#live-move:not([hidden])) button { padding-inline: 2px; }
+}
 #live-move { touch-action: none; cursor: grab; min-width: 24px; }
 #live-move:active { cursor: grabbing; }
 #live-annotate[aria-expanded="true"] { border-color: var(--accent); }

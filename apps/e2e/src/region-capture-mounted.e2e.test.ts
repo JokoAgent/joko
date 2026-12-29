@@ -555,6 +555,14 @@ mounted("identifies denied recording sources and preserves the clip when audio s
   const checkStatus = async (label: string) => {
     expect(await page.locator("#live-status").evaluate(node => node.scrollWidth <= node.clientWidth
       && node.getBoundingClientRect().bottom <= window.innerHeight)).toBe(true);
+    const overflow = await page.locator("#controls button:visible").evaluateAll(buttons => buttons.flatMap(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const text = range.getBoundingClientRect(), box = button.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && text.left >= box.left + 2
+        && text.right <= box.right - 2 ? [] : [button.id];
+    }));
+    expect(overflow).toEqual([]);
     if (!process.env.RUNNER_TEMP) return;
     const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "region-capture");
     await mkdir(directory, { recursive: true });
