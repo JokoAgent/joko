@@ -169,6 +169,9 @@ export class ExtensionCardsManager {
     return this.dispatchAction({ sessionId, cardId, actionId, prompt: "", formValues: {}, change: false },
       assertCaller, connectionId, { revision, signal, supportsPreview: input.supportsPreview === true });
   }
+  stageShortcutResource(extensionId: string, authorityKey: string, payload: Record<string, unknown>) {
+    return this.previews.stage(extensionId, authorityKey, payload, this.options.redact);
+  }
   offerShortcutPreview(extensionId: string, authorityKey: string, payload: Record<string, unknown>) {
     if (!this.previews.offer(extensionId, authorityKey, payload, this.options.redact)) return false;
     this.pending.acknowledge(extensionId, { clickId: payload.clickId, status: "done" });

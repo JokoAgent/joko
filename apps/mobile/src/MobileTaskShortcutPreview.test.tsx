@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema } from "@joko/contracts";
+import { ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
@@ -15,7 +16,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => {
   const box = ({ children, pointerEvents }: { children?: ReactNode; pointerEvents?: string }) => createElement("div", { "data-events": pointerEvents }, children);
-  return { View: box, Text: box, ActivityIndicator: box, Keyboard: { dismiss: vi.fn() },
+  return { View: box, Text: box, ScrollView: box, Image: box, ActivityIndicator: box, Keyboard: { dismiss: vi.fn() },
     StyleSheet: { create: (rules: object) => rules, hairlineWidth: 1, absoluteFill: {} },
     BackHandler: { addEventListener: (_: string, handler: () => void) => { native.back = vi.fn(handler); return { remove: native.remove }; } },
     Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => createElement("button", { onClick: onPress }, children),
@@ -33,10 +34,12 @@ vi.mock("react-native-webview", async () => {
 });
 
 const hint = create(ExtensionCardTaskShortcutSchema, { cardId: "card", actionId: "play", revision: "a".repeat(64), label: "Play", icon: "gamepad" });
-const revision = "f".repeat(64);
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const html = '<button onclick="this.textContent=2">One</button><script>window.addEventListener("joko:visibility",e=>document.title=String(e.detail.visible))</script>';
-const body = (immersive = true) => create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
-  active: true, extensionName: "Example", html, revision, immersive
+const entrySha256 = digest(html), revision = digest(shortcutPreviewIndex(entrySha256, true, false, []));
+const body = (immersive = true, play = false) => create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
+  active: true, extensionName: "Example", html, entrySha256, immersive, play,
+  revision: digest(shortcutPreviewIndex(entrySha256, immersive, play, []))
 });
 const colors = { background: "#fff", border: "#aaa", ink: "#111", muted: "#666" };
 let dispose: (() => void) | undefined;
@@ -52,9 +55,9 @@ async function mount() {
   dispose = () => { act(() => root.unmount()); element.remove(); };
   const poll = vi.fn(async (known: string, _signal: AbortSignal) => known
     ? create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision }) : body());
-  const close = vi.fn(), failed = vi.fn(), owner = new AbortController();
+  const close = vi.fn(), failed = vi.fn(), owner = new AbortController(), resource = vi.fn();
   const dispatch = vi.fn(async () => ({ accepted: true, clickId: "click",
-    preview: { poll, current: () => live === "original", sessionId: "task", clickId: "click", close } }));
+    preview: { poll, resource, current: () => live === "original", sessionId: "task", clickId: "click", close } }));
   const client = {
     taskHeaderSourceKey: () => live,
     taskShortcuts: (sessionId: string) => ({ sessionId, list: async () => [hint], dispatch, owner: owner.signal })
@@ -122,6 +125,28 @@ it("runs an isolated interactive document and restores the original minimized pa
     expect(f.close).toHaveBeenCalledOnce();
     expect(f.failed).not.toHaveBeenCalled();
   } finally { dom.window.close(); }
+});
+
+it("keeps the original game behind the native guide and retires a changed entry before showing it", async () => {
+  const f = await mount();
+  f.poll.mockResolvedValueOnce(body(true, true));
+  await f.click("Header");
+  const page = f.element.querySelector("[data-preview]");
+  expect(page).toBeTruthy();
+  native.web.onLoadEnd();
+  expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(false)"));
+  await f.click("Start");
+  expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(true)"));
+  await f.click("Guide");
+  expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(false)"));
+  await f.click("Resume");
+  expect(f.element.querySelector("[data-preview]")).toBe(page);
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  await act(async () => { native.back(); });
+  f.poll.mockResolvedValueOnce({ ...body(), html: "replacement" });
+  await f.click("Header");
+  expect(f.failed).toHaveBeenCalledOnce();
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
 });
 
 it("retires the original preview on revocation and rejects a late read after a task switch", async () => {

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
+import { createHash } from "node:crypto";
+import { shortcutPreviewLimits as limits } from "@joko/contracts";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { ExtensionCardArchiveStatus as Archive, ExtensionCardArchiveGuardSchema, ExtensionCardServiceReviewArchiveRequestSchema } from "@joko/contracts";
@@ -211,6 +213,47 @@ it("keeps an interactive shortcut preview private to one approved click, package
   expect(poll()).toEqual({ active: false });
   f.setSource({ ...f.source(), mobilePreviewApproved: true });
   expect(poll()).toEqual({ active: false });
+});
+
+it("publishes only complete preview files and guards each chunk against the click, revision, owner and current approval", async () => {
+  const f = await fixture(), cardId = f.register(), owner = "phone";
+  f.setSource({ ...f.source(), mobilePreviewApproved: true, runtime: { ...f.source().runtime, card: { mobilePreview: true } } });
+  await f.publish(cardId, shortcutButton);
+  const result = await f.manager.dispatchTaskShortcut({ ...f.manager.listTaskShortcuts("task", owner)[0]!,
+    sessionId: "task", supportsPreview: true }, () => {}, owner);
+  const key = { sessionId: "task", cardId, clickId: result.clickId!, previewToken: result.previewToken! };
+  const data = Buffer.alloc(limits.chunkBytes + 1, 97), path = "assets/程序.js";
+  const base = { clickId: key.clickId, path, size: data.length, offset: 0, base64: data.subarray(0, -1).toString("base64") };
+  const append = (change: Partial<typeof base> = {}) => f.manager.stageShortcutResource("extension-one", f.source().key, { ...base, ...change });
+  const offer = (names = [path]) => f.manager.offerShortcutPreview("extension-one", f.source().key,
+    { clickId: key.clickId, resources: names, html: "<h1>Preview</h1>", immersive: true, play: true });
+  for (const path of ["index.html", "/etc/passwd", "../script.js", "%2e/x.js", "http://host/test.js", "a//b.js", "file.exe", "data?.js"])
+    expect(append({ path })).toBe(false);
+  for (const change of [{ offset: 1 }, { size: limits.snapshotBytes + 1 }, { base64: "a" }, { clickId: "other" }])
+    expect(append(change)).toBe(false);
+  expect(append()).toBe(true);
+  expect(offer()).toBe(false);
+  expect(append()).toBe(false);
+  expect(append({ offset: limits.chunkBytes, base64: "YQ==" })).toBe(true);
+  expect(offer(["other.js"])).toBe(false);
+  expect(offer()).toBe(true);
+  expect(append({ path: "other.js" })).toBe(false);
+  const snapshot = f.manager.previews.poll({ ...key, knownRevision: "", close: false }, owner);
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  expect(snapshot).toMatchObject({ active: true, play: true, resources: [{ path, byteLength: data.length, sha256 }] });
+  if (!("revision" in snapshot)) throw new Error("Missing preview");
+  const request = { ...key, path, revision: snapshot.revision!, sha256, offset: 0 };
+  const read = (change: Partial<typeof request> = {}, connection = owner) => f.manager.previews.readResource({ ...request, ...change }, connection);
+  for (const change of [{ sessionId: "other" }, { cardId: "other" }, { previewToken: "wrong" }, { clickId: "other" },
+    { revision: "wrong" }, { path: "missing.js" }, { sha256: "wrong" }, { offset: 1 }, { offset: data.length }])
+    expect(read(change)).toBeUndefined();
+  expect(read({}, "other")).toBeUndefined();
+  const bytes = Buffer.concat([read()!.data, read({ offset: limits.chunkBytes })!.data]);
+  expect(bytes.equals(data)).toBe(true);
+  f.setSource({ ...f.source(), mobilePreviewApproved: false });
+  expect(read()).toBeUndefined();
+  f.setSource({ ...f.source(), mobilePreviewApproved: true });
+  expect(read()).toBeUndefined();
 });
 
 it("retires an unclaimed shortcut preview, lost permission, changed button and late response without a second dispatch", async () => {

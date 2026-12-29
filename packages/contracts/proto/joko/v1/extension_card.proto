@@ -91,8 +91,8 @@ message ExtensionCardServiceDispatchTaskShortcutResponse {
 }
 
 // Only the original connection can read an offer from this exact click.
-// The first read transfers a self-contained document. Later probes carry
-// its revision to keep that same document alive without retransmission.
+// The first read transfers the entry and an immutable resource index. Later
+// probes keep that same revision alive without retransmission.
 message ExtensionCardServicePollShortcutPreviewRequest {
   string session_id = 1;
   string card_id = 2;
@@ -107,6 +107,35 @@ message ExtensionCardServicePollShortcutPreviewResponse {
   string extension_name = 3;
   string html = 4;
   bool immersive = 5;
+  repeated ExtensionCardPreviewResource resources = 6;
+  string entry_sha256 = 7;
+  // Display the native game preview controls and metadata.
+  bool play = 8;
+}
+
+message ExtensionCardPreviewResource {
+  // Relative to the preview's index.html, never a service or host path.
+  string path = 1;
+  uint32 byte_length = 2;
+  string sha256 = 3;
+}
+
+message ExtensionCardServiceReadShortcutResourceRequest {
+  string session_id = 1;
+  string card_id = 2;
+  string click_id = 3;
+  string preview_token = 4;
+  string revision = 5;
+  string path = 6;
+  string sha256 = 7;
+  uint32 offset = 8;
+}
+
+message ExtensionCardServiceReadShortcutResourceResponse {
+  string revision = 1;
+  string sha256 = 2;
+  uint32 offset = 3;
+  bytes data = 4;
 }
 
 message ExtensionCardFormValue {
@@ -214,6 +243,7 @@ service ExtensionCardService {
   rpc ListTaskShortcuts(ExtensionCardServiceListTaskShortcutsRequest) returns (ExtensionCardServiceListTaskShortcutsResponse);
   rpc DispatchTaskShortcut(ExtensionCardServiceDispatchTaskShortcutRequest) returns (ExtensionCardServiceDispatchTaskShortcutResponse);
   rpc PollShortcutPreview(ExtensionCardServicePollShortcutPreviewRequest) returns (ExtensionCardServicePollShortcutPreviewResponse);
+  rpc ReadShortcutResource(ExtensionCardServiceReadShortcutResourceRequest) returns (ExtensionCardServiceReadShortcutResourceResponse);
   rpc ReviewArchive(ExtensionCardServiceReviewArchiveRequest) returns (ExtensionCardServiceReviewArchiveResponse);
   rpc Get(ExtensionCardServiceGetRequest) returns (ExtensionCardServiceGetResponse);
   rpc Dispatch(ExtensionCardServiceDispatchRequest) returns (ExtensionCardServiceDispatchResponse);

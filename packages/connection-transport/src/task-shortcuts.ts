@@ -1,12 +1,13 @@
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 import { extensionCardPendingFromProto, extensionCardShortcutIcon, type ExtensionCardService, type ExtensionCardShortcutIcon, type ExtensionCardTaskShortcut } from "@joko/contracts";
 
-type Rpc = Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut" | "pollShortcutPreview">;
+type Rpc = Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut" | "pollShortcutPreview" | "readShortcutResource">;
 export interface TaskShortcutPreview {
   readonly sessionId: string;
   readonly clickId: string;
   current(): boolean;
   poll(knownRevision: string, signal: AbortSignal): ReturnType<Rpc["pollShortcutPreview"]>;
+  resource(revision: string, path: string, sha256: string, offset: number, signal: AbortSignal): ReturnType<Rpc["readShortcutResource"]>;
   close(): void;
 }
 export interface TaskShortcutItem {
@@ -27,7 +28,7 @@ export interface TaskShortcutAccess {
 
 export function createTaskShortcutAccess(client: Partial<Rpc>, sessionId: string, owner: AbortSignal,
   assertCurrent: () => void, previewCurrent?: () => boolean): TaskShortcutAccess | undefined {
-  const { listTaskShortcuts, dispatchTaskShortcut, pollShortcutPreview } = client;
+  const { listTaskShortcuts, dispatchTaskShortcut, pollShortcutPreview, readShortcutResource } = client;
   if (!listTaskShortcuts || !dispatchTaskShortcut || owner.aborted || !sessionId) return;
   const guard = (signal: AbortSignal) => { signal.throwIfAborted(); owner.throwIfAborted(); assertCurrent(); };
   return {
@@ -40,10 +41,10 @@ export function createTaskShortcutAccess(client: Partial<Rpc>, sessionId: string
     },
     async dispatch({ cardId, actionId, revision }, signal) {
       guard(signal);
-      const read = previewCurrent && pollShortcutPreview;
+      const read = previewCurrent && readShortcutResource && pollShortcutPreview;
       const result = await dispatchTaskShortcut({ sessionId, cardId, actionId, revision, ...(read && { supportsPreview: true }) },
         { signal: AbortSignal.any([signal, owner]) });
-      if (read && result.accepted && result.clickId && result.previewToken) {
+      if (read && readShortcutResource && result.accepted && result.clickId && result.previewToken) {
         const { clickId, previewToken } = result;
         const key = { sessionId, cardId, clickId, previewToken };
         const closed = new AbortController();
@@ -58,6 +59,15 @@ export function createTaskShortcutAccess(client: Partial<Rpc>, sessionId: string
             requirePreview(signal);
             const response = await read({ ...key, knownRevision }, { signal: AbortSignal.any([signal, closed.signal]), timeoutMs: 8_000 });
             requirePreview(signal);
+            return response;
+          },
+          async resource(revision, path, sha256, offset, signal) {
+            requirePreview(signal);
+            const response = await readShortcutResource({ ...key, revision, path, sha256, offset },
+              { signal: AbortSignal.any([signal, closed.signal]), timeoutMs: 8_000 });
+            requirePreview(signal);
+            if (response.revision !== revision || response.sha256 !== sha256 || response.offset !== offset)
+              throw new Error("The preview resource changed.");
             return response;
           },
           close() {

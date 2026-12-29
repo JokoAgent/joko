@@ -58,6 +58,17 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
         return create(contract.ExtensionCardServicePollShortcutPreviewResponseSchema, result);
       });
     },
+    readShortcutResource(request, context) {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      validate(request.sessionId, request.cardId); context.signal.throwIfAborted();
+      return effect(() => {
+        connections.fence(connection);
+        const resource = required().previews.readResource(request, connection.id);
+        if (!resource) throw new ConnectError("The preview resource is unavailable.", Code.FailedPrecondition);
+        connections.fence(connection); context.signal.throwIfAborted();
+        return create(contract.ExtensionCardServiceReadShortcutResourceResponseSchema, resource);
+      });
+    },
     reviewArchive: async (request, context) => {
       const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       validate(request.sessionId, request.cardId);

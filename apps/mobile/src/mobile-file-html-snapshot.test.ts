@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { create } from "@bufbuild/protobuf";
+import { ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardServiceReadShortcutResourceResponseSchema,
+  shortcutPreviewIndex, shortcutPreviewLimits } from "@joko/contracts";
+import { openShortcutDocument } from "./mobile-task-shortcut-document";
 import { chromium } from "playwright-core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { snapshotDocumentAddress, startWorkspaceHtmlSnapshot, type WorkspaceHtmlSnapshotSource } from "./mobile-file-html-snapshot";
@@ -137,6 +141,65 @@ it("publishes complete guarded pages, fetches only requested resources, revalida
   await vi.waitFor(() => expect(native.remove).toHaveBeenCalledWith(token));
   expect(native.listeners.size).toBe(0);
   expect(native.stop).toHaveBeenCalledExactlyOnceWith(token);
+});
+
+it("serves a private game snapshot, validates localized resources in chunks and rejects changed bytes", async () => {
+  const f = await fixture();
+  const data = new Map([
+    ["game.json", JSON.stringify({ title: "Original", desc: "Description", poster: "cover.png", author: "Team" })],
+    ["locales/zh-CN.json", JSON.stringify({ _meta: { title: "示例", howto: ["点按", "松开"], tags: ["演示"] } })],
+    ["assets/main.js", " ".repeat(shortcutPreviewLimits.chunkBytes) + "document.title='ready'"],
+    ["details/index.html", "<p>Example</p>"], ["changed.css", "body{}"]
+  ].map(([path, text]) => [path!, new TextEncoder().encode(text!)]));
+  data.set("cover.png", Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=", "base64")));
+  const resources = Array.from(data, ([path, bytes]) => ({ path, byteLength: bytes.length, sha256: metadata(bytes, "").sha256Hex }));
+  const html = '<script src="assets/main.js"></script>';
+  const entrySha256 = createHash("sha256").update(html).digest("hex");
+  const revision = createHash("sha256").update(shortcutPreviewIndex(entrySha256, true, true, resources)).digest("hex");
+  const response = create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
+    active: true, revision, html, entrySha256, resources, immersive: true, play: true
+  });
+  const resource = vi.fn(async (value: string, path: string, sha256: string, offset: number) => {
+    const bytes = data.get(path)!;
+    return create(ExtensionCardServiceReadShortcutResourceResponseSchema, { revision: value, sha256, offset,
+      data: bytes.slice(offset, offset + shortcutPreviewLimits.chunkBytes) });
+  });
+  const poll = vi.fn(async () => create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision }));
+  const owner = { sessionId: "a", clickId: "one", current: () => true, close: vi.fn(), resource, poll };
+  const open = () => openShortcutDocument(owner, response, "zh-CN", "<script>window.pause=1</script>", f.controller.signal, f.fail);
+  response.resources[0]!.path = "../game.json";
+  await expect(open()).rejects.toThrow("unavailable");
+  response.resources[0]!.path = "game.json";
+  expect(resource).not.toHaveBeenCalled();
+  const page = await open();
+  expect(page.source).toEqual({ uri: bootstrap });
+  expect(page.game).toMatchObject({ title: "示例", author: "Team", instructions: "点按\n松开", tags: "演示",
+    description: "Description", poster: expect.stringMatching(/^data:image\/png;base64,/u) });
+  expect(resource).toHaveBeenCalledTimes(3);
+  expect((await f.request("unlisted.js")).status).toBe(404);
+  expect(resource).toHaveBeenCalledTimes(3);
+  for (const path of ["index.html", "details/index.html"]) {
+    const file = await f.request(path);
+    expect(file.mime).toBe("text/html");
+    const text = Buffer.concat(native.files.get(file.filename)!).toString();
+    expect(text.indexOf("RTCPeerConnection")).toBeLessThan(text.indexOf("window.pause"));
+    expect(text).toContain("window.pause");
+  }
+  const script = await f.request("assets/main.js");
+  expect(script).toMatchObject({ mime: "text/javascript", status: 200 });
+  expect(Buffer.concat(native.files.get(script.filename)!).toString()).toContain("document.title='ready'");
+  expect(resource.mock.calls.slice(-2).map(([revision, path, , offset]) => [revision, path, offset]))
+    .toEqual([[revision, "assets/main.js", 0], [revision, "assets/main.js", shortcutPreviewLimits.chunkBytes]]);
+  const before = resource.mock.calls.length;
+  expect(await f.request("assets/main.js")).toEqual(script);
+  expect(resource).toHaveBeenCalledTimes(before);
+  data.get("changed.css")![0] = 97;
+  expect((await f.request("changed.css")).status).toBe(404);
+  expect(f.fail).toHaveBeenCalledOnce();
+  poll.mockResolvedValueOnce(create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: false }));
+  expect((await f.request("assets/main.js")).status).toBe(502);
+  f.controller.abort();
+  await vi.waitFor(() => expect(native.remove).toHaveBeenCalledWith(token));
 });
 
 it("discards disconnected reads and rejects changed bytes or a revoked source before publication", async () => {

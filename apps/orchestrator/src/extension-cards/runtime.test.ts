@@ -240,7 +240,9 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
         });
         joko.onHostMessage(async message => {
           if (message.actionId === 'verify' && message.supportsPreview) {
-            await joko.card.preview({ clickId: message.clickId, immersive: true, html: '<button onclick="this.textContent=2">One</button>' });
+            await joko.card.preview({ clickId: message.clickId, immersive: true, play: true,
+              html: '<button onclick="this.textContent=2">One</button><script src="main.js"></script>',
+              files: [{ path: "main.js", bytes: new TextEncoder().encode("document.title='ready'") }] });
             return;
           }
           if (message.actionId === 'verify') await joko.card.ack({ clickId: message.clickId, status: 'rejected', note: 'Not ready' });
@@ -513,9 +515,13 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect((await mail.pollShortcutPreview(probe, otherOwner)).active).toBe(false);
     await vi.waitFor(async () => expect((await mail.pollShortcutPreview(probe, owner)).html).toContain("this.textContent=2"));
     const preview = await mail.pollShortcutPreview(probe, owner);
-    expect(preview).toMatchObject({ active: true, immersive: true, extensionName: "Fixture mail" });
-    expect(await mail.pollShortcutPreview({ ...probe, knownRevision: preview.revision }, owner)).toMatchObject({ active: true, html: "" });
+    expect(preview).toMatchObject({ active: true, immersive: true, play: true, extensionName: "Fixture mail", resources: [{ path: "main.js" }] });
+    const asset = { ...probe, revision: preview.revision, path: "main.js", sha256: preview.resources[0]!.sha256 };
+    await expect(mail.readShortcutResource(asset, otherOwner)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(new TextDecoder().decode((await mail.readShortcutResource(asset, owner)).data)).toBe("document.title='ready'");
+    expect(await mail.pollShortcutPreview({ ...probe, knownRevision: preview.revision }, owner)).toMatchObject({ active: true, html: "", resources: [] });
     expect((await mail.pollShortcutPreview({ ...probe, close: true }, owner)).active).toBe(false);
+    await expect(mail.readShortcutResource(asset, owner)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect((await mail.pollShortcutPreview(probe, owner)).active).toBe(false);
     const selectedModel = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", ultrafastMode: true };
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh", modelSelection: selectedModel }, owner)).accepted).toBe(false);

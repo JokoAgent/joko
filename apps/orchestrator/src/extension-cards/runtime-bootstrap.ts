@@ -1,4 +1,5 @@
 import { LIVE_SCREEN_STREAM } from "./live-screen-stream.js";
+import { shortcutPreviewLimits } from "@joko/contracts";
 
 // The isolated page receives literal JavaScript, independent of Node/TS loaders.
 export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities) => {
@@ -45,6 +46,24 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   const handlers = new Map(), listeners = [], calls = new Map(), hooks = new Map(), liveScreens = new Map();
   const screenStream = capabilities.liveScreens ? (${LIVE_SCREEN_STREAM})() : null;
   const workerRequest = (type, { callId, ...payload } = {}) => request({ type, callId, payload });
+  const preview = async ({ files = [], ...payload }) => {
+    if (!Array.isArray(files) || files.length > ${shortcutPreviewLimits.resources}) return { ok: false };
+    const resources = [];
+    for (const file of files) {
+      const { path, bytes } = file;
+      if (typeof path !== "string" || !(bytes instanceof Uint8Array)) return { ok: false };
+      const size = bytes.length;
+      for (let offset = 0; offset < size || !size && offset === 0; offset += ${shortcutPreviewLimits.chunkBytes}) {
+        const chunk = bytes.subarray(offset, offset + ${shortcutPreviewLimits.chunkBytes});
+        let data = "";
+        for (let i = 0; i < chunk.length; i += 8192) data += String.fromCharCode(...chunk.subarray(i, i + 8192));
+        const receipt = await request({ type: "card-preview-resource", clickId: payload.clickId, path, size, offset, base64: btoa(data) });
+        if (!receipt?.ok) return { ok: false };
+      }
+      resources.push(path);
+    }
+    return request({ ...payload, resources, type: "card-preview" });
+  };
   const hostControls = new Map();
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
@@ -70,7 +89,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     } }) } : {}),
     tools: Object.freeze({ register: (name, handler) => { if (typeof name !== "string" || typeof handler !== "function" || handlers.has(name) || handlers.size >= 64) throw new Error("Invalid tool handler."); handlers.set(name, handler); } }),
     card: Object.freeze({
-      ...(capabilities.mobilePreview ? { preview: payload => request({ ...payload, type: "card-preview" }) } : {}),
+      ...(capabilities.mobilePreview ? { preview } : {}),
       update: payload => request({ ...payload, type: "card-update", version: 1 }),
       ack: payload => request({ ...payload, type: "card-action-ack" })
     }),

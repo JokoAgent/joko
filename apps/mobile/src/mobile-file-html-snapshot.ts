@@ -17,6 +17,8 @@ interface SnapshotFile {
 }
 
 export interface WorkspaceHtmlSnapshotSource {
+  /** Trusted host initialization after the guard, before every author document. */
+  readonly documentBootstrap?: string;
   readonly entry: SnapshotFile & { readonly name: string; readonly content: string | MobileTextPages };
   assertCurrent(signal: AbortSignal): void;
   revalidate(signal: AbortSignal): Promise<void>;
@@ -25,7 +27,7 @@ export interface WorkspaceHtmlSnapshotSource {
   }>;
 }
 
-function snapshotType(path: string): string | undefined {
+export function snapshotType(path: string): string | undefined {
   if (!path || path.length > 4096 || /[:\\\u0000-\u001f\u007f]/u.test(path)
     || path.split("/").some(part => !part || part.startsWith("."))) return;
   try { if (canonicalWorkspacePath(path) !== path) return; } catch { return; }
@@ -82,7 +84,7 @@ export async function startWorkspaceHtmlSnapshot(source: WorkspaceHtmlSnapshotSo
   const requests = new Map<string, AbortController>();
   const staged = new Map<string, { filename: string; digest: string; mime: string }>();
   const encoder = new TextEncoder();
-  const prolog = encoder.encode(HTML_SNAPSHOT_PROLOG);
+  const prolog = encoder.encode(HTML_SNAPSHOT_PROLOG + (source.documentBootstrap ?? ""));
   let bytesLeft = maximumBytes, sequence = 0, started = false, closing: Promise<void> | undefined;
   let starting: Promise<string> | undefined;
   let pending = Promise.resolve();

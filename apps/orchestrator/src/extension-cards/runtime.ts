@@ -812,6 +812,10 @@ export class ExtensionCardRuntime {
         current();
         return { ok: this.options.cards.acknowledgeAction(id, request) };
       }
+      case "card-preview-resource": {
+        current();
+        return { ok: instance.authority.mobilePreviewApproved === true && this.options.cards.stageShortcutResource(id, instance.authority.key, request) };
+      }
       case "card-preview": {
         current();
         return { ok: instance.authority.mobilePreviewApproved === true && this.options.cards.offerShortcutPreview(id, instance.authority.key, request) };

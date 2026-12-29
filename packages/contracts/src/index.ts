@@ -260,6 +260,7 @@ export * from "./worktree-restore.js";
 export * from "./project-directory-path.js";
 export * from "./conversation-search-query.js";
 export * from "./extension-card-pending.js";
+export * from "./extension-card-preview.js";
 export * from "./extension-host-ui.js";
 export * from "./extension-host-settings.js";
 export * from "./extension-host-settings-wire.js";

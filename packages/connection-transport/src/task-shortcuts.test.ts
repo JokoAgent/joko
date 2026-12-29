@@ -25,7 +25,9 @@ it("delivers a private preview only to an opted-in owner and retires a late or r
   const owner = new AbortController(), current = vi.fn(), late = deferred<unknown>();
   const dispatchTaskShortcut = vi.fn().mockResolvedValue({ accepted: true, clickId: "click-id", previewToken: "private" });
   const pollShortcutPreview = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ active: false });
-  const client = { listTaskShortcuts: vi.fn().mockResolvedValue({ shortcuts: [hint] }), dispatchTaskShortcut, pollShortcutPreview };
+  const file = { path: "scripts/main.js", sha256: "f".repeat(64), revision: "a".repeat(64), offset: 0 };
+  const readShortcutResource = vi.fn().mockResolvedValueOnce({ ...file, offset: 1 }).mockReturnValue(late.promise);
+  const client = { listTaskShortcuts: vi.fn().mockResolvedValue({ shortcuts: [hint] }), dispatchTaskShortcut, pollShortcutPreview, readShortcutResource };
   const desktop = createTaskShortcutAccess(client, "task", owner.signal, current)!;
   expect((await desktop.dispatch(item, owner.signal)).preview).toBeUndefined();
   expect(dispatchTaskShortcut.mock.calls[0]![0]).not.toHaveProperty("supportsPreview");
@@ -33,13 +35,20 @@ it("delivers a private preview only to an opted-in owner and retires a late or r
   const data = await mobile.dispatch(item, owner.signal);
   expect(dispatchTaskShortcut.mock.calls[1]![0]).toMatchObject({ supportsPreview: true });
   const read = data.preview!.poll("", owner.signal);
+  const chunk = () => data.preview!.resource(file.revision, file.path, file.sha256, 0, owner.signal);
+  await expect(chunk()).rejects.toThrow("resource changed");
+  const reading = chunk();
+  expect(readShortcutResource.mock.calls[1]![0]).toEqual({ sessionId: "task", cardId: "card", clickId: "click-id",
+    previewToken: "private", ...file });
   data.preview!.close(); data.preview!.close();
+  expect(readShortcutResource.mock.calls[1]![1].signal.aborted).toBe(true);
   expect(pollShortcutPreview).toHaveBeenCalledTimes(2);
   expect(pollShortcutPreview.mock.calls[0]![1].signal.aborted).toBe(true);
   expect(pollShortcutPreview.mock.calls[1]![0]).toEqual({ sessionId: "task", cardId: "card", clickId: "click-id",
     previewToken: "private", close: true });
   late.resolve({ active: true, html: "stale" });
   await expect(read).rejects.toThrow();
+  await expect(reading).rejects.toThrow();
   const original = await mobile.dispatch(item, owner.signal);
   owner.abort();
   await expect(original.preview!.poll("original", new AbortController().signal)).rejects.toThrow();

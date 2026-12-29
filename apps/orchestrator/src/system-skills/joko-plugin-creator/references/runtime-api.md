@@ -90,13 +90,30 @@ joko.onHostMessage(async event => {
 })
 ```
 
-Send a self-contained HTML document of up to 1 MiB in UTF-8. Include inline
-scripts, styles and data URLs for local resources. The phone blocks outbound
-network requests, file access, subframes, host commands and navigation.
+Send an HTML entry of up to 1 MiB in UTF-8. Use inline scripts, styles and
+data URLs or include relative resources in `files`. Each file has a `path`
+relative to the entry and `bytes` as a Uint8Array. For example, an entry
+with `<script src="assets/main.js"></script>` can supply
+`files: [{ path: "assets/main.js", bytes: new TextEncoder().encode(script) }]`.
+Do not pass absolute paths, hidden directory names, URLs or an extra
+`index.html`. The phone accepts at most 2,000 files including the entry,
+100 MiB in total and a 512 KiB index. The service reserves the transfer
+budget across open previews. The phone verifies each requested file
+against the original index. Only linked pages inside that snapshot can
+open. Outbound requests, filesystem access, frames and host commands are
+blocked.
+
 Successful delivery settles this click. Closing or replacing the preview
 ends its lease. Immersive pages can be minimized and restored through the
 same shortcut. Listen for `joko:visibility` and use `event.detail.visible`
 to suspend or resume application work.
+
+Set `immersive: true` and `play: true` to show the native game guide.
+Include a `game.json` with title, author, desc, tags, howto and an optional
+relative PNG, JPEG or WebP poster up to 1 MiB. A `locales/en.json` or
+`locales/zh-CN.json` file can translate title, desc, tags, howto and hint
+inside `_meta`. Each metadata document is limited to 256 KiB. The guide
+pauses the original page until the player starts or resumes it.
 
 With `runtime.agent:true`, a non-change user action may also carry a one-use
 `userActionToken`. Only that event may continue its original task:
