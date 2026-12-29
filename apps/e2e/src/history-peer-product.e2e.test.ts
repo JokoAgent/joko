@@ -873,39 +873,49 @@ it("uses the original Pi parent to pause a local task and hand off immutable wor
   } finally { await local.close(); }
 });
 
-it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
+async function authorizeProviderTools(local: RealPiSystemFixture, owner: PairedClient, writer: PairedClient, peer: PairedClient) {
+  const model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+  const agent = writer.clients.hostedAgent;
+  let revision = (await agent.getHostedAgentSettings({})).settings!.revision;
+  revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
+    update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
+  revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
+    update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
+  await agent.updateHostedAgentSettings({ expectedRevision: revision,
+    update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
+  const controller = local.application.store.getConnection(owner.connectionId);
+  await waitFor(async () => {
+    await local.application.hostedAgentSources!.refresh(controller);
+    return local.application.providerGroups!.scriptDevices.list("pi");
+  }, ids => ids.includes(peer.deviceId), "the owner-authorized Provider source", 30_000);
+  return model;
+}
+
+async function providerToolCaller(taskSharing: boolean) {
   const replies: { ok: boolean; errorCode?: string; data?: unknown }[] = [];
-  let calls: RealPiProviderReply[] = [];
-  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+  const calls: RealPiProviderReply[] = [];
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, taskSharing,
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
-      return calls[replies.length] ?? { kind: "text", text: "Finished reading usage." };
+      return calls[replies.length] ?? { kind: "text", text: "Verify any unconfirmed result on the original computer." };
     } });
+  return { local, calls, replies };
+}
+
+it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
+  const { local, replies, calls } = await providerToolCaller(false);
   let remote: RealPiSystemFixture | undefined;
   try {
     const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
       providerUsage: { promptTokens: 17, completionTokens: 5 }, providerResponder: () => ({ kind: "text", text: "Private peer answer." }) });
     await withPairedHistory(local, target, async (owner, writer, peer) => {
-      const model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
-      const agent = writer.clients.hostedAgent;
-      let revision = (await agent.getHostedAgentSettings({})).settings!.revision;
-      revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
-        update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
-      revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
-        update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
-      await agent.updateHostedAgentSettings({ expectedRevision: revision,
-        update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
+      await authorizeProviderTools(local, owner, writer, peer);
       const id = await createTask(writer, "Private billing task");
       await runHistoryPrompt(writer, id, "Private peer input.");
       const caller = await createTask(owner, "Usage reader");
-      const controller = local.application.store.getConnection(owner.connectionId);
-      await waitFor(async () => {
-        await local.application.hostedAgentSources!.refresh(controller);
-        return local.application.providerGroups!.scriptDevices.list("pi");
-      }, ids => ids.includes(peer.deviceId), "the owner-authorized Provider source", 30_000);
       const request = { providerId: REAL_PI_PROVIDER_ID, device: peer.deviceId };
-      calls = [
+      calls.push(
         tool("get_provider_usage_history", { providerId: REAL_PI_PROVIDER_ID }),
         tool("get_provider_usage_history", { ...request, providerId: "not-authorized" }),
         tool("get_provider_usage_history", request),
@@ -914,7 +924,7 @@ it("reads provider usage from the authorized Pi computer and discards a late res
         tool("list_provider_share_members", request),
         tool("get_provider_usage_history", request),
         tool("get_provider_usage_history", request)
-      ];
+      );
       const peers = local.application.devicePeers!;
       const dispatch = peers.dispatch.bind(peers);
       const issued: string[] = [];
@@ -946,6 +956,98 @@ it("reads provider usage from the authorized Pi computer and discards a late res
       expect(JSON.stringify(replies)).not.toContain(id);
       expect(JSON.stringify(replies)).not.toMatch(/Private (billing|peer)/u);
       expect(JSON.stringify(replies.slice(-2))).not.toContain("totalTokens");
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
+
+it("changes a paired provider member only after each original Pi owner decision and does not retry a lost result", { timeout: 120_000 }, async () => {
+  const { local, replies, calls } = await providerToolCaller(true);
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, taskSharing: true });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      const provider = await authorizeProviderTools(local, owner, writer, peer);
+      const sharing = writer.clients.providerSharing;
+      const issued = await sharing.createProviderShareLink({ operationId: randomUUID(), ...provider,
+        providerName: "Local Pi", owner: { name: "Original owner" } });
+      const { intent } = await owner.clients.providerSharing.applyProviderShare({ operationId: randomUUID(),
+        link: issued.link, person: { name: "Invited reader" } });
+      const { share } = await sharing.decideProviderShareRequest({ operationId: randomUUID(),
+        requestId: intent!.request!.requestId, approve: true });
+      const { memberId, generation } = share!.members[0]!;
+      const { shareId } = share!;
+      await sharing.setProviderShareMemberTokenLimit({ operationId: randomUUID(), shareId, memberId,
+        memberGeneration: generation, expectedRevision: share!.revision, change: { case: "maxTokens", value: 5000n } });
+      const original = async () => (await sharing.listProviderShares({})).owned.find(item => item.shareId === shareId)!;
+      const caller = await createTask(owner, "Review a shared model"), other = authorizeDesktop(local, "Other device");
+      const query = { device: peer.deviceId, providerId: REAL_PI_PROVIDER_ID };
+      const access = { ...query, memberId };
+      const changeModels = "set_provider_share_model_access", changeStatus = "set_provider_share_member_status";
+      calls.push(
+        tool("list_provider_share_members", query),
+        tool("get_provider_share_model_access", access),
+        tool(changeModels, { ...access, models: [] }),
+        tool(changeModels, { ...access, models: [REAL_PI_MODEL_ID] }),
+        tool("get_provider_share_model_access", access),
+        tool(changeStatus, { device: query.device, memberId, status: "pause" }),
+        tool("list_provider_share_members", query),
+        tool(changeStatus, { device: query.device, memberId, status: "resume" }),
+        tool("list_provider_share_members", query)
+      );
+      const { store } = local.application;
+      const peers = local.application.devicePeers!;
+      const dispatch = peers.dispatch.bind(peers);
+      const changes: string[] = [];
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "provider_share_manage") {
+          changes.push(input.effectKind);
+          if (changes.length === 3) await setPeerAccess(owner, create(OperationMutationSchema, {
+            payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
+          }));
+        }
+        return reply;
+      });
+      const task = await owner.clients.session.getSession({ sessionId: caller });
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(caller, task.session!.nativeBinding!.runtimeGeneration, "Review the permitted models and membership with me.")));
+      const answered = new Set<string>();
+      for (const [index, name] of [changeModels, changeModels, changeStatus, changeStatus].entries()) {
+        const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+          request => !!request && !answered.has(request.id) || replies.length === calls.length, "an approval for " + name, 30_000);
+        expect(open, JSON.stringify(replies)).toBeDefined();
+        expect(open!.payload).toMatchObject({ kind: "permission", toolName: name, risk: "high",
+          summary: expect.stringContaining([query.device, query.providerId, shareId, memberId].join("\n")), choices: ["allow_once", "deny_once"] });
+        answered.add(open!.id);
+        const answer = (device: PairedClient, value: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
+          resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision: value }));
+        await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
+        expect(store.getInteraction(open!.id).status).toBe("open");
+        expect(changes).toHaveLength(Math.max(0, index - 1));
+        expect((await original()).members[0]?.status).toBe(index === 3 ? "paused" : "active");
+        expect((await answer(owner, index === 0 ? PermissionDecisionKind.DENY_ONCE : PermissionDecisionKind.ALLOW_ONCE)).state).toBe(OperationState.SUCCEEDED);
+      }
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "member readback", 30_000);
+      const device = { scope: "device", deviceId: query.device };
+      const member = { providerId: query.providerId, shareId, memberId, name: "Invited reader" };
+      const accessView = { ...device, memberId, providerId: query.providerId, availableModels: [REAL_PI_MODEL_ID] };
+      expect(replies).toMatchObject([
+        { ok: true, data: { ...device, members: [{ ...member, status: "active" }] } },
+        { ok: true, data: { ...accessView, models: null } },
+        { ok: false, errorCode: "PERMISSION_DENIED" },
+        { ok: true, data: { ...accessView, models: [REAL_PI_MODEL_ID] } },
+        { ok: true, data: { ...accessView, models: [REAL_PI_MODEL_ID] } },
+        { ok: true, data: { ...device, memberId, status: "paused", shutdown: "requested" } },
+        { ok: true, data: { ...device, members: [{ ...member, status: "paused" }] } },
+        { ok: false, errorCode: "DELIVERY_UNKNOWN" },
+        { ok: false, errorCode: "PROVIDER_UNAVAILABLE" }
+      ]);
+      expect(await original()).toMatchObject({ members: [{ memberId, status: "active", modelAccess: { modelIds: [REAL_PI_MODEL_ID] } }],
+        memberTokenLimits: [{ memberId, status: { limitTokens: 5000n } }] });
+      expect(changes).toEqual(["side_effect", "side_effect", "side_effect"]);
+      expect(JSON.stringify(replies)).not.toContain(issued.link);
+      expect(JSON.stringify(replies)).not.toMatch(/shareRevision|memberGeneration|homeServerId|limitTokens/u);
+      expect(JSON.stringify(replies.slice(-2))).not.toContain(memberId);
     });
   } finally { await remote?.close(); await local.close(); }
 });
