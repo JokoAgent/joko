@@ -2348,6 +2348,12 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .queue-strip__edit-attachments .queue-input-preview__chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-strip__edit-attachments .icon-button { flex: 0 0 auto; width: 24px; height: 24px; }
 .queue-input-preview__content { overflow: hidden; }
+.queue-strip__letter { display: grid; min-width: 0; flex: 1 1 auto; gap: 2px; }
+.queue-strip__letter > button { display: flex; align-items: center; justify-self: start; max-width: 100%; gap: 4px; background: transparent; padding: 2px 0; border: 0; color: var(--accent); font: inherit; cursor: pointer; }
+.queue-strip__letter > button > svg { width: 14px; height: 14px; flex: none; }
+.queue-strip__letter bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue-strip__letter.is-expanded .queue-input-preview { flex-wrap: wrap; max-height: 12em; overflow-y: auto; }
+.queue-strip__letter.is-expanded .queue-input-preview__content { display: inline; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queue-input-preview__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .queue-input-preview__chip { min-width: 0; max-width: 180px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 1px 6px; background: var(--surface-sunken); color: var(--text-soft); line-height: 16px; vertical-align: middle; user-select: none; }
 .queue-input-preview__chip > svg { width: 11px; height: 11px; flex: 0 0 auto; color: var(--accent); }

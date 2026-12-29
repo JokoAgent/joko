@@ -542,6 +542,29 @@ it("shows the original sender of a queued task letter and withholds paired ident
   expect(host.textContent).toContain("Task on another computer");
   expect(host.textContent).not.toMatch(/private-|Forged sender/u);
 });
+it("folds a queued task letter for a Partner and retires its expanded body on replacement", async () => {
+  activePartner = { ...peer, partnerId: "ada", displayName: "Ada", canonicalSessionId: "session" };
+  const letter = (revision: bigint, text: string) => create(QueueItemSchema, {
+    sessionId: session.sessionId, queueItemId: "pending", state: QueueItemState.ACCEPTED, sourceKind: QueueSourceKind.BACKEND,
+    version: { generation: 1n, revision: { value: revision } }, taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Draft review" },
+    input: { parts: [{ content: { case: "text", value: text } }] }
+  });
+  sharedQueue = [letter(1n, "\n First line \nDetails on the next line")];
+  await render(false);
+  const toggle = () => host.querySelector<HTMLButtonElement>('[aria-label="From task Draft review"]')!;
+  expect(host.textContent).toContain("First line");
+  expect(host.textContent).not.toContain("Details on the next line");
+  await act(async () => toggle().click());
+  expect(host.textContent).toContain("Details on the next line");
+  await act(async () => toggle().click());
+  expect(host.textContent).not.toContain("Details on the next line");
+  await act(async () => toggle().click());
+  sharedQueue = [letter(2n, "Revised\nNew details")];
+  await render(false);
+  expect(host.textContent).toContain("Revised");
+  expect(host.textContent).not.toContain("New details");
+  expect(send).not.toHaveBeenCalled();
+});
 it("renders the Host participant on pending and retryable inputs without exposing private identifiers", async () => {
   const author = { sessionId: session.sessionId, memberId: "private-member", shareId: "private-share",
     memberGeneration: 2n, shareGeneration: 1n, displayName: "  Ana\n👩‍💻 " };

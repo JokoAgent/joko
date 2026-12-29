@@ -1,7 +1,7 @@
 import type { JSX, Ref } from "react";
 import { queuedTaskMessageLabel } from "@joko/contracts";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AlertTriangle, Clock3, GripVertical, Paperclip, Pause, Pencil, Play, X, Zap } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Clock3, GripVertical, Paperclip, Pause, Pencil, Play, X, Zap } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type { AttachmentDraft, DeliveryMode, QueueControlView, QueueInputAttachmentView, QueueItemAttachmentEditView, QueueItemTextEditView, QueueItemView, WorkspaceView } from "../model.js";
 import { equalQueueItemTextEdit, insertQueueDirectory, queueItemEditProjection, remapQueueItemTextEdit, type QueueItemTextEditTransaction } from "../queue-item-edit.js";
@@ -46,7 +46,18 @@ function editableQueueInput(item: QueueItemView, access: AppController["state"][
     || item.state === "failed" && item.recoverableFailedInput === true && access?.role !== "guest");
 }
 
-export function QueueStrip({ sessionId, items, control, supportedDispositions, steerSupported, attachmentPolicy, directoryWorkspace, controller, runAction, t, expanded, onExpandedChange, actionsRef }: { readonly sessionId: string; readonly items: readonly QueueItemView[]; readonly control?: QueueControlView; readonly supportedDispositions: readonly DeliveryMode[]; readonly steerSupported: boolean; readonly attachmentPolicy?: ComposerAttachmentPolicy; readonly directoryWorkspace?: WorkspaceView; readonly controller: AppController; readonly runAction: RunAction; readonly t: Translator; readonly expanded: boolean; readonly onExpandedChange: (expanded: boolean) => void; readonly actionsRef?: Ref<QueueStripActions> }): JSX.Element | null {
+function QueuedTaskLetter({ item, label, t }: { item: QueueItemView; label: string; t: Translator }): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return <div className={cx("queue-strip__letter", expanded && "is-expanded")}>
+    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      <Chevron aria-hidden="true" /><bdi dir="auto">{label}</bdi>
+    </button>
+    <QueueInputPreview {...item} firstLineOnly={!expanded} t={t} />
+  </div>;
+}
+
+export function QueueStrip({ sessionId, partnerOwnerKey, items, control, supportedDispositions, steerSupported, attachmentPolicy, directoryWorkspace, controller, runAction, t, expanded, onExpandedChange, actionsRef }: { readonly sessionId: string; readonly partnerOwnerKey?: string; readonly items: readonly QueueItemView[]; readonly control?: QueueControlView; readonly supportedDispositions: readonly DeliveryMode[]; readonly steerSupported: boolean; readonly attachmentPolicy?: ComposerAttachmentPolicy; readonly directoryWorkspace?: WorkspaceView; readonly controller: AppController; readonly runAction: RunAction; readonly t: Translator; readonly expanded: boolean; readonly onExpandedChange: (expanded: boolean) => void; readonly actionsRef?: Ref<QueueStripActions> }): JSX.Element | null {
   const [editingId, setEditingId] = useState<string>();
   const [editingDraft, setEditingDraft] = useState<QueueItemTextEditView>(() => ({
     text: "",
@@ -445,6 +456,9 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
         const index = ordered.findIndex((candidate) => candidate.id === item.id);
         const mutable = item.state === "accepted" && canEditSharedQueueItem(controller.state.sessionAccess, item);
         const userEditable = editableQueueInput(item, sessionAccess);
+        const sender = !guest && item.source === "backend" && !item.sharedTaskAuthor ? item.taskMessageSource : undefined;
+        const senderLabel = sender && queuedTaskMessageLabel(sender, controller.state.effectiveLocale === "zh-CN");
+        const letter = partnerOwnerKey && senderLabel && !sender?.groupReplyUnavailable && item.state === "accepted" && editingId !== item.id;
         const failed = item.state === "failed";
         const canDiscard = failed && item.recoverableFailedInput === true && !guest;
         const retryRunId = guest || !failed ? undefined : item.retryRunId;
@@ -565,11 +579,14 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                 }}
               ><GripVertical aria-hidden="true" /></IconButton>}
               <Pill tone={item.state === "dispatchUnknown" ? "warning" : item.mode === "steer" ? "accent" : "neutral"}>{deliveryLabel(item.mode, t)}</Pill>
-              {item.source !== "user" && <Pill tone="neutral">{!guest && item.source === "backend" && item.taskMessageSource && !item.sharedTaskAuthor
-                ? <bdi dir="auto">{queuedTaskMessageLabel(item.taskMessageSource, controller.state.effectiveLocale === "zh-CN")}</bdi>
+              {!letter && item.source !== "user" && <Pill tone="neutral">{senderLabel
+                ? <bdi dir="auto">{senderLabel}</bdi>
                 : queueSourceLabel(item.source, t)}</Pill>}
               {editLocked && <Pill tone="warning">{t("queue.editLocked")}</Pill>}
-              <QueueInputPreview {...item} t={t} />
+              {letter && senderLabel
+                ? <QueuedTaskLetter key={JSON.stringify([partnerOwnerKey, item.sessionId, item.generation.toString(), item.revision.toString()])}
+                  item={item} label={senderLabel} t={t} />
+                : <QueueInputPreview {...item} t={t} />}
               {item.quotaRetryAt !== undefined && <Pill tone="warning">{t("queue.quotaWait", {
                 time: formatDateTime(item.quotaRetryAt, controller.state.effectiveLocale)
               })}</Pill>}

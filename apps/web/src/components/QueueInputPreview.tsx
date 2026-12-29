@@ -4,7 +4,7 @@ import { taskParticipantDisplayName } from "@joko/contracts";
 import type { QueueItemView, TimelineInputMentionRangeView, TimelineInputMentionView } from "../model.js";
 import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments } from "../selection-quote.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
-import { buildSentPastedTextMessageSegments } from "./sent-pasted-text.js";
+import { buildSentPastedTextMessageSegments, projectSentPastedTextMessageBody } from "./sent-pasted-text.js";
 import { sentInputMentionSegments, validSentInputMentionRanges } from "./timeline-references.js";
 import type { Translator } from "./types.js";
 
@@ -24,8 +24,9 @@ export function QueueInputPreview({
   attachments = [],
   replyQuote,
   todoQuote,
+  firstLineOnly,
   t
-}: QueueItemView & { readonly t: Translator }): JSX.Element {
+}: QueueItemView & { readonly t: Translator; readonly firstLineOnly?: boolean }): JSX.Element {
   const parsed = parseSelectionQuoteMessage(text, quotesEncoded);
   const textSources = selectionQuoteTextSourceSegments(text, quotesEncoded);
   const pastedSegments = buildSentPastedTextMessageSegments(text, quotesEncoded, pastedTextRanges);
@@ -40,7 +41,8 @@ export function QueueInputPreview({
     {todoQuote && <span className="queue-input-preview__chip"><MessageSquare aria-hidden="true" /><span>{todoQuote.title || t('timeline.inputReferences')}</span></span>}
     {replyQuote && <span className="queue-input-preview__chip" title={replyQuote.excerpt}><MessageSquare aria-hidden="true" /><span>{replyQuote.excerpt || t('timeline.inputReferences')}</span></span>}
     <span className="queue-input-preview__content">
-      {parsed.segments.map((segment, segmentIndex) => {
+      {firstLineOnly ? <span className="queue-input-preview__text">{projectSentPastedTextMessageBody(text, quotesEncoded, pastedTextRanges)
+        .trimStart().split("\n", 1)[0]?.trimEnd()}</span> : parsed.segments.map((segment, segmentIndex) => {
         if (segment.kind === "quote") {
           return <SelectionQuoteChip quote={segment.quote} key={`quote:${segmentIndex}`} />;
         }
@@ -72,7 +74,7 @@ export function QueueInputPreview({
         })}</span>;
       })}
     </span>
-    {inputMentions.some((_mention, index) => !renderedMentionIndexes.has(index)) && (
+    {!firstLineOnly && inputMentions.some((_mention, index) => !renderedMentionIndexes.has(index)) && (
       <span className="queue-input-preview__references">
         {inputMentions.map((mention, index) => renderedMentionIndexes.has(index) ? null : (
           <StaticMentionChip mention={mention} mentionIndex={index} detached t={t} key={`reference:${index}`}>

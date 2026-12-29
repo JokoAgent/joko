@@ -32,7 +32,7 @@ const api = () => ({
   pauseQueue: vi.fn< AppController["pauseQueue"]>().mockResolvedValue(undefined),
   resumeQueue: vi.fn< AppController["resumeQueue"]>().mockResolvedValue(undefined)
 });
-async function fixture() {
+async function fixture(partner = false) {
   const controller = api();
   const actions = createRef<QueueStripActions>();
   const failures: unknown[] = [];
@@ -40,7 +40,7 @@ async function fixture() {
   const host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
   const render = async (items = initial, owner = controller, control?: QueueControlView, steerSupported = true) => act(async () => root!.render(<QueueStrip sessionId="task" items={items} control={control}
     controller={owner as unknown as AppController} supportedDispositions={["prompt", "followUp", "steer"]} steerSupported={steerSupported} runAction={runAction} t={(key) => key}
-    expanded={false} onExpandedChange={vi.fn()} actionsRef={actions} />));
+    partnerOwnerKey={partner ? "owner" : undefined} expanded={false} onExpandedChange={vi.fn()} actionsRef={actions} />));
   await render();
   const row = (id = "first") => host.querySelector<HTMLElement>(`[data-queue-item-id="${id}"]`)!;
   const button = (label: string, id = "first") => [...row(id).querySelectorAll<HTMLButtonElement>("button")].find((value) => value.getAttribute("aria-label") === label || value.textContent === label)!;
@@ -54,6 +54,26 @@ it("attributes a queued task letter without turning a paired sender into a local
   expect(f.row("second").textContent).toContain("Task on another computer");
   expect(f.host.textContent).not.toContain("private-");
   expect(f.row("second").querySelector("a")).toBeNull();
+});
+it("folds a queued task letter only in a Partner conversation and retains its attachments", async () => {
+  const f = await fixture(true);
+  const letter = { ...initial[0]!, source: "backend" as const, text: "\n First line \nDetails on the next line",
+    taskMessageSource: { senderSessionId: "private-task", senderSessionTitle: "Draft review" },
+    attachments: [{ kind: "file" as const, label: "Brief.pdf" }] };
+  await f.render([letter, initial[1]!]);
+  const toggle = () => f.row().querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(f.row().textContent).toContain("First line");
+  expect(f.row().textContent).not.toContain("Details on the next line");
+  expect(f.row().textContent).toContain("Brief.pdf");
+  expect(f.row("second").querySelector("button[aria-expanded]")).toBeNull();
+  expect(toggle().textContent).toContain("Draft review");
+  await act(async () => toggle().click());
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(f.row().textContent).toContain("Details on the next line");
+  await f.render([{ ...letter, revision: 2n, text: "Revised\nNew details" }]);
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(f.row().textContent).not.toContain("New details");
+  expect(f.controller.editQueueItem).not.toHaveBeenCalled();
 });
 it("keeps the Host participant visible in a queue preview while withholding identifiers and foreign names", async () => {
   const f = await fixture();

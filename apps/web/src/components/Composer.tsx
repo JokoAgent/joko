@@ -3157,6 +3157,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       {!guest && !readOnly && controller.inputRecovery && <TaskInputDelivery recovery={controller.inputRecovery} sessionId={session.id}
         ordinary={!partnerPresentation && session.ordinaryInputRecovery === true} t={t} />}
       {showQueue && <QueueStrip sessionId={session.id} items={sessionQueue} control={queueControl} supportedDispositions={queueDispositions}
+        partnerOwnerKey={partnerConversation?.kind === "partner" && partnerConversation.confirmed ? partnerConversation.ownerKey : undefined}
         steerSupported={supportedModes.includes("steer")} attachmentPolicy={attachmentPolicy} controller={controller} runAction={runAction} t={t}
         directoryWorkspace={trustedLocalWorkspace && !partnerPresentation && session.automationOrigin === undefined
           && session.derivationOrigin?.sideChat !== true && mentionCapability?.options.includes("workspace_directory_queue_edit") ? workspace : undefined}

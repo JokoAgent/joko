@@ -9496,6 +9496,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const quotaRetryAt = queueQuotaRetryAt(item);
         const sender = state.taskSource?.kind !== "joined" && item.sourceKind === QueueSourceKind.BACKEND && !item.sharedTaskAuthor
           ? readTaskMessageSource(item.taskMessageOrigin) : undefined;
+        const senderLabel = sender && queuedTaskMessageLabel(sender, locale === "zh-CN");
+        const letterOwner = partnerIdentity.partner && !editing && !sender?.groupReplyUnavailable ? partnerConversationTransport?.ownerKey : undefined;
         return <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: editing ? colors.accent : colors.border }]}>
           <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>
           {quotaRetryAt !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queueQuotaWait", {
@@ -9504,8 +9506,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
             {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
           </Text>}
-          {sender && <Text style={[styles.caption, { color: colors.muted }]}>{queuedTaskMessageLabel(sender, locale === "zh-CN")}</Text>}
-          <Text selectable style={[styles.body, { color: colors.ink }]}>{queueItemSummary(item, locale)}</Text>
+          {letterOwner && senderLabel ? <MobileQueuedTaskLetter
+            key={JSON.stringify([letterOwner, item.sessionId, item.version?.generation.toString(), item.version?.revision?.value.toString()])}
+            label={senderLabel} body={queueItemSummary(item, locale)} colors={colors} /> : <>
+            {senderLabel && <Text style={[styles.caption, { color: colors.muted }]}>{senderLabel}</Text>}
+            <Text selectable style={[styles.body, { color: colors.ink }]}>{queueItemSummary(item, locale)}</Text>
+          </>}
           <View style={styles.actionRow}>{client.taskQueueImagePages(item.queueItemId).map((image, imageIndex, images) =>
             <MobileTimelineImage key={image.pageId} client={client} page={image} eventId="" queueItemId={item.queueItemId}
               ownerKey={client.timelineImagePreviewOwnerKey()} eligible={client.timelineImagePreviewOwnerKey() !== undefined} viewportPulse={imageViewportPulse}
@@ -11384,6 +11390,18 @@ function queueState(value: QueueItemState, locale: MobileSupportedLocale): strin
     case QueueItemState.FAILED: return mobileMessage(locale, "task.queueState.failed");
     default: return mobileMessage(locale, "task.queueState.unknown");
   }
+}
+
+function MobileQueuedTaskLetter({ label, body, colors }: { label: string; body: string; colors: Colors }) {
+  const [expanded, setExpanded] = useState(false);
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }}
+      onPress={() => setExpanded(value => !value)} style={styles.inlineTouchAction}>
+      <Text numberOfLines={1} style={[styles.caption, { color: colors.accent }]}>{expanded ? "▾ " : "▸ "}{label}</Text>
+      {!expanded && <Text numberOfLines={1} style={[styles.body, { color: colors.ink }]}>{body.trimStart().split("\n", 1)[0]?.trimEnd()}</Text>}
+    </Pressable>
+    {expanded && <Text selectable style={[styles.body, { color: colors.ink }]}>{body}</Text>}
+  </>;
 }
 
 function queueItemSummary(item: QueueItem, locale: MobileSupportedLocale): string {
