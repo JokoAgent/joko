@@ -19,6 +19,8 @@ import type { HostedAgentNativeMcp } from "./hosted-agent-native-mcp.js";
 import { HostedAgentDerivations } from "./hosted-agent-derivations.js";
 import { HostedAgentWorkflowProgress } from "./hosted-agent-workflow-progress.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
+import { providerGroupDefaultMember } from "./provider-group-directory.js";
+import { belowQuotaReserve } from "./provider-group-quota.js";
 
 function modelFilter(modelIds: readonly string[] | undefined): (modelId: string) => boolean {
   const selected = modelIds && new Set(modelIds);
@@ -54,7 +56,7 @@ export interface HostedAgentBackendCreation {
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
 }
 export interface HostedAgentRuntimeOptions {
-  readonly providerGroups?: () => ProviderGroupRuntime | undefined;
+  readonly providerGroups?: () => Pick<ProviderGroupRuntime, "directory" | "store" | "taskModels"> | undefined;
   readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
   readonly publicProviderFamily?: (backendId: string, providerId: string) => string | undefined;
   readonly inferNativeText?: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
@@ -154,6 +156,35 @@ export class HostedAgentRuntime {
     const family = source?.brand ?? this.#options.publicProviderFamily?.(backendId, providerId);
     const percent = family && groups?.taskModels.config.autoReservePercent[family];
     return typeof percent === "number" && Number.isInteger(percent) && percent > 0 && percent <= 99 ? percent : 0;
+  }
+  effectiveReserve(principal: HostedAgentPrincipal, route: { backendId: string; providerId: string }, controller?: number): number | undefined {
+    if (principal.localApplication) return undefined;
+    const inherited = this.#inheritedReserve(route.backendId, route.providerId);
+    if (inherited === undefined) return undefined;
+    const host = this.settings.reservePercent(route.backendId, route.providerId) ?? inherited;
+    const own = principal.trust === "owner" && controller !== undefined && Number.isInteger(controller) && controller >= 1 && controller <= 99
+      ? controller : 0;
+    return Math.max(host, own) || undefined;
+  }
+  async #readReserve(principal: HostedAgentPrincipal, route: { backendId: string; providerId: string; modelId: string },
+    controller: number | undefined, signal: AbortSignal): Promise<() => void> {
+    const percent = this.effectiveReserve(principal, route, controller);
+    const assertCurrent = () => {
+      principal.assertCurrent(); signal.throwIfAborted();
+      if (this.effectiveReserve(principal, route, controller) !== percent) throw new HostedAgentHostError("UNAVAILABLE");
+    };
+    const groups = this.#options.providerGroups?.();
+    if (!percent || !groups) return assertCurrent;
+    const source = groups.directory.sources().find(item => item.kind === "local" && item.backendId === route.backendId && item.providerId === route.providerId);
+    if (!source) throw new HostedAgentHostError("UNAVAILABLE");
+    // Engine leases probe their bound account immediately before dispatch.
+    // An aggregate from a sibling account cannot authorize the native prompt.
+    if (this.#factories.get(route.backendId)?.ordinaryTasksOnly) return assertCurrent;
+    const member = providerGroupDefaultMember(source);
+    const quota = await groups.directory.options.quotas.read(member, route.modelId, signal);
+    assertCurrent(); source.assertCurrent();
+    if (belowQuotaReserve(quota, percent)) throw new HostedAgentHostError("UNAVAILABLE");
+    return () => { assertCurrent(); source.assertCurrent(); };
   }
   connectOptions(): HostedAgentConnectOptions {
     const runtime = this;
@@ -439,6 +470,8 @@ export class HostedAgentRuntime {
     assertCurrent();
     if (principal.trust === "owner" && !principal.meteredByGroup) this.ownerLimits.assertAllowed(request);
     else if (!principal.providerGrant?.groupMember) principal.providerGrant?.assertBudget?.(request.modelId);
+    const checkReserve = await this.#readReserve(principal, request, undefined, active);
+    assertCurrent(); checkReserve();
     const timer = setInterval(() => { try { assertCurrent(); } catch (error) { owner.abort(error); } }, 100); timer.unref();
     try {
       const result = await infer(request.backendId, { system: request.system, user: request.user, providerId: request.providerId, modelId: request.modelId,
@@ -502,6 +535,9 @@ export class HostedAgentRuntime {
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),
       modelIds, applicationEfforts, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
+      resolveReserve: (providerId, controller) => this.effectiveReserve(principal, { backendId: input.backendId, providerId }, controller),
+      readReserve: (selection, controller, signal) =>
+        this.#readReserve(principal, { backendId: input.backendId, ...selection }, controller, signal),
       // The recipient owns this preference. Never read or edit the granting
       // account's personal working window, including on a shared group member.
       ...(principal.trust === "guest" && principal.providerGrant && !input.localApplicationTools ? {

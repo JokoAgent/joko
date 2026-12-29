@@ -4,6 +4,7 @@ import { JokoError, type NativeSessionState, type UsageSnapshot } from "@joko/co
 import type { ProviderGroupHostedBinding, ProviderGroupMember } from "@joko/store";
 import type { HostedAgentEndpointPort, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
 import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
+import { belowQuotaReserve } from "./provider-group-quota.js";
 import { HostedTurnUsage } from "./hosted-turn-usage.js";
 import { HostedAgentHostError, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
 import { usesHostedModel, type HostedAgentCall } from "./hosted-agent-run.js";
@@ -30,6 +31,7 @@ export interface ProviderGroupNativeCapture {
   close(runId: string, signal: AbortSignal): Promise<void>;
 }
 export interface ProviderGroupHostedOptions {
+  readonly effectiveReserve?: (principal: HostedAgentPrincipal, key: { backendId: string; providerId: string }, controller?: number) => number | undefined;
   readonly base: HostedAgentLifecycleEndpointPort; readonly runtime: ProviderGroupRuntime; readonly root: string;
   readonly assertSelection: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId" | "modelId">) => void | (() => void);
   readonly captureWorkflowReadAccess?: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId">) => () => void;
@@ -113,6 +115,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           if (model && !model.supportsImages) excluded.add(member.key);
         }
         assignment = await runtime.router.pick({ sessionId, group, profile: { backendId: group.backendId, providerId: group.providerId, modelId: snapshot.modelId, fastMode: false },
+          reservePercent: this.options.effectiveReserve?.(principal, group),
           agentKind: anchor.agentKind, modelId: snapshot.modelId, logicalModelId: snapshot.modelId, ownTask: false, exclude: excluded,
           ...(principal.providerGrant?.recipient ? { recipient: principal.providerGrant.recipient } : {}) }, active);
         const selected = assignment, member = selected.member; entry.member = member;
@@ -205,6 +208,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       if (requestedWindow && (requestedWindow.providerId !== entry.input.providerId
         || requestedWindow.modelId !== entry.binding!.outerModelId)) throw new HostedAgentHostError("CONFLICT");
       let dispatchedTurn: string | undefined;
+      const controller = command.kind === "send" ? command.controllerReservePercent ?? entry.input.controllerReservePercent : undefined;
+      const reserve = () => this.options.effectiveReserve?.(entry.principal, entry.input, controller);
+      const reservePercent = command.kind === "send" ? reserve() : undefined;
       if (usesHostedModel(command)) this.#assertBudget(entry.principal, entry.input, command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
       if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
         if (!entry.turn || entry.acceptedTurn !== entry.turn) throw new HostedAgentHostError("CONFLICT");
@@ -214,10 +220,11 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         if (entry.turn) throw new HostedAgentHostError("CONFLICT");
         if (command.newGroupRound) this.options.runtime.router.clearTurn(this.#session(entry));
         entry.offered = false;
-        await this.#beforeSend(entry);
+        await this.#beforeSend(entry, reservePercent);
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); this.#liveMember(entry);
+        if (reserve() !== reservePercent) throw closedFailure("The selected Provider group member is unavailable.");
         if (entry.turn) throw new HostedAgentHostError("CONFLICT");
         entry.lastUsage = undefined;
         this.#assertBudget(entry.principal, entry.input, entry.binding!.outerModelId);
@@ -232,6 +239,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
       }
       let forwarded = this.#down(entry, command) as HostedAgentCall;
+      if (forwarded.kind === "send") {
+        const { controllerReservePercent: _controller, ...rest } = forwarded;
+        forwarded = entry.principal.trust === "owner" ? { ...rest, controllerReservePercent: reservePercent ?? 0 } : rest;
+      }
       if (requestedWindow) {
         const member = this.#liveMember(entry);
         const selection = { providerId: member.providerId, modelId: entry.binding!.modelId };
@@ -464,11 +475,12 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const source = runtime.directory.sources().find(source => source.backendId === entry.input.backendId && source.providerId === entry.input.providerId);
         if (!source) throw new ProviderGroupUnavailableError();
         try {
-          const prepared = entry.principal.trust === "owner" ? runtime.router.takeRemoteSelection(entry.principal.deviceId, entry.input.sessionId, entry.input, entry.lifetime.signal) : undefined;
+          const reservePercent = this.options.effectiveReserve?.(entry.principal, group, entry.input.controllerReservePercent);
+          const prepared = entry.principal.trust === "owner" ? runtime.router.takeRemoteSelection(entry.principal.deviceId, entry.input.sessionId, entry.input, entry.lifetime.signal, reservePercent) : undefined;
           assignment = prepared
             ?? await runtime.router.pick({ sessionId, group, profile: { backendId: group.backendId, providerId: group.providerId, modelId: entry.input.modelId, fastMode: entry.input.fastMode,
             ...(entry.input.effort === undefined ? {} : { effort: entry.input.effort }) }, agentKind: source.agentKind, modelId: entry.input.modelId, logicalModelId: entry.input.modelId,
-            ownTask: false, ...(entry.principal.providerGrant?.recipient ? { recipient: entry.principal.providerGrant.recipient } : {}), exclude: failures, fresh: failures.size > 0 }, entry.lifetime.signal);
+            ownTask: false, reservePercent, ...(entry.principal.providerGrant?.recipient ? { recipient: entry.principal.providerGrant.recipient } : {}), exclude: failures, fresh: failures.size > 0 }, entry.lifetime.signal);
         } catch (error) {
           if (capacityFailure && error instanceof ProviderGroupUnavailableError) {
             // Every attempted native owner positively rejected admission/closed.
@@ -499,9 +511,11 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         entry.capture.assertCurrent();
         runtime.store.stageHostedBinding({ ...binding, id: entry.scope }); staged = true;
         entry.lifetime.signal.throwIfAborted(); opening = true;
-        const { localApplicationRoute: _route, ...original } = entry.input;
+        const { localApplicationRoute: _route, controllerReservePercent: controller, ...original } = entry.input;
+        const reservePercent = entry.principal.trust === "owner" ? this.options.effectiveReserve?.(entry.principal, group, controller) : undefined;
         const nativeSessionId = entry.application ? hash([entry.scope, member.key]) : hash([entry.input.nativeSessionId, member.key]);
         const opened = await entry.capture.client.open({ ...original, backendId: member.nativeBackendId, providerId: member.providerId, modelId: binding.modelId,
+          ...(reservePercent ? { controllerReservePercent: reservePercent } : {}),
           nativeSessionId, start: retained ? "resume" : "create", groupSwitch: undefined }, entry.lifetime.signal);
         entry.actualRoot = opened.virtualRoot; this.#pump(entry);
         const state = await entry.capture.client.call(entry.input.runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
@@ -612,13 +626,14 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       || hash(member.received ?? null) !== hash(bound.received ?? null)) throw closedFailure("The selected Provider group member is unavailable.");
     return member;
   }
-  async #beforeSend(entry: Entry): Promise<void> {
+  async #beforeSend(entry: Entry, percent?: number): Promise<void> {
     const binding = entry.binding!, member = this.#liveMember(entry);
     const source = this.options.runtime.directory.sourceForMember(member);
     const status = await this.options.runtime.directory.read(member, { agentKind: source?.agentKind ?? "", modelId: binding.modelId, ownTask: false, fresh: true,
       ...(entry.principal.providerGrant?.recipient ? { recipient: entry.principal.providerGrant.recipient } : {}) }, entry.lifetime.signal);
     this.#liveMember(entry);
-    if (status.available && !this.options.runtime.store.cooling(binding.group, this.#now()).some(row => row.memberKey === binding.member.key && (!row.modelId || row.modelId === binding.modelId))) { status.assertCurrent(); return; }
+    if (status.available && !belowQuotaReserve(status.quota, percent)
+      && !this.options.runtime.store.cooling(binding.group, this.#now()).some(row => row.memberKey === binding.member.key && (!row.modelId || row.modelId === binding.modelId))) { status.assertCurrent(); return; }
     this.#offer(entry, { code: "HOSTED_AGENT_UNAVAILABLE" }); throw closedFailure("The selected Provider group member is unavailable.");
   }
   #offer(entry: Entry, error: unknown): void {

@@ -26,7 +26,8 @@ import type { HostedWorkflowProgressCommand } from "./hosted-agent-workflow-prog
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOptions["readRemote"] = async () => undefined) {
+function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOptions["readRemote"] = async () => undefined,
+  reservePercent?: number, readLocal: ProviderGroupQuotaReaderOptions["readLocal"] = async () => undefined) {
   const store = new OperationalStore(":memory:"), groups = new ProviderGroupStore(store, "local-node"), leases = new ProviderGroupLeases();
   const model: ProviderModel = { providerId: "provider", modelId: "model", displayName: "Model", api: "openai-completions",
     contextWindow: 32768, maxOutputTokens: 4096, supportsImages: false, thinkingLevels: [],
@@ -45,7 +46,7 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
   groups.update({ backendId: "anchor", providerId: "provider" }, { strategy: "ordered", autoSwitch: true,
     members: localMember ? [member(sources[0]!), member(sources[1]!)] : [member(sources[1]!), member(sources[0]!)] }, 0n);
   const staged = vi.spyOn(groups, "stageHostedBinding");
-  const quotas = new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote });
+  const quotas = new ProviderGroupQuotaReader({ readLocal, readRemote });
   const directory = new ProviderGroupDirectory({ sources: () => sources, quotas, running: () => 0, ownerGeneration: () => "original-owner" });
   const runtime = { store: groups, directory, leases, router: new ProviderGroupRouter(groups, directory, leases),
     usage: new ProviderGroupUsage(groups, new ProviderGroupUsageStore(store, "local-node")), nodeName: () => "This computer" } as unknown as ProviderGroupRuntime;
@@ -98,6 +99,7 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
   }
   const capture = vi.fn((_member: ProviderGroupMember, _principal: HostedAgentPrincipal, _models: readonly string[], assertCurrent: () => void) => ({ client, assertCurrent, close }));
   const options = { base, runtime, root: "/group-host", capture,
+    effectiveReserve: () => reservePercent,
     assertSelection: (current: HostedAgentPrincipal) => current.assertCurrent(),
     captureWorkflowReadAccess: (current: HostedAgentPrincipal) => () => current.assertCurrent() };
   const endpoint = new ProviderGroupHostedEndpoint(options);
@@ -158,6 +160,23 @@ it("settles the shared selection and the actual group model against one native t
     totalTokens: 56, tokensComplete: true, costComplete: false };
   await vi.waitFor(() => expect(f.usage.rows(query)).toMatchObject([{ modelId: "native-id", ...usage }]));
   expect(f.usage.rows({ ...query, sharedModels: true })).toMatchObject([{ modelId: "model", ...usage }]);
+});
+
+it("keeps the host reserve when routing a guest, skips a tight local member and never forwards the guest override", async () => {
+  let left = 31;
+  const quota = (remaining: number) => ({ providerId: "provider", observedAt: Date.now(),
+    primaryWindow: { usedPercent: 100 - remaining, windowMinutes: 300, resetAt: Date.now() + 60_000 } });
+  const f = fixture(true, async () => quota(left), 30, async () => quota(30));
+  await f.endpoint.begin(f.principal, { ...f.input, controllerReservePercent: 99 });
+  await f.endpoint.call(f.principal, f.input.runId, "ready", { kind: "state" });
+  expect(f.opened.mock.calls[0]?.[0]).toMatchObject({ backendId: "native-remote" });
+  expect(f.opened.mock.calls[0]?.[0]).not.toHaveProperty("controllerReservePercent");
+  const send = { kind: "send", durableFence: false, controllerReservePercent: 0,
+    input: { text: "One message", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+  left = 30;
+  await expect(f.endpoint.call(f.principal, f.input.runId, "low", send)).rejects.toThrow("unavailable");
+  expect(f.called.mock.calls.some(([, , call]) => call.kind === "send")).toBe(false);
+  expect(f.leases.count("remote")).toBe(0);
 });
 
 it("charges the paired owner exactly once on the selected group and checks the limit before another member opens", async () => {

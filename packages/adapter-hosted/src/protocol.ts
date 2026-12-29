@@ -62,7 +62,8 @@ export type HostedNativeCommand =
   | { readonly kind: "idle_release"; readonly idleMinutes: number }
   | { readonly kind: "idle_release_status"; readonly releaseCallId: string }
   | { readonly kind: "close_status" }
-  | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean; readonly workingContext?: Required<HostedWorkingContext> }
+  | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean; readonly workingContext?: Required<HostedWorkingContext>;
+      readonly controllerReservePercent?: number }
   | { readonly kind: "abort" }
   | { readonly kind: "delete" }
   | ({ readonly kind: "set_model" } & HostedWorkingContext)
@@ -90,6 +91,7 @@ export type HostedNativeCommand =
   | { readonly kind: "control_subagent"; readonly input: SubagentControlInput };
 export interface HostedNativeOpen {
   readonly workingContextTokens?: number;
+  readonly controllerReservePercent?: number;
   readonly runId: string;
   readonly nativeSessionId: string;
   readonly start: "create" | "resume";

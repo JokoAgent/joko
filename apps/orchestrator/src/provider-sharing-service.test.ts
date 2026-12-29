@@ -15,7 +15,10 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import type { AdapterContext, BackendAdapter, BackendDescriptor, CreateNativeSessionInput, EventPayload, NativeSessionBinding, PromptInput, ProviderModel } from "@joko/core";
 import { createPiAdapter } from "@joko/adapter-pi";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
-import { HostedAgentStore, OperationalStore, ProviderGroupUsageStore, type ProviderSharingMemberRecord } from "@joko/store";
+import { HostedAgentStore, OperationalStore, ProviderGroupStore, ProviderGroupUsageStore, type ProviderSharingMemberRecord } from "@joko/store";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader, type ProviderGroupQuotaReaderOptions } from "./provider-group-quota.js";
+import { TaskModelGroups } from "./task-model-groups.js";
 import { expect, it, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -41,6 +44,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
   readonly resolveSharedProvider?: HostedAgentRuntimeOptions["resolveSharedProvider"];
   readonly pluginEngine?: boolean;
   readonly observeWindow?: (tokens: number | undefined) => void;
+  readonly readSubscription?: ProviderGroupQuotaReaderOptions["readLocal"];
   readonly endpointPublicKey?: string;
   readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
@@ -55,7 +59,15 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
   database.upsertBackend({ id: backendId, adapterKind: "native-test", instanceGeneration: 1, displayName: "Provider host",
     health: "healthy", version: "1", installationState: "installed", authenticationState: "not_required",
     capabilities: new Map(), models, tools: [], diagnostics: [] });
+  const directory = new ProviderGroupDirectory({ sources: () => [{ key: "local", kind: "local", backendId, nativeBackendId: backendId,
+    providerId: "provider", nodeId: "node", displayName: "Computer", providerName: "Subscription", agentKind: "pi", available: true, brand: "openai",
+    remotelyEnabled: true, accessKind: "subscription", models, assertCurrent() {} }],
+    quotas: new ProviderGroupQuotaReader({ readLocal: options.readSubscription ?? (async () => undefined), readRemote: async () => undefined }),
+    running: () => 0, ownerGeneration: () => "owner" });
+  const groups = { directory, store: new ProviderGroupStore(database, "node"), taskModels: new TaskModelGroups({ directory, store: database,
+    ownerId: "node", ownerGeneration: () => "owner", modelEnabled: () => true, now: Date.now }) };
   const native = new HostedAgentRuntime({ store: database, root: join(root, "native"), artifactCapacityBytes: 1024 * 1024, connections,
+    ...(options.readSubscription && { providerGroups: () => groups }),
     ...(options.resolveSharedProvider && { resolveSharedProvider: options.resolveSharedProvider }),
     authenticateGuest: context => sharing.authenticateNative(context),
     factories: [{ backendId, providerIds: () => ["provider", "foreign-provider"], isolatedGuests: () => true,
@@ -112,7 +124,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
   const approve = async (requestId: string) => { sharing.decide(create(contract.DecideProviderShareRequestRequestSchema, { operationId: crypto.randomUUID(), requestId, approve: true })); await home.refresh(authority); return home.listReceived()[0]!; };
   const open = (runId: string): HostedAgentOpen => ({ runId, nativeSessionId: `native-${runId}`, start: "create", sessionId: "task", targetId: "workspace", generation: 1,
     backendId, providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false, workspace: { platform: process.platform as "win32" | "linux" | "darwin", shell: "bash", isGitRepository: false } });
-  return { root, database, connections, native, models, sharing, connect, authority, issue, apply, approve, open,
+  return { root, database, connections, native, models, groups, sharing, connect, authority, issue, apply, approve, open,
     home: () => home, secret: () => seenSecret, submits: () => submits, created: () => created, disposed: () => disposed, captured: () => captured,
     loseSubmit: () => { loseSubmit = true; }, unknownCleanup: (value: boolean) => { cleanupUnknown = value; }, beforeCreate: (value: (() => Promise<void>) | undefined) => { beforeCreate = value; },
     afterRead: (value: (() => Promise<void>) | undefined) => { afterRead = value; },
@@ -239,6 +251,45 @@ it("retains separate working and maximum capacities through the original shared 
     expect(f.home().received()[0]!.models[0]).toMatchObject({ key: { modelId: "model" }, contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n });
     await f.home().refresh(f.authority);
     expect(f.home().received()[0]!.models[0]).toMatchObject({ key: { modelId: "model" }, contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n });
+  } finally { await f.close(); }
+});
+
+it("protects the original host reserve on every native send and accepts only a stricter owner controller floor", async () => {
+  let left = 20;
+  const f = await fixture({ readSubscription: async member => ({ providerId: member.providerId, observedAt: Date.now(),
+    primaryWindow: { usedPercent: 100 - left, resetAt: Date.now() + 1_000, windowMinutes: 300 },
+    secondaryWindow: { usedPercent: 1, resetAt: Date.now() + 100_000, windowMinutes: 10_080 } }) });
+  try {
+    f.groups.taskModels.save(0n, [], { openai: 20 });
+    const raw = f.connect({ origin: "http://127.0.0.1:43210", endpointPublicKey: "ed25519:" + "a".repeat(64),
+      authorization: () => "Bearer private-owner-key", assertCurrent: () => {} });
+    const owner = new HostedAgentConnectClient(raw.native, () => {});
+    const providers = (await raw.native.getHostedAgentCatalog({ format: 1 })).backends[0]!.providers;
+    expect(providers[0]?.inheritedReservePercent).toBe(20);
+    expect(providers[1]?.inheritedReservePercent).toBeUndefined();
+    const set = async (percent?: number) => raw.native.updateHostedAgentSettings({ expectedRevision: f.native.settings.snapshot().revision,
+      update: { case: "providerReserve", value: { backendId: "native", providerId: "provider", percent } } });
+    const input = { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+    await owner.open({ ...f.open("owner-reserve"), controllerReservePercent: 10 }, signal());
+    await expect(owner.call("owner-reserve", "low", input, signal())).rejects.toMatchObject({ code: Code.Unavailable });
+    left = 21;
+    await expect(owner.call("owner-reserve", "high", { ...input, controllerReservePercent: 21 }, signal())).rejects.toMatchObject({ code: Code.Unavailable });
+    await owner.call("owner-reserve", "ready", input, signal());
+    await f.captured()!.emit({ type: "done", outcome: "completed" });
+    await set(0);
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const { client } = f.home().captureNative(received, "source");
+    const route = f.open("guest-reserve");
+    await client.open({ ...route, controllerReservePercent: 99 }, signal());
+    left = 1;
+    await client.call(route.runId, "ignored", { ...input, controllerReservePercent: 99 }, signal());
+    await f.captured()!.emit({ type: "done", outcome: "completed" });
+    await set(30);
+    await expect(client.call(route.runId, "cannot-lower", { ...input, controllerReservePercent: 0 }, signal())).rejects.toBeDefined();
+    expect(await client.call(route.runId, "read-only", { kind: "state" }, signal())).toMatchObject({ streaming: false });
+    await set();
+    left = 21;
+    await client.call(route.runId, "restored", input, signal());
   } finally { await f.close(); }
 });
 

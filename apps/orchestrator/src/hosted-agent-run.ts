@@ -59,6 +59,9 @@ export interface HostedAgentRunOptions {
   readonly assertCurrent: () => void;
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
   readonly workingContextTokens?: number;
+  readonly controllerReservePercent?: number;
+  readonly resolveReserve?: (providerId: string, controller?: number) => number | undefined;
+  readonly readReserve?: (selection: { providerId: string; modelId: string }, controller: number | undefined, signal: AbortSignal) => Promise<() => void>;
   readonly settleWorkingContext?: (selection: HostedWorkingContext) => number;
   readonly assertBudget?: (modelId: string, providerId?: string) => void;
   readonly usage?: {
@@ -299,6 +302,7 @@ export class HostedAgentRun {
       const target = { id: `hosted-target:${this.#storageKey}`, backendId: this.#adapter.id, displayName: "Hosted Agent", workspaceRoot: workspace, trusted: false, managed: true };
       this.#context = { sessionId: `hosted-session:${this.id}`, generation: retainedBinding?.generation ?? 1, backendInstanceGeneration: 1, target, hostedExecution: hosted,
         resolveModelWorkingContext: this.#windowResolver(this.#options),
+        resolveModelReservePercent: selection => this.#options.resolveReserve?.(selection.providerId, this.#initialReserve(selection)),
         ...(this.#persistentReadOnly ? { runtimePolicy: "review_read_only" as const, persistentReadOnly: "side_chat" as const } : {}),
         signal: this.#lifetime.signal, operationId: this.#options.runId, modelSelection: { providerId: this.#options.providerId, modelId: this.#options.modelId },
         emit: (event, metadata) => this.#emit(event, metadata, this.#options.runId),
@@ -553,6 +557,10 @@ export class HostedAgentRun {
     const bytes = Buffer.concat(parts);
     if (received !== blob.byteLength || createHash("sha256").update(bytes).digest("hex") !== blob.sha256) throw new Error("The Source input image failed integrity validation.");
     return bytes;
+  }
+  #initialReserve(selection: { providerId: string; modelId: string }): number | undefined {
+    return selection.providerId === this.#options.providerId && selection.modelId === this.#options.modelId
+      ? this.#options.controllerReservePercent : undefined;
   }
   #windowResolver(route: HostedWorkingContext): AdapterContext["resolveModelWorkingContext"] {
     const { providerId, modelId, workingContextTokens } = route;
@@ -859,6 +867,8 @@ export class HostedAgentRun {
   }
   async #send(id: string, command: Extract<HostedAgentCall, { kind: "send" }>, context: AdapterContext): Promise<null> {
     const adapter = this.#adapter!, selection = context.modelSelection!;
+    const controller = command.controllerReservePercent ?? this.#initialReserve(selection);
+    context = { ...context, resolveModelReservePercent: current => this.#options.resolveReserve?.(current.providerId, controller) };
     const disposition = command.input.disposition;
     const clientOnly = this.#options.localApplicationTools?.policy === "client-only"
       || this.#options.localApplication && !this.#options.workspace.mcpEnabled;
@@ -871,16 +881,19 @@ export class HostedAgentRun {
     } : command.input;
     const assertDispatchCurrent = () => {
       this.#assertCurrent();
-      if (this.#context?.generation !== context.generation || this.#navigating) throw new Error("The original native input owner changed.");
+      if (this.#context?.generation !== context.generation || this.#navigating || this.#context.modelSelection?.providerId !== selection.providerId
+        || this.#context.modelSelection.modelId !== selection.modelId) throw new Error("The original native input owner changed.");
       if (disposition === "prompt" && (this.#inputOperationId || this.#activeProvider)) throw new Error("A native input is still active.");
       this.#options.assertModelAllowed(selection.providerId, selection.modelId);
       this.#options.assertBudget?.(selection.modelId, selection.providerId);
     };
     if (command.durableFence && !adapter.sendWithDurableNativeDispatchFence) throw new Error("Hosted native dispatch fencing is unsupported.");
     assertDispatchCurrent();
+    const checkReserve = await this.#options.readReserve?.(selection, controller, context.signal);
+    assertDispatchCurrent(); checkReserve?.();
     if (this.#options.usage && !this.#usageTurn && !this.#activeProvider && disposition === "prompt") {
       const state = await adapter.inspectSession(this.#binding!, context);
-      assertDispatchCurrent();
+      assertDispatchCurrent(); checkReserve?.();
       if (!state.streaming && !state.compacting && state.pendingMessages === 0) {
         this.#lastUsage = state.usage;
         this.#usageObserved = false;
@@ -931,6 +944,7 @@ export class HostedAgentRun {
           this.#options.assertBudget?.(selection.modelId, selection.providerId);
         }
       }
+      checkReserve?.();
       await this.#inputBlobs.run(blobs, async () => {
         if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(prompt, context,
           preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));

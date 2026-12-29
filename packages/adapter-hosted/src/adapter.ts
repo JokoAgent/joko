@@ -368,7 +368,9 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
     const { backgroundCommandContinuation: _hostOnly, ...nativeInput } = prepared?.input ?? input;
     const selection = context.modelSelection;
     const workingContextTokens = selection && context.resolveModelWorkingContext?.(selection);
+    const reserve = selection && context.resolveModelReservePercent?.(selection);
     await this.#call(active, { kind: "send", input: nativeInput, durableFence: fence !== undefined,
+      ...(context.resolveModelReservePercent ? { controllerReservePercent: reserve ?? 0 } : {}),
       ...(selection && workingContextTokens !== undefined ? { workingContext: { ...selection, workingContextTokens } } : {}),
       ...(newGroupRound ? { newGroupRound: true } : {}) }, context, preparedFence);
   }
@@ -431,6 +433,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       const opened = await connection.client.open({ runId, nativeSessionId: saved.nativeSessionId, start, sessionId: context.sessionId, targetId: context.target.id,
         generation: context.generation, backendId: this.#options.source.backendId, providerId: selection.providerId, modelId: selection.modelId,
         workingContextTokens: context.resolveModelWorkingContext?.(selection),
+        controllerReservePercent: context.resolveModelReservePercent?.(selection),
         ...(creation?.name === undefined ? {} : { name: creation.name }), ...(groupSwitch === undefined ? {} : { groupSwitch }), ...(groupMember ? { groupMember: true } : {}),
         permissionMode: creation?.permissionMode ?? policy.permissionMode, fastMode: creation?.fastMode ?? policy.fastMode,
         ...((creation?.effort ?? policy.effort) === undefined ? {} : { effort: creation?.effort ?? policy.effort }), workspace }, context.signal);

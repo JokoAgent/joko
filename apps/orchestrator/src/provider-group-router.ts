@@ -4,7 +4,7 @@ import { ProviderGroupDirectory, type ProviderGroupDirectoryRequest, type Provid
 import { ProviderGroupLeases } from "./provider-group-leases.js";
 import { providerGroupMembersFull, providerGroupShortWindowTight, selectProviderGroupMember } from "./provider-group-scheduler.js";
 import { ProviderGroupUnavailableError, type ProviderGroupFailureDecision, type ProviderGroupFailureSignals } from "./provider-group-failure-policy.js";
-import { providerGroupRebalanceTarget } from "./provider-group-quota.js";
+import { belowQuotaReserve, providerGroupRebalanceTarget } from "./provider-group-quota.js";
 import { isLocalOpenAiPool } from "./local-openai-pool.js";
 
 export interface ProviderGroupAssignment {
@@ -22,6 +22,7 @@ export interface ProviderGroupRemoteRouterPort {
   cool(group: ProviderGroupKey, member: ProviderGroupMember, modelId: string, signals: ProviderGroupFailureSignals, decision: ProviderGroupFailureDecision): void;
 }
 export interface ProviderGroupPick extends ProviderGroupDirectoryRequest {
+  readonly reservePercent?: number;
   /** Local, read-only selection. Neither capacity nor ordering is consumed. */
   readonly preview?: boolean;
   readonly quotaRebalanceFrom?: string;
@@ -56,11 +57,11 @@ export class ProviderGroupRouter {
     previous?.assignment.release();
     this.#remoteSelections.set(key, { at: now, requestedModelId, assignment });
   }
-  takeRemoteSelection(deviceId: string, sessionId: string, profile: SessionRuntimeProfile, signal: AbortSignal): ProviderGroupHostedSelection | undefined {
+  takeRemoteSelection(deviceId: string, sessionId: string, profile: SessionRuntimeProfile, signal: AbortSignal, reservePercent?: number): ProviderGroupHostedSelection | undefined {
     const key = JSON.stringify([deviceId, sessionId, groupKey(profile)]), value = this.#remoteSelections.get(key);
     if (!value) return undefined;
     this.#remoteSelections.delete(key);
-    if (this.now() - value.at >= 30_000 || value.requestedModelId !== profile.modelId
+    if (this.now() - value.at >= 30_000 || value.requestedModelId !== profile.modelId || belowQuotaReserve(value.assignment.status.quota, reservePercent)
       || value.assignment.profile.effort !== profile.effort || value.assignment.profile.fastMode !== profile.fastMode) {
       value.assignment.release(); return undefined;
     }
@@ -90,7 +91,8 @@ export class ProviderGroupRouter {
         || input.pluginSwitch === true && input.profile.effort === "off" && status?.model?.thinkingLevels.length === 0;
       const exhaustedPlan = status?.localAccountKind === "subscription" && status.quota.limited;
       const eligibleAccount = !input.subscriptionPlanOnly || status?.localAccountKind === "subscription" && !exhaustedPlan;
-      return { id: member.key, exhaustedPlan, available: status?.available === true && eligibleAccount && speedSupported && effortSupported && !cooling.some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status?.model?.modelId)),
+      return { id: member.key, exhaustedPlan, available: status?.available === true && !belowQuotaReserve(status.quota, input.reservePercent)
+        && eligibleAccount && speedSupported && effortSupported && !cooling.some(row => row.memberKey === member.key && (row.modelId === undefined || row.modelId === status?.model?.modelId)),
         paused: member.paused && !(member.kind === "local" && input.ownTask), running: this.leases.count(member.key, status?.running), capacity: providerGroupCapacity(member), weight: member.weight,
         ...(status?.quota.urgency === undefined ? {} : { urgency: status.quota.urgency }), fiveHourTight: status?.quota.fiveHourTight === true, fiveHourLeft: status?.quota.fiveHourLeft,
         headroom: status?.quota.headroom,

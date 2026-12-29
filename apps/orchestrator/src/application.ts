@@ -3021,6 +3021,7 @@ export async function createOrchestratorApplication(
     } });
   sessionHost.installProviderGroupRuntime(providerGroups);
   hostedAgents.installEndpoint(createProviderGroupHostedEndpoint({ base: hostedAgents.host, runtime: providerGroups,
+    effectiveReserve: (principal, route, controller) => hostedAgents.effectiveReserve(principal, route, controller),
     root: join(config.dataDirectory, "hosted-agents"), assertSelection: (principal, input) => {
       const computer = hostedAgents.settings.captureComputer(), provider = hostedAgents.settings.captureProvider(input.backendId, input.providerId);
       const assertCurrent = () => { computer(); provider(); hostedAgents.assertGuestSelection(principal, input); }; assertCurrent(); return assertCurrent;

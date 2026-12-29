@@ -6,6 +6,21 @@ import { expect, it, vi } from "vitest";
 import { HostedAgentSourceAdapter, HostedNativeCapacityError, type HostedAgentSourceConnection, type HostedAgentSourceController, type HostedAgentSourceAdapterOptions } from "./adapter.js";
 import { HostedAgentConnectionPool } from "./connection-pool.js";
 
+it("keeps the shared task window separate from the current controller reserve on open and send", async () => {
+  const f = await fixture();
+  try {
+    const context = { ...f.context, resolveModelReservePercent: () => 10 };
+    const binding = await f.adapter.createSession({ target: context.target, providerId: "provider", modelId: "model",
+      fastMode: false, permissionMode: "ask" }, context);
+    expect(f.open.mock.calls[0]?.[0]).toMatchObject({ providerId: "provider", modelId: "model", controllerReservePercent: 10 });
+    await f.adapter.send({ text: "One", images: [], files: [], mentions: [], disposition: "prompt" },
+      { ...context, binding, operationId: "reserve", resolveModelReservePercent: () => 99 });
+    const command = f.call.mock.calls.at(-1)?.[2];
+    expect(command).toMatchObject({ kind: "send", controllerReservePercent: 99 });
+    expect(command).not.toHaveProperty("workingContext");
+  } finally { await f.cleanup(); }
+});
+
 it("binds the shared task window to its original selection on open, change, refresh and dispatch", async () => {
   const f = await fixture();
   try {
