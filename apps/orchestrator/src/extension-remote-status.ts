@@ -52,7 +52,9 @@ export function statusWatchControls(store: OperationalStore, extension: Extensio
     || extension.permissions.some(item => item.required && !item.granted)) throw new Error("Live status is not approved.");
   const ids = host.contributions.filter(item => item.liveStatus && (!input.remoteStatus || item.remoteSessions)).map(control => {
     const task = extensionControlSession(store, input.sessionId, extension, control, input.remoteStatus, true);
-    if (!task || task.worktree?.checkoutPending || !store.getTarget(task.targetId).descriptor.trusted
+    if (!task || task.worktree?.checkoutPending || task.derivationOrigin?.sideChat
+      || store.findCollaborationWorkerBySession(task.id) || store.findPendingSessionLifecycleCleanup(task.id)
+      || !store.getTarget(task.targetId).descriptor.trusted
       || BigInt(task.binding.generation) !== input.generation || control.position !== "statusbar" && control.position !== "statusbar.trailing")
       throw new Error("The original live status is unavailable.");
     return control.id;

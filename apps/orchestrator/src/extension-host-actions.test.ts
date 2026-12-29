@@ -9,7 +9,7 @@ import { expect, it, vi } from "vitest";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { ComposerTransfer } from "./extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
-import { extensionControlSession } from "./extension-remote-status.js";
+import { extensionControlSession, statusWatchControls } from "./extension-remote-status.js";
 import { ExtensionStatusSubscriptions } from "./extension-status-subscriptions.js";
 
 const request: ExtensionHostAction = { connectionId: "owner", extensionId: "extension", revision: 1n, sessionId: "task", generation: 1n,
@@ -137,6 +137,21 @@ it("resolves only the inspected tool and arguments under a current approved loca
       hostUi: { extensionEntry: "main", commands: [action], contributions: [{ ...action, options: [{ value: "one", label: "One" }] },
         { ...action, id: "dynamic", dynamicItems: true }] } } as unknown as ExtensionCatalogDescriptor;
     expect(resolveHostAction({ ...request, kind: "command" }, extension, store)).toMatchObject({ tool: "approved", args: { scope: "fixed" } });
+    const live: ExtensionCatalogDescriptor = { ...extension,
+      permissions: [...extension.permissions, { ...extension.permissions[0]!, id: "extension-host-ui-live-status" }],
+      hostUi: { ...extension.hostUi!, contributions: [{ id: "live", kind: "status", position: "statusbar", title: "Current", liveStatus: true }] } };
+    expect(statusWatchControls(store, live, request)).toEqual(["live"]);
+    for (const patch of [{ generation: 2n }, { revision: 2n }, { sessionId: "retired" }])
+      expect(() => statusWatchControls(store, live, { ...request, ...patch })).toThrow();
+    const currentTask = store.findSession("task")!;
+    vi.spyOn(store, "findSession").mockReturnValueOnce({ ...currentTask, descriptor: { ...currentTask.descriptor,
+      derivationOrigin: { ...currentTask.descriptor.derivationOrigin!, sideChat: true } } });
+    expect(() => statusWatchControls(store, live, request)).toThrow();
+    vi.spyOn(store, "findCollaborationWorkerBySession").mockReturnValueOnce({} as NonNullable<ReturnType<OperationalStore["findCollaborationWorkerBySession"]>>);
+    expect(() => statusWatchControls(store, live, request)).toThrow();
+    vi.spyOn(store, "findPendingSessionLifecycleCleanup").mockReturnValueOnce({} as NonNullable<ReturnType<OperationalStore["findPendingSessionLifecycleCleanup"]>>);
+    expect(() => statusWatchControls(store, live, request)).toThrow();
+    expect(statusWatchControls(store, live, request)).toEqual(["live"]);
     const selection = { ...action, id: "snippet", title: "Annotate", position: "message.selection" as const };
     const approved: ExtensionCatalogDescriptor = { ...extension,
       permissions: [...extension.permissions, { ...extension.permissions[0]!, id: EXTENSION_HOST_UI_CONTEXT_PERMISSION }],

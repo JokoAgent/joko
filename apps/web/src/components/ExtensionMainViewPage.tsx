@@ -91,6 +91,7 @@ export function ExtensionMainViewPage({
   const hostUiId = hostUi?.kind === "composerPet" ? undefined : hostUi?.id;
   const messageView = hostUi?.kind === "contribution" ? hostUi.messageView : undefined;
   const remoteStatus = hostUi?.kind === "contribution" ? hostUi.remoteStatus : undefined;
+  const statusSubscriptionId = hostUi?.kind === "contribution" ? hostUi.statusSubscriptionId : undefined;
   const pet = hostUiKind === "composerPet";
   const controllerOwner = JSON.stringify([liveController.state.activeProfile?.id, liveController.state.activeProfile?.serverId,
     liveController.state.activeProfile?.origin, liveController.state.activeProfile?.endpointPublicKey,
@@ -287,7 +288,7 @@ export function ExtensionMainViewPage({
       const extension = !entry || taskSessionId === undefined && !hostUiKind ? entry : { ...entry, library: undefined };
       const placement = hostUiKind === "composerPet" ? { kind: "composerPet" as const }
         : hostUiKind === undefined || hostUiId === undefined ? undefined : { kind: hostUiKind, id: hostUiId,
-          ...(messageView && { messageView }), ...(remoteStatus && { remoteStatus }) };
+          ...(messageView && { messageView }), ...(remoteStatus && { remoteStatus }), ...(statusSubscriptionId && { statusSubscriptionId }) };
       const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
         : placement?.kind === "page" ? taskSessionId === undefined && extension?.hostUi?.supportsTaskPages
         : placement?.kind === "command" ? extension?.hostUi?.commands?.some(item => item.commandId === hostUiId)
@@ -338,7 +339,7 @@ export function ExtensionMainViewPage({
       releaseSurface(surfaceRef.current);
     };
   }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration, selectedText, messageView,
-    remoteStatus?.controllerDeviceId, remoteStatus?.targetDeviceId, remoteStatus?.relationRevision, remoteStatus?.targetDeviceRevision,
+    statusSubscriptionId, remoteStatus?.controllerDeviceId, remoteStatus?.targetDeviceId, remoteStatus?.relationRevision, remoteStatus?.targetDeviceRevision,
     releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
 
   useEffect(() => {

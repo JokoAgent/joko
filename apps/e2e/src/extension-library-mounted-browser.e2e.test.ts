@@ -6,7 +6,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
   extensionAppearancePermission, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
-  EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, extensionMessagePermission,
+  EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_LIVE_STATUS_PERMISSION, extensionMessagePermission,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
@@ -746,9 +746,9 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
-  async function installPiHostViews(pi: RealPiSystemFixture, reading = false) {
+  async function installPiHostViews(pi: RealPiSystemFixture, reading = false, liveStatus = false) {
     const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading });
+    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading, liveStatus });
     const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
     const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
       const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
@@ -759,6 +759,7 @@ describe("mounted Extension Library main-view bridge", () => {
     const attemptId = (await plugin()).setup?.attemptId;
     if (!attemptId) throw new Error("Missing the Pi package setup.");
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
+      ...(liveStatus ? [EXTENSION_LIVE_STATUS_PERMISSION] : []),
       extensionMessagePermission("transform"),
       ...(reading ? [extensionAppearancePermission("reading"), extensionAppearancePermission("bodyFont"), extensionAppearancePermission("codeFont")] : []),
       EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
@@ -769,6 +770,54 @@ describe("mounted Extension Library main-view bridge", () => {
     const binding = await plugin();
     return { owner, binding, extensionId, attemptId, mutate };
   }
+
+  async function createPluginTask(owner: PairedClient, displayName: string) {
+    const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
+    }));
+    const result = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+      operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, displayName);
+    if (result?.state !== OperationState.SUCCEEDED) throw new Error(result?.error?.message ?? "Missing the original Pi task.");
+    return sessionIdFrom(result);
+  }
+
+  mountedIt("mounts approved host views with live task status, switches the original subscription and withdraws a visible page", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: () => ({ kind: "text", text: "Unexpected model request" }) });
+    try {
+      const { owner, binding, extensionId, attemptId, mutate } = await installPiHostViews(pi, false, true);
+      const first = await createPluginTask(owner, "First observed task"), second = await createPluginTask(owner, "Second observed task");
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(13_000);
+      await pairLibraryBrowser(page, pi, "#/tasks/" + first);
+      const bar = page.locator(".extension-host-statusbar");
+      const status = (id: string) => bar.getByText("Visible task " + id, { exact: true });
+      const open = bar.getByRole("button", { name: "View visible task", exact: true });
+      const dialog = page.getByRole("dialog", { name: "View visible task", exact: true });
+      const view = dialog.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await status(first).waitFor();
+      expect(await bar.getByText("Plugin connected", { exact: true }).count()).toBe(1);
+      expect(await bar.getByRole("button", { name: "Disabled task view" }).isDisabled()).toBe(true);
+      expect(await bar.getByText("Hidden task view", { exact: true }).count()).toBe(0);
+      await open.click();
+      await waitFor(() => view.textContent(), value => value === first, "first observed task in its approved page");
+      await page.goto(pi.baseUrl + "/#/tasks/" + second);
+      await status(second).waitFor();
+      expect(await status(first).count()).toBe(0);
+      await dialog.waitFor({ state: "detached" });
+      await open.click();
+      await waitFor(() => view.textContent(), value => value === second, "replacement task and its own status subscription");
+      await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: binding.revision, attemptId,
+        decision: { case: "enabled", value: false } } });
+      await dialog.waitFor({ state: "detached" });
+      await open.waitFor({ state: "detached" });
+      expect(await status(second).count()).toBe(0);
+      for (const sessionId of [first, second]) expect(pi.application.store.listRuns({ sessionId })).toHaveLength(0);
+    } finally { await browser?.close(); browser = undefined; await pi.close(); }
+  }, 120_000);
 
   mountedIt("mounts approved host views with independent reading and font styles on a real Pi reply", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
@@ -959,16 +1008,7 @@ describe("mounted Extension Library main-view bridge", () => {
       providerResponder: () => ({ kind: "text", text: answer }) });
     try {
       const { owner, binding, extensionId, attemptId, mutate } = await installPiHostViews(pi);
-      const createTask = async (displayName: string) => {
-        const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
-          backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
-        }));
-        const result = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
-          operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, displayName);
-        if (result?.state !== OperationState.SUCCEEDED) throw new Error(result?.error?.message ?? "No Pi task.");
-        return sessionIdFrom(result);
-      };
-      const source = await createTask("Original Pi answer"), alternate = await createTask("Alternate Pi task");
+      const source = await createPluginTask(owner, "Original Pi answer"), alternate = await createPluginTask(owner, "Alternate Pi task");
       const generation = BigInt(pi.application.store.getSession(source).descriptor.binding.generation);
       const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
         sendInputMutation(source, generation, "Display the original Pi answer")));

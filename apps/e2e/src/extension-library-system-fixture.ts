@@ -298,7 +298,7 @@ export function requireInstalledLibraryExtension(catalog: {
 }
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
-  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean;
+  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean;
     readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
@@ -362,6 +362,12 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               contributions: [
                 { id: "task-inspection", title: "Inspect this task", position: "composer.header", view: "task-view", inline: true },
                 { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" },
+                ...(options.liveStatus ? [
+                  { id: "current-label", title: "Waiting", position: "statusbar.trailing", kind: "status", liveStatus: true },
+                  { id: "current-page", title: "Open", position: "statusbar", kind: "button", view: "task-view", liveStatus: true },
+                  { id: "blocked-page", title: "Disabled task view", position: "statusbar", kind: "button", view: "task-view", liveStatus: true },
+                  { id: "hidden-page", title: "Hidden task view", position: "statusbar", kind: "button", view: "task-view", liveStatus: true }
+                ] : []),
                 { id: "task-menu-page", title: "Inspect this task from its menu", position: "session.menu", view: "task-view" },
                 { id: "settings-page", title: "Open package settings", position: "settings.section", view: "options" },
                 { id: "sidebar-page", title: "Open package section", position: "sidebar.section", view: "options" },
@@ -422,6 +428,16 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
       writeFile(join(runtime, "index.html"), '<script defer src="host.js"></script>'),
       writeFile(join(runtime, "host.js"), `
 const active = new Map();
+joko.onHostMessage(async message => {
+  if (message.type !== "ui-consumers" || !message.consumers.length) return;
+  const updates = message.consumers.map(({ id, ...target }) => {
+    const state = id === "current-label" ? { title: "Visible task " + target.sessionId }
+      : id === "current-page" ? { title: "View visible task" }
+      : id === "blocked-page" ? { disabled: true } : { visible: false };
+    return { id, target, state };
+  });
+  await joko.hostUi.publishStatus(updates);
+});
 joko.hostUi.registerItems("options-list", async ({ sessionId }) => {
   const { ok, result } = await joko.settings();
   if (!ok) throw new Error("Cannot read declared settings.");

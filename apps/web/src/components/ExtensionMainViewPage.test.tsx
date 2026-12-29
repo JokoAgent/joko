@@ -96,6 +96,37 @@ describe("Extension main view", () => {
     await render(false);
     expect(document.body.textContent).not.toContain("Dashboard task");
   });
+  it("binds a live status popover to its current subscription and closes the original page on renewal", async () => {
+    const extension: ExtensionCatalogEntryView = { ...readyExtension(EXTENSION_A, "Details"),
+      hostUi: { contributions: [{ contributionId: "detail", title: "Details", position: "statusbar", taskScoped: true,
+        inline: false, status: false, liveStatus: true, remoteSessions: true }] } };
+    const hostUi = { kind: "contribution" as const, id: "detail" };
+    const remoteStatus = { controllerDeviceId: "original", targetDeviceId: "peer", targetDeviceRevision: "4", relationRevision: "2" };
+    const surface = { ...mainViewSurface(extension), taskSessionId: "owner", purpose: "hostUi" as const, hostUi };
+    const open = vi.fn<NonNullable<AppController["openExtensionHostUi"]>>(async () => surface);
+    const close = vi.fn(async () => true);
+    const controller = controllerFor({ getExtension: vi.fn(async () => catalog(extension)),
+      openExtensionHostUi: open, closeExtensionMainView: close });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const render = async (statusSubscriptionId: string) => {
+      await act(async () => root.render(<ExtensionMainViewPage controller={controller} extensionId={extension.id} t={key => key}
+        navigationOpen={false} onOpenNavigation={() => undefined} onOpenIndependent={() => undefined}
+        hostRevision={extension.revision} taskSessionId="owner" hostUiSessionGeneration={5n}
+        hostUi={{ ...hostUi, remoteStatus, statusSubscriptionId }} />));
+      await settle();
+      expect(open).toHaveBeenLastCalledWith(extension.id, extension.revision, { ...hostUi, remoteStatus, statusSubscriptionId },
+        "owner", expect.anything(), 5n);
+    };
+    await render("first");
+    const first = open.mock.calls[0]![4]!;
+    expect(first.aborted).toBe(false);
+    await render("second");
+    expect(first.aborted).toBe(true);
+    expect(close).toHaveBeenCalledWith(surface.id);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])("sends a selected message once to the verified task frame only with separate context permission (%s)", async consent => {
     const body = { contributionId: "body", title: "Display", position: "message.body" as const, taskScoped: true,
       inline: false, status: false, match: { roles: ["assistant"] } };
