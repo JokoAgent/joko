@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
-import type { RemoteWorkspaceBinding } from "@joko/core";
+import type { NativeSessionBinding, RemoteWorkspaceBinding } from "@joko/core";
 import { asPiError, piError, redactManagedSecrets, type PiAdapterError } from "./errors.js";
 import {
   DEFAULT_PI_JSONL_RECORD_BYTES,
@@ -20,6 +20,8 @@ export interface PiProcessSpec {
 }
 
 export interface PiProcessHandle {
+  /** Persist the fresh identity on the original execution computer before the first turn. */
+  materializeFreshSession?(binding: NativeSessionBinding, signal: AbortSignal): Promise<void>;
   /** Confirm the control file reached the still-attached execution computer. */
   flushRuntimeControl?(signal: AbortSignal): Promise<void>;
   readonly stdin: Writable;
@@ -228,6 +230,10 @@ export class PiRpcTransport {
 
   get pid(): number | undefined {
     return this.#process.pid;
+  }
+
+  get materializeFreshSession(): PiProcessHandle["materializeFreshSession"] {
+    return this.#process.materializeFreshSession?.bind(this.#process);
   }
 
   async flushRuntimeControl(signal: AbortSignal): Promise<void> {

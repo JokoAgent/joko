@@ -876,6 +876,21 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     stagingPlans.length = 0;
     return new MappedRemotePiProcess({
       initialAttachment,
+      materializeFreshSession: async (session, signal) => {
+        const path = relative(localSessionRoot, session.opaqueRef);
+        if (!session.nativeSessionId || !canMirrorRemoteEntry(path) || !path.endsWith(".jsonl")
+          || path !== basename(session.opaqueRef) || session.generation !== runtimeGeneration) {
+          throw new Error("Remote Pi returned an invalid fresh Session identity.");
+        }
+        const content = Buffer.from(JSON.stringify({ type: "session", version: 3, id: session.nativeSessionId,
+          timestamp: new Date().toISOString(), cwd: canonicalWorkspace }) + "\n");
+        this.#assertNavigationTarget(targetId, binding);
+        await remoteSessionRequest(startupAuthority, binding, { action: "materialize", root: remoteSessions,
+          path: targetPaths.join(remoteSessions, path), cwd: canonicalWorkspace, nativeSessionId: session.nativeSessionId,
+          content: content.toString("base64") }, signal);
+        this.#assertNavigationTarget(targetId, binding);
+        startupAuthority.assertCurrent();
+      },
       reattach: async signal => {
         const assertTargetCurrent = () => {
           signal.throwIfAborted();
@@ -2385,6 +2400,7 @@ function assertStableLocalFile(left: Stats, right: Stats): void {
 
 interface MappedRemotePiProcessOptions {
   readonly initialAttachment: RemoteBridgeAttachment;
+  readonly materializeFreshSession: NonNullable<PiProcessHandle["materializeFreshSession"]>;
   readonly reattach: (signal: AbortSignal) => Promise<
     { readonly attachment: RemoteBridgeAttachment } | { readonly childAbsentFiles: RemoteFileTransportPort }
   >;
@@ -2441,11 +2457,11 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     this.#stdoutRewrite = new LineRewriteTransform(async (line) => {
       const files = this.#attachment?.files ?? this.#lastFiles;
       const budget = { files: 0, bytes: 0, directories: 0 };
-      if (line.includes(options.remoteSessionRoot)) {
+      if (line.includes(options.remoteSessionRoot) || line.includes(JSON.stringify(options.remoteSessionRoot).slice(1, -1))) {
         await syncRemotePiMirror(files, options.remoteSessionRoot, options.localSessionRoot, "sessions", budget);
       }
       const remoteArtifacts = remotePathsFor(options.remoteRuntime).join(options.remoteRuntime, "artifacts");
-      if (line.includes(remoteArtifacts)) {
+      if (line.includes(remoteArtifacts) || line.includes(JSON.stringify(remoteArtifacts).slice(1, -1))) {
         await syncRemotePiMirror(files, remoteArtifacts, resolve(options.localRuntime, "artifacts"), "artifacts", budget);
       }
       return rewriteProtocolLine(line, remoteToLocal);
@@ -2476,6 +2492,18 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
       // The independent broker request remains authoritative.
     }
     return true;
+  }
+
+  async materializeFreshSession(binding: NativeSessionBinding, signal: AbortSignal) {
+    const assertOriginal = () => {
+      signal.throwIfAborted();
+      if (this.#settled || this.#killRequested || this.#attachment !== this.#options.initialAttachment) {
+        throw new Error("The fresh Remote Pi Session lost its original attachment.");
+      }
+    };
+    assertOriginal();
+    await this.#options.materializeFreshSession(binding, signal);
+    assertOriginal();
   }
 
   async flushRuntimeControl(signal: AbortSignal) {

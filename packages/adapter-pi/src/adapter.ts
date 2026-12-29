@@ -1179,10 +1179,18 @@ export class PiBackendAdapter implements
         : undefined;
       // Starting with the parent avoids an extra fresh JSONL before the native transition.
       runtime = await this.#startRuntime(attachedBinding ?? parentBinding, profile, context, input.assertNativeCreationCurrent);
-      if (start.kind === "new" && start.parentNativeReference === undefined && context.target.remoteWorkspace === undefined) {
+      const remote = context.target.remoteWorkspace;
+      const materialize = runtime.transport.materializeFreshSession;
+      if (start.kind === "new" && start.parentNativeReference === undefined && (!remote || materialize)) {
+        if (remote && materialize) {
+          input.assertNativeCreationCurrent?.();
+          await materialize(runtime.binding, context.signal);
+          input.assertNativeCreationCurrent?.();
+        }
         const materialized = await this.#sessionStore.materializeFreshSession({
           binding: runtime.binding,
-          workspaceRoot: runtimeWorkspaceRoot(context.target)
+          workspaceRoot: runtimeWorkspaceRoot(context.target),
+          ...(remote && { remoteWorkspace: remote })
         });
         // Pi must reload the durable header before it tries its first exclusive JSONL write.
         runtime = await this.#confirmNativeSessionSwitch(runtime, materialized, context, false);
@@ -9184,8 +9192,8 @@ function sameRemoteWorkspace(
 
 function normalizedPosixAbsolutePath(value: string): boolean {
   if (
-    value.length === 0 || value.length > 16_384 || value !== value.trim() ||
-    !value.startsWith("/") || value.includes("\0") || /[\r\n]/u.test(value)
+    value.length === 0 || value.length > 16_384 ||
+    !value.startsWith("/") || /[\u0000-\u001f\u007f]/u.test(value)
   ) return false;
   if (value === "/") return true;
   return !value.split("/").some((segment, index) =>

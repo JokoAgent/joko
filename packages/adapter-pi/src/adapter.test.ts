@@ -1044,6 +1044,14 @@ describe("PiBackendAdapter", () => {
       remoteWorkspace: { ...peerBinding, controllerDeviceId: "windows-device" }
     })).rejects.toMatchObject({ publicError: { code: "PI_REMOTE_WORKSPACE_INVALID" } });
     expect(validateRemoteWorkspace).toHaveBeenCalledTimes(1);
+    for (const workspaceRoot of ["C:\\Joko\\Workspace ", "/workspace\t", "/workspace/../sibling"]) {
+      await expect(adapter.validateTarget({ ...peerTarget, remoteWorkspace: { ...peerBinding, workspaceRoot } }))
+        .rejects.toMatchObject({ publicError: { code: "PI_REMOTE_WORKSPACE_INVALID" } });
+    }
+    const literalPeerTarget = { ...peerTarget, remoteWorkspace: { ...peerBinding, workspaceRoot: "/project " } };
+    await adapter.validateTarget(literalPeerTarget);
+    expect(validateRemoteWorkspace).toHaveBeenCalledTimes(2);
+    expect(validateRemoteWorkspace).toHaveBeenLastCalledWith(literalPeerTarget);
     await adapter.dispose();
   });
   it("stages only selected Skills and their assets for an explicit paired Partner Home", async () => {
@@ -1782,6 +1790,45 @@ describe("PiBackendAdapter", () => {
     } finally {
       await restarted.dispose();
     }
+  });
+
+  it.each(["ready", "revoked", "retired"] as const)("persists a fresh empty remote Session on the original peer before its local mirror (%s)", async mode => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-empty-peer-"));
+    const target: TargetDescriptor = { id: "empty-peer", backendId: "pi", displayName: "Peer", workspaceRoot: home,
+      managed: true, trusted: true, remoteWorkspace: { kind: "ssh", hostTargetId: "host-target", hostId: "host", workspaceRoot: "/remote/project " } };
+    const context = makeContext(target, []);
+    let active!: ScriptedPiProcess;
+    let original = true;
+    const materialize = vi.fn(async (binding: NativeSessionBinding, signal: AbortSignal) => {
+      expect(signal.aborted).toBe(false);
+      expect(binding).toMatchObject({ opaqueRef: active.sessionFile, nativeSessionId: active.sessionId, generation: context.generation });
+      await expect(readFile(binding.opaqueRef)).rejects.toMatchObject({ code: "ENOENT" });
+      if (mode === "revoked") throw new Error("Peer storage revoked");
+      if (mode === "retired") original = false;
+    });
+    const adapter = createPiAdapter({ agentHome: home, sessionRoot: home,
+      versionProbe: async () => "pi 99.1.0", validateRemoteWorkspace: async () => undefined,
+      includeManagedSubagentTools: () => false,
+      processFactory: spec => {
+        active = new ScriptedPiProcess(spec, { skipInitialSessionWrite: true });
+        return Object.assign(active, { materializeFreshSession: materialize }) as unknown as PiProcessHandle;
+      } });
+    try {
+      const creating = adapter.createSession({ target, fastMode: false, permissionMode: "ask",
+        assertNativeCreationCurrent() { if (!original) throw new Error("Peer task retired"); } }, context);
+      if (mode === "ready") {
+        const binding = await creating;
+        const [header] = (await readFile(binding.opaqueRef, "utf8")).split("\n");
+        expect(JSON.parse(header!)).toMatchObject({ type: "session", id: binding.nativeSessionId, cwd: "/remote/project " });
+        expect(active.commands.filter(command => command.type === "switch_session")).toHaveLength(1);
+      } else {
+        await expect(creating).rejects.toThrow(mode === "revoked" ? "Peer storage revoked" : "Peer task retired");
+        await expect(readFile(active.sessionFile)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(active.commands.some(command => command.type === "switch_session")).toBe(false);
+      }
+      expect(materialize).toHaveBeenCalledOnce();
+      expect(active.commands.some(command => command.type === "prompt")).toBe(false);
+    } finally { await adapter.dispose(); }
   });
 
   it("materializes an empty fresh native Session before returning so restart can resume it", async () => {
