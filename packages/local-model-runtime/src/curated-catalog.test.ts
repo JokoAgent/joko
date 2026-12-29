@@ -9,6 +9,13 @@ const GIB = 1024 ** 3;
 
 describe("curated local model catalog", () => {
   it.each([
+    ["claude-opus-5-6", "anthropic/claude-opus-5-6"],
+    ["claude-sonnet-5-6", "anthropic/claude-sonnet-5-6"],
+    ["kimi-k3.2-flash", "moonshotai/kimi-k3.2-flash"],
+    ["k3.2-flash", "moonshotai/kimi-k3.2-flash"],
+    ["mimo-v2.5-tts", "xiaomi/mimo-v2.5-tts"],
+    ["mimo-v2.5-tts-voiceclone", "xiaomi/mimo-v2.5-tts-voiceclone"],
+    ["mimo-v2.5-tts-voicedesign", "xiaomi/mimo-v2.5-tts-voicedesign"],
     ["gpt-6.2-cyber", "openai/gpt-6.2-cyber"],
     ["gpt-6.3-astra", "openai/gpt-6.3-astra"],
     ["MiniMax-M4-Highspeed", "minimax/minimax-m4-highspeed"],
