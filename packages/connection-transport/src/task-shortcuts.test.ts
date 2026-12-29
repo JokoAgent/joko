@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { extensionCardPendingToProto, ExtensionCardTaskShortcutSchema } from "@joko/contracts";
 import { expect, it, vi, afterEach } from "vitest";
-import { TaskShortcutFeed, type TaskShortcutAccess, type TaskShortcutState, createTaskShortcutAccess } from "./task-shortcuts.js";
+import { TaskShortcutFeed, type TaskShortcutAccess, type TaskShortcutItem, type TaskShortcutState, createTaskShortcutAccess } from "./task-shortcuts.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: Error) => void;
@@ -10,7 +10,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const hint = create(ExtensionCardTaskShortcutSchema, { cardId: "card", actionId: "act", revision: "a".repeat(64), label: "Play", icon: "gamepad" });
+const item: TaskShortcutItem = { cardId: "card", actionId: "act", revision: "a".repeat(64), label: "Play", icon: "gamepad", pending: false };
+const hint = create(ExtensionCardTaskShortcutSchema, item);
 function mount(owner = new AbortController().signal, report?: (failure: string) => void) {
   const list = vi.fn<TaskShortcutAccess["list"]>().mockResolvedValue([hint]);
   const dispatch = vi.fn<TaskShortcutAccess["dispatch"]>().mockResolvedValue({ accepted: true, clickId: "click-id" });
@@ -26,10 +27,10 @@ it("delivers a private preview only to an opted-in owner and retires a late or r
   const pollShortcutPreview = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ active: false });
   const client = { listTaskShortcuts: vi.fn().mockResolvedValue({ shortcuts: [hint] }), dispatchTaskShortcut, pollShortcutPreview };
   const desktop = createTaskShortcutAccess(client, "task", owner.signal, current)!;
-  expect((await desktop.dispatch(hint, owner.signal)).preview).toBeUndefined();
+  expect((await desktop.dispatch(item, owner.signal)).preview).toBeUndefined();
   expect(dispatchTaskShortcut.mock.calls[0]![0]).not.toHaveProperty("supportsPreview");
   const mobile = createTaskShortcutAccess(client, "task", owner.signal, current, () => !owner.signal.aborted)!;
-  const data = await mobile.dispatch(hint, owner.signal);
+  const data = await mobile.dispatch(item, owner.signal);
   expect(dispatchTaskShortcut.mock.calls[1]![0]).toMatchObject({ supportsPreview: true });
   const read = data.preview!.poll("", owner.signal);
   data.preview!.close(); data.preview!.close();
@@ -39,7 +40,7 @@ it("delivers a private preview only to an opted-in owner and retires a late or r
     previewToken: "private", close: true });
   late.resolve({ active: true, html: "stale" });
   await expect(read).rejects.toThrow();
-  const original = await mobile.dispatch(hint, owner.signal);
+  const original = await mobile.dispatch(item, owner.signal);
   owner.abort();
   await expect(original.preview!.poll("original", new AbortController().signal)).rejects.toThrow();
   expect(pollShortcutPreview).toHaveBeenCalledTimes(2);
