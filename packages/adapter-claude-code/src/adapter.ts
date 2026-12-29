@@ -113,6 +113,7 @@ import { prepareClaudePrompt, type ClaudeInputResolvers, type PreparedClaudeProm
 import { claudeNativeDispatchFingerprint } from "./native-dispatch-fingerprint.js";
 import { portableClaudeTranscript, readClaudePortableTranscript, repairClaudeStoredTranscript, stageClaudePortableTranscript } from "./portable-transcript.js";
 import { extractClaudeMessageErrorText, isClaudeModelDenial } from "./projection.js";
+import { isUnparsedToolInput, LiveToolInputs } from "./unparsed-tool-input.js";
 import {
   loadedClaudeTextResources,
   snapshotClaudeTextResources,
@@ -483,6 +484,7 @@ interface ActiveTurn {
   readonly seenParentMessageIds: Set<string>;
   readonly seenToolStarts: Set<string>;
   readonly seenToolResults: Set<string>;
+  toolInputs: LiveToolInputs;
   readonly stream: PartialMessageBuffer;
   textStream?: { readonly blockId: string; readonly messageId: string } | null;
   textAssistant?: { readonly entryId: string; readonly messageId: string } | null;
@@ -2333,6 +2335,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       seenParentMessageIds: new Set(),
       seenToolStarts: new Set(),
       seenToolResults: new Set(),
+      toolInputs: new LiveToolInputs(MAX_TURN_IDENTITIES),
       stream: new PartialMessageBuffer(operationUuid(operationId)),
       steers: new Map(),
       stopping: false,
@@ -5116,6 +5119,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const envelope = record(message);
     if (stringValue(envelope?.["parent_tool_use_id"]) !== null && envelope?.["parent_tool_use_id"] !== null) return;
     if (record(envelope?.["event"])?.["type"] === "message_start") {
+      turn.toolInputs.beginRequest();
       if (turn.proseBeforeTool !== undefined) turn.textStream = undefined;
       await this.#settleNativeRetry(runtime, turn, "succeeded");
     }
@@ -5146,9 +5150,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await this.#settleNativeRetry(runtime, turn, "succeeded");
     runtime.nativeUsage.observeAssistant(envelope);
     runtime.modelUsageObserver.observeAssistant(envelope["message"]);
-    if (uuid !== undefined) turn.partnerLearningTurn?.observeNativeReply(uuid);
+    const filtered = turn.toolInputs.assistant(envelope);
+    const nativeMessage = record(filtered["message"]);
+    const nativeContent = nativeMessage?.["content"];
+    if (uuid !== undefined && (filtered === envelope || Array.isArray(nativeContent) && nativeContent.length > 0)) {
+      turn.partnerLearningTurn?.observeNativeReply(uuid);
+    }
     const error = stringValue(envelope["error"]);
-    const nativeMessage = record(envelope["message"]);
     if (envelope["parent_agent_id"] == null && nativeMessage?.["role"] === "assistant") {
       const stop = nativeMessage["stop_reason"];
       if (isProviderRefusalStop(stop) || isProviderRefusalError({ stop_details: nativeMessage["stop_details"] })) turn.parentRefusal = true;
@@ -5176,14 +5184,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       addBoundedIdentity(turn.seenParentMessageIds, nativeMessageId);
       turn.parentAssistantMessages += 1;
     }
-    const projected = this.#projection.assistant(message);
+    const projected = this.#projection.assistant(filtered);
     appendTurnBlocks(turn, projected.blocks);
     if (typeof envelope["parent_agent_id"] !== "string" && projected.blocks.some(block => block.kind === "text" && block.text.length > 0)) {
       turn.visibleParentText = true;
     }
     // Exact SDK identities attest calls privately. Display redaction can alter
     // both tool names and call IDs and must never decide native authority.
-    const nativeContent = nativeMessage?.["content"];
     if (Array.isArray(nativeContent) && typeof envelope["parent_agent_id"] !== "string") {
       turn.lastParentAssistantEmpty = nativeContent.every(value => {
         const block = record(value);
@@ -5261,10 +5268,11 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const uuid = stringValue(envelope["uuid"]);
     if (uuid !== undefined && turn.seenFrameUuids.has(uuid)) return;
     if (uuid !== undefined) addBoundedIdentity(turn.seenFrameUuids, uuid);
-    const projected = this.#projection.user(message, (nativeCallId) =>
+    const filtered = turn.toolInputs.user(envelope);
+    const projected = this.#projection.user(filtered, (nativeCallId) =>
       turn.nativeMcpToolCalls.get(nativeCallId)?.retainCompleteText === true
         ? Math.min(turn.context.artifactCapacityBytes, MAX_MCP_COMPLETE_TEXT_BYTES) : undefined);
-    const nativeContent = record(envelope["message"])?.["content"];
+    const nativeContent = record(filtered["message"])?.["content"];
     const localOutput = Array.isArray(nativeContent) && nativeContent.length === 1 ? record(nativeContent[0]) : undefined;
     const localText = typeof nativeContent === "string" ? nativeContent : localOutput?.["type"] === "text" ? localOutput["text"] : undefined;
     if (turn.manualCompaction && localText === "<local-command-stdout>Compaction canceled.</local-command-stdout>") {
@@ -5349,6 +5357,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     turn: ActiveTurn,
     envelope: Readonly<Record<string, unknown>>
   ): Promise<void> {
+    if (turn.toolInputs.ignored(envelope["tool_use_id"])) return;
     const callId = this.#projection.identifier(envelope["tool_use_id"], "unknown-tool");
     const name = this.#projection.identifier(
       envelope["tool_name"],
@@ -5440,9 +5449,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       && (turn.manualCompactionCancellation || nativeOutput === "Compaction canceled."
         || nativeOutput === "<local-command-stdout>Compaction canceled.</local-command-stdout>");
     let result = stoppedManualCompaction && projected.outcome === "completed" ? { ...projected, outcome: "aborted" as const } : projected;
-    const canObserveEmptyReply = result.outcome === "completed" && ordinaryReply;
     const parentProse = turn.blocks.filter(block => block.kind === "text").map(block => block.text).join("");
     const visibleParent = turn.visibleParentText === true || parentProse.length > 0 || (result.fallbackText?.length ?? 0) > 0;
+    if (ordinaryReply) result = turn.toolInputs.result(result, visibleParent);
+    const canObserveEmptyReply = result.outcome === "completed" && ordinaryReply;
     const emptyParent = canObserveEmptyReply && !visibleParent && turn.lastParentAssistantEmpty === true;
     const metered = projected.usage;
     const previous = runtime.lastUsage;
@@ -5605,6 +5615,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
     turn.blocks.splice(0);
     turn.stream.reset();
+    turn.toolInputs = new LiveToolInputs(MAX_TURN_IDENTITIES);
     turn.textStream = undefined;
     turn.textAssistant = undefined;
     turn.proseBeforeTool = undefined;
@@ -5697,7 +5708,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (rawDenials.length > MAX_TURN_BLOCKS) throw nativeEventLimit();
     for (const rawDenial of rawDenials) {
       const denial = record(rawDenial);
-      if (denial === undefined) continue;
+      if (denial === undefined || turn.toolInputs.ignored(denial["tool_use_id"]) || isUnparsedToolInput(denial["tool_input"])) continue;
       const callId = this.#projection.identifier(denial["tool_use_id"], "denied-tool");
       const name = this.#projection.identifier(denial["tool_name"], "Tool");
       if (!turn.seenToolStarts.has(callId)) {
@@ -6417,6 +6428,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   ): Promise<ClaudeSdkManagedAgentResult> {
     const query = child.query;
     if (query === undefined) throw new Error("The delegated Query was not created.");
+    let toolInputs = new LiveToolInputs(MAX_TURN_IDENTITIES);
     let identityConfirmed = false;
     let assistantError: string | undefined;
     let assistantErrorText: string | undefined;
@@ -6477,10 +6489,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         if (child.continuationTimer !== undefined) clearTimeout(child.continuationTimer);
         child.continuationTimer = undefined;
         text.splice(0);
+        toolInputs = new LiveToolInputs(MAX_TURN_IDENTITIES);
         assistantError = undefined;
         assistantErrorText = undefined;
       }
       if (type === "stream_event") {
+        if (record(envelope["event"])?.["type"] === "message_start") toolInputs.beginRequest();
         child.nativeUsage.observeStream(envelope, {
           fastMode: false, requestedAt: () => this.#now(),
           onChildRequest: (tool, id, prompt, output) =>
@@ -6490,6 +6504,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       if (type === "assistant") {
         child.nativeUsage.observeAssistant(envelope);
+        const filtered = toolInputs.assistant(envelope);
         const childError = stringValue(envelope["error"]);
         if (childError !== undefined) {
           assistantError = childError;
@@ -6497,7 +6512,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           continue;
         }
         const forwarded = managedChildFrame(child, envelope);
-        const projected = this.#projection.assistant(forwarded);
+        const projected = this.#projection.assistant(filtered);
         for (const block of projected.blocks) {
           if (block.kind !== "text" || block.text.length === 0) continue;
           projectedCharacters += block.text.length;
@@ -6538,7 +6553,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (queuedCount !== undefined && (!Number.isSafeInteger(queuedCount) || queuedCount !== 0)) {
         throw new Error("The delegated Result retained unowned queued input.");
       }
-      const projected = this.#projection.result(envelope, child.nativeUsage.observeResult(envelope), assistantError, assistantErrorText);
+      const nativeResult = this.#projection.result(envelope, child.nativeUsage.observeResult(envelope), assistantError, assistantErrorText);
+      const projected = toolInputs.result(nativeResult, text.length > 0 || !!nativeResult.fallbackText);
       const fallback = projected.fallbackText?.trim();
       const summary = fallback !== undefined && fallback.length > 0
         ? fallback
@@ -6879,6 +6895,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     input: Readonly<Record<string, unknown>>,
     options: ClaudeCanUseToolOptions
   ): Promise<ClaudePermissionResult> {
+    if (isUnparsedToolInput(input)) return { behavior: "deny", message: "The tool input is incomplete." };
     const turn = runtime.activeTurn;
     if (turn === undefined || !this.#isTurnCurrent(runtime, turn) || options.signal.aborted) {
       return { behavior: "deny", message: "The originating turn is no longer active." };

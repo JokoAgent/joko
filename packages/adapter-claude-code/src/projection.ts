@@ -16,7 +16,7 @@ import { claudeModelEstimate } from "./model-estimates.js";
 const MAX_DISPLAY_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 32 * 1024;
 const MAX_IDENTIFIER = 512;
-const MAX_NATIVE_CONTENT_BLOCKS = 256;
+export const MAX_NATIVE_CONTENT_BLOCKS = 256;
 const MAX_PENDING_STREAM_BLOCKS = 256;
 const TRUNCATION_MARKER = "\n[Truncated]";
 // Complex syntax waits for the full redactor. Only text before an unambiguous

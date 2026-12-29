@@ -11,6 +11,7 @@ import type {
   SubagentUsage
 } from "@joko/core";
 import { ProjectionLimitError, SafeProjection, finite, record, stringValue } from "./projection.js";
+import { LiveToolInputs } from "./unparsed-tool-input.js";
 
 const MAX_TASKS = 2_048;
 const MAX_PENDING_CHILD_FRAMES = 512;
@@ -67,6 +68,7 @@ interface NativeTaskRecord {
   readonly activity: SubagentActivityEntry[];
   readonly identityAliases: string[];
   readonly seenFrames: Set<string>;
+  readonly toolInputs: LiveToolInputs;
   readonly toolCalls: Map<string, {
     readonly name: string;
     readonly source: "ordinary" | "memory" | "ambiguous";
@@ -513,11 +515,19 @@ export class ClaudeNativeTaskProjection {
   #projectChild(task: NativeTaskRecord, frame: PendingChildFrame): readonly NativeTaskEmission[] {
     if (!activeState(task.state) && !task.terminalUpdatePending) return [];
     if (task.skipTranscript || task.excludedFromSubagents) return [];
-    task.isSubagent = true;
     if (this.#duplicateTaskFrame(task, frame.envelope)) return [];
-    if (frame.kind === "assistant") return this.#projectChildAssistant(task, frame);
-    if (frame.kind === "user") return this.#projectChildUser(task, frame);
-    return this.#projectChildToolProgress(task, frame);
+    if (frame.kind === "tool_progress") {
+      if (task.toolInputs.ignored(frame.envelope["tool_use_id"])) return [];
+      task.isSubagent = true;
+      return this.#projectChildToolProgress(task, frame);
+    }
+    const envelope = task.toolInputs[frame.kind](frame.envelope);
+    const content = record(envelope["message"])?.["content"];
+    if (envelope !== frame.envelope && Array.isArray(content) && content.length === 0) return [];
+    task.isSubagent = true;
+    return frame.kind === "assistant"
+      ? this.#projectChildAssistant(task, { ...frame, envelope })
+      : this.#projectChildUser(task, { ...frame, envelope });
   }
 
   #projectChildAssistant(
@@ -664,6 +674,7 @@ export class ClaudeNativeTaskProjection {
       activity: [],
       identityAliases: [publicId],
       seenFrames: new Set(),
+      toolInputs: new LiveToolInputs(MAX_TASK_TOOL_ENTRIES),
       toolCalls: new Map(),
       lastToolProgressSecond: new Map(),
       state: "running",

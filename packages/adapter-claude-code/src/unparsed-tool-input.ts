@@ -1,4 +1,4 @@
-import { record, stringValue } from "./projection.js";
+import { MAX_NATIVE_CONTENT_BLOCKS, ProjectionLimitError, record, stringValue, type ResultProjection } from "./projection.js";
 
 type Row = Record<string, unknown>;
 
@@ -20,6 +20,80 @@ export function isToolInputParseFailure(block: Row): boolean {
 function validationError(text: string, summary = false): boolean {
   const start = text.indexOf("InputValidationError:");
   return start !== -1 && (text.includes("could not be parsed as JSON", start) || summary && text.includes("JSON parse failed", start));
+}
+
+/** One parent turn or one native child owns the call IDs. An API request can
+ * end before the SDK sends the diagnostic for its last malformed block. */
+export class LiveToolInputs {
+  readonly #broken = new Map<string, string | undefined>();
+  readonly #sources = new Set<string>();
+  #interrupted = false;
+  #sawCall = false;
+
+  constructor(private readonly limit: number) {}
+
+  beginRequest(): void { this.#interrupted = false; }
+
+  ignored(id: unknown): boolean {
+    return typeof id === "string" && this.#broken.has(id);
+  }
+
+  assistant(envelope: Readonly<Row>): Readonly<Row> {
+    this.beginRequest();
+    const uuid = stringValue(envelope["uuid"]);
+    return this.#filter(envelope, block => {
+      if (block["type"] !== "tool_use") return true;
+      const id = stringValue(block["id"]);
+      if (!isUnparsedToolInput(block["input"])) {
+        this.#sawCall = true;
+        if (id) this.#broken.delete(id);
+        return true;
+      }
+      this.#interrupted = true;
+      if (id) {
+        this.#broken.set(id, uuid);
+        if (uuid) this.#sources.add(JSON.stringify([uuid, id]));
+        if (this.#broken.size > this.limit || this.#sources.size > this.limit) {
+          throw new ProjectionLimitError("The invalid tool input count exceeded its limit.");
+        }
+      }
+      return false;
+    });
+  }
+
+  user(envelope: Readonly<Row>): Readonly<Row> {
+    const source = stringValue(envelope["sourceToolAssistantUUID"]);
+    return this.#filter(envelope, block => {
+      const id = stringValue(block["tool_use_id"]);
+      if (!id || block["type"] !== "tool_result") return true;
+      const owner = source ?? this.#broken.get(id);
+      if (owner ? !this.#sources.delete(JSON.stringify([owner, id])) : !this.#broken.has(id)) return true;
+      if (this.#broken.get(id) === owner) this.#broken.delete(id);
+      return !isToolInputParseFailure(block);
+    });
+  }
+
+  result(projected: ResultProjection, visible: boolean): ResultProjection {
+    if (!this.#interrupted || (projected.outcome === "completed" ? visible || this.#sawCall
+      : projected.error?.code !== "CLAUDE_CODE_EXECUTION_FAILED")) return projected;
+    return { ...projected, outcome: "failed", error: {
+      code: "UPSTREAM_STREAM_INTERRUPTED", phase: "stream", retryable: false, stateMayHaveChanged: true,
+      message: "The model stream ended before the tool input was complete.",
+      recovery: "Check the last tool result before retrying the request."
+    } };
+  }
+
+  #filter(envelope: Readonly<Row>, keep: (block: Row) => boolean): Readonly<Row> {
+    const message = record(envelope["message"]);
+    const content = message?.["content"];
+    if (!Array.isArray(content)) return envelope;
+    if (content.length > MAX_NATIVE_CONTENT_BLOCKS) throw new ProjectionLimitError("The native message exceeded the content-block limit.");
+    const kept = content.filter(value => {
+      const block = record(value);
+      return block === undefined || keep(block);
+    });
+    return kept.length === content.length ? envelope : { ...envelope, message: { ...message, content: kept } };
+  }
 }
 
 /** Work only on freshly decoded entries. Removed rows retain their original

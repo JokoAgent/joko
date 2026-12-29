@@ -2092,7 +2092,7 @@ describe("ClaudeCodeAdapter", () => {
     }
   });
 
-  test("classifies the final Claude reply without exposing a delegated model denial to the parent", async () => {
+  test.each(["model denial", "interrupted tool"])("classifies the final Claude reply without exposing a delegated %s to the parent", async mode => {
     const managed = managedProviderFixture();
     const runtime = new FakeSdkRuntime({ initialFrameOverrides: { model: "configured-model", effort: "low" } });
     const adapter = adapterFor(runtime, { managedProviders: managed.port });
@@ -2108,9 +2108,18 @@ describe("ClaudeCodeAdapter", () => {
       await vi.waitFor(() => expect(runtime.queries).toHaveLength(2));
       const child = runtime.queries[1]!, id = child.params.options.sessionId!;
       const diagnostic = "API Error: 403 User not allowed to access model private-model";
-      child.push({ ...assistantMessage(id, randomUUID(), [{ type: "text", text: diagnostic }]), error: "authentication_failed" });
-      child.push({ ...resultMessage(id, { result: diagnostic, totalCostUsd: 0 }), is_error: true });
-      await expect(delegated).resolves.toMatchObject({ isError: true, text: expect.stringContaining("cannot access") });
+      if (mode === "model denial") {
+        child.push({ ...assistantMessage(id, randomUUID(), [{ type: "text", text: diagnostic }]), error: "authentication_failed" });
+        child.push({ ...resultMessage(id, { result: diagnostic, totalCostUsd: 0 }), is_error: true });
+      } else {
+        child.push(assistantMessage(id, randomUUID(), [
+          { type: "tool_use", id: "incomplete", name: "Read", input: { __unparsedToolInput: "private-model" } }
+        ]));
+        child.push(userToolResult(id, randomUUID(), "incomplete", "InputValidationError: private-model could not be parsed as JSON", true));
+        child.push(resultMessage(id, { result: "", totalCostUsd: 0 }));
+      }
+      await expect(delegated).resolves.toMatchObject({ isError: true,
+        text: expect.stringContaining(mode === "model denial" ? "cannot access" : "stream ended") });
       parent.push(resultMessage(binding.nativeSessionId!, { result: "Parent completed.", totalCostUsd: 0 }));
       await eventually(() => active.events.some(event => event.type === "done"));
       expect(active.events.at(-1)).toEqual({ type: "done", outcome: "completed" });
@@ -4965,6 +4974,53 @@ describe("ClaudeCodeAdapter", () => {
     expect(query.interruptCalls).toBe(0);
   });
 
+  test.each(["error", "empty", "recover", "fresh request", "valid read", "schema failure", "refusal", "denial", "ambiguous"] as const)(
+    "classifies the final Claude reply after an unparsed SDK tool input (%s)", async mode => {
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+      const adapter = adapterFor(runtime);
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      try {
+        const turn = contextFor(binding, { operationId: "broken-tool" });
+        await adapter.send(textPrompt("Check the output."), turn.context);
+        const query = runtime.queries[0]!, id = binding.nativeSessionId!;
+        const broken = { type: "tool_use", id: "read-id", name: "Read", input: { __unparsedToolInput: "private-fragment" } };
+        await expect(query.params.options.canUseTool("Read", broken.input, permissionOptions("broken", "read-id")))
+          .resolves.toMatchObject({ behavior: "deny" });
+        const parse = "InputValidationError: private-fragment could not be parsed as JSON";
+        query.push(streamEvent(id, { type: "message_start", message: { id: "bad", model: "model-a" } }));
+        query.push(streamEvent(id, { type: "content_block_start", index: 0, content_block: { ...broken, input: {} } }));
+        query.push(assistantMessage(id, "bad", [broken]));
+        query.push({ type: "tool_progress", uuid: randomUUID(), session_id: id, parent_tool_use_id: null,
+          tool_use_id: "read-id", tool_name: "Read", elapsed_time_seconds: 4 });
+        query.push(userToolResult(id, "diagnostic", "read-id", [{ type: "text", text: parse }], true));
+        if (mode === "fresh request") query.push(streamEvent(id, { type: "message_start", message: { id: "new", model: "model-a" } }));
+        if (mode === "recover") query.push(assistantMessage(id, "answer", [{ type: "text", text: "Recovered" }]));
+        if (mode === "valid read" || mode === "schema failure") {
+          query.push(assistantMessage(id, "good", [{ ...broken, input: { file_path: "report.log" } }]));
+          query.push(userToolResult(id, "actual", "read-id", mode === "valid read" ? "The log is intact" : "InputValidationError: missing file", mode === "schema failure"));
+        }
+        const forbidden = mode === "denial" || mode === "ambiguous";
+        const failed = mode === "error" || mode === "fresh request" || forbidden;
+        const result = mode === "denial" ? "User not allowed to access model" : mode === "ambiguous"
+          ? "You do not have access to the model" : failed ? "API Error: Server error mid-response." : "";
+        query.push({ ...resultMessage(id, { result, totalCostUsd: 0.02 }), is_error: failed,
+          ...(mode === "refusal" ? { stop_reason: "refusal" } : {}),
+          ...(forbidden ? { api_error_status: 403 } : {}) });
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        expect(JSON.stringify(turn.events)).not.toContain("private-fragment");
+        const actual = mode === "valid read" || mode === "schema failure";
+        const tools = turn.events.filter(event => event.type === "tool_start" || event.type === "tool_update" || event.type === "tool_result");
+        expect(tools.map(event => event.type)).toEqual(actual ? ["tool_start", "tool_result"] : []);
+        if (actual) expect(tools[1]).toMatchObject({ isError: mode === "schema failure",
+          output: mode === "valid read" ? "The log is intact" : "InputValidationError: missing file" });
+        const code = mode === "fresh request" ? "CLAUDE_CODE_EXECUTION_FAILED" : mode === "refusal" ? "CONTENT_POLICY"
+          : mode === "denial" ? "CLAUDE_CODE_MODEL_ACCESS_DENIED"
+          : mode === "error" || mode === "empty" || mode === "ambiguous" ? "UPSTREAM_STREAM_INTERRUPTED" : undefined;
+        expect(turn.events.filter(event => event.type === "error").map(event => event.error.code)).toEqual(code ? [code] : []);
+        expect(turn.events.at(-1)).toMatchObject({ outcome: code ? "failed" : "completed" });
+      } finally { await adapter.closeSession(binding, contextFor(binding).context); }
+    });
+
   test.each(["thinking", "refusal", "zero", "result tail", "different result"] as const)(
     "classifies the final Claude reply and preserves the native result tail (%s)", async mode => {
       const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
@@ -5610,6 +5666,11 @@ describe("ClaudeCodeAdapter", () => {
     const query = runtime.queries[0]!;
     const toolId = "agent-child-before-notification";
     query.push(assistantMessage(nativeSessionId, "parent-delegation", [{ type: "tool_use", id: toolId, name: "Agent", input: { prompt: "Inspect" } }]));
+    query.push(childAssistantMessage(nativeSessionId, "child-incomplete", toolId, [
+      { type: "tool_use", name: "Read", id: "child-call", input: { __unparsedToolInput: "discarded child fragment" } }
+    ], "child-model"));
+    query.push(childUserToolResult(nativeSessionId, "invalid-child-input", toolId, "child-call",
+      "InputValidationError: discarded child fragment could not be parsed as JSON", true));
     query.push(childAssistantMessage(nativeSessionId, "buffered-child-answer", toolId, [{ type: "text", text: "Child answer" }], "child-model"));
     query.push({ ...taskNotification(nativeSessionId, "native-child-result", toolId, {
       status: "completed", summary: "Child finished", outputFile: "", totalTokens: 1, toolUses: 0, durationMs: 1
@@ -5619,6 +5680,7 @@ describe("ClaudeCodeAdapter", () => {
     const transcript = active.events.filter((event) => event.type === "subagent_transcript").map((event) => event.entry);
     expect(transcript.map((entry) => entry.role)).toEqual(["parent", "subagent", "system"]);
     expect(transcript[1]?.content).toBe("Child answer");
+    expect(JSON.stringify(active.events)).not.toContain("discarded child fragment");
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
