@@ -7658,7 +7658,8 @@ export class MobileClient {
         if (initial) await this.reconcile(epoch);
       } catch (error) {
         if (!current() || signal.aborted) return;
-        const revoked = isRevoked(error) || (error as { code?: number })?.code === Code.NotFound;
+        const code = (error as { code?: number })?.code;
+        const revoked = isRevoked(error) || code === Code.NotFound || code === Code.PermissionDenied;
         this.#set({ status: "offline", liveStatus: "paused", error: revoked
           ? "Access to this shared task ended. Return to Shared tasks to reconnect or leave."
           : message(error), ...(revoked ? { detail: undefined, live: [], older: [], window: undefined } : {}) });

@@ -3188,6 +3188,29 @@ describe("shared task source on the native task client", () => {
     expect(value.invoke.mock.calls[2]?.[2].operationId).toBe(value.invoke.mock.calls[1]?.[2].operationId);
     expect(network.submit).not.toHaveBeenCalled(); expect(network.getOperation).not.toHaveBeenCalled();
   });
+  it("retires a denied shared task after a temporary outage without retiring Home", async () => {
+    const value = sharedFixture(), instance = client(fakeNetwork(), memoryStorage(credential).storage);
+    await instance.start();
+    vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);
+    vi.useFakeTimers();
+    await instance.openJoinedTask(value.joined);
+    const original = instance.state.detail;
+    expect(original?.server?.serverId).toBe("remote-node");
+    value.events.mockRejectedValueOnce(new ConnectError("Network lost.", Code.Unavailable));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(instance.state.status).toBe("offline");
+    expect(instance.state.detail).toBe(original);
+    value.events.mockRejectedValueOnce(new ConnectError("Membership removed.", Code.PermissionDenied));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(instance.state.detail).toBeUndefined();
+    expect(instance.state.error).toContain("Access to this shared task ended");
+    expect(instance.state.activeProfileId).toBe(credential.profileId);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(value.events).toHaveBeenCalledTimes(2);
+    await instance.select();
+    expect(instance.state.taskSource?.kind).toBe("own");
+    expect(instance.state.status).toBe("connected");
+  });
   it("retires a late finite event read when returning to the owned directory", async () => {
     const value = sharedFixture(), instance = client(fakeNetwork(), memoryStorage(credential).storage);
     await instance.start(); vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);

@@ -538,14 +538,26 @@ export class TaskSharingHome {
     const signal = leaving ? auth.signal : AbortSignal.any([auth.signal, lifetime.signal]);
     const current = () => {
       auth.assertCurrent();
-      if (this.#closed || this.#joined.get(joinId) !== stored) throw unavailable();
+      if (this.#closed) throw unavailable();
+      if (this.#joined.get(joinId) !== stored) {
+        // A concurrent read can confirm revocation and archive the membership
+        // before this request observes the lifetime cancellation.
+        const latest = this.#storedJoined(joinId);
+        if (latest?.credentialReference === stored.credentialReference && isClosedJoin(this.#readJoined(latest))) {
+          throw new ConnectError("The shared task access has ended.", Code.PermissionDenied);
+        }
+        throw unavailable();
+      }
       if (!leaving && this.#leaveInProgress(joinId)) {
         throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
       }
       signal.throwIfAborted();
     };
     current();
-    const remote = this.#remote(joined.share!.hostOrigin, stored.endpointPublicKey); await remote.verify(joined.share!.hostServerId, signal); current();
+    const remote = this.#remote(joined.share!.hostOrigin, stored.endpointPublicKey);
+    try { await remote.verify(joined.share!.hostServerId, signal); }
+    catch (error) { current(); throw error; }
+    current();
     const secret = this.options.vault.open(stored.sealed, stored.credentialReference);
     const scope = create(contract.TaskShareScopeSchema, contract.scopeForJoinedTask(joined));
     let result: T;

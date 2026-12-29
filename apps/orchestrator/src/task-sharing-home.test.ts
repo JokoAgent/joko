@@ -456,6 +456,32 @@ describe("TaskSharingHome", () => {
     await expect(home.snapshot(joinId, auth)).resolves.toBeDefined();
     expect(value.invoke).toHaveBeenCalledTimes(2); await home.dispose();
   });
+  it.each(["verification", "read"])("denies a late %s after a concurrent request confirmed membership revocation", async phase => {
+    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("join-operation", invitation, "Guest", auth), joinId = joined!.joinId;
+    const reading = pause(), release = pause(), snapshot = value.snapshot.getMockImplementation()!;
+    if (phase === "verification") value.verify.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      throw new ConnectError("Cancelled", Code.Canceled);
+    });
+    else value.snapshot.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      return snapshot();
+    });
+    const earlier = home.snapshot(joinId, auth);
+    try {
+      await reading.promise;
+      value.snapshot.mockRejectedValue(new ConnectError("Membership removed.", Code.PermissionDenied));
+      await expect(home.snapshot(joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(home.list().joined[0]?.status).toBe("revoked");
+      release.resolve();
+      await expect(earlier).rejects.toMatchObject({ code: Code.PermissionDenied });
+      await expect(home.snapshot(joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(value.snapshot).toHaveBeenCalledTimes(phase === "verification" ? 2 : 3);
+    } finally { release.resolve(); await home.dispose(); }
+  });
   it("locally leaves confirmed revoked membership without opening its credential or sending a Host mutation", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     const joined = await home.join("join-operation", invitation, "Guest", auth), joinId = joined.joined!.joinId;
