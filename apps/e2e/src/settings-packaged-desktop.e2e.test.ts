@@ -13,7 +13,7 @@ import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { type DesktopLocalAsrApi, VoiceInputState, VoiceInputTerminalOutcome } from "@joko/contracts";
-import { buildMenubarView, capabilityNames, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
+import { buildMenubarView, capabilityNames, partnerPortraitSvg, portraitLooks, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
   OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
   TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
@@ -22,7 +22,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
 import { withExternalHistoryProductFixture } from "./external-history-product-fixture.js";
-import { verifyPartnerImport } from "./partner-import-product.js";
+import { verifyBundledPartner, verifyPartnerImport } from "./partner-import-product.js";
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, startLocalProvider, type CapturedProviderRequest } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
@@ -93,6 +93,73 @@ afterEach(async ({ task }) => {
     }
   }
 }, 90_000);
+
+packagedIt("suggests a distinct initial portrait and reopens the configured bundled partner in the original window", {
+  timeout: 150_000
+}, async () => {
+  const host = await RealPiSystemFixture.start({ enableInternalServer: true });
+  try {
+    const manager = await host.pair("Desktop partner owner");
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, host);
+    const directory = async () => {
+      await page.evaluate(() => { location.hash = "/partners"; });
+      await page.locator(".partners-page .route-header").waitFor();
+    };
+    await directory();
+    const heading = page.locator(".partners-page .route-header");
+    const suggestion = async () => {
+      await heading.getByRole("button", { name: "Invite partner", exact: true }).click();
+      const invite = page.getByRole("dialog", { name: "Invite a partner", exact: true });
+      const selected = invite.locator(".partner-avatar-picker button.is-selected img");
+      await selected.waitFor({ state: "visible" });
+      await selected.evaluate(image => (image as HTMLImageElement).decode());
+      const avatar = await selected.getAttribute("src");
+      await invite.getByRole("button", { name: "Customize avatar", exact: true }).click();
+      const studio = page.getByRole("dialog", { name: "Avatar Studio", exact: true });
+      const poses = studio.locator(".portrait-studio__pair img");
+      await poses.nth(1).waitFor({ state: "visible" });
+      const pair = await poses.evaluateAll(images => Promise.all(images.map(async element => {
+        const image = element as HTMLImageElement;
+        await image.decode();
+        return image.getAttribute("src");
+      })));
+      expect(pair).toHaveLength(2);
+      expect(pair[0]).toBe(avatar);
+      expect(pair[1]).not.toBe(avatar);
+      await studio.locator(".modal__actions").getByRole("button", { name: "Cancel", exact: true }).click();
+      await invite.getByRole("button", { name: "Cancel", exact: true }).click();
+      await invite.waitFor({ state: "hidden" });
+      return pair.map(uri => decodeURIComponent(uri!.slice(uri!.indexOf(",") + 1)));
+    };
+    const first = await suggestion();
+    expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(0);
+    await heading.getByRole("button", { name: "Discover partners", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Discover partners", exact: true });
+    const cards = dialog.locator(".partner-discovery__list > article");
+    await cards.nth(9).waitFor({ state: "visible" });
+    expect(await cards.count()).toBe(10);
+    const names = dialog.locator(".partner-discovery__name");
+    const firstName = await names.first().innerText();
+    await names.first().click();
+    const { row } = await verifyBundledPartner(page, host, manager, firstName, async () => {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await directory();
+    });
+    expect(new URL(page.url()).hash).toBe(`#/tasks/${encodeURIComponent(row.canonicalSessionId!)}`);
+    expect(host.providerRequests).toHaveLength(0);
+    await directory();
+    const next = await suggestion();
+    const avatar = row.avatar?.value;
+    if (avatar?.case !== "presetId") throw new Error("Missing the bundled partner portrait.");
+    for (const [index, closeUp] of [false, true].entries()) {
+      expect(first[index]).toBe(partnerPortraitSvg(portraitLooks[0]!.id, closeUp));
+      expect(next[index]).not.toBe(partnerPortraitSvg(avatar.value, closeUp));
+    }
+    expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(1);
+  } finally { await host.close(); }
+});
 
 packagedIt("opens the original partner with the chosen portrait, a private review file and a paused routine", { timeout: 150_000 }, async () => {
   await verifyPartnerImport(undefined, async source => {

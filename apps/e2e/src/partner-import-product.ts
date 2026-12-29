@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GROK_BOT_EXPORT_CHUNK_BYTES, PermissionMode } from "@joko/contracts";
 import type { Page } from "playwright-core";
 import { expect } from "vitest";
+import { waitFor } from "./fixture.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 export async function verifyPartnerImport(webDirectory: string | undefined, connect: (fixture: RealPiSystemFixture) => Promise<Page>) {
@@ -102,4 +104,73 @@ export async function verifyPartnerImport(webDirectory: string | undefined, conn
     try { await fixture?.close(); }
     finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
   }
+}
+
+export async function verifyBundledPartner(
+  page: Page,
+  fixture: RealPiSystemFixture,
+  manager: Awaited<ReturnType<RealPiSystemFixture["pair"]>>,
+  firstName: string,
+  reopenDirectory: () => Promise<void>,
+  evidence?: string
+) {
+  const discover = page.locator(".partners-page .route-header").getByRole("button", { name: "Discover partners", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Discover partners", exact: true });
+  await dialog.locator(".partner-discovery__identity").getByRole("button", { name: "Invite", exact: true }).click();
+  await page.getByRole("dialog").getByRole("checkbox", { name: /Use shared partner defaults/u }).uncheck();
+  const primary = page.getByRole("dialog").getByRole("combobox", { name: "Primary model", exact: true });
+  await primary.waitFor({ state: "visible", timeout: 60_000 });
+  const [installedProfile] = (await manager.clients.partner.listPartners({})).partners;
+  if (!installedProfile) throw new Error("Missing installed partner.");
+  expect(installedProfile.displayName).toBe(firstName); expect(installedProfile.canonicalSessionId).toBeUndefined();
+  expect(installedProfile.capabilities?.modelChain).toEqual([]);
+  expect(fixture.application.store.listSessions({ targetId: installedProfile.homeTargetId })).toHaveLength(0);
+  const installedRoutines = fixture.application.partnerRoutines!.engine.list(installedProfile.partnerId).filter(routine => !routine.builtin);
+  expect(installedRoutines).toHaveLength(1); expect(installedRoutines[0]!.enabled).toBe(false);
+  if (evidence) await page.screenshot({ path: join(evidence, "discovery-installed-model-pending-800.png"), fullPage: true, animations: "disabled" });
+  const modelSaved = page.waitForResponse(response => response.url().endsWith("/joko.v1.PartnerService/UpdatePartner") && response.status() === 200);
+  await primary.click(); await page.getByRole("option", { name: /Joko real Pi E2E model/u }).click(); await modelSaved;
+  const row = await waitFor(async () => (await manager.clients.partner.listPartners({})).partners[0],
+    partner => !!partner?.canonicalSessionId, "the explicitly configured Partner task", 60_000);
+  if (!row?.canonicalSessionId) throw new Error("Missing configured partner.");
+  const packages = await waitFor(() => fixture.application.partnerImports!.packages("en", { ownerKey: "evidence", assertCurrent() {} }),
+    entries => entries.find(entry => entry.packageId === "engineer-bot")?.installation?.canonicalSessionId === row.canonicalSessionId,
+    "the original package receipt runtime projection");
+  const saved = packages.find(entry => entry.packageId === "engineer-bot")?.installation;
+  if (!saved) throw new Error("Missing the durable installation receipt.");
+  expect(saved).toMatchObject({ saved: true, status: "complete", partnerId: row.partnerId });
+  const routines = fixture.application.partnerRoutines!.list(row.partnerId);
+  expect(routines).toEqual(installedRoutines);
+  expect(fixture.application.store.listRuns({ sessionId: row.canonicalSessionId! })).toHaveLength(0);
+  const welcomeId = `import-message-${createHash("sha256").update(JSON.stringify([row.canonicalSessionId, `package-welcome-${saved.requestId}`])).digest("hex")}`;
+  await waitFor(async () => {
+    const event = fixture.application.store.findEvent(welcomeId);
+    if (event !== undefined) return { eventId: event.id };
+    const receipt = await fixture.application.partnerImports!.waitForRequest(saved.requestId);
+    return { status: receipt.status, canonicalSessionId: receipt.canonicalSessionId,
+      checks: receipt.checks.map(({ entryId, status, message }) => ({ entryId, status, message })) };
+  }, observation => observation.eventId === welcomeId, "the once-only package opening", 15_000);
+  await fixture.application.partnerImports!.recover(); await fixture.application.partnerImports!.recover();
+  expect(fixture.application.store.listEvents({ sessionId: row.canonicalSessionId!, limit: 100 }).filter(event => event.id === welcomeId)).toHaveLength(1);
+  const configuredWorkspace = page.getByRole("dialog");
+  // The service receipt can precede the browser's autosave completion. Wait
+  // for that exact saved model before exercising the modal's leave guard.
+  await waitFor(() => configuredWorkspace.getByRole("tab", { name: "Activity", exact: true }).getAttribute("aria-selected"),
+    selected => selected === "true", "the configured Partner workspace projection", 30_000);
+  await configuredWorkspace.getByRole("tab", { name: "Profile settings", exact: true }).click();
+  await configuredWorkspace.locator(".partner-editor__status").getByText("Saved", { exact: true }).waitFor({ state: "visible" });
+  expect(await primary.textContent()).toContain("Joko real Pi E2E model");
+  await configuredWorkspace.press("Escape"); await configuredWorkspace.waitFor({ state: "hidden" });
+  await reopenDirectory();
+  const navigationScrim = page.locator(".panel-scrim--navigation");
+  if (await navigationScrim.isVisible()) await page.locator(".sidebar").getByRole("button", { name: "Close navigation", exact: true }).click();
+  await discover.click();
+  const installed = dialog.locator(".partner-discovery__list > article").filter({ hasText: firstName });
+  await installed.getByRole("button", { name: "Open partner", exact: true }).click();
+  await waitFor(async () => page.url(), url => url.includes("#/tasks/"), "the original Partner task");
+  expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(1);
+  return {
+    row, packageCount: packages.length, requestId: saved.requestId,
+    installationStatus: saved.status, welcomeId, installedRoutines
+  };
 }
