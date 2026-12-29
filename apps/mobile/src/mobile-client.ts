@@ -12522,7 +12522,7 @@ export class MobileClient {
     } : undefined;
     return { ownerKey, ...(favorites ? { favorites } : {}), list: async (signal: AbortSignal) => {
       assertCurrent(signal);
-      const catalog = await this.network.listTaskModelGroups!(credential, signal);
+      const catalog = await this.network.listTaskModelGroups!(credential, signal, true);
       assertCurrent(signal);
       return catalog;
     }, preview: async (choice: MobileTaskModelGroupChoice, hasImages: boolean, signal: AbortSignal) => {

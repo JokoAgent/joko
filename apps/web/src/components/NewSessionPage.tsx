@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { useSubscriptionQuotas } from "./use-subscription-quotas.js";
 import { automaticTaskProviderGroupPrefix, checkPairedDraftRoundTrip, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
 import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { decodeWebDraft, encodeNewComposerDraft } from "../paired-composer-draft.js";
@@ -897,7 +898,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   useEffect(() => {
     if (controller.state.connectionState !== "connected" || !taskModelsApi || !taskModelGroupsAllowed) return;
     const request = new AbortController();
-    void taskModelsApi.list(request.signal).then(value => {
+    void taskModelsApi.list(request.signal, false, true).then(value => {
       if (!request.signal.aborted) setTaskModelGroupList({ scope: taskModelGroupScope, value });
     }).catch(() => {
       if (!request.signal.aborted) setTaskModelGroupList(undefined);
@@ -905,6 +906,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     return () => request.abort();
   }, [controller.state.connectionState, taskModelsApi, taskModelGroupsAllowed, taskModelGroupScope]);
   const groupList = taskModelGroupsAllowed && taskModelGroupList?.scope === taskModelGroupScope ? taskModelGroupList.value : undefined;
+  const quotaLabels = useSubscriptionQuotas(controller.state.connectionState === "connected" ? groupList?.quotas : undefined, controller.state.effectiveLocale);
   const selectableGroups = groupList && selectableTaskModelGroupConfig(groupList)?.groups;
   const targetModelGroup = selectableGroups?.find(group => group.groupId === taskModelGroupId);
   const selectedGroupId = targetModelGroup?.groupId ?? (groupList?.config && taskModelGroupId?.startsWith(automaticTaskProviderGroupPrefix) ? taskModelGroupId : undefined);
@@ -3935,7 +3937,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   }}>
                   <option value="">{t("modelGroups.exact")}</option>
                   {selectedGroupId && !targetModelGroup && <option value={`group:${selectedGroupId}`}>{groupPreview?.groupName || selectedGroupId}</option>}
-                  {selectableGroups?.map(group => <option key={group.groupId} value={`group:${group.groupId}`}>{group.name}</option>)}
+                  {selectableGroups?.map(group => <option key={group.groupId} value={`group:${group.groupId}`}>
+                    {[group.name, quotaLabels.get(group.groupId)].filter(Boolean).join(" · ")}</option>)}
                   <option value="manage">{t("modelGroups.manage")}</option>
                 </select>}
                 {execution.modelSwitchSupported && <ModelPicker
@@ -3944,7 +3947,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   ownerId={pickerOwnerId}
                   favoriteSettings={snapshot.settings.modelFavorites}
                   taskGroups={selectableGroups && groupRevision !== undefined && snapshot.settings.modelFavorites.modelGroupIds
-                    ? { choices: selectableGroups.map(group => ({ id: group.groupId, name: group.name })), revision: groupRevision,
+                    ? { choices: selectableGroups.map(group => ({ id: group.groupId, name: group.name, quotaLabel: quotaLabels.get(group.groupId) })), revision: groupRevision,
                         selectedId: selectedGroupId, select: async id => { setTaskModelGroupId(id); } }
                     : undefined}
                   providerOrder={snapshot.settings.providerOrder?.keys}

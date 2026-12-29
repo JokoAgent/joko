@@ -175,7 +175,23 @@ export class ProviderGroupRuntime {
       ...(options.refreshSources ? { refresh: options.refreshSources } : {}), ...(options.sharing ? { sharing: options.sharing } : {}) });
     this.localOpenAiPools = new LocalOpenAiPools(this.store, this.directory);
     this.taskModels = new TaskModelGroups({ store: options.store, ownerId: options.nodeId, directory: this.directory,
-      ownerGeneration: options.ownerGeneration, modelEnabled: options.taskModelEnabled ?? (() => true), now });
+      ownerGeneration: options.ownerGeneration, modelEnabled: options.taskModelEnabled ?? (() => true), now,
+      readCapacity: async (source, signal) => {
+        if (source.kind === "local") {
+          const usage = await options.readAccountUsage(source.backendId, source.providerId, signal);
+          return usage && { usage };
+        }
+        if (source.kind !== "device" || !source.remotelyEnabled || source.remoteGroup || source.received) return;
+        const captured = options.sources.captureGroupPeer(source.backendId);
+        if (captured.nativeBackendId !== source.nativeBackendId) return;
+        const state = await createClient(contract.ProviderGroupService, captured.transport).getProviderSchedulingState({
+          key: { backendId: source.nativeBackendId, providerId: source.providerId }, includeCapacityWeights: true
+        }, { signal });
+        signal.throwIfAborted();
+        captured.assertCurrent();
+        const usage = fromGroupAccountUsage(state.accountUsage, { includeBuckets: true, includePlan: true });
+        return usage && { usage, weights: state.capacityWeights };
+      } });
     this.leases = new ProviderGroupLeases(now);
     this.remote = new ProviderGroupRemoteRouter({ store: this.store, sources: options.sources, directory: this.directory, leases: this.leases,
       localNodeId: options.nodeId, ownerGeneration: options.ownerGeneration });

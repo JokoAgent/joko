@@ -1,5 +1,5 @@
 import { timestampMs } from "@bufbuild/protobuf/wkt";
-import { isProviderSharingBackendId, projectProviderSharingInsights, type MenubarFact, type MenubarWindowInput,
+import { subscriptionPlanWeight, isProviderSharingBackendId, projectProviderSharingInsights, type MenubarFact, type MenubarWindowInput,
   type ProviderAccountUsageSnapshot, type ProviderAccountUsageWindow, type ProviderSharingApi, type ProviderSharingReceived } from "@joko/contracts";
 import type { ProviderRuntimeView } from "./model.js";
 import { menuProviderKey } from "./desktop-menu-bar-routes.js";
@@ -83,20 +83,7 @@ export async function readSharedMenuQuotas(owner: { providerSharingApi?: () => Q
 // Account observations are anonymous. Plan tiers determine relative shares only,
 // never a token or currency estimate, and never an account identity.
 function planWeight(adapter: string, value: string | undefined): number | undefined {
-  const plan = value?.toLowerCase().replaceAll("×", "x") ?? "";
-  if (adapter === "claude-agent-sdk-stdio") {
-    if (/\b20x\b|max[_\s-]*20|\bultra\b/u.test(plan)) return 10;
-    if (/\b5x\b|max[_\s-]*5|\bmax\b|\bpremium\b/u.test(plan)) return 5;
-    if (/\b(team|enterprise)\b/u.test(plan)) return 2;
-    if (/\bpro\b/u.test(plan)) return 1;
-  } else if (adapter === "codex") {
-    if (/\bpro[\s_-]*max\b/u.test(plan)) return 50;
-    if (/\bpro[\s_-]*lite\b/u.test(plan)) return 10;
-    if (/\bpro\b/u.test(plan)) return 20;
-    if (/\b(team|enterprise|business|edu)\b/u.test(plan)) return 2;
-    if (/\bplus\b/u.test(plan)) return 1;
-  }
-  return undefined;
+  return adapter === "claude-agent-sdk-stdio" || adapter === "codex" ? subscriptionPlanWeight(adapter, value) : undefined;
 }
 
 export function sharedMenuQuotaAt(accounts: readonly Member[], adapter: string, now: number, locale: string) {

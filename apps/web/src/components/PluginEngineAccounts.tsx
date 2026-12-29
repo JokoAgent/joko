@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
-import { readSubscriptionCapacity } from "@joko/contracts";
+import { readSubscriptionCapacity, subscriptionQuotaPool, type SubscriptionQuotaAccount, type SubscriptionQuotaWindow } from "@joko/contracts";
+import { useSubscriptionQuotas } from "./use-subscription-quotas.js";
 import { SubscriptionCapacityNote } from "./SubscriptionCapacityNote.js";
 import type { PluginEngineAccount, PluginEngineAccountAction, PluginEngineAccountPool, PluginEngineAccountReceipt, PluginEngineAccountsApi } from "@joko/contracts";
 import type { AppController } from "../controller.js";
@@ -171,10 +172,44 @@ function AccountFacts({ row, locale, t, openLink, task }: Pick<ViewProps, "local
     </dl>}</>;
 }
 
+/** Model-scoped windows are independent. Named groups identify their short
+ * and long periods, while unknown labels cannot borrow another group's data. */
+function pluginQuotaPools(pool: PluginEngineAccountPool, now: number) {
+  const groups = new Map<string, { label: string; accounts: SubscriptionQuotaAccount[] }>();
+  const period = /^(?:daily|weekly|monthly|day|week|month|每天|每日|每周|每月|\d+\s*(?:h|hours?|d|days?|w|weeks?|m|min(?:utes?)?|小时|天|周|分钟))$/iu;
+  for (const row of pool.accounts) {
+    if (!row.id || row.paused || row.statusUnavailable || !["signed-in", "limited"].includes(row.state) || !row.quota?.observedAt) continue;
+    const windows = new Map<string, SubscriptionQuotaWindow[]>();
+    for (const window of row.quota.windows) {
+      const models = [...new Set(window.models?.ids ?? row.models?.ids ?? [])].sort();
+      const raw = window.label.trim(), at = Math.max(raw.lastIndexOf("·"), raw.lastIndexOf("|"));
+      const name = at > 0 && period.test(raw.slice(at + 1).trim()) ? raw.slice(0, at).trim() : period.test(raw) ? "" : raw;
+      const scope = JSON.stringify([models, name.toLowerCase()]);
+      if (!groups.has(scope)) groups.set(scope, { label: [name, models.join(", ")].filter(Boolean).join(" · "), accounts: [] });
+      const capacity = readSubscriptionCapacity(window.capacity);
+      const list = windows.get(scope) ?? [];
+      list.push({ usedPercent: 100 - window.remainingPercent, windowMinutes: window.windowMinutes,
+        resetAt: window.resetsAt && timestampMs(window.resetsAt), measured: capacity?.status === "ready" ? capacity : undefined });
+      windows.set(scope, list);
+    }
+    for (const [scope, values] of windows) {
+      if (row.state === "limited" && !values.some(window => window.usedPercent === 100)) continue;
+      groups.get(scope)!.accounts.push({ identity: row.id, family: "plugin:" + pool.providerId, scope, plan: row.plan,
+        observedAt: timestampMs(row.quota.observedAt), windows: values });
+    }
+  }
+  return [...groups].flatMap(([scope, { label, accounts }]) => {
+    const quota = subscriptionQuotaPool(scope, accounts, now);
+    return quota && quota.accountCount > 1 ? [{ label, quota }] : [];
+  });
+}
+
 function AccountControls({ api, backendId, providerId, locale, t, openLink }: ViewProps) {
   const key = `joko.engine-account-operation:${JSON.stringify([api.ownerKey, backendId, providerId])}`;
   const apiRef = useRef(api); apiRef.current = api;
   const { pool, failed: readFailed, refresh, retry, verifying } = useAccountView(api, backendId, providerId, true);
+  const totals = pool && pool.backendId === backendId && pool.providerId === providerId ? pluginQuotaPools(pool, Date.now()) : [];
+  const quotaLabels = useSubscriptionQuotas(totals.map(item => item.quota), locale);
   const [pending, setPending] = useState(() => {
     try { return sessionStorage.getItem(key) ?? undefined; }
     catch { return undefined; }
@@ -258,6 +293,10 @@ function AccountControls({ api, backendId, providerId, locale, t, openLink }: Vi
         <option value={pool.strategy}>{retiredStrategyLabel ? t(retiredStrategyLabel) : pool.strategy}</option>
       </optgroup>}
     </select></label>}
+    {totals.map(({ label, quota }) => {
+      const text = quotaLabels.get(quota.groupId);
+      return text && <p key={quota.groupId}>{[label, text].filter(Boolean).join(" · ")}</p>;
+    })}
     {pool?.accounts.map((row, index) => <fieldset key={row.id} disabled={busy}>
       <legend>{name(row, index)}</legend>
       <AccountFacts row={row} locale={locale} t={t} openLink={url => { verifying.current = row.id; openLink(url); }} />

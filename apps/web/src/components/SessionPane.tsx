@@ -8,6 +8,7 @@ import { richMediaWorkspacePath, decodeModelSpeed, memorySearchLabels, type Save
 import { MemorySearchDialog } from "./MemorySearchDialog.js";
 import { ExtensionCardTimelineProvider } from "./ExtensionCard.js";
 import { ExtensionMailReaderProvider } from "./ExtensionMailReader.js";
+import { useSubscriptionQuotas } from "./use-subscription-quotas.js";
 import { isWorkerHistory, selectableTaskModelGroupConfig } from "@joko/contracts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
@@ -395,6 +396,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const [withdrawingModelSwitch, setWithdrawingModelSwitch] = useState<string>();
   const [taskModelGroupCatalog, setTaskModelGroupCatalog] = useState<{
     readonly ownerKey: string; readonly runtimeGeneration: bigint; readonly config: import("@joko/contracts").TaskModelGroupConfig;
+    readonly quotas: readonly import("@joko/contracts").TaskModelGroupQuota[];
   }>();
   useEffect(() => {
     if (guest || !controller.getSessionRuntimeControl) return;
@@ -2864,15 +2866,16 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     if (!control || providerGroupOwnerRef.current !== providerGroupOwnerKey) return;
     showRuntimeControl(control);
     if (loadGroups && control.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection) {
-      const result = await taskModelsApi.list();
+      const result = await taskModelsApi.list(undefined, false, true);
       const config = selectableTaskModelGroupConfig(result);
       if (providerGroupOwnerRef.current === providerGroupOwnerKey) setTaskModelGroupCatalog(config
-        ? { ownerKey: providerGroupOwnerKey, runtimeGeneration: control.generation, config } : undefined);
+        ? { ownerKey: providerGroupOwnerKey, runtimeGeneration: control.generation, config, quotas: result.quotas } : undefined);
     }
   };
+  const quotaLabels = useSubscriptionQuotas(controller.state.connectionState === "connected" ? taskModelGroupCatalog?.quotas : undefined, controller.state.effectiveLocale);
   const pickerGroups = pickerRuntime?.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection
     && taskModelGroupCatalog?.ownerKey === providerGroupOwnerKey && taskModelGroupCatalog.runtimeGeneration === pickerRuntime.generation
-    ? { choices: taskModelGroupCatalog.config.groups.map(group => ({ id: group.groupId, name: group.name })), selectedId: pickerRuntime.taskModelGroupId,
+    ? { choices: taskModelGroupCatalog.config.groups.map(group => ({ id: group.groupId, name: group.name, quotaLabel: quotaLabels.get(group.groupId) })), selectedId: pickerRuntime.taskModelGroupId,
         revision: taskModelGroupCatalog.config.revision,
       select: async (groupId: string) => {
         if (providerGroupOwnerRef.current !== providerGroupOwnerKey) throw new Error("The task changed.");

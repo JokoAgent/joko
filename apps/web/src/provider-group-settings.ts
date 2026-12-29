@@ -17,7 +17,7 @@ export interface ProviderGroupSettingsApi {
 
 type ProviderKey = Pick<contract.ProviderGroupKey, "backendId" | "providerId">;
 export interface TaskModelGroupsApi {
-  list(signal?: AbortSignal, includeSubscriptionPools?: boolean): Promise<contract.ListTaskModelGroupsResponse>;
+  list(signal?: AbortSignal, includeSubscriptionPools?: boolean, includeCapacity?: boolean): Promise<contract.ListTaskModelGroupsResponse>;
   save(expectedRevision: bigint, groups: readonly contract.TaskModelGroup[], autoReservePercent: Readonly<Record<string, number>>,
     signal?: AbortSignal): Promise<contract.TaskModelGroupConfig>;
   preview(selection: Omit<contract.TaskModelGroupSelection, "$typeName">, signal?: AbortSignal): Promise<contract.PreviewTaskModelGroupResponse>;
@@ -39,7 +39,7 @@ export function createProviderGroupSettingsApi(client: Client<typeof contract.Pr
       }
     },
     taskModels: {
-      list: (signal, includeSubscriptionPools) => client.listTaskModelGroups({ includeSubscriptionPools }, { signal }),
+      list: (signal, includeSubscriptionPools, includeCapacity) => client.listTaskModelGroups({ includeSubscriptionPools, includeCapacity }, { signal }),
       save: async (expectedRevision, groups, autoReservePercent, signal) => {
         const result = await client.saveTaskModelGroups({ expectedRevision, groups: [...groups], autoReservePercent: { ...autoReservePercent } }, { signal });
         if (!result.config) throw new Error("The saved model groups are unavailable.");

@@ -26,14 +26,14 @@ export function readSubscriptionCapacity(input?: SubscriptionCapacityEstimate): 
   return { ...base, status, fullUsd, remainingUsd, fullTokens, remainingTokens, fullWeightedTokens, remainingWeightedTokens, cacheReadRatio };
 }
 
-function tokens(n: number) {
+export function capacityTokens(n: number) {
   if (n < 1000) return n === 0 ? "0" : "<1k";
   const [scale, unit] = n >= 999_500_000 ? [1e9, "B"] : n >= 999_500 ? [1e6, "M"] : [1e3, "k"];
   const count = n / scale;
   return String(Number(count.toFixed(count >= 100 ? 0 : 1))) + unit;
 }
 
-function dollars(n: number, locale: string) {
+export function capacityDollars(n: number, locale: string) {
   if (n === 0) return "~$0";
   const compact = n >= 10_000;
   const digits = n < 1 ? 2 : n < 10 || compact && n < 100_000 ? 1 : 0;
@@ -49,10 +49,10 @@ export function subscriptionCapacityText(capacity: SubscriptionCapacityView, loc
     sub: zh ? `已观测 ${delta}% / 目标 ${target}%` : `${delta}% of ${target}% observed`,
     detail: zh ? `本机需观测到 ${target}% 的额度变化才能估算容量。` : `This computer needs to observe a ${target}% quota change before estimating capacity.`
   };
-  const full = capacity.fullUsd === undefined ? undefined : dollars(capacity.fullUsd, locale);
-  const count = capacity.fullTokens === undefined ? undefined : "~" + tokens(capacity.fullTokens) + " tokens";
-  const left = capacity.remainingUsd !== undefined ? dollars(capacity.remainingUsd, locale)
-    : capacity.remainingTokens !== undefined ? "~" + tokens(capacity.remainingTokens) + " tokens" : undefined;
+  const full = capacity.fullUsd === undefined ? undefined : capacityDollars(capacity.fullUsd, locale);
+  const count = capacity.fullTokens === undefined ? undefined : "~" + capacityTokens(capacity.fullTokens) + " tokens";
+  const left = capacity.remainingUsd !== undefined ? capacityDollars(capacity.remainingUsd, locale)
+    : capacity.remainingTokens !== undefined ? "~" + capacityTokens(capacity.remainingTokens) + " tokens" : undefined;
   const samples = round(capacity.sampleCount);
   const cache = capacity.cacheReadRatio === undefined ? undefined : round(capacity.cacheReadRatio * 100) + "%";
   const detail = zh ? `根据本机 ${samples} 次采样估算，额度变化 ${delta}%${cache ? "，缓存读取占 " + cache : ""}。`

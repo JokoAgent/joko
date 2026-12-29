@@ -369,7 +369,7 @@ export interface MobileNetwork {
   partnerIdentityApi?(credential: PairedCredential, ownerKey: string, assertCurrent: (signal: AbortSignal) => void): MobilePartnerIdentityApi;
   listPartnerCatalog?(credential: PairedCredential, signal?: AbortSignal): Promise<MobilePartnerCatalog>;
   getPartnerProfileOptions?(credential: PairedCredential, signal?: AbortSignal): Promise<MobilePartnerProfileOptions>;
-  listTaskModelGroups?(credential: PairedCredential, signal?: AbortSignal): Promise<MobileTaskModelGroupCatalog | undefined>;
+  listTaskModelGroups?(credential: PairedCredential, signal?: AbortSignal, includeCapacity?: boolean): Promise<MobileTaskModelGroupCatalog | undefined>;
   previewTaskModelGroup?(credential: PairedCredential, choice: MobileTaskModelGroupChoice, hasImages: boolean, signal?: AbortSignal): Promise<MobileTaskModelGroupMedia | undefined>;
   resumePartner?(credential: PairedCredential, partnerId: string, expectedRevision: bigint,
     signal?: AbortSignal): Promise<MobilePartnerDirectoryProfile>;
@@ -1742,11 +1742,15 @@ function validRemoteDesktopDisplayModes(modes: readonly RemoteDesktopDisplayMode
       && typeof mode.current === "boolean" && typeof mode.native === "boolean");
 }
 
-async function listTaskModelGroups(credential: PairedCredential, signal?: AbortSignal): Promise<MobileTaskModelGroupCatalog | undefined> {
+async function listTaskModelGroups(credential: PairedCredential, signal?: AbortSignal, includeCapacity = false): Promise<MobileTaskModelGroupCatalog | undefined> {
   try {
-    const config = selectableTaskModelGroupConfig(await createClient(ProviderGroupService, credentialTransport(credential)).listTaskModelGroups({}, options(signal)));
+    const catalog = await createClient(ProviderGroupService, credentialTransport(credential)).listTaskModelGroups({ includeCapacity }, options(signal));
     signal?.throwIfAborted();
-    return config ? { revision: config.revision.toString(), groups: config.groups.map(group => ({ id: group.groupId, name: group.name })) } : undefined;
+    const config = selectableTaskModelGroupConfig(catalog);
+    if (!config) return;
+    const groups = config.groups.map(group => ({ id: group.groupId, name: group.name }));
+    return { revision: config.revision.toString(), groups,
+      ...(includeCapacity ? { quotas: catalog.quotas.filter(item => groups.some(group => group.id === item.groupId)) } : {}) };
   } catch (error) {
     if (error instanceof ConnectError && [Code.Unimplemented, Code.PermissionDenied].includes(error.code)) return undefined;
     throw error;

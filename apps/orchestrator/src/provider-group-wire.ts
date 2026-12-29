@@ -82,16 +82,17 @@ export function toGroupAccountUsage(value: ProviderAccountUsageSnapshot, owner =
 }
 export function fromGroupAccountUsage(
   value: contract.ProviderAccountUsageSnapshot | undefined,
-  options?: { readonly includeBuckets?: boolean }
+  options?: { readonly includeBuckets?: boolean; readonly includePlan?: boolean }
 ): ProviderAccountUsageSnapshot | undefined {
   const observedAt = fromProtoTimestamp(value?.observedAt); if (!value || observedAt === undefined) return undefined;
   const window = (value: contract.ProviderAccountUsageWindow | undefined): ProviderAccountUsageWindow | undefined => value === undefined ? undefined : { usedPercent: value.usedPercent,
     ...(value.windowMinutes === undefined ? {} : { windowMinutes: value.windowMinutes }), ...(value.severity === undefined ? {} : { severity: value.severity }),
     ...(value.resetAt === undefined ? {} : { resetAt: fromProtoTimestamp(value.resetAt)! }) };
   return { providerId: value.providerId, observedAt, ...(value.primaryWindow ? { primaryWindow: window(value.primaryWindow)! } : {}), ...(value.secondaryWindow ? { secondaryWindow: window(value.secondaryWindow)! } : {}),
+    ...(options?.includePlan && value.planType ? { planType: value.planType } : {}),
     ...(value.limitReached === undefined ? {} : { limitReached: value.limitReached }),
     ...(options?.includeBuckets && value.buckets.length > 0 ? { buckets: value.buckets.map(bucket => ({
-      id: bucket.id, ...(bucket.displayName === undefined ? {} : { displayName: bucket.displayName }),
+      id: bucket.id, ...(options?.includePlan && bucket.planType ? { planType: bucket.planType } : {}), ...(bucket.displayName === undefined ? {} : { displayName: bucket.displayName }),
       ...(bucket.primaryWindow ? { primaryWindow: window(bucket.primaryWindow)! } : {}),
       ...(bucket.secondaryWindow ? { secondaryWindow: window(bucket.secondaryWindow)! } : {}),
       ...(bucket.limitReached === undefined ? {} : { limitReached: bucket.limitReached })

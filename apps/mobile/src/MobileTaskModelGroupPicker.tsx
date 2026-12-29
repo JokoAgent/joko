@@ -1,3 +1,4 @@
+import { currentSubscriptionQuotas } from "@joko/contracts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { mobileMessage } from "./mobile-messages";
@@ -31,6 +32,13 @@ export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect
     return () => controller.abort();
   }, [key]);
   const current = catalog ?? (key && loaded?.key === key ? loaded.catalog : undefined);
+  const [, refresh] = useState(0);
+  const { values: quotaLabels, expires } = currentSubscriptionQuotas(current?.quotas ?? [], locale, Date.now());
+  useEffect(() => {
+    if (!Number.isFinite(expires)) return;
+    const turn = setTimeout(() => refresh(value => value + 1), Math.max(0, expires - Date.now()));
+    return () => clearTimeout(turn);
+  }, [expires]);
   if (!value && !current?.groups.length) return null;
   const favorites = transport?.favorites;
   const saved = new Set(favorites?.ids);
@@ -67,15 +75,17 @@ export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect
       {failed && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{mobileMessage(locale, "controls.changeError")}</Text>}
       {current && [...groups.filter(group => saved.has(group.id)), ...groups.filter(group => !saved.has(group.id))].map(group => {
         const choice = { groupId: group.id, revision: current.revision };
+        const quota = quotaLabels.get(group.id);
         const selected = group.id === value, favorite = saved.has(group.id);
         const menu = favorites && { saved: favorite, identity: JSON.stringify([key, group.id, current.revision, String(favorites.revision)]),
           toggle: () => { void toggle(choice); } };
         return <View style={styles.row} key={group.id}>
-          <MobileFavoriteModelRow menu={menu} locale={locale} accessibilityRole="button" accessibilityLabel={group.name}
+          <MobileFavoriteModelRow menu={menu} locale={locale} accessibilityRole="button" accessibilityLabel={[group.name, quota].filter(Boolean).join(" · ")}
             accessibilityState={{ selected, disabled: inactive }} disabled={inactive}
             style={[styles.choice, styles.flex, { borderColor: colors.border, backgroundColor: selected ? colors.brandBackground : colors.surface }]}
             onPress={() => { setOpen(false); onSelect(choice); }}>
             <Text style={{ color: colors.ink }}>{group.name}</Text>
+            {quota && <Text style={{ color: colors.ink }}>{quota}</Text>}
           </MobileFavoriteModelRow>
           {menu && <Pressable accessibilityRole="button" accessibilityState={{ disabled: inactive, selected: favorite }} disabled={inactive}
             accessibilityLabel={mobileMessage(locale, favorite ? "controls.removeFavorite" : "controls.addFavorite") + " · " + group.name}

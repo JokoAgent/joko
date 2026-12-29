@@ -10,6 +10,7 @@ import { toProtoModelDescriptor } from "./proto-mapper.js";
 import { fromGroupConfig, fromGroupKey, fromGroupUsage, toGroupAccountUsage, toGroupMember, toGroupSnapshot, toGroupUsage } from "./provider-group-wire.js";
 import { ProviderGroupUnavailableError } from "./provider-group-failure-policy.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
+import { quotaSubscription, quotaWeights } from "./task-model-group-quota.js";
 import type { ProviderGroupTaskMember } from "./provider-group-runtime.js";
 import { ConnectionAuthenticationError } from "./connection-manager.js";
 import type { TaskModelGroups } from "./task-model-groups.js";
@@ -102,8 +103,11 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const pool = options.localOpenAiPools.set(key(request.target, principal), key(request.source, principal), request.included, request.expectedRevision);
       return create(contract.SetLocalOpenAiPoolMemberResponseSchema, { pool });
     }),
-    listTaskModelGroups: (request, context) => invoke(context, true, async principal =>
-      (await liveTaskModels(principal)).list(request.includeSubscriptionPools)),
+    listTaskModelGroups: (request, context) => invoke(context, true, async principal => {
+      const current = await liveTaskModels(principal);
+      return request.includeCapacity ? current.listWithQuotas(request.includeSubscriptionPools, context.signal)
+        : current.list(request.includeSubscriptionPools);
+    }),
     saveTaskModelGroups: (request, context) => invoke(context, true, async () =>
       create(contract.SaveTaskModelGroupsResponseSchema, { config: taskModels().save(request.expectedRevision, request.groups, request.autoReservePercent) })),
     previewTaskModelGroup: (request, context) => invoke(context, true, async principal => {
@@ -258,9 +262,23 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
     }),
     getProviderSchedulingState: (request, context) => invoke(context, false, async principal => {
       if (request.includePluginModel) identity(request.modelId);
-      const state = await options.schedulingState(key(request.key, principal), request.modelId, context.signal, request.includePluginModel);
+      const route = key(request.key, principal);
+      const source = request.includeCapacityWeights && !request.includePluginModel ? service.router.directory.sources().find(item =>
+        item.kind === "local" && item.backendId === route.backendId && item.providerId === route.providerId && quotaSubscription(item)) : undefined;
+      if (request.includeCapacityWeights && !source) throw new ConnectError("The subscription is unavailable.", Code.PermissionDenied);
+      if (source) { source.assertCurrent(); options.assertRemoteAllowed(route); }
+      const state = await options.schedulingState(route, request.modelId, context.signal, request.includePluginModel);
+      if (source) {
+        source.assertCurrent(); options.assertRemoteAllowed(route);
+        const live = service.router.directory.sourceForMember(providerGroupDefaultMember(source));
+        if (!live || !quotaSubscription(live) || source.subscriptionSourceKey !== live.subscriptionSourceKey
+          || source.nativeBackendInstanceGeneration !== live.nativeBackendInstanceGeneration || state.accountUsage && state.accountUsage.providerId !== route.providerId) {
+          throw new ConnectError("The original subscription changed.", Code.Aborted);
+        }
+      }
       if (!Number.isSafeInteger(state.activeTurns) || state.activeTurns < 0) throw new Error("Invalid active turn count.");
       return create(contract.GetProviderSchedulingStateResponseSchema, { activeTurns: state.activeTurns,
+        capacityWeights: source && state.accountUsage ? quotaWeights(state.accountUsage) : [],
         ...(request.includePluginModel ? { pluginModel: state.pluginModel } : { accountUsage: state.accountUsage === undefined ? undefined : toGroupAccountUsage(state.accountUsage) }) });
     })
   };

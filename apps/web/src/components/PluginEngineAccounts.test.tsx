@@ -52,6 +52,33 @@ function fixture() {
   return { api, manage, pool, read, receipt, render, runtime, openHttpLink };
 }
 
+it("aggregates live plugin quotas only inside the same owner pool and matching model scope", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const seconds = BigInt(Math.floor(Date.now() / 1000));
+  const measured = { status: "ready", sampleCount: 4, observedDeltaPercent: 32, requiredDeltaPercent: 10, updatedAt: { seconds } };
+  const account = (id: string, remainingPercent: number, fullUsd: number, models: string[], paused = false) =>
+    create(PluginEngineAccountSchema, { id, state: "signed-in", paused, quota: { observedAt: { seconds }, windows: [
+      { label: "Pro · Weekly", models: { ids: models }, windowMinutes: 10_080, remainingPercent, capacity: { ...measured, fullUsd } },
+      { label: "Pro · 5h", models: { ids: models }, windowMinutes: 300, remainingPercent: 0, resetsAt: { seconds: seconds + 10n } }
+    ] } });
+  f.pool.accounts = [
+    account("first", 80, 1200, ["a", "b"]), account("second", 10, 300, ["b", "a"]),
+    account("third", 20, 2000, ["a"]), account("paused", 100, 1000, ["a", "b"], true),
+    create(PluginEngineAccountSchema, { ...account("expired", 100, 900, ["a", "b"]), state: "identity-mismatch" })
+  ];
+  await f.render();
+  expect(host.textContent).toContain("Pro · a, b · 2 accounts · 0% available · Short limit reached, 66% left this cycle · ~$990 left this cycle");
+  expect(host.textContent).toContain("+66% expected");
+  expect(host.textContent).not.toContain("3 accounts");
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(host.textContent).not.toContain("Short limit reached");
+  expect(host.textContent).toContain("2 accounts · 66% available");
+  await f.render(f.runtime, "task-one");
+  await click(t("engineAccounts.task"));
+  expect(host.textContent).not.toContain("2 accounts");
+});
+
 it.each([undefined, "task-one"])("shows learned plugin group totals for %s without inventing a missing balance", async sessionId => {
   const f = fixture(), row = f.pool.accounts[1]!;
   const ready = { status: "ready" as const, fullUsd: 200, remainingUsd: 0, fullTokens: 40_000_000, remainingTokens: 0,

@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { AuthenticationState, BackendDescriptorSchema, CapabilitySupport, ModelFavoriteSettingsSchema, ModelSourceDescriptorSchema, ModelSourceKind, PermissionMode,
+import { TaskModelGroupQuotaSchema, AuthenticationState, BackendDescriptorSchema, CapabilitySupport, ModelFavoriteSettingsSchema, ModelSourceDescriptorSchema, ModelSourceKind, PermissionMode,
   ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ContextUsageSchema, SessionSchema, capabilityNames, encodeModelSpeed, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileRuntimeControls } from "./mobile-runtime-controls";
@@ -233,6 +233,29 @@ it("keeps the original model for the failed model switch displayed in the task s
 });
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it("retires the original owner group quota on time and sends only the selected group revision", async () => {
+    vi.useFakeTimers();
+    const select = vi.fn(), quota = create(TaskModelGroupQuotaSchema, { groupId: "work", accountCount: 2, measuredCount: 2, calibratedCount: 2,
+      validUntilMs: Date.now() + 5000, availablePercent: 66, cyclePercent: 66, fullUsd: 1500, remainingUsd: 990 });
+    const show = async (ownerKey: string) => {
+      const transport = { ownerKey, list: async () => ({ revision: "4", groups: [{ id: "work", name: "Work" }],
+        quotas: ownerKey === "one" ? [quota] : [] }) };
+      await act(async () => root.render(createElement(MobileTaskModelGroupPicker, {
+        transport, colors, locale: "en", disabled: false, onSelect: select
+      })));
+      await clickText("Model group ·");
+    };
+    await show("one");
+    expect(host.textContent).toContain("2 accounts · 66% available · ~$990 left this cycle");
+    await show("two");
+    expect(host.textContent).not.toContain("~$990");
+    await show("one");
+    expect(host.textContent).toContain("66%");
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(host.textContent).not.toContain("66%");
+    await click("Work");
+    expect(select).toHaveBeenCalledExactlyOnceWith({ groupId: "work", revision: "4" });
+  });
   it.each(["new task", "existing task"])("edits a group favorite without changing the route on %s and retires the original menu", async surface => {
     const select = vi.fn(async () => true), save = vi.fn(async () => true);
     const catalog = { revision: "4", groups: [{ id: "study", name: "Study" }, { id: "work", name: "Work" }] };

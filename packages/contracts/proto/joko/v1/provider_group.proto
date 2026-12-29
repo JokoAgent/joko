@@ -96,8 +96,10 @@ message TaskModelGroupSelection {
   bool has_images = 3;
 }
 message ListTaskModelGroupsRequest {
-  // Owner menu only. Older hosts and ordinary model pickers omit this projection.
+  // Owner menu only. Never return private account fingerprints.
   bool include_subscription_pools = 1;
+  // A displayed owner picker can explicitly request current quota estimates.
+  bool include_capacity = 2;
 }
 message SubscriptionQuotaRoute {
   string node_id = 1;
@@ -117,6 +119,32 @@ message ListTaskModelGroupsResponse {
   // Live per-model provider routes. These groups are selectable and never saved as user configuration.
   repeated TaskModelGroup automatic_groups = 3;
   repeated SubscriptionQuotaPool subscription_pools = 4;
+  // Transient observations. They are never saved in a group or used for dispatch.
+  repeated TaskModelGroupQuota quotas = 5;
+}
+message TaskModelGroupQuota {
+  string group_id = 1;
+  uint32 account_count = 2;
+  uint32 measured_count = 3;
+  double available_percent = 4;
+  double cycle_percent = 5;
+  bool short_blocked = 6;
+  optional double full_usd = 7;
+  optional double remaining_usd = 8;
+  optional double full_tokens = 9;
+  optional double remaining_tokens = 10;
+  optional double usable_tokens = 11;
+  repeated ProviderQuotaRecovery recovery = 12;
+  double valid_until_ms = 13;
+  // Directly measured plus same-window plan tiers calibrated from such measurements.
+  uint32 calibrated_count = 14;
+}
+message ProviderQuotaRecovery {
+  double at_ms = 1;
+  double delta_percent = 2;
+  double projected_percent = 3;
+  optional double delta_tokens = 4;
+  optional double delta_usd = 5;
 }
 message SaveTaskModelGroupsRequest {
   uint64 expected_revision = 1;
@@ -311,6 +339,18 @@ message GetProviderSchedulingStateRequest {
   ProviderGroupKey key = 1;
   string model_id = 2;
   optional bool include_plugin_model = 3;
+  // Restricted to an authorized owner reading a native subscription.
+  bool include_capacity_weights = 4;
+}
+// A measured full amount for a window in this exact response. No sample
+// history, cache ratios, charges or subscription identities cross devices.
+message ProviderQuotaWeight {
+  optional string bucket_id = 1;
+  optional string model_id = 2;
+  bool secondary = 3;
+  optional double full_usd = 4;
+  optional double full_tokens = 5;
+  optional double full_weighted_tokens = 6;
 }
 // Model-scoped aggregate only. Account identities, directories, sign-in
 // details and per-account windows stay on the original engine host.
@@ -327,6 +367,7 @@ message GetProviderSchedulingStateResponse {
   uint32 active_turns = 1;
   ProviderAccountUsageSnapshot account_usage = 2;
   ProviderPluginModelState plugin_model = 3;
+  repeated ProviderQuotaWeight capacity_weights = 4;
 }
 message GetProviderGroupMemberAccountUsageRequest {
   ProviderGroupKey key = 1; uint64 expected_revision = 2; string member_key = 3;

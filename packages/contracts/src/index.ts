@@ -4,6 +4,7 @@ export * from "./model-effort.js";
 export * from "./model-output.js";
 export * from "./model-route-access.js";
 export * from "./task-model-group-catalog.js";
+export * from "./subscription-quota-pool.js";
 export * from "./subscription-model-visibility.js";
 export * from "./paired-worker-options.js";
 export * from "./worker-dispatches.js";

@@ -39,7 +39,8 @@ it("requests subscription pools only when asked through the current owner gatewa
     const models = f.gateway.providerGroupSettingsApi().taskModels!;
     await models.list(undefined, true);
     await models.list();
-    expect(f.groupReads.map(input => input.includeSubscriptionPools)).toEqual([true, false]);
+    await models.list(undefined, false, true);
+    expect(f.groupReads.map(input => [input.includeSubscriptionPools, input.includeCapacity])).toEqual([[true, false], [false, false], [false, true]]);
   } finally { f.gateway.disconnect(); }
 });
 it("preserves automatic reserve percentages and cancellation through the current owner gateway", async () => {

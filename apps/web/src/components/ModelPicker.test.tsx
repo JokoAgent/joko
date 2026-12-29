@@ -815,7 +815,7 @@ describe("ModelPicker", () => {
     roots.push(root);
     const show = async (revision: bigint, ids?: string[]) => {
       await act(async () => root.render(<ModelPicker models={models} ownerId="owner" value={undefined}
-        taskGroups={{ choices: [{ id: "study", name: "Study plan" }, { id: "work", name: "Work plan" }], revision: 12n, select }}
+        taskGroups={{ choices: [{ id: "study", name: "Study plan" }, { id: "work", name: "Work plan", quotaLabel: "2 accounts · 66% available" }], revision: 12n, select }}
         favoriteSettings={{ favorites: [], seeded: true, revision, ...(ids && { modelGroupIds: ids }) }}
         onMutateFavorite={change} t={(key, values) => translate("en", key, values)} onSelect={apply} />));
     };
@@ -823,9 +823,12 @@ describe("ModelPicker", () => {
     await show(6n);
     await openPicker();
     expect(document.querySelector(".model-picker__task-groups")).not.toBeNull();
+    expect(document.querySelector(".model-picker__task-groups")?.textContent).toContain("Work plan · 2 accounts · 66% available");
     expect(names()).toEqual([]);
     await show(7n, ["work", "retired"]);
     expect(document.querySelector(".model-picker__task-groups")).toBeNull();
+    expect(findRow("Work plan").textContent).toContain("2 accounts · 66% available");
+    expect(findRow("Study plan").textContent).not.toContain("66%");
     expect(names()).toEqual(["Work plan", "Study plan"]);
     await act(async () => required(findRow("Work plan").querySelector<HTMLButtonElement>(".model-picker__star.is-on")).click());
     expect(change).toHaveBeenCalledExactlyOnceWith({ kind: "modelGroup", groupId: "work", groupRevision: 12n, saved: false }, 7n);

@@ -1554,7 +1554,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       assertCurrent(); const value = await work(active); assertCurrent(); return value;
     };
     return { taskModels: {
-        list: (signal, includeSubscriptionPools) => invoke(signal, active => api.taskModels!.list(active, includeSubscriptionPools)),
+        list: (signal, includeSubscriptionPools, includeCapacity) => invoke(signal, active => api.taskModels!.list(active, includeSubscriptionPools, includeCapacity)),
         save: (revision, groups, autoReservePercent, signal) =>
           invoke(signal, active => api.taskModels!.save(revision, groups, autoReservePercent, active)),
         preview: (selection, signal) => invoke(signal, active => api.taskModels!.preview(selection, active)),

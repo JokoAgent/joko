@@ -1015,6 +1015,53 @@ it("lends only the exact authorized ACP model to a live provider family and rech
   expect(() => result!.assertCurrent()).toThrow();
 });
 
+it("weighs a visible task group with exact owner capacity, restoring its cycle only after short quota returns", async () => {
+  const hour = 3600_000, now = Date.now();
+  let blocked = false, revoked = false, rotate = false, management = true;
+  const read = vi.fn(async (backendId: string, providerId: string) => {
+    const large = backendId === "group-first";
+    if (rotate) revoked = true;
+    return { providerId, observedAt: now, planType: large ? "pro" : "plus",
+      primaryWindow: { usedPercent: blocked ? 100 : 80, windowMinutes: 300, resetAt: now + hour },
+      secondaryWindow: { usedPercent: large ? 20 : 90, windowMinutes: 10080, resetAt: now + (large ? 72 : 24) * hour,
+        capacity: { status: "ready" as const, fullUsd: large ? 1200 : 300, fullTokens: large ? 2400_000_000 : 600_000_000,
+          updatedAt: now, sampleCount: 3, observedDeltaPercent: 18, requiredDeltaPercent: 10, currentWindowUsd: 99, currentWindowTokens: 800, cacheReadRatio: .8 } } };
+  });
+  const f = await fixture(true, undefined, undefined, read), directory = f.groups.sources.bind(f.groups);
+  vi.spyOn(f.groups, "sources").mockImplementation(() => directory().map(source => source.providerId !== "test" ? source
+    : { ...source, brand: "openai", accessKind: "subscription", assertCurrent: () => { if (revoked) throw new Error("revoked"); source.assertCurrent(); } }));
+  const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management, trust: "owner", assertCurrent() {} }))))));
+  const result = () => owner.listTaskModelGroups({ includeCapacity: true });
+  const readGroup = async () => {
+    const res = await result(), id = res.automaticGroups.find(group => group.candidates[0]?.source?.modelId === "text")!.groupId;
+    return res.quotas.find(row => row.groupId === id);
+  };
+  expect((await owner.listTaskModelGroups({})).quotas).toEqual([]);
+  expect(read).not.toHaveBeenCalled();
+  expect(await readGroup()).toMatchObject({ accountCount: 2, measuredCount: 2, availablePercent: 66, cyclePercent: 66,
+    shortBlocked: false, remainingUsd: 990, fullUsd: 1500, usableTokens: 1980_000_000 });
+  expect(read).toHaveBeenCalledTimes(2);
+  blocked = true;
+  const empty = await readGroup();
+  expect(empty).toMatchObject({ availablePercent: 0, cyclePercent: 66, shortBlocked: true, usableTokens: 0 });
+  expect(empty?.recovery.map(wave => [wave.atMs, wave.deltaPercent, wave.projectedPercent])).toEqual([
+    [now + hour, 66, 66], [now + 24 * hour, 18, 84], [now + 72 * hour, 16, 100]
+  ]);
+  management = false;
+  await expect(result()).rejects.toThrow(/permission_denied/i);
+  const ordinary = await owner.getProviderSchedulingState({ key: f.key });
+  expect(ordinary.accountUsage?.secondaryWindow?.capacity).toBeUndefined();
+  expect(ordinary.capacityWeights).toEqual([]);
+  const paired = await owner.getProviderSchedulingState({ key: f.key, includeCapacityWeights: true });
+  expect(paired.capacityWeights).toMatchObject([{ secondary: true, fullUsd: 1200 }]);
+  expect(JSON.stringify(paired, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toMatch(/cacheReadRatio|sampleCount|currentWindowUsd/);
+  rotate = true;
+  await expect(owner.getProviderSchedulingState({ key: f.key, includeCapacityWeights: true })).rejects.toThrow();
+  revoked = false; management = true;
+  await expect(result()).rejects.toThrow();
+});
+
 it("returns only live owner quota pools on explicit request and never publishes their equality proof", async () => {
   const f = await fixture(true), base = f.groups.sources().find(source => source.backendId === f.first.id && source.providerId === "test")!;
   const proof = "4".repeat(64), local = { ...base, accessKind: "subscription", nativeBackendInstanceGeneration: 3, subscriptionSourceKey: proof };

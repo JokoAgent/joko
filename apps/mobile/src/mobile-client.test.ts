@@ -16131,7 +16131,11 @@ describe("native current-task runtime controls", () => {
     const app = client(network, saved.storage, undefined, undefined, ids());
     await app.start();
     expect(app.taskModelGroupTransport("target")?.favorites).toBeUndefined();
-    const favorite = app.taskModelGroupTransport("target", true)!.favorites!;
+    const picker = app.taskModelGroupTransport("target", true)!;
+    const signal = new AbortController().signal;
+    expect(await picker.list(signal)).toEqual({ revision: "4", groups: [{ id: "work", name: "Work" }] });
+    expect(network.listTaskModelGroups).toHaveBeenCalledWith(credential, signal, true);
+    const favorite = picker.favorites!;
     expect(favorite).toMatchObject({ ids: ["work"], revision: 7n });
     const group = { groupId: "work", revision: "4" };
     await expect(favorite.save(group, true)).rejects.toThrow("changed");
@@ -16146,6 +16150,7 @@ describe("native current-task runtime controls", () => {
     } });
     expect(saved.pending()).toEqual([]);
     app.setForeground(false);
+    await expect(picker.list(signal)).rejects.toThrow("changed");
     await expect(favorite.save(group, false)).rejects.toThrow("changed");
     expect(network.submit).toHaveBeenCalledOnce();
   });

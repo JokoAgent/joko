@@ -3,6 +3,7 @@ import { validTaskModelGroupRevision } from "@joko/contracts";
 export interface MobileTaskModelGroupCatalog {
   readonly revision: string;
   readonly groups: readonly { readonly id: string; readonly name: string }[];
+  readonly quotas?: readonly import("@joko/contracts").TaskModelGroupQuota[];
 }
 
 export interface MobileTaskModelGroupChoice {

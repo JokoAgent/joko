@@ -91,7 +91,7 @@ export interface ModelPickerProps {
   readonly fastEnabled?: boolean;
   readonly useMorphPopover?: boolean;
   readonly retainCurrentSource?: boolean;
-  readonly taskGroups?: { readonly choices: readonly { readonly id: string; readonly name: string }[];
+  readonly taskGroups?: { readonly choices: readonly { readonly id: string; readonly name: string; readonly quotaLabel?: string }[];
     readonly selectedId?: string; readonly revision?: bigint; readonly select: (id: string) => Promise<void> };
   readonly switchContext?: ModelSwitchContext;
   readonly providerGroupUsage?: {
@@ -687,7 +687,7 @@ export function ModelPicker({
             onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
             onChange={event => { const id = event.target.value; if (id) commitChange(() => taskGroups.select(id)); }}>
             <option value="" disabled>{taskGroups.choices.find(group => group.id === taskGroups.selectedId)?.name ?? t("modelGroups.title")}</option>
-            {taskGroups.choices.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+            {taskGroups.choices.map(group => <option key={group.id} value={group.id}>{[group.name, group.quotaLabel].filter(Boolean).join(" · ")}</option>)}
           </select>}
           {allowDefault && query.trim() === "" && rail === "all" && <button
             type="button"
@@ -711,7 +711,8 @@ export function ModelPicker({
                   choose();
                 }}>
                 <span className="model-picker__row-mark"><Layers aria-hidden="true" /></span>
-                <span className="model-picker__row-copy"><span><strong>{group.name}</strong></span></span>
+                <span className="model-picker__row-copy"><span><strong>{group.name}</strong></span>
+                  {group.quotaLabel && <small title={group.quotaLabel}>{group.quotaLabel}</small>}</span>
                 <IconButton className={cx("model-picker__star", favorite && "is-on")} disabled={favoriteBusy || selectionBusy}
                   label={`${t(favorite ? "modelPicker.removeFavorite" : "modelPicker.addFavorite")} · ${group.name}`}
                   disabledReason={favoriteBusy || selectionBusy ? t("common.working") : undefined}

@@ -106,7 +106,7 @@ export function providerGroupRebalanceTarget(current: ProviderGroupQuota, candid
   }
   return best && best.urgency > from && (best.urgency - from) * best.time >= PROVIDER_GROUP_REBALANCE_MIN_GAIN ? best.key : undefined;
 }
-function subscriptionModelFamily(value: string | undefined): string | undefined {
+export function subscriptionModelFamily(value: string | undefined): string | undefined {
   const model = (value ?? "").trim().toLowerCase().replace(/\[[^\]]*\]$/u, "");
   return ["fable", "mythos", "opus", "sonnet", "haiku"].find(family => model.includes(family));
 }

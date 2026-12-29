@@ -1,3 +1,4 @@
+import { quotaSubscription, taskQuotaAccount, type TaskQuotaObservation } from "./task-model-group-quota.js";
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { modelPricesWithOverride, modelTokenPricesAt, type ProviderModel, type SessionDescriptor } from "@joko/core";
@@ -162,6 +163,7 @@ export class TaskModelGroups {
     readonly directory: ProviderGroupDirectory;
     readonly ownerId: string;
     readonly ownerGeneration: () => string;
+    readonly readCapacity?: (source: ProviderGroupDirectorySource, signal: AbortSignal) => Promise<TaskQuotaObservation | undefined>;
     readonly modelEnabled: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly now: () => number;
   }) {}
@@ -213,6 +215,72 @@ export class TaskModelGroups {
         return wireGroup(reservePercent ? { ...group, reservePercent } : group);
       }),
       sources: [...routeRows, ...physical], subscriptionPools: subscriptionPools(live) });
+  }
+
+  async listWithQuotas(includeSubscriptionPools: boolean, signal: AbortSignal): Promise<contract.ListTaskModelGroupsResponse> {
+    signal.throwIfAborted();
+    const generation = this.options.ownerGeneration(), config = this.config, now = this.options.now();
+    const catalog = this.list(includeSubscriptionPools), read = this.options.readCapacity;
+    if (!read) return catalog;
+    const sources = this.options.directory.sources().filter(source => ordinaryAgents.has(source.agentKind));
+    const routes = this.providerRoutes(sources);
+    const groups = [...config.groups, ...catalog.automaticGroups.flatMap(row => {
+      const route = routes.get(row.groupId);
+      return route ? [routeGroup(route)] : [];
+    })];
+    const visible = (list: contract.ListTaskModelGroupsResponse) => new Set(list.sources.flatMap(row =>
+      row.available && !row.paused && row.source && !row.source.providerRouteId ? [candidateKey(row.source)] : []));
+    const eligible = visible(catalog), live = new Map<string, ProviderGroupDirectorySource>();
+    const pools = new Map<string, TaskProviderMember[]>();
+    const hour = new Date(now).getHours();
+    for (const group of groups) {
+      const active = scheduledGroup(group, config.groups, hour);
+      const members = candidateMembers(active, sources, routes).flat().filter(member =>
+        eligible.has(candidateKey(member.reference)) && quotaSubscription(member.source));
+      if (members.length < 2) continue;
+      pools.set(group.groupId, members);
+      for (const member of members) live.set(member.source.key, member.source);
+    }
+    if (!live.size) return catalog;
+    const readings = new Map<string, TaskQuotaObservation>();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(1500)]);
+    const done = new Promise<void>(resolve => deadline.addEventListener("abort", () => resolve(), { once: true }));
+    await Promise.race([done, Promise.all([...live.values()].map(async source => {
+      source.assertCurrent();
+      try {
+        const observation = await read(source, deadline);
+        if (observation && !deadline.aborted) readings.set(source.key, observation);
+      } catch {
+        // An unavailable usage endpoint cannot remove a selectable model.
+      }
+    }))]);
+    signal.throwIfAborted();
+    if (generation !== this.options.ownerGeneration()) throw new StoreError("The model group owner changed.");
+    assertRevision(config.revision, this.config.revision);
+    const current = new Map(this.options.directory.sources().map(source => [source.key, source]));
+    for (const source of live.values()) {
+      source.assertCurrent();
+      const next = current.get(source.key);
+      if (!next || !quotaSubscription(next) || source.kind !== next.kind || source.providerId !== next.providerId
+        || source.backendId !== next.backendId || source.nativeBackendId !== next.nativeBackendId
+        || source.nativeBackendInstanceGeneration !== next.nativeBackendInstanceGeneration || source.subscriptionSourceKey !== next.subscriptionSourceKey)
+        throw new StoreError("The subscription source changed.");
+      next.assertCurrent();
+    }
+    const result = this.list(includeSubscriptionPools), stillVisible = visible(result), sampled = this.options.now();
+    if (new Date(sampled).getHours() !== hour) return result;
+    for (const [groupId, members] of pools) {
+      const accounts = members.flatMap(member => {
+        const observation = readings.get(member.source.key);
+        if (!observation || !stillVisible.has(candidateKey(member.reference))) return [];
+        const account = taskQuotaAccount(member.source, member.model.modelId, observation, sampled);
+        return account ? [account] : [];
+      });
+      if (accounts.length !== members.length) continue;
+      const quota = contract.subscriptionQuotaPool(groupId, accounts, sampled);
+      if (quota && quota.accountCount > 1) result.quotas.push(quota);
+    }
+    return result;
   }
 
   private providerRoutes(sources = this.options.directory.sources(), accepts?: ResolveOptions["accepts"]) {
