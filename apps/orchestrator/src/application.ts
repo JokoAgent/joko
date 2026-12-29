@@ -331,6 +331,7 @@ import { PartnerHomeProjects } from "./partner-home-projects.js";
 import { PartnerHomeWorkbench } from "./partner-home-workbench.js";
 import { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import { PartnerSessionTaskGroupPublisher } from "./partner-session-task-group-publisher.js";
+import { TaskGroupReplies } from "./task-group-reply.js";
 import { PartnerSessionTaskTools } from "./partner-session-task-tools.js";
 import { PartnerRoutineStore } from "@joko/store";
 import { PartnerRoutineManager } from "./partner-routine-manager.js";
@@ -891,6 +892,7 @@ export async function createOrchestratorApplication(
   let partnerGroupRuntime: PartnerGroupSessionRuntime | undefined;
   let partnerNetwork: PartnerNetworkRuntime | undefined;
   let partnerNetworkLanes: PartnerGroupSessionRuntime | undefined;
+  let partnerSessionTasks: PartnerSessionTaskManager | undefined;
   let partnerGroups: PartnerGroupManager | undefined;
   let partnerGroupWorkspaces: PartnerGroupWorkspaces | undefined;
   const privateHomeTarget = (sessionId: string, targetId: string) => {
@@ -1595,7 +1597,9 @@ export async function createOrchestratorApplication(
     store, providers, localModelCatalogSettings,
     ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
   }, sessionHostForHelperTools, providerGroups?.taskModels);
+  const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
+    taskGroupReplies,
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
       plugins: extensionSettings.declared,
@@ -2677,7 +2681,6 @@ export async function createOrchestratorApplication(
     const memoryPrompt = index ?? makerMemory.runtimePrompt(target.id);
     return memoryPrompt === undefined ? base : [base, memoryPrompt].filter(value => value !== undefined).join("\n\n");
   };
-  let partnerSessionTasks: PartnerSessionTaskManager | undefined;
   let partnerTodos: PartnerTodoManager | undefined;
   let partnerHomeChanging: ((partnerId: string) => boolean) | undefined;
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
@@ -2830,6 +2833,7 @@ export async function createOrchestratorApplication(
       }
       return ordinaryMemoryPrompt({ id: session.targetId, backendId: session.backendId, remoteWorkspace: session.remoteWorkspace }, session.appendSystemPrompt, index);
     },
+    taskGroupReplies,
     resolvePartnerReplyQuote: (sessionId, quote) => {
       const session = store.getSession(sessionId).descriptor, link = partnerStore.getSessionLink(sessionId);
       if (!link || !['canonical', 'topic'].includes(link.role)) throw new Error('This task has no private Partner reply authority.');

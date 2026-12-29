@@ -100,6 +100,7 @@ export class PartnerSessionTaskManager {
     return id === undefined ? undefined : this.#read(id).partnerId;
   }
   groupSessions() { return this.#groupSessions.entries(); }
+  groupOrigin(sessionId: string) { return this.#groupSessions.get(sessionId)?.origin; }
   forgetPartner(partnerId: string): void {
     for (const task of this.list(partnerId)) {
       if (task.sessionId) { const session = this.store.getSession(task.sessionId).descriptor; if (!session.archived && session.deletedAt === undefined) throw changed(); }

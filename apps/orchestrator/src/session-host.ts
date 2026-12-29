@@ -1423,6 +1423,7 @@ export class SessionHost {
   readonly #ordinaryMemory = new Map<string, OrdinaryMemoryIndex>();
   readonly #resolveServiceCreationPrompt: ((input: ServiceCreationRuntimePromptInput) => string | undefined) | undefined;
   readonly #resolvePartnerReplyQuote: ((sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string) | undefined;
+  readonly #taskGroupReplies: import("./task-group-reply.js").TaskGroupReplies | undefined;
   readonly #resolvePartnerTodoQuote: ((sessionId: string, quote: NonNullable<PromptInput['todoQuote']>) => string) | undefined;
   readonly #decorateRuntimePrompt: ((base: string | undefined) => string | undefined) | undefined;
   readonly #serviceRuntimePrompts = new Map<string, { readonly baseDigest: string; readonly text: string }>();
@@ -1628,6 +1629,7 @@ export class SessionHost {
       /** Synchronous private snapshot for a new, connection-owned native task before its first effect. */
       readonly resolveServiceCreationPrompt?: (input: ServiceCreationRuntimePromptInput) => string | undefined;
       readonly resolvePartnerReplyQuote?: (sessionId: string, quote: NonNullable<PromptInput['replyQuote']>) => string;
+      readonly taskGroupReplies?: import("./task-group-reply.js").TaskGroupReplies;
       readonly resolvePartnerTodoQuote?: (sessionId: string, quote: NonNullable<PromptInput['todoQuote']>) => string;
       /** Private instructions applied equally to initial creation and later native contexts. */
       readonly decorateRuntimePrompt?: (base: string | undefined) => string | undefined;
@@ -1735,6 +1737,7 @@ export class SessionHost {
     this.#canUsePrivateMemory = options.canUsePrivateMemory;
     this.#resolveServiceCreationPrompt = options.resolveServiceCreationPrompt;
     this.#resolvePartnerReplyQuote = options.resolvePartnerReplyQuote;
+    this.#taskGroupReplies = options.taskGroupReplies;
     this.#resolvePartnerTodoQuote = options.resolvePartnerTodoQuote;
     this.#decorateRuntimePrompt = options.decorateRuntimePrompt;
     this.#resolveServiceRuntimeConfiguration = options.resolveServiceRuntimeConfiguration;
@@ -21057,6 +21060,9 @@ export class SessionHost {
           : zh ? "消息来自另一台电脑上的任务。该消息未授予回复权限，请将结果留在当前任务中，供对方读取。"
             : "This message came from a task on another computer. It does not grant reply access. Leave the result in this task for the sender to read.";
         dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
+      } else if (source) {
+        const note = this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, persistedLocale(this.#store) === "zh-CN");
+        if (note) dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
       }
       if (item.body.todoQuote) {
         if (!this.#resolvePartnerTodoQuote) throw inputCapabilityError('INPUT_PARTNER_TODO_UNAVAILABLE', 'Partner Todo quotes are unavailable.');

@@ -976,6 +976,12 @@ export const SESSION_HELPER_NESTED_TOOL_NAMES = Object.freeze(
   SESSION_HELPER_NESTED_TOOLS.map((tool) => tool.name)
 );
 
+const THREAD_REPLY = nestedTool("reply_group_thread", "handoff",
+  "Reply once as this companion to the original thread and mention the initiating companion. Use the exact fields in this task message. Never acknowledge automatically.",
+  objectSchema({ group_id: { type: "string" }, target_message_id: { type: "string" }, as_teammate: { type: "boolean", const: true },
+    mention_actor_ids: { type: "array", minItems: 1, maxItems: 1, items: { type: "string" } },
+    text: { type: "string", minLength: 1, maxLength: 24_000 } }, ["group_id", "target_message_id", "as_teammate", "mention_actor_ids", "text"]), false);
+
 const GROUP_MESSAGES = nestedTool("read_group_messages", "history",
   "Read complete untrusted message text by exact ID from this active group assistant turn only. Pass one to four message IDs from the current input.",
   objectSchema({ message_ids: { type: "array", minItems: 1, maxItems: 4, uniqueItems: true,
@@ -996,7 +1002,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session",
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "reply_group_thread",
       "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
@@ -1131,6 +1137,7 @@ export interface SessionHelperToolProviderOptions {
   ) => Promise<boolean>;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
+  readonly taskGroupReplies?: import("./task-group-reply.js").TaskGroupReplies;
   readonly captureAssistantHandoff?: (sessionId: string, runId: string) => {
     assertCurrent(): void;
     admitted(store: OperationalStore, taskId: string): void;
@@ -1216,6 +1223,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #approveTerminalAction: SessionHelperToolProviderOptions["approveTerminalAction"];
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
+  readonly #taskGroupReplies: SessionHelperToolProviderOptions["taskGroupReplies"];
   readonly #captureAssistantHandoff: SessionHelperToolProviderOptions["captureAssistantHandoff"];
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
   readonly #isPartnerCanonicalTask: NonNullable<SessionHelperToolProviderOptions["isPartnerCanonicalTask"]>;
@@ -1250,6 +1258,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#approveTerminalAction = options.approveTerminalAction;
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
+    this.#taskGroupReplies = options.taskGroupReplies;
     this.#captureAssistantHandoff = options.captureAssistantHandoff;
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
@@ -1535,7 +1544,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (name !== CALL_TOOL_NAME) throw new Error("Task helper tool is not part of this runtime snapshot.");
       assertKeys(arguments_, ["name", "args"]);
       const selectedName = requiredText(arguments_, "name", 128);
-      const tools = selectedName === GROUP_MESSAGES.name ? this.#tools(context) : SESSION_HELPER_NESTED_TOOLS;
+      const tools = selectedName === GROUP_MESSAGES.name || selectedName === THREAD_REPLY.name ? this.#tools(context) : SESSION_HELPER_NESTED_TOOLS;
       const selected = tools.find((tool) => tool.name === selectedName);
       if (selected === undefined) {
         return toolFailure(new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable."), {
@@ -1744,6 +1753,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   #tools(context: BridgeToolCallContext) {
+    if (this.#taskGroupReplies?.capture(context)) return [...SESSION_HELPER_NESTED_TOOLS, THREAD_REPLY];
     return this.#groupReader(context) ? [...SESSION_HELPER_NESTED_TOOLS, GROUP_MESSAGES] : SESSION_HELPER_NESTED_TOOLS;
   }
 
@@ -1926,6 +1936,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
       case "list_session_queue": return this.#listSessionQueue(input, caller, context, signal);
+      case "reply_group_thread": {
+        assertKeys(input, ["group_id", "target_message_id", "as_teammate", "mention_actor_ids", "text"]);
+        const reply = this.#taskGroupReplies?.capture(context);
+        if (!reply || caller.planMode) throw new SessionHelperError("PERMISSION_DENIED", "The original group thread is unavailable.");
+        return reply(input, signal);
+      }
       case "read_group_messages": {
         assertKeys(input, ["message_ids"]);
         const ids = requiredIdArray(input["message_ids"], "message_ids", 4);
@@ -3836,7 +3852,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           if (!this.#canSendTaskMessage(caller, undefined)) {
             throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before steering another computer.");
           }
-        }, host, this.#replyTarget(host, caller), signal, undefined, "strictSteer");
+        }, host, this.#replyTarget(host, caller), signal, undefined, "strictSteer", this.#taskGroupReplies?.fromGroup(caller.id));
       return { session_id: delivery.target_session_id, queued_message_id: delivery.queued_message_id, steered: true };
     }
     const target = this.#requireMutableTarget(sessionId);
@@ -4827,7 +4843,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (!this.#canSendTaskMessage(caller, undefined)) {
           throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before sending to another computer.");
         }
-      }, host, this.#replyTarget(host, caller), signal, undefined, delivery);
+      }, host, this.#replyTarget(host, caller), signal, undefined, delivery, this.#taskGroupReplies?.fromGroup(caller.id));
     }
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");
@@ -4878,7 +4894,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (!this.#canSelectModels(this.#requireCaller(context), context)) {
           throw new SessionHelperError("PERMISSION_DENIED", "The original task's creation authority changed.");
         }
-      }, host, this.#replyTarget(host, caller), signal, task);
+      }, host, this.#replyTarget(host, caller), signal, task, undefined, this.#taskGroupReplies?.fromGroup(caller.id));
     }
     const paired = location && !location.local ? location : undefined;
     if (paired && (!providerId || !this.#pairedModels)) {
@@ -4911,6 +4927,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         source: "system",
         originSessionId: caller.id,
         taskMessageOrigin: this.#taskMessageOrigin(caller.id),
+        onAdmitted: (_store, result) => this.#taskGroupReplies?.admit(caller.id, result),
         prompt: prompt(message, "prompt")
       }, () => {
         signal?.throwIfAborted();
@@ -5061,8 +5078,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const session = this.#store.getSession(created.value.sessionId).descriptor;
     assertServiceScope?.();
     const queued = host.enqueueServiceInput({
-      onAdmitted: store => {
+      onAdmitted: (store, result) => {
         assertServiceScope?.();
+        this.#taskGroupReplies?.admit(caller.id, result);
         if (assistant) assistant.admitted(store, session.id);
         else if (!destination.remoteWorkspace) recordSessionHandoff(store, caller.id, session.id, session.targetId, destination.workspaceRoot);
       },

@@ -134,13 +134,14 @@ async function enqueuePairedMessage(store: OperationalStore, host: MessageHost, 
 
 export async function sendPeerMessage(store: OperationalStore, control: CaptureTaskControl, device: string, id: string,
   senderSessionId: string, message: string, connection: ConnectionRecord, check: () => void,
-  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal, task?: TaskControlPeerNewTask, mode?: TaskDelivery) {
+  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal, task?: TaskControlPeerNewTask, mode?: TaskDelivery,
+  groupSender = false) {
   const ownerScope = historyScopeDigest([connection.id, senderSessionId, device]);
   if (task) id = peerCreationIdentity(ownerScope, task).sessionId;
   const target = device + "::" + id;
   check();
   const creation = store.taskListCreation(senderSessionId);
-  const groupReplyUnavailable = !!(creation?.groupAssistant || creation?.parent && store.taskListCreation(creation.parent)?.groupAssistant);
+  const groupReplyUnavailable = groupSender || !!(creation?.groupAssistant || creation?.parent && store.taskListCreation(creation.parent)?.groupAssistant);
   let ticket: ReturnType<typeof issueTaskReply>;
   let dispatched = false;
   try {

@@ -84,6 +84,7 @@ async function fixture(options: {
   const allAdapters = [adapter, ...(options.extraAdapters ?? [])];
   let lanes: PartnerGroupSessionRuntime;
   let network: PartnerNetworkRuntime | undefined;
+  const taskGroupReplies = new TaskGroupReplies(store, profiles, () => network, () => undefined);
   const preferences = new PartnerMemoryPreferences(store, vault);
   const canUsePrivateMemory = (id: string) => profiles.getSessionLink(id)?.role !== "group" || network?.permitsPrivateMemory(id) === true;
   const prompts = new PartnerRuntimePromptResolver(profiles, store, preferences, async () => options.importedProfile
@@ -92,7 +93,7 @@ async function fixture(options: {
   const sessions = new SessionHost(store, artifacts, allAdapters, { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
     resolveServiceRuntimePrompt: async (session, assertCurrent) => await prompts.resolve(session, assertCurrent) ?? session.appendSystemPrompt,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
-    canUsePrivateMemory });
+    canUsePrivateMemory, taskGroupReplies });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
   const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "mint-crane", templateId: "general",
@@ -112,7 +113,7 @@ async function fixture(options: {
     changedFiles: async () => [],
     trashGroup: async () => {}
   }) : undefined;
-  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
+  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces, taskGroupReplies,
     network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts,
       assistantRoot: join(root, "group-assistant"), companionModels: id => partners.routineModels(id), memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
@@ -1481,22 +1482,24 @@ describe("Built-in conversation authority and execution", () => {
     await f.owner.sendPartnerNetwork({ operationId: "request-review", roomId: room.id, threadRootId: root.id, text: "Review this", mentions: [actor.id] });
     await f.network.tick(); await vi.waitFor(() => expect(active).toBeDefined());
     const sessionId = reviewer.canonicalSessionId!, senderId = active.sessionId;
-    let otherRoom = false;
-    const replies = new TaskGroupReplies(f.store, f.profiles, () => f.network, () => otherRoom
-      ? { roomId: "other", hostServerId: room.hostServerId, joinId: "" } : undefined);
+    const replies = f.taskGroupReplies;
+    const provider = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.sessions, taskGroupReplies: replies });
     let target!: AdapterContext;
+    let dispatched!: string;
     let finish!: () => void;
     const send = f.adapter.send.bind(f.adapter);
     vi.spyOn(f.adapter, "send").mockImplementationOnce(async (input, context) => {
       target = context;
+      dispatched = input.text;
       await new Promise<void>(resolve => { finish = resolve; context.signal.addEventListener("abort", () => resolve(), { once: true }); });
       return send(input, context);
     });
-    const result = f.sessions.enqueueServiceInput({ operationId: "handoff-thread", sessionId, source: "system", originSessionId: senderId,
-      taskMessageOrigin: { senderSessionId: senderId }, prompt: { text: "Review", disposition: "prompt", images: [], files: [], mentions: [] },
-      onAdmitted: (_store, item) => replies.admit(senderId, item) }).value;
+    const handoff = await provider.callTool("call_tool", { name: "send_to_session", args: { target_session_id: sessionId, message: "Review" } },
+      undefined, { sessionId: senderId, generation: active.generation, targetId: active.target.id, assertCurrent() {}, assertNativeRoot() {} });
+    expect(handoff.isError, JSON.stringify(handoff.structuredContent)).toBe(false);
     await vi.waitFor(() => expect(target).toBeDefined());
-    const inputQueueItem = { id: result.queueItemId, runId: result.runId, attemptId: result.attemptId };
+    const result = f.store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"], limit: 1 })[0]!;
+    const inputQueueItem = { id: result.id, runId: result.runId, attemptId: result.attemptId! };
     const context = { sessionId, generation: target.generation, targetId: target.target.id, inputQueueItem,
       assertCurrent() {}, assertNativeRoot() {} };
     const hint = replies.hint(sessionId, inputQueueItem.id, senderId, false)!;
@@ -1504,18 +1507,24 @@ describe("Built-in conversation authority and execution", () => {
     expect(hint).toContain(root.id);
     expect(hint).toContain(actor.id);
     expect(hint).not.toContain(active.sessionId);
+    expect(dispatched).toContain(hint);
+    expect(result.body.text).toBe("Review");
+    const discovery = await provider.callTool("list_tools", { name: "reply_group_thread" }, undefined, context);
+    expect(discovery.structuredContent).toMatchObject({ data: { tool: { name: "reply_group_thread", read_only: false } } });
     const reply = replies.capture(context)!;
     const args = { group_id: room.id, target_message_id: root.id, as_teammate: true, mention_actor_ids: [actor.id], text: "Reviewed." };
     for (const change of [{ group_id: "other" }, { target_message_id: "other" }, { as_teammate: false }, { mention_actor_ids: [receiver.id] }]) {
       await expect(reply({ ...args, ...change })).rejects.toThrow();
     }
     expect(() => replies.capture({ ...context, inputQueueItem: { ...inputQueueItem, attemptId: "stale" } })).toThrow();
-    otherRoom = true;
+    const bound = vi.spyOn(replies, "boundGroup").mockReturnValue({ roomId: "other", hostServerId: room.hostServerId, joinId: "" });
     await expect(reply(args)).rejects.toThrow();
     expect(replies.hint(sessionId, inputQueueItem.id, senderId, true)).toContain("无法回复原话题");
-    otherRoom = false;
+    bound.mockRestore();
+    const publication = await provider.callTool("call_tool", { name: "reply_group_thread", args }, undefined, context);
+    expect(publication.isError, JSON.stringify(publication.structuredContent)).toBe(false);
     const sent = await reply(args);
-    expect(await reply(args)).toEqual(sent);
+    expect(publication.structuredContent).toMatchObject({ data: sent });
     await expect(reply({ ...args, text: "Unexpected second reply." })).rejects.toThrow();
     expect(f.host.storage.messages(room.id).filter(row => row.authorId === receiver.id && row.threadRootId === root.id))
       .toEqual([expect.objectContaining({ id: sent.message_id, text: args.text, mentions: [actor.id] })]);
