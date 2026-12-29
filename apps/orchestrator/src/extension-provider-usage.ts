@@ -1,6 +1,7 @@
 import type { SessionDescriptor } from "@joko/core";
 import { z } from "zod";
 import type { ExtensionTaskOwner, ExtensionTaskSourceInput } from "./extension-tasks.js";
+import { quoteExtensionModels, type ExtensionPriceOverride } from "./extension-model-prices.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderSharingHome } from "./provider-sharing-home.js";
 import { isLocalScriptDevice, safeUsageId, type ProviderReadContext } from "./schedule-script-usage.js";
@@ -12,6 +13,7 @@ interface UsageServices {
   readonly groups: Pick<ProviderGroupRuntime, "scriptUsage" | "scriptDevices" | "taskMember" | "sources" | "ownerTaskQuota">;
   readonly home: Pick<ProviderSharingHome, "insights">;
   quotaTask(id: string): SessionDescriptor | undefined;
+  priceOverrides(backendId: string): readonly ExtensionPriceOverride[];
   captureOrigin(id: string, input: ExtensionTaskSourceInput): { connection: { deviceId: string }; assertCurrent(): void };
 }
 const selector = z.strictObject({
@@ -35,8 +37,6 @@ export class ExtensionProviderUsage {
   constructor(private readonly services: UsageServices) {}
 
   async request(owner: UsageOwner, input: unknown) {
-    const parsed = request.safeParse(input);
-    if (!parsed.success) return { ok: false, errorCode: "INVALID_REQUEST" };
     const { groups, home, quotaTask, captureOrigin } = this.services;
     const { backendId, sourceSessionId, sourceInput, signal } = owner;
     const origin = sourceSessionId && sourceInput ? captureOrigin(sourceSessionId, sourceInput) : undefined;
@@ -52,6 +52,12 @@ export class ExtensionProviderUsage {
       controllerDeviceId: origin?.connection.deviceId };
     assertCurrent();
     try {
+      if (typeof input === "object" && input && "type" in input && input.type === "model-prices") {
+        const reply = quoteExtensionModels(input, () => this.services.priceOverrides(backendId));
+        assertCurrent(); return reply;
+      }
+      const parsed = request.safeParse(input);
+      if (!parsed.success) return { ok: false, errorCode: "INVALID_REQUEST" };
       const { kind, args } = parsed.data;
       if (kind === "getSessionQuota") {
         const result = await readHelperTaskQuota(() => quotaTask(args.sessionId), groups, home, {

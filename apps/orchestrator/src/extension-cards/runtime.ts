@@ -39,6 +39,7 @@ import type { ExtensionText } from "../extension-text.js";
 import type { ExtensionProjectPolicies } from "../extension-project-policy.js";
 import type { ExtensionDeviceSync } from "../extension-device-sync.js";
 import type { ExtensionProviderUsage } from "../extension-provider-usage.js";
+import { quoteExtensionModels } from "../extension-model-prices.js";
 import type { ExtensionFormHost } from "../extension-form-host.js";
 import { decodeExtensionFormValues, EXTENSION_LIVE_SCREEN_PERMISSION, EXTENSION_HOST_UI_PERMISSION, parseExtensionForm, parsePluginSettingRequest } from "@joko/contracts";
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
@@ -636,6 +637,7 @@ export class ExtensionCardRuntime {
       hostUi: extension.hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
       liveStatus: extension.hostUi?.contributions.some(item => item.liveStatus) === true,
       usage: instance.authority.usageApproved,
+      modelPrices: true,
       messageDisplays: extension.hostUi?.contributions.filter(item => item.messageAccess && item.messageAccess !== "read").map(item => item.id),
       settings: !!this.options.declaredSettings && !!extension.hostUi?.settings?.length
         && extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted),
@@ -740,7 +742,9 @@ export class ExtensionCardRuntime {
         if (!model) return { ok: false, errorCode: "NOT_AVAILABLE" };
         return { ok: true, capability: "image.generate", modelId: model.id, providerId: model.providerId };
       }
+      case "model-prices":
       case "provider-usage": {
+        if (request.type === "model-prices" && !instance.authority.usageApproved) return quoteExtensionModels(request);
         if (!this.options.providerUsage || !instance.authority.usageApproved) return { ok: false, errorCode: "PERMISSION_DENIED" };
         try {
           // A call on a resident page cannot shed its task restrictions by omitting the call ID.

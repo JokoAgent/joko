@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { SessionDescriptor } from "@joko/core";
 import { ExtensionProviderUsage } from "./extension-provider-usage.js";
+import { quoteExtensionModels } from "./extension-model-prices.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ScheduleScriptDevices } from "./schedule-script-device.js";
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
@@ -22,12 +23,14 @@ function fixture() {
   const scriptDevices = new ScheduleScriptDevices({ groupCatalog: () => [], captureProviderScriptReader: () => { throw new Error("private-peer"); } });
   const origin = { connection: { deviceId: "controller" }, assertCurrent: vi.fn() };
   const quotaTask = vi.fn((id: string) => id === task.id ? task : undefined);
-  const api = new ExtensionProviderUsage({ groups: { scriptDevices, scriptUsage, taskMember: () => undefined,
+  const priceOverrides = vi.fn(() => [{ providerId: "provider", modelId: "model", agents: ["pi"],
+    override: { values: { currencyCode: "CNY" as const, input: 20, output: 100 } } }]);
+  const api = new ExtensionProviderUsage({ priceOverrides, groups: { scriptDevices, scriptUsage, taskMember: () => undefined,
     sources: () => [source], ownerTaskQuota }, home: { insights: vi.fn() }, quotaTask, captureOrigin: () => origin });
   const owner = { backendId: source.backendId, assertCurrent: vi.fn(), signal: new AbortController().signal,
     sourceSessionId: task.id, sourceInput: { id: "input", attemptId: "attempt", runId: "run" } };
   const call = (kind: string, args: object) => api.request(owner, { type: "provider-usage", kind, args });
-  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account };
+  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner };
 }
 
 it("projects the four approved plugin reads without credentials, private identities or mutation privileges", async () => {
@@ -48,6 +51,41 @@ it("projects the four approved plugin reads without credentials, private identit
     ["getSubscriptionUsage", { device: "peer\n" }], ["getSessionQuota", { ...selector, sessionId: "task" }]] as const) {
     expect(await call(kind, args)).toEqual({ ok: false, errorCode: "INVALID_REQUEST" });
   }
+});
+
+it("reads private price overrides only for the approved installation's original backend", async () => {
+  const { api, priceOverrides, owner } = fixture();
+  const prices = { type: "model-prices", args: { models: ["provider/model"] } };
+  expect(await api.request(owner, prices)).toMatchObject({ ok: true, result: { capabilities: { userOverrides: true },
+    quotes: [{ model: "provider/model", quotes: [{ currency: "CNY", source: "user-override", inputPerMtok: 20, outputPerMtok: 100 }] }] } });
+  expect(priceOverrides).toHaveBeenCalledWith("installed");
+  expect(await api.request(owner, { ...prices, backendId: "other" })).toEqual({ ok: false, errorCode: "INVALID_REQUEST" });
+  owner.assertCurrent.mockImplementation(() => { throw new Error("expired"); });
+  await expect(api.request(owner, prices)).rejects.toThrow("expired");
+  expect(priceOverrides).toHaveBeenCalledTimes(1);
+});
+
+it("quotes public model prices with aliases, dated bands, independent fast and one-hour prices, and a bounded request", () => {
+  const at = Date.parse("2026-12-29");
+  const request = (models: unknown) => ({ type: "model-prices", args: { models } });
+  const snapshot = quoteExtensionModels(request([" openai/chatgpt/gpt-5.5 ", "OPENAI/chatgpt/GPT-5.5", "anthropic/claude-opus-5-5-20260922",
+    "google-gemini-api/gemini-helium", "unknown", null]), undefined, at);
+  expect(snapshot).toMatchObject({ ok: true, result: { source: "model-registry", quotes: [
+    { model: "openai/chatgpt/gpt-5.5", quotes: [{ source: "provider-reference", inputPerMtok: 5, inputTokenPriceBands: [
+      { minInputTokens: 0, maxInputTokens: 272001, outputPerMtok: 30 }, { minInputTokens: 272001, maxInputTokens: null, outputPerMtok: 45 }
+    ] }] },
+    { quotes: [{ cacheCreate1hPerMtok: 8, priority: { cacheCreate1hPerMtok: 16 } }] },
+    { quotes: [{ inputPerMtok: 1.5, priority: { inputPerMtok: 2.7 } }] },
+    { model: "unknown", quotes: [] }
+  ] } });
+  expect(JSON.stringify(snapshot)).not.toMatch(/capabilities|user-override|baseUrl|https?:|endpoint|private-/u);
+  expect(quoteExtensionModels(request(["anthropic/claude-opus-5-6"]), undefined, Date.parse("2026-12-20"))).toMatchObject({
+    result: { quotes: [{ quotes: [] }] }
+  });
+  expect(quoteExtensionModels(request(Array(64).fill("unknown").concat("openai/gpt-5.5")))).toMatchObject({
+    result: { quotes: [{ model: "unknown", quotes: [] }] }
+  });
+  expect(quoteExtensionModels(request("invalid"))).toEqual({ ok: false, errorCode: "INVALID_REQUEST" });
 });
 
 it("pins a paired plugin read to the original task controller and drops a late response on revocation", async () => {

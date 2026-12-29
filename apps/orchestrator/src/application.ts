@@ -3872,6 +3872,14 @@ export async function createOrchestratorApplication(
     taskViews: extensionTaskViews,
     deviceSync: extensionDeviceSync,
     providerUsage: new ExtensionProviderUsage({ groups: providerGroups, home: providerSharing.home,
+      priceOverrides: backendId => {
+        const backend = store.getBackend(backendId).descriptor;
+        if (backend.adapterKind === "hosted") return [];
+        return store.listModelPriceOverrides(serverId).filter(row => row.backendId === backendId).map(override => ({
+          providerId: override.providerId, modelId: override.modelId, agents: [backend.adapterKind], override,
+          model: backend.models.find(row => row.providerId === override.providerId && row.modelId === override.modelId)
+        }));
+      },
       quotaTask: id => {
         const row = store.findSession(id);
         if (!row || !sessionHost.isOwnerInboxToolTask(row) || partnerStore.getSessionLink(id)

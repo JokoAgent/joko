@@ -69,6 +69,20 @@ export function providerRouteReferencePricing(input: {
   if (endpoint.modelIds !== undefined && !endpoint.modelIds.includes(id)) return undefined;
   const route = models.get(id);
   if (route === undefined || input.backend !== "pi" && !route.agents.includes(input.backend)) return undefined;
+  return routePricing(route);
+}
+
+/** Public registry entries, independent of configured Providers and accounts. */
+export function publicProviderPriceRoutes() {
+  return (routes.suppliers as readonly PriceSupplier[]).flatMap(supplier => supplier.models.map(route => ({
+    providerId: supplier.id,
+    modelId: route.modelId,
+    agents: [...new Set(["pi", ...route.agents])].sort(),
+    pricing: routePricing(route)
+  })));
+}
+
+function routePricing(route: PriceRoute): ProviderModel["pricing"] {
   if (route.tariffs === undefined) {
     return route.baseModel === undefined || route.group === undefined ? undefined : catalogModelReferencePricing(route.baseModel, route.group);
   }

@@ -149,7 +149,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     { id: "current", kind: "status", title: "Progress", position: "statusbar", liveStatus: true }
   ] });
   const extension = (extensionId = id) => ({ id: extensionId, revision: 1n, name: extensionId === id ? "Fixture mail" : "Alternate mail", installed: true,
-    permissions: ["runtime-card-preview", "extension-host-ui", "extension-host-ui-live-status", "runtime-provider-usage"].map(id => ({ id, granted: id !== "runtime-provider-usage" || usageGranted })),
+    permissions: ["runtime-card-preview", "extension-host-ui", "extension-host-ui-live-status", "runtime-provider-usage"].map(permission => ({
+      id: permission, granted: permission !== "runtime-provider-usage" || extensionId === id && usageGranted })),
     hostUi: { ...hostUi, extensionEntry: "extensions/main.js" },
     enabled: extensionId === id ? enabled : alternateEnabled,
     owner: { kind: "resource", resourceId: extensionId === id ? "resource" : "alternate-resource", resourceVersion: 1n, discoveredRevision: revision },
@@ -239,6 +240,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           listed: await joko.targets.list({ callId: message.callId, targetKind: 'task' }), methods: Object.keys(joko.targets)
         } }));
         joko.tools.register('sync', async message => {
+          if (message.arguments.prices) {
+            const snapshot = await joko.modelPrices.quote({ models: ["openai/gpt-5.5"] });
+            return { ok: true, result: { source: snapshot.source, overrides: !!snapshot.capabilities?.userOverrides,
+              usage: !!joko.usage, quotes: snapshot.quotes.map(row => row.model) } };
+          }
           if (message.arguments.quota) {
             try {
               const quota = await joko.usage.getSessionQuota({ sessionId: message.arguments.quota });
@@ -680,6 +686,9 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     alternateEnabled = true; changed?.([alternateId]);
     await vi.waitFor(() => expect(providers.has(`${alternateId}-runtime`)).toBe(true));
     const alternateProvider = providers.get(`${alternateId}-runtime`)!;
+    expect((await alternateProvider.callTool("sync", { prices: true }, undefined, context)).structuredContent)
+      .toEqual({ source: "model-registry", overrides: false, usage: false, quotes: ["openai/gpt-5.5"] });
+    expect(usageCalls).toHaveLength(2);
     const discover = await mail.previewMail(mailRequest, owner);
     expect(discover).toMatchObject({ supported: true, error: "MAIL_PROVIDER_AMBIGUOUS", messageJson: "" });
     expect(discover.readerChoices.map(choice => choice.displayName).sort()).toEqual(["Alternate mail", "Fixture mail"]);
