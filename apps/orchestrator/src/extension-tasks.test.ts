@@ -55,7 +55,8 @@ async function fixture(options: { readonly hosted?: boolean; readonly im?: boole
   let discoveredRevision = "initial", targetsAllowed = options.targets === true;
   const descriptor = () => ({ id: extensionId, installed, enabled, revision: 1n, name: "Task workflow", owner: { kind: "resource", resourceId: "resource", discoveredRevision },
     permissions: options.targets ? [{ id: "runtime-targets", required: false, granted: targetsAllowed }] : [],
-    runtime: { ...(options.targets && { targets: true }), tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
+    runtime: { html: "runtime.html", extensionEntry: "main.js", tools: [], ...(options.targets && { targets: true }),
+      tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } } satisfies NonNullable<ExtensionCatalogDescriptor["runtime"]>, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
   const model = PI_LIKE_PROFILE.models[0]!, route = { backendId: adapter.id, providerId: model.providerId, modelId: model.modelId, fastMode: false };
   const teams: CollaborationGoalManager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
     pluginFollowUps: (): ExtensionTasks => tasks,
