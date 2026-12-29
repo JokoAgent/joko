@@ -45,9 +45,21 @@ it("rebuilds a published Pi session on the next send at exactly 90 percent of th
     const marker = "Retain the original branch name mint.";
     await send(marker);
     const original = binding();
-    const switched = await mutate(create(OperationMutationSchema, { payload: { case: "setSessionRuntime",
+    const selectDestination = async () => mutate(create(OperationMutationSchema, { payload: { case: "setSessionRuntime",
       value: { sessionId, expectedRuntimeGeneration: (await control()).generation, ...destination, fastMode: false }
     } }));
+    // The local Pi fixture starts untrusted. A new native binding requires
+    // the same explicit workspace approval as an ordinary runtime handoff.
+    const blocked = await selectDestination();
+    expect(blocked.state).toBe(OperationState.FAILED);
+    expect(blocked.error?.message).toContain("cannot hand off its local native runtime");
+    expect((await control()).pending).toBeUndefined();
+    expect(binding()).toEqual(original);
+    const approved = await mutate(create(OperationMutationSchema, { payload: { case: "setWorkspaceTrust",
+      value: { workspaceId: "workspace-real-pi", trusted: true }
+    } }));
+    expect(approved.state, approved.error?.message).toBe(OperationState.SUCCEEDED);
+    const switched = await selectDestination();
     expect(switched.state, switched.error?.message).toBe(OperationState.SUCCEEDED);
     expect(await control()).toMatchObject({ effective: source, pending: destination });
     expect(binding()).toEqual(original);
@@ -55,7 +67,7 @@ it("rebuilds a published Pi session on the next send at exactly 90 percent of th
     const next = "Continue on the selected supplier.";
     await send(next);
     const replaced = binding();
-    expect(replaced.generation).toBeGreaterThan(original.generation);
+    expect(replaced.generation).toBe(original.generation + 1);
     expect(replaced.nativeSessionId).toBeTruthy();
     expect(replaced.nativeSessionId).not.toBe(original.nativeSessionId);
     expect(replaced.opaqueRef).not.toBe(original.opaqueRef);
@@ -70,7 +82,7 @@ it("rebuilds a published Pi session on the next send at exactly 90 percent of th
     expect(fixture.providerRequests).toHaveLength(3);
     expect(userRows().filter(row => row.includes(marker))).toHaveLength(1);
     expect(userRows().at(-1)).toContain("One further step.");
-    expect(binding().nativeSessionId).toBe(replaced.nativeSessionId);
+    expect(binding()).toEqual(replaced);
     const changes = store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff");
     expect(changes).toHaveLength(1);
     expect(changes[0]!.payload).toMatchObject({ fromBackendId: "pi", toBackendId: "pi", resumed: false });

@@ -8973,8 +8973,10 @@ export class SessionHost {
         };
         const all = sessionHandoffMessages(events, projection);
         const generation = origin.binding.generation + 1;
-        const liveResourceEpoch = continuationQueue || this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId)
-          ? this.#resourceCatalogEpoch : undefined;
+        // Every prepared target remains live except an account move, which
+        // explicitly closes it before committing the new account directory.
+        // Cold activation would advance the generation of a running process.
+        const liveResourceEpoch = engineMove ? undefined : this.#resourceCatalogEpoch;
         const target = { ...this.targetForSession(stored), backendId: profile.backendId };
         const cachedPrompt = this.#serviceRuntimePrompts.get(sessionId);
         const baseDigest = privatePromptDigest(stored.descriptor.appendSystemPrompt);
@@ -9061,7 +9063,7 @@ export class SessionHost {
         if (capabilities.get("plan_mode")?.supported === true) await adapter.setPlanMode(stored.descriptor.planMode, selected);
         await assertCurrent();
         const state = await adapter.inspectSession(binding, selected); await assertCurrent();
-        if (state.binding.opaqueRef !== binding.opaqueRef || state.binding.nativeSessionId !== binding.nativeSessionId
+        if (state.binding.generation !== generation || state.binding.opaqueRef !== binding.opaqueRef || state.binding.nativeSessionId !== binding.nativeSessionId
           || state.providerId !== profile.providerId || state.modelId !== profile.modelId && !((engineMove || pairedAccount || continuationQueue) && profile.modelId === "default" && state.modelId)
           || profile.effort !== undefined && state.effort !== profile.effort && !((engineMove || pairedAccount || continuationQueue) && profile.effort === "off" && state.effort === undefined)
           || state.fastMode !== profile.fastMode || state.permissionMode !== stored.descriptor.permissionMode
@@ -23537,10 +23539,11 @@ export class SessionHost {
     await this.settlePartnerLearningTurn(learningTurn, outcome);
     if (outcome === "failed") this.ensureContextOverflowReplay(sessionId);
     this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId);
-    // An idle settings edit can hold the control lock while retiring Pi and waiting
-    // for this terminal event. Only join that lock when this Session has a pending edit.
+    // A staged handoff belongs to the next dispatch. That dispatch can
+    // already hold the control lock while closing Pi, whose event chain is
+    // awaiting this settlement. Only a pending in-place edit needs the lock.
     const settled = this.#store.getSession(sessionId).descriptor;
-    if (this.#runtimeHandoffs.read(sessionId)?.pending || this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(settled)).pending) {
+    if (!this.#runtimeHandoffs.read(sessionId)?.pending && this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(settled)).pending) {
       await this.#applyPendingSessionRuntimeControl(sessionId);
     }
     for (const failure of runtimeRecoveryFailures) {

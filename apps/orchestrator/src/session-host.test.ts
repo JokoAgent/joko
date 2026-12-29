@@ -1323,15 +1323,19 @@ describe("SessionHost", () => {
       const { lead, store, host, manager, create, initial, sessionId, worker, session, first, second, change, dispatch, handoffs } = await workerFixture();
       const before = session(), original = store.getSession(lead).descriptor;
       const oldSend = vi.spyOn(first, "send"), newSend = vi.spyOn(second, "send");
+      const newResume = vi.spyOn(second, "resumeSession");
       await expect(change(second.id)).resolves.toMatchObject({ result: { status: "deferred", effectiveBoundary: "next_send" } });
       expect(session()).toEqual(before);
       expect(handoffs.read(sessionId)?.pending).toMatchObject({ worker: { workerId: initial.id, leadSessionId: lead } });
-      const assertDelivery = (queueItemId: string, previous: number) => {
+      const assertDelivery = (queueItemId: string, previous: number, dispatched: AdapterContext) => {
         const adoption = store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1);
         expect(adoption?.generation).toBe(previous + 1);
-        // The adapter resumes its adopted native identity before dispatch.
+        // The inspected process owns the adopted generation through dispatch.
         const attempt = store.getAttempt(store.getQueueItem(queueItemId).attemptId!).descriptor;
-        expect(attempt.generation).toBe(previous + 2);
+        expect(attempt.generation).toBe(previous + 1);
+        expect(dispatched.generation).toBe(attempt.generation);
+        expect(dispatched.binding).toEqual(session().binding);
+        expect(dispatched.inputAttemptId).toBe(attempt.id);
         expect(session().binding.generation).toBe(attempt.generation);
         expect(worker().sessionGeneration).toBe(attempt.generation);
       };
@@ -1341,7 +1345,8 @@ describe("SessionHost", () => {
       expect(oldSend).not.toHaveBeenCalled();
       expect(newSend).toHaveBeenCalledOnce();
       expect(newSend.mock.calls[0]![0].text).toContain("review-input");
-      assertDelivery(item.id, before.binding.generation);
+      expect(newResume).not.toHaveBeenCalled();
+      assertDelivery(item.id, before.binding.generation, newSend.mock.calls[0]![1]);
       expect(session()).toMatchObject({ id: sessionId, backendId: second.id, targetId: before.targetId, permissionMode: "ask", planMode: false });
       expect(worker()).toMatchObject({ sessionId, backendId: second.id, sessionGeneration: session().binding.generation,
         backendInstanceGeneration: store.getBackend(second.id).descriptor.instanceGeneration, permissionMode: "ask", planMode: false });
@@ -1360,13 +1365,15 @@ describe("SessionHost", () => {
       expect(oldSend).toHaveBeenCalledOnce();
       expect(oldSend.mock.calls[0]![0].text).toContain("Owner checked the new binding.");
       oldSend.mockClear();
+      const originalResume = vi.spyOn(first, "resumeSession");
       const previous = session().binding.generation;
       await change(first.id);
       const back = await dispatch("back-input");
       await completed(back.runId);
       expect(oldSend).toHaveBeenCalledOnce();
       expect(oldSend.mock.calls[0]![0].text).toContain("back-input");
-      assertDelivery(back.id, previous);
+      expect(originalResume).toHaveBeenCalledOnce();
+      assertDelivery(back.id, previous, oldSend.mock.calls[0]![1]);
       expect(worker()).toMatchObject({ sessionId, backendId: first.id });
       expect(session().binding.opaqueRef).toEqual(before.binding.opaqueRef);
       expect(host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
@@ -4200,12 +4207,21 @@ describe("SessionHost", () => {
   describe("same-Backend model window", () => {
     async function windowFixture(options: {
       tokens?: number; adapterKind?: string; targetWindow?: number; displayOnly?: boolean; finalWindow?: number;
+      settlement?: { holdCapture: Promise<void>; published: () => void };
     }) {
       const current = { ...PI_LIKE_PROFILE.models[0]!, contextWindow: 100_000 };
       const target = { ...current, providerId: "narrow", contextWindow: options.targetWindow ?? 20_000,
         ...(options.displayOnly ? { contextWindowDisplayOnly: true as const } : {}) };
       const newAdapter = () => new class extends FakeBackendAdapter {
         tokens = options.tokens;
+        override async send(input: PromptInput, context: AdapterContext) {
+          if (!options.settlement) return super.send(input, context);
+          const { published } = options.settlement;
+          return super.send(input, { ...context, emit: async (...args) => {
+            await context.emit(...args);
+            if (args[0].type === "done") published();
+          } });
+        }
         override async describe() { return { ...await super.describe(), adapterKind: options.adapterKind ?? "pi" }; }
         override async createSession(input: CreateNativeSessionInput, context: AdapterContext) {
           const binding = await super.createSession(input, context);
@@ -4219,10 +4235,13 @@ describe("SessionHost", () => {
           return { ...state, usage: { ...state.usage!, contextWindow, contextTokens: this.tokens } };
         }
       }({ ...PI_LIKE_PROFILE, id: "window-model", models: [current, target],
+        ...(options.settlement && { streamDelayMs: 5 }),
         capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
           ? { ...capability, options: ["ask", "auto"] } : capability) });
       const adapter = newAdapter();
-      const f = await createMultiAdapterFixture([adapter]);
+      const f = await createMultiAdapterFixture([adapter], options.settlement && { workspaceCapture: {
+        captureBeforeRun: async () => undefined, captureAfterRun: async () => options.settlement!.holdCapture
+      } });
       await f.host.registerTarget({ id: "model-window-target", backendId: adapter.id, displayName: "Workspace",
         workspaceRoot: f.directory, managed: false, trusted: true });
       const connection = f.store.createConnection({ id: "model-window-device", name: "Owner", authKeyDigest: "digest" });
@@ -4242,6 +4261,28 @@ describe("SessionHost", () => {
           patch, ownerOperationId: "window-selection", assertAuthority: () => undefined, allowNativeProviderHandoff: true, ...extra });
       return { ...f, adapter, newAdapter, sessionId, send, binding, patch, select, handoffs: new SessionRuntimeHandoffStore(f.store) };
     }
+
+    it("allows Pi to finish publishing the previous turn while a window handoff holds the control lock", async () => {
+      let releaseCapture!: () => void, published!: () => void;
+      const holdCapture = new Promise<void>(resolve => { releaseCapture = resolve; });
+      const terminal = new Promise<void>(resolve => { published = resolve; });
+      try {
+        const { adapter, store, sessionId, binding, select, send } = await windowFixture({
+          tokens: 18_000, settlement: { holdCapture, published }
+        });
+        const close = vi.spyOn(adapter, "closeSession").mockImplementationOnce(async () => {
+          releaseCapture();
+          // A real Pi close joins the outstanding terminal event.
+          await terminal;
+        });
+        const resume = vi.spyOn(adapter, "resumeSession");
+        await expect(select()).resolves.toMatchObject({ status: "deferred" });
+        await send("window-overlap", "Use the new window.");
+        expect(close).toHaveBeenCalledOnce();
+        expect(resume).not.toHaveBeenCalled();
+        expect(store.getSession(sessionId).descriptor.binding.generation).toBe(binding.generation + 1);
+      } finally { releaseCapture(); published(); }
+    });
 
     it.each([
       { tokens: 18_000 }, { tokens: 20_001 }, { tokens: 10_000, finalWindow: 10_000 }, { tokens: 18_000, adapterKind: "claude-code" }
@@ -4263,6 +4304,7 @@ describe("SessionHost", () => {
       expect(wire.mock.calls[0]![0].text.endsWith("Continue in the new window.")).toBe(true);
       const task = store.getSession(sessionId).descriptor;
       expect(task.binding.nativeSessionId).not.toBe(binding.nativeSessionId);
+      expect(task.binding.generation).toBe(binding.generation + 1);
       expect(task.providerId).toBe("test");
       expect(host.getSessionRuntimeControl(sessionId)).toMatchObject({ effective: patch, baseline: { providerId: "test" } });
       const events = store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff");
