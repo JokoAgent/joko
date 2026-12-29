@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PermissionMode } from "@joko/contracts";
+import { GROK_BOT_EXPORT_CHUNK_BYTES, PermissionMode } from "@joko/contracts";
 import type { Page } from "playwright-core";
 import { expect } from "vitest";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
@@ -10,6 +10,12 @@ export async function verifyPartnerImport(webDirectory: string | undefined, conn
   const root = await mkdtemp(join(tmpdir(), "joko-real-pi-system-e2e-"));
   let fixture: RealPiSystemFixture | undefined;
   try {
+    const downloads = join(root, "Downloads"), local = "Orchard archive", uploaded = "Riverside archive";
+    await mkdir(downloads);
+    const original = JSON.stringify({ name: local, instructions: "Review the local archive." });
+    const sourcePath = join(downloads, "joko-grok-bot-export-orchard.json");
+    await writeFile(sourcePath, original);
+    await writeFile(sourcePath + ".part", JSON.stringify({ name: "Unfinished archive", instructions: "Unfinished." }));
     fixture = await RealPiSystemFixture.start({ rootDirectory: root, webDirectory, enableInternalServer: true,
       agentImportSources: { home: root, environment: {} } });
     const { clients } = await fixture.pair("Import manager");
@@ -22,7 +28,28 @@ export async function verifyPartnerImport(webDirectory: string | undefined, conn
     const name = "Field notes", pending = "Pending record of the copper bell", routineName = "Review the orchard";
     await page.getByRole("button", { name: "Import a local agent", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Import a local agent", exact: true });
-    await dialog.getByText("Import a Grok Bot export", { exact: true }).click();
+    const source = (label: string) => dialog.getByRole("button", { name: label + " · Grok Bot", exact: true });
+    const previewName = dialog.getByLabel("Partner name", { exact: true });
+    const back = dialog.getByRole("button", { name: "Back", exact: true });
+    const expand = dialog.getByText("Import a Grok Bot export", { exact: true });
+    await source(local).waitFor();
+    expect(await source("Unfinished archive").count()).toBe(0);
+    await source(local).click();
+    expect(await previewName.inputValue()).toBe(local);
+    await back.click();
+    await expand.click();
+    expect(await dialog.getByLabel("Export prompt to copy into Grok Bot").inputValue()).toContain("Downloads");
+    const bytes = Buffer.from(" ".repeat(GROK_BOT_EXPORT_CHUNK_BYTES) +
+      JSON.stringify({ name: uploaded, instructions: "Inspect the river gauge." }));
+    await dialog.getByLabel("Choose an export file").setInputFiles({ name: "gauge.json", mimeType: "application/json", buffer: bytes });
+    expect(await previewName.inputValue()).toBe(uploaded);
+    await back.click();
+    await source(uploaded).waitFor();
+    expect(await source(local).count()).toBe(1);
+    const other = await clients.partnerImport.listPartnerImportSources({ controllerId: "another-import-sheet" });
+    expect(other.sources.map(item => item.name)).toEqual([local]);
+    expect(other.grokBotExportPrompt).toBeUndefined();
+    await expand.click();
     await dialog.getByLabel("Paste the export reply").fill(JSON.stringify({ name, instructions: "Review field observations.",
       memories: [pending], routines: [{ name: routineName, instruction: "Prepare the orchard report", trigger: "schedule",
         schedule_cron: "0 9 * * 1", timezone: "UTC", active: true }] }));
@@ -68,6 +95,8 @@ export async function verifyPartnerImport(webDirectory: string | undefined, conn
     await fixture.application.partnerImports!.recover();
     expect(receipts()).toHaveLength(1);
     expect(await readFile(path, "utf8")).toBe(review);
+    expect(await readFile(sourcePath, "utf8")).toBe(original);
+    expect((await clients.partner.getPartner({ partnerId: partner.partnerId })).partner!.identitySource).toContain("Review field observations.");
     expect(fixture.providerRequests).toHaveLength(0);
   } finally {
     try { await fixture?.close(); }
