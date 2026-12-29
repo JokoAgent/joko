@@ -327,7 +327,6 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
       query: stringValue(),
       workspace_root: stringValue(),
       process_name: stringValue(),
-      app: stringValue("Compatibility alias for process_name."),
       session
     }),
     true
@@ -340,7 +339,6 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
       window_id: windowId,
       capture_mode: choice("som", "vision", "ax"),
       ...windowCapture,
-      screenshot: booleanValue("Deprecated compatibility alias for capture_mode (true -> \"vision\", false -> \"ax\")."),
       screenshot_out_file: stringValue(),
       session,
       ...windowReadScope
@@ -699,23 +697,6 @@ export function normalizeComputerToolArguments(
   if (typeof normalized["session_goal"] === "string") {
     normalized["session_goal"] = normalized["session_goal"].trim();
     if (normalized["session_goal"] === "") throw new ComputerToolArgumentError("session_goal");
-  }
-  if (name === "list_windows" && typeof normalized["app"] === "string") {
-    if (normalized["process_name"] === undefined || normalized["process_name"] === normalized["app"]) {
-      normalized["process_name"] = normalized["app"];
-      delete normalized["app"];
-    } else {
-      throw new ComputerToolArgumentError("app");
-    }
-  }
-  if (name === "get_window_state" && typeof normalized["screenshot"] === "boolean") {
-    const expectedMode = normalized["screenshot"] ? "vision" : "ax";
-    if (normalized["capture_mode"] === undefined || normalized["capture_mode"] === expectedMode) {
-      normalized["capture_mode"] = expectedMode;
-      delete normalized["screenshot"];
-    } else {
-      throw new ComputerToolArgumentError("screenshot");
-    }
   }
   const capture = name === "get_window_state" ? normalized : normalized["observe"];
   if (isRecord(capture) && capture["include_accessibility_tree"] === false) {

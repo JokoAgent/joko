@@ -2365,7 +2365,7 @@ describe("public computer automation surface", () => {
     }
   });
 
-  it("exposes all 30 tools with expected schemas, workflow guidance, compatibility aliases, key normalization, and zero brand leakage", async () => {
+  it("exposes all 30 tools with current window controls, workflow guidance and normalized physical keys", async () => {
     expect(COMPUTER_TOOL_NAMES).toHaveLength(30);
     expect(COMPUTER_TOOL_NAMES).toEqual(expect.arrayContaining([
       "get_desktop_state",
@@ -2412,7 +2412,10 @@ describe("public computer automation surface", () => {
     const connection = new FakeConnection({
       listTools: async () => ({ tools: modernTools }),
       callTool: async (name) => name === "list_windows"
-        ? { structuredContent: { ok: true, windows: [{ pid: 7, window_id: 2, title: "Simulator" }] } }
+        ? { structuredContent: { ok: true, windows: [
+          { pid: 7, window_id: 2, process_name: "Simulator", title: "Demo" },
+          { pid: 8, window_id: 3, process_name: "Safari", title: "Simulator" }
+        ] } }
         : name === "verify_state"
           ? { structuredContent: { status: "satisfied", stable: true } }
           : { structuredContent: { ok: true, effect: "confirmed" } }
@@ -2442,27 +2445,26 @@ describe("public computer automation surface", () => {
         session: "schema-validation-computer-fence-1-1"
       });
 
-      // list_windows accepts session and app compatibility alias, rejecting conflicting app vs process_name.
-      await provider.callTool(fence, "list_windows", { app: "Simulator", session: "caller-session" });
-      expect(() => provider.callTool(fence, "list_windows", {
-        app: "Simulator",
-        process_name: "Safari"
-      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
-
-      // get_window_state accepts capture_mode & deprecated screenshot alias, skipping temp PNG when screenshot:false / capture_mode:"ax".
-      await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, screenshot: false });
-      expect(connection.callRequests.at(-1)?.arguments).toMatchObject({
-        pid: 7,
-        window_id: 2,
-        include_screenshot: false
-      });
-      expect(connection.callRequests.at(-1)?.arguments).not.toHaveProperty("screenshot_out_file");
-      expect(() => provider.callTool(fence, "get_window_state", {
-        pid: 7,
-        window_id: 2,
-        screenshot: true,
-        capture_mode: "ax"
-      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      // Only the published process filter and capture controls can reach the driver.
+      const calls = connection.callRequests.length;
+      for (const extra of [{ app: "Simulator" }, { app: "Simulator", process_name: "Safari" }]) {
+        expect(() => provider.callTool(fence, "list_windows", extra)).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      }
+      for (const extra of [{ screenshot: true }, { screenshot: false }, { screenshot: true, capture_mode: "ax" }]) {
+        expect(() => provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, ...extra }))
+          .toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      }
+      expect(connection.callRequests).toHaveLength(calls);
+      const filtered = await provider.callTool(fence, "list_windows", { process_name: "Simulator", session: "caller-session" });
+      expect(filtered.structuredContent?.["windows"]).toEqual([expect.objectContaining({ pid: 7, window_id: 2 })]);
+      expect(connection.callRequests.at(-1)?.arguments).toEqual({ session: "schema-validation-computer-fence-1-1" });
+      for (const extra of [{ include_screenshot: false }, { capture_mode: "ax" }]) {
+        await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, ...extra });
+        expect(connection.callRequests.at(-1)?.arguments).toMatchObject({
+          pid: 7, window_id: 2, include_screenshot: false
+        });
+        expect(connection.callRequests.at(-1)?.arguments).not.toHaveProperty("screenshot_out_file");
+      }
 
       // click.action rejects "raise" in schema validation.
       expect(() => provider.callTool(fence, "click", {

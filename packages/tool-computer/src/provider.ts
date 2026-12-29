@@ -4054,10 +4054,6 @@ function driverDispatchArguments(
     delete prepared["query"];
     delete prepared["workspace_root"];
     delete prepared["process_name"];
-    delete prepared["app"];
-  }
-  if (name === "get_window_state") {
-    delete prepared["screenshot"];
   }
   return prepared;
 }
