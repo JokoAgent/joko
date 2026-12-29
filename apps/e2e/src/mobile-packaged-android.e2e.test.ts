@@ -2083,7 +2083,11 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     await interaction("tap", () => adb("shell", "input", "tap", String(x), String(Math.round((bounds.y1 + bounds.y2) / 2))));
     await waitNode(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
     await scrollToNode(retained, "the original photo is retained", "earlier", undefined, true, true).catch(captureFailure);
-    await tap("Back to Joko", true);
+    // The back button is above the picker in the same ScrollView. Avoid dragging across the sliders.
+    const back = await scrollToNode(node => node.enabled && node.clickable && shows(node, "Back to Joko"),
+      "the top of wallpaper settings", "earlier", undefined, false, true).catch(captureFailure);
+    await interaction("tap", () => tapNode(back));
+    await waitNode(node => node.enabled && shows(node, "Open menu"), "Home after leaving wallpaper settings").catch(captureFailure);
     await openFixtureTask(title);
     await waitNode(node => shows(node, title), "the original wallpaper reading task after opening the home row");
     const codeSample = (node: AndroidUiNode) => [node.text, node.contentDescription].some(value => /(?:^|\s)CEDAR(?:\s|$)/u.test(value ?? ""));
