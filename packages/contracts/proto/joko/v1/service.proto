@@ -270,6 +270,7 @@ service WorkspaceService {
   rpc GetGitStatus(GetGitStatusRequest) returns (GetGitStatusResponse);
   rpc GetWorkspaceDiff(GetWorkspaceDiffRequest) returns (GetWorkspaceDiffResponse);
   rpc GetWorkspaceGitReviewSources(GetWorkspaceGitReviewSourcesRequest) returns (GetWorkspaceGitReviewSourcesResponse);
+  rpc PreviewWorkspaceLocalMerge(PreviewWorkspaceLocalMergeRequest) returns (PreviewWorkspaceLocalMergeResponse);
   rpc ReadWorkspaceDiffFile(ReadWorkspaceDiffFileRequest) returns (ReadWorkspaceDiffFileResponse);
   rpc ReadWorkspaceDiffImage(ReadWorkspaceDiffImageRequest) returns (ReadWorkspaceDiffImageResponse);
   rpc ListWorkspaceChangeSets(ListWorkspaceChangeSetsRequest) returns (ListWorkspaceChangeSetsResponse);
@@ -2599,6 +2600,16 @@ message GetWorkspaceGitReviewSourcesRequest {
 
 message GetWorkspaceGitReviewSourcesResponse {
   WorkspaceGitReviewSources sources = 1;
+}
+
+message PreviewWorkspaceLocalMergeRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string target_branch = 3;
+}
+
+message PreviewWorkspaceLocalMergeResponse {
+  WorkspaceLocalMergePreview preview = 1;
 }
 
 message ReadWorkspaceDiffFileRequest {

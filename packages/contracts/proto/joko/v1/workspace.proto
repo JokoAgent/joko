@@ -326,6 +326,33 @@ message WorkspaceGitBranchBaseCandidate {
   // True when a local branch candidate is a strict ancestor of origin/<ref_name>.
   bool is_stale_risk = 4;
   optional string remote = 5;
+  // An upstream may itself be a local branch.
+  bool is_local_upstream = 6;
+}
+
+enum WorkspaceLocalMergeState {
+  WORKSPACE_LOCAL_MERGE_STATE_UNSPECIFIED = 0;
+  WORKSPACE_LOCAL_MERGE_STATE_READY = 1;
+  WORKSPACE_LOCAL_MERGE_STATE_CURRENT = 2;
+  WORKSPACE_LOCAL_MERGE_STATE_DIVERGED = 3;
+  WORKSPACE_LOCAL_MERGE_STATE_CONFLICT = 4;
+  WORKSPACE_LOCAL_MERGE_STATE_DIRTY = 5;
+  WORKSPACE_LOCAL_MERGE_STATE_OPERATION = 6;
+  WORKSPACE_LOCAL_MERGE_STATE_BLOCKED = 7;
+}
+
+message WorkspaceLocalMergePreview {
+  WorkspaceLocalMergeState state = 1;
+  string source_branch = 2;
+  string target_branch = 3;
+  string source_oid = 4;
+  string target_oid = 5;
+  uint32 commit_count = 6;
+  uint32 file_count = 7;
+  bool excludes_uncommitted = 8;
+  repeated string conflict_paths = 9;
+  // Issued only for READY. Binds the task, both branches and checkout identities.
+  string lease = 10;
 }
 
 message WorkspaceGitReviewCommit {

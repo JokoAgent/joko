@@ -1507,7 +1507,7 @@ jobs:
         shell: bash
         run: |
           pnpm exec vitest run --reporter=verbose src/remote-workspace-regressions.test.ts src/device-peer-capability-ports.test.ts src/git-review-sources.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
-          pnpm exec vitest run --reporter=verbose src/workspace-service.git-review.test.ts src/connect-services.workspace-review.test.ts -t 'inherited Git overrides|four Git sources exact|staging a|displayed untracked local hunk|background hooks still hold|bounds commit messages|confirmed local object|read-only untracked|untracked discard|Review line selection|Connect workspace Review mutations|selected hunk|serialized, confirmed'
+          pnpm exec vitest run --reporter=verbose src/workspace-service.git-review.test.ts src/connect-services.workspace-review.test.ts -t 'inherited Git overrides|four Git sources exact|staging a|displayed untracked local hunk|background hooks still hold|bounds commit messages|confirmed local object|read-only untracked|untracked discard|Review line selection|Review local merge|Connect workspace Review mutations|selected hunk|serialized, confirmed'
           pnpm exec vitest run --reporter=verbose src/review-findings-and-additional-repos.test.ts src/review-evidence.test.ts src/review-coordinator.test.ts src/review-prompt.test.ts src/review-evidence-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/review-evidence.log"
           pnpm exec vitest run --reporter=verbose src/connect-services.git-review.test.ts -t 'reports omitted file and line counts|Git type change|real combined diff|visible and hidden whitespace' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/review-omission.log"
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.review-list.test.tsx src/components/review-data.test.ts src/components/Inspector.git-review-sources.test.tsx src/gateway.workspace-files.test.ts src/components/Inspector.git-push.test.tsx src/gateway.git-review.test.ts
@@ -2498,7 +2498,7 @@ jobs:
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 5
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/workspace-service.git-review.test.ts -t 'background hooks still hold|bounds commit messages|read-only untracked|untracked discard|Review line selection'
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/workspace-service.git-review.test.ts -t 'background hooks still hold|bounds commit messages|read-only untracked|untracked discard|Review line selection|Review local merge'
 
       - name: Run the affected Windows queue checks
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

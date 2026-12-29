@@ -2973,8 +2973,24 @@ export interface WorkspaceGitBranchBaseCandidateView {
   readonly oid: string;
   readonly kind: WorkspaceGitBranchBaseCandidateKindView;
   readonly isStaleRisk: boolean;
+  readonly isLocalUpstream?: boolean;
   readonly remote?: string;
 }
+
+export type WorkspaceLocalMergePreviewView =
+  | { readonly state: "current" | "dirty" | "operation" | "diverged" | "blocked" }
+  | { readonly state: "conflict"; readonly conflictPaths: readonly string[] }
+  | {
+    readonly state: "ready";
+    readonly sourceBranch: string;
+    readonly targetBranch: string;
+    readonly sourceOid: string;
+    readonly targetOid: string;
+    readonly commitCount: number;
+    readonly fileCount: number;
+    readonly excludesUncommitted: boolean;
+    readonly lease: string;
+  };
 
 export interface WorkspaceGitReviewCommitView {
   readonly oid: string;
@@ -7619,6 +7635,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   copyWorkspaceEntry(draft: WorkspaceEntryMoveDraft): Promise<void>;
   getWorkspaceDiff(workspaceId: string, query?: WorkspaceDiffQuery): Promise<WorkspaceDiffView>;
   getWorkspaceGitReviewSources(workspaceId: string, query?: WorkspaceGitReviewSourcesQuery): Promise<WorkspaceGitReviewSourcesView>;
+  previewWorkspaceLocalMerge(workspaceId: string, sessionId: string, targetBranch: string): Promise<WorkspaceLocalMergePreviewView>;
+  mergeWorkspaceBranch(workspaceId: string, sessionId: string, targetBranch: string, lease: string): Promise<void>;
   readWorkspaceDiffFile(workspaceId: string, file: WorkspaceFileDiffView, diff: WorkspaceDiffView): Promise<WorkspaceFilePreviewView>;
   readWorkspaceDiffImage(workspaceId: string, file: WorkspaceFileDiffView, diff: WorkspaceDiffView): Promise<WorkspaceDiffImageView>;
   applyWorkspaceDiffHunk(workspaceId: string, draft: WorkspaceDiffHunkMutationDraft): Promise<void>;

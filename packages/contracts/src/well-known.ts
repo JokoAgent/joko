@@ -75,6 +75,7 @@ export const capabilityNames = {
   workspaceDiffRevert: "workspace.diff.revert",
   workspaceDiffCommit: "workspace.diff.commit",
   workspaceDiffPush: "workspace.diff.push",
+  workspaceDiffLocalMerge: "workspace.diff.local_merge",
   workspaceRewind: "workspace.rewind",
   workspaceExtraDirs: "workspace.extra_dirs",
   interactionPermission: "interaction.permission",

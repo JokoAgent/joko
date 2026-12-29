@@ -80,6 +80,46 @@ async function submit(app: OrchestratorApplication, value: contract.ApplyWorkspa
 }
 
 describe("Connect workspace Review mutations", () => {
+  it("binds local branch preview and confirmation to the active task, generation, permissions and queue", async () => {
+    const caps = ["workspace.diff.local_merge"];
+    const app = application(caps, vi.fn());
+    const task = { descriptor: { id: "session", targetId: "target-review", backendId: "backend-review", binding: { generation: 1n } } };
+    const target = { descriptor: { id: "target-review", trusted: true }, metadata: { workspaceId: "workspace-review" }, revision: 1n };
+    let queued = false;
+    Object.assign(app.store, {
+      listTargets: () => [target], findSession: (id: string) => id === "session" ? task : undefined,
+      findSetting: () => undefined, listSessions: () => [task], listQueueItems: () => queued ? [{}] : []
+    });
+    const localMerge = vi.fn(async (_id: string, branch: string, authorize: () => string, lease?: string) => {
+      authorize();
+      if (!lease) return { state: "ready", sourceBranch: "task", targetBranch: branch, sourceOid: "s", targetOid: "t",
+        commitCount: 1, fileCount: 2, excludesUncommitted: true, lease: "preview" };
+      task.descriptor.binding.generation++;
+      authorize();
+      return { state: "merged" };
+    });
+    Object.assign(app.workspaces, { localMerge });
+    const services = createConnectServices(app);
+    const input = { workspaceId: "workspace-review", sessionId: "session", targetBranch: "target" };
+    const preview = (sessionId = "session") => services.workspace.previewWorkspaceLocalMerge(
+      create(contract.PreviewWorkspaceLocalMergeRequestSchema, { ...input, sessionId }), context() as never);
+    await expect(preview()).resolves.toMatchObject({ preview: { state: contract.WorkspaceLocalMergeState.READY, lease: "preview" } });
+    await expect(preview("other")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const merge = (lease: string) => services.operation.submitOperation(create(contract.SubmitOperationRequestSchema, {
+      operationId: "merge-task", connectionId: connection.id, mutation: {
+        payload: { case: "mergeWorkspaceBranch", value: { ...input, lease } }
+      }
+    }), context() as never);
+    await expect(merge("")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    queued = true;
+    await expect(merge("preview")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    queued = false;
+    await expect(merge("preview")).rejects.toMatchObject({ code: Code.Aborted });
+    caps.pop();
+    await expect(preview()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(localMerge).toHaveBeenCalledTimes(2);
+  });
+
   it("passes a typed revision-fenced stage request only when its capability is supported", async () => {
     const applyGitDiff = vi.fn(async () => "next-revision");
     const value = create(contract.ApplyWorkspaceDiffHunkMutationSchema, {

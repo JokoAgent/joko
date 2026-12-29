@@ -269,6 +269,7 @@ message OperationMutation {
     ReviewExtensionHostUiMutation review_extension_host_ui = 247;
     CreateReviewedProjectMutation create_reviewed_project = 248;
     UpdateExtensionHostSettingsMutation update_extension_host_settings = 249;
+    MergeWorkspaceBranchMutation merge_workspace_branch = 250;
   }
 }
 
@@ -1639,6 +1640,14 @@ message CommitWorkspaceDiffMutation {
   // Explicit "include unstaged" choice. When false, only the index is
   // committed. When true, Git stages the current workspace before commit.
   bool include_unstaged = 4;
+}
+
+// Advance one local branch to the reviewed commit. Never pushes or removes a checkout.
+message MergeWorkspaceBranchMutation {
+  string workspace_id = 1;
+  string session_id = 2;
+  string target_branch = 3;
+  string lease = 4;
 }
 
 message PushWorkspaceBranchMutation {

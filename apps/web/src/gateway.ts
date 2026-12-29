@@ -273,6 +273,7 @@ import {
   WorkspaceDiffTarget,
   WorkspaceBranchBaseWarningCode,
   WorkspaceGitBranchBaseCandidateKind,
+  WorkspaceLocalMergeState,
   WorkspaceGitReviewSourcesWarningCode,
   WorkspaceGitPushOutcome,
   WorkspaceEntryCreateKind,
@@ -1052,6 +1053,7 @@ import type {
   WorkspaceGitBranchBaseCandidateKindView,
   WorkspaceGitReviewSourcesQuery,
   WorkspaceGitReviewSourcesView,
+  WorkspaceLocalMergePreviewView,
   WorkspaceDiffHunkMutationDraft,
   WorkspaceDiffImageView,
   WorkspaceFileDiffView,
@@ -10162,6 +10164,33 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapped;
   }
 
+  async previewWorkspaceLocalMerge(workspaceId: string, sessionId: string, targetBranch: string): Promise<WorkspaceLocalMergePreviewView> {
+    const client = createClient(WorkspaceService, this.requireTransport());
+    const { preview } = await client.previewWorkspaceLocalMerge({ workspaceId, sessionId, targetBranch },
+      this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+    switch (preview?.state) {
+      case WorkspaceLocalMergeState.READY: {
+        const { sourceBranch, sourceOid, targetOid, commitCount, fileCount, excludesUncommitted, lease } = preview;
+        if (!lease || !sourceBranch || !sourceOid || !targetOid || !commitCount || preview.targetBranch !== targetBranch) {
+          throw new GatewayError("The local merge preview does not match the requested branch.");
+        }
+        return { state: "ready", sourceBranch, targetBranch, sourceOid, targetOid, commitCount, fileCount, excludesUncommitted, lease };
+      }
+      case WorkspaceLocalMergeState.CURRENT: return { state: "current" };
+      case WorkspaceLocalMergeState.DIVERGED: return { state: "diverged" };
+      case WorkspaceLocalMergeState.DIRTY: return { state: "dirty" };
+      case WorkspaceLocalMergeState.OPERATION: return { state: "operation" };
+      case WorkspaceLocalMergeState.CONFLICT: return { state: "conflict", conflictPaths: preview.conflictPaths };
+      case WorkspaceLocalMergeState.BLOCKED: return { state: "blocked" };
+      default: throw new GatewayError("Orchestrator returned no local merge preview.");
+    }
+  }
+
+  async mergeWorkspaceBranch(workspaceId: string, sessionId: string, targetBranch: string, lease: string): Promise<void> {
+    const operation = await this.submit({ case: "mergeWorkspaceBranch", value: { workspaceId, sessionId, targetBranch, lease } }, true);
+    if (operation.result?.payload.case !== "acknowledgement") throw new GatewayError("The local merge was not confirmed.");
+  }
+
   async getWorkspaceGitReviewSources(
     workspaceId: string,
     query: WorkspaceGitReviewSourcesQuery = {}
@@ -10208,6 +10237,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         oid: candidate.oid,
         kind: mapKind(candidate.kind),
         isStaleRisk: candidate.isStaleRisk,
+        ...(candidate.isLocalUpstream ? { isLocalUpstream: true } : {}),
         ...(candidate.remote === undefined ? {} : { remote: candidate.remote })
       })),
       branchCommits: sources.branchCommits.map(mapCommit),

@@ -5,18 +5,44 @@ import {
   GetWorkspaceDiffResponseSchema,
   GitDiffSource,
   OperationState,
+  PreviewWorkspaceLocalMergeResponseSchema,
   ReadWorkspaceDiffFileResponseSchema,
   ReadWorkspaceDiffImageResponseSchema,
   SnapshotSchema,
   SubmitOperationResponseSchema,
   WorkspaceBranchBaseWarningCode,
   WorkspaceDiffTarget,
+  WorkspaceLocalMergeState,
   WorkspaceGitPushOutcome
 } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("exact Git Review gateway", () => {
+  it("sends a local merge only after the typed task and branch preview", async () => {
+    const request = { workspaceId: "ws", sessionId: "task", targetBranch: "release" };
+    const transport = transportFor(async (method, input) => {
+      if (method.localName === "previewWorkspaceLocalMerge") {
+        expect(input).toMatchObject(request);
+        return response(method, create(PreviewWorkspaceLocalMergeResponseSchema, { preview: {
+          state: WorkspaceLocalMergeState.READY, sourceBranch: "feature", targetBranch: "release",
+          sourceOid: "a", targetOid: "b", commitCount: 2, excludesUncommitted: true, lease: "original"
+        } }));
+      }
+      expect(method.localName).toBe("submitOperation");
+      expect(input.mutation?.payload).toMatchObject({ case: "mergeWorkspaceBranch", value: { ...request, lease: "original" } });
+      return response(method, create(SubmitOperationResponseSchema, { operation: {
+        operationId: input.operationId, state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: {} } }
+      } }));
+    });
+    const gateway = await connectedGateway(transport);
+    const preview = await gateway.previewWorkspaceLocalMerge("ws", "task", "release");
+    expect(preview).toMatchObject({ state: "ready", excludesUncommitted: true, commitCount: 2, lease: "original" });
+    if (preview.state !== "ready") throw new Error("Missing local branch preview.");
+    await gateway.mergeWorkspaceBranch("ws", "task", "release", preview.lease);
+    gateway.disconnect();
+  });
+
   it("round-trips exact source, repository/source/merge fences, text, and authenticated image refs", async () => {
     const transport = transportFor(async (method, input) => {
       if (method.localName === "getWorkspaceDiff") {

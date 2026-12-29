@@ -56,6 +56,14 @@ interface Inspection {
   readonly checkout?: string;
 }
 const mutations = new Set<string>();
+
+/** Share one repository write exclusion with explicit sync and automatic updates. */
+export async function withLocalBranchMutation<T>(common: string, action: () => Promise<T>): Promise<T> {
+  if (mutations.has(common)) throw new WorktreeServiceError("SESSION_CONFLICT", "The repository already has a branch update in progress.");
+  mutations.add(common);
+  try { return await action(); }
+  finally { mutations.delete(common); }
+}
 const environment = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", LC_ALL: "C" };
 const fingerprint = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

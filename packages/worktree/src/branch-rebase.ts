@@ -18,6 +18,18 @@ async function exists(path: string): Promise<boolean> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
 }
 
+export async function inspectMergeTree(root: string, local: string, remote: string, control: WorktreeOperationControl,
+  gitCommonDirectory?: string): Promise<string[] | undefined> {
+  await assertMergeTreeRunsNoProgram(root, control);
+  const merge = await withTemporaryObjectStore(root, control, objectDirectory => runGit(
+    ["-c", "core.fsmonitor=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", local, remote],
+    root, control, { environment: READ_ONLY_GIT_ENV, objectDirectory, timeoutCapMs: 5_000, expectedExitCodes: [1] }
+  ), gitCommonDirectory);
+  return merge.exitCode === 1
+    ? [...new Set(merge.stdout.split("\0").slice(1).filter(Boolean))].slice(0, 6)
+    : undefined;
+}
+
 export async function inspectDivergence(root: string, local: string, remote: string, checkout: string | undefined,
   dirtyFiles: number, control: WorktreeOperationControl, gitCommonDirectory?: string): Promise<{ canRebase: boolean; conflictFiles: string[] }> {
   const blocked = { canRebase: false, conflictFiles: [] };
@@ -26,20 +38,8 @@ export async function inspectDivergence(root: string, local: string, remote: str
     timeoutCapMs: 5_000
   });
   try {
-    await assertMergeTreeRunsNoProgram(root, control);
-    const merge = await withTemporaryObjectStore(
-      root,
-      control,
-      (objectDirectory) => runGit(
-        ["-c", "core.fsmonitor=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", local, remote],
-        root,
-        control,
-        { environment: READ_ONLY_GIT_ENV, objectDirectory, timeoutCapMs: 5_000, expectedExitCodes: [1] }
-      ),
-      gitCommonDirectory
-    );
-    if (merge.exitCode === 1) return { canRebase: false,
-      conflictFiles: [...new Set(merge.stdout.split("\0").slice(1).filter(Boolean))].slice(0, 6) };
+    const conflictFiles = await inspectMergeTree(root, local, remote, control, gitCommonDirectory);
+    if (conflictFiles) return { canRebase: false, conflictFiles };
     if (!checkout || dirtyFiles) return blocked;
     const directory = (await git(["rev-parse", "--absolute-git-dir"], checkout)).stdout.trimEnd();
     for (const marker of operationMarkers) if (await exists(join(directory, marker))) return blocked;

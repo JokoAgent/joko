@@ -4848,6 +4848,23 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       throw invalidArgument("An exact Review source is required for this diff request.");
     },
+    previewWorkspaceLocalMerge: async (request, context) => {
+      const connection = authenticate(context);
+      const assertCurrent = localMergeAuthority(dependencies, connection, request);
+      try {
+        const preview = await dependencies.workspaceService.localMerge(request.workspaceId, request.targetBranch, assertCurrent);
+        if (preview.state === "merged") throw new ConnectError("Invalid local merge preview.", Code.Internal);
+        const states = contract.WorkspaceLocalMergeState;
+        const state = {
+          ready: states.READY, current: states.CURRENT, dirty: states.DIRTY, operation: states.OPERATION,
+          conflict: states.CONFLICT, diverged: states.DIVERGED, blocked: states.BLOCKED
+        }[preview.state];
+        assertCurrent();
+        return { preview: createProtoMessage(contract.WorkspaceLocalMergePreviewSchema, { ...preview, state }) };
+      } catch (error) {
+        throw workspaceGitConnectError(error);
+      }
+    },
     getWorkspaceGitReviewSources: async (request, context) => {
       authenticate(context);
       try {
@@ -4878,6 +4895,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
               oid: candidate.oid,
               kind: mapCandidateKind(candidate.kind),
               isStaleRisk: candidate.isStaleRisk === true,
+              isLocalUpstream: candidate.isLocalUpstream === true,
               ...(candidate.remote === undefined ? {} : { remote: candidate.remote })
             })),
             branchCommits: result.branchCommits.map(mapCommit),
@@ -10846,6 +10864,48 @@ function projectArchiveBlocker(dependencies: ConnectServiceDependencies, stored:
  * Re-resolve the workspace binding on each check and fail closed when any of
  * those tasks has durable active or queued work.
  */
+function localMergeAuthority(dependencies: ConnectServiceDependencies, connection: ConnectionRecord,
+  request: { readonly workspaceId: string; readonly sessionId: string; readonly targetBranch: string }): (checkoutId?: string) => string {
+  const { store } = dependencies;
+  const { sessionId, workspaceId, targetBranch } = request;
+  if (!sessionId || !workspaceId || !targetBranch) throw invalidArgument("A task, workspace and local target branch are required.");
+  let originalOwner: string | undefined;
+  const assertCurrent = (checkoutId?: string) => {
+    dependencies.connections.fence(connection);
+    const session = store.findSession(sessionId);
+    const target = targetForWorkspace(store, workspaceId);
+    if (!session || session.descriptor.archived || session.descriptor.deletedAt !== undefined || !target ||
+      isTargetDeleted(target) || !target.descriptor.trusted || target.descriptor.remoteWorkspace ||
+      target.descriptor.id !== session.descriptor.targetId || isPersonalDevelopmentTarget(target)) {
+      throw new ConnectError("A trusted local project task is required for local merge.", Code.PermissionDenied);
+    }
+    const project = targetWorkspaceRegistration(target);
+    const original = session.descriptor.worktree?.workspaceId ?? readWorkerWorkspaceBinding(store, sessionId)?.workspaceId ?? project.id;
+    if (original !== workspaceId || (session.descriptor.worktree && session.descriptor.worktree.state !== "active")) {
+      throw new ConnectError("The Review task checkout changed.", Code.Aborted);
+    }
+    const backend = store.getBackend(session.descriptor.backendId).descriptor;
+    if (backend.capabilities.get("workspace.diff.local_merge")?.supported !== true) {
+      throw new ConnectError("The Backend does not support local branch merge.", Code.FailedPrecondition);
+    }
+    assertWorkspaceGitWriteIdle(store, workspaceId, target.descriptor.id);
+    if (checkoutId !== undefined) {
+      const peer = targetForWorkspace(store, checkoutId);
+      if (peer?.descriptor.id !== target.descriptor.id) {
+        throw new ConnectError("The target branch is checked out outside this project.", Code.PermissionDenied);
+      }
+      assertWorkspaceGitWriteIdle(store, checkoutId, target.descriptor.id);
+    }
+    const owner = JSON.stringify([connection.id, sessionId, String(session.descriptor.binding.generation), session.descriptor.backendId,
+      workspaceId, target.descriptor.id, String(target.revision)]);
+    originalOwner ??= owner;
+    if (originalOwner !== owner) throw new ConnectError("The Review owner changed.", Code.Aborted);
+    return JSON.stringify([owner, checkoutId]);
+  };
+  assertCurrent();
+  return assertCurrent;
+}
+
 function assertWorkspaceGitWriteIdle(
   store: OperationalStore,
   workspaceId: string,
@@ -23881,6 +23941,22 @@ async function dispatchMutation(
           } satisfies OperationOutcome;
         }
       }));
+    }
+    case "mergeWorkspaceBranch": {
+      const { workspaceId, targetBranch, lease } = payload.value;
+      if (!lease) throw invalidArgument("A confirmed local merge preview is required.");
+      const authorize = localMergeAuthority(dependencies, connection, payload.value);
+      return ackOperation(dependencies, operationId, connection, mutation, payload.case, async () => {
+        try {
+          const result = await dependencies.workspaceService.localMerge(workspaceId, targetBranch, checkoutId => {
+            validatePreconditions(dependencies.store, mutation);
+            return authorize(checkoutId);
+          }, lease);
+          if (result.state !== "merged") throw new ConnectError("The merge is unavailable. Preview it again.", Code.Aborted);
+        } catch (error) {
+          throw workspaceGitConnectError(error);
+        }
+      });
     }
     case "pushWorkspaceBranch": {
       const target = targetForWorkspace(dependencies.store, payload.value.workspaceId);

@@ -114,6 +114,7 @@ import { BrowserLostPageCard, BrowserPageRail } from "./BrowserPageRail.js";
 import { sessionBrowserCommentDraftTarget } from "../browser-comment-draft-target.js";
 import { resolveComposerAttachmentPolicy } from "./composer-behavior.js";
 import { WorkspaceTextEditor, type WorkspaceEditorSelection, type WorkspaceTextEditorHandle } from "./WorkspaceTextEditor.js";
+import { ReviewLocalMerge } from "./ReviewLocalMerge.js";
 import { buildReviewDiffTree, buildReviewSplitRows, createReviewInlineDiff, filterReviewFileJumpResults, filterReviewFiles, flattenReviewDiffTree, inlineWordDiff, isPreviewableReviewImageDiff, isReviewMarkdownPath, isSafeReviewRef, moveReviewFileJumpSelection, reviewFileKey, type InlineWordSegment, type ReviewDiffTreeFlatNode, type ReviewDiffTreeNode, type ReviewSplitRow } from "./review-diff.js";
 import { latestTurnChangeSets, loadReviewFileDiff, loadReviewSourceDiff, mergeLoadedReviewFileDiff } from "./review-data.js";
 import { reviewSourceCapabilities, type ReviewSourceDescriptor } from "./review-source.js";
@@ -263,6 +264,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
   const canRevertDiff = backend?.capabilities.get("workspace.diff.revert")?.supported === true;
   const canCommitDiff = backend?.capabilities.get("workspace.diff.commit")?.supported === true;
   const canPushDiff = backend?.capabilities.get("workspace.diff.push")?.supported === true;
+  const canLocalMerge = backend?.capabilities.get("workspace.diff.local_merge")?.supported === true;
   const canRewind = backend?.capabilities.get("workspace.rewind")?.supported === true;
   const gitWriteBlock = workspace === undefined
     ? undefined
@@ -1147,7 +1149,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
               path: storedBucket.fileSelection?.owner === fileSelectionOwner ? storedBucket.fileSelection.path : undefined,
               setPath: path => setSessionBucket({ ...storedBucketRef.current, fileSelection: { owner: fileSelectionOwner, path } })
             }} />}
-          {tab.kind === "changes" && (canDiff || canRewind) && <ChangesPanel controller={controller} session={session} workspace={workspace} {...(turnReviewFocusRequest === undefined ? {} : { focusRequest: turnReviewFocusRequest })} canDiff={canDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={canStageDiff} canUnstageDiff={canUnstageDiff} canRevertDiff={canRevertDiff} canCommitDiff={canCommitDiff} canPushDiff={canPushDiff} canRewind={canRewind} gitWriteDisabledReason={gitWriteDisabledReason} t={t} runAction={runAction} />}
+          {tab.kind === "changes" && (canDiff || canRewind) && <ChangesPanel controller={controller} session={session} workspace={workspace} {...(turnReviewFocusRequest === undefined ? {} : { focusRequest: turnReviewFocusRequest })} canDiff={canDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={canStageDiff} canUnstageDiff={canUnstageDiff} canRevertDiff={canRevertDiff} canCommitDiff={canCommitDiff} canPushDiff={canPushDiff} canLocalMerge={canLocalMerge} canRewind={canRewind} gitWriteDisabledReason={gitWriteDisabledReason} t={t} runAction={runAction} />}
           {tab.kind === "background" && canBackgroundTasks && <BackgroundTasksPanel
             timeline={timeline}
             history={backgroundHistory}
@@ -2094,6 +2096,7 @@ interface ChangesPanelProps {
   readonly canRevertDiff: boolean;
   readonly canCommitDiff: boolean;
   readonly canPushDiff: boolean;
+  readonly canLocalMerge?: boolean;
   readonly canRewind: boolean;
   readonly gitWriteDisabledReason?: string;
   readonly t: Translator;
@@ -2121,7 +2124,7 @@ interface ReviewImagePreviewState {
   readonly error?: string;
 }
 
-function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, canDiff, canDiffImagePreview, canStageDiff, canUnstageDiff, canRevertDiff, canCommitDiff, canPushDiff, canRewind, gitWriteDisabledReason, t, runAction, isCurrentSource }: ChangesPanelProps & { readonly isCurrentSource: () => boolean }): JSX.Element {
+function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, canDiff, canDiffImagePreview, canStageDiff, canUnstageDiff, canRevertDiff, canCommitDiff, canPushDiff, canLocalMerge, canRewind, gitWriteDisabledReason, t, runAction, isCurrentSource }: ChangesPanelProps & { readonly isCurrentSource: () => boolean }): JSX.Element {
   const [diff, setDiff] = useState<WorkspaceDiffView>();
   const [changeSets, setChangeSets] = useState<readonly WorkspaceChangeSetView[]>([]);
   const [preview, setPreview] = useState<WorkspaceRewindPreviewView>();
@@ -2135,6 +2138,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   const [commitRef, setCommitRef] = useState("");
   const [branchRef, setBranchRef] = useState("");
   const [reviewSources, setReviewSources] = useState<WorkspaceGitReviewSourcesView>();
+  const [sourcesRevision, setSourcesRevision] = useState(0);
   const [turnSetId, setTurnSetId] = useState("");
   const [changeSetsLoaded, setChangeSetsLoaded] = useState(false);
   const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
@@ -2232,7 +2236,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       .then((next) => { if (active) setReviewSources(next); })
       .catch(() => { if (active) setReviewSources(undefined); });
     return () => { active = false; };
-  }, [branchRef, canDiff, sourceKind, workspace?.branch, workspace?.head, workspace?.id]);
+  }, [branchRef, canDiff, sourceKind, sourcesRevision, workspace?.branch, workspace?.head, workspace?.id]);
 
   useEffect(() => {
     const request = ++diffSequence.current;
@@ -2621,6 +2625,16 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
               )}
             </div>
           )}
+          {sourceKind === "branch" && canLocalMerge && activeReviewSources && workspace.trusted && !workspace.remoteWorkspace &&
+            workspace.branch && <ReviewLocalMerge controller={controller} t={t} workspaceId={workspace.id} sessionId={session.id}
+              sourceBranch={workspace.branch} sources={activeReviewSources}
+              disabled={gitWriteDisabledReason !== undefined || pendingGitWrite !== undefined || pendingHunkKey !== undefined}
+              refresh={async merged => {
+                if (!isCurrentReview()) return;
+                setOperationNotice(t(merged ? "workspace.localMergeComplete" : "workspace.localMergeStale"));
+                setSourcesRevision(current => current + 1);
+                await reloadCurrentDiff();
+              }} />}
           {sourceKind === "branch" && activeReviewSources !== undefined && activeReviewSources.branchCommits.length > 0 && (
             <details className="review-branch-commits">
               <summary>{t("workspace.reviewBranchCommitsSummary", { count: activeReviewSources.branchCommits.length })}</summary>

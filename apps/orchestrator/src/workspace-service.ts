@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
+import { reviewLocalMerge, WorktreeServiceError, type LocalMergePreview } from "@joko/worktree";
 import { discardReviewedFile } from "./workspace-review-discard.js";
 import { gitTypeChangePath, readReviewPatch } from "./git-patch-paths.js";
 import {
@@ -415,6 +416,7 @@ export type WorkspaceGitBranchBaseCandidateKind = "remote-default" | "local" | "
 
 export interface WorkspaceGitBranchBaseCandidate extends WorkspaceGitResolvedBranchBase {
   readonly kind: WorkspaceGitBranchBaseCandidateKind;
+  readonly isLocalUpstream?: boolean;
   readonly isStaleRisk?: boolean;
   readonly remote?: string;
 }
@@ -2129,6 +2131,63 @@ export class WorkspaceService {
     };
   }
 
+  async localMerge(workspaceId: string, targetBranch: string, authorize: (checkoutId?: string) => string, lease?: string):
+    Promise<LocalMergePreview | { state: "merged" }> {
+    const workspace = this.requireWorkspace(workspaceId);
+    if (!workspace.trusted || workspace.remote) {
+      throw new WorkspaceGitReviewError("Local merge requires a trusted local project.", "unsupported");
+    }
+    if (lease !== undefined && !/^[a-f0-9]{64}$/u.test(lease)) {
+      throw new WorkspaceGitReviewError("Confirm a current local merge preview.", "invalid");
+    }
+    let originalPeer: WorkspaceRegistration | undefined;
+    const assertCurrent = (checkout?: string): string => {
+      if (this.requireWorkspace(workspaceId) !== workspace) {
+        throw new WorkspaceGitReviewError("The Review workspace changed.", "stale");
+      }
+      const registrations = checkout === undefined ? [] :
+        this.listRegistrations().filter(entry => !entry.remote && relative(entry.root, checkout) === "");
+      const peer = registrations[0];
+      if (checkout !== undefined && (registrations.length !== 1 || !peer?.trusted || peer === workspace)) {
+        throw new WorkspaceGitReviewError("The target checkout must be a trusted workspace of this project.", "unsupported");
+      }
+      if (peer) {
+        originalPeer ??= peer;
+        if (originalPeer !== peer) throw new WorkspaceGitReviewError("The target workspace registration changed.", "stale");
+      }
+      return JSON.stringify([authorize(peer?.id), workspacePreviewRegistrationIdentity(workspace),
+        peer ? workspacePreviewRegistrationIdentity(peer) : null]);
+    };
+    const attempt = async (): Promise<LocalMergePreview | { state: "merged" }> => {
+      assertCurrent();
+      await this.#requireGitRoot(workspace);
+      const state = await this.#readGitReviewWriteState(workspace);
+      if (state.operationInProgress || state.unmerged) return { state: "operation" };
+      if (state.detachedHead || state.unborn) return { state: "blocked" };
+      try {
+        return await reviewLocalMerge({
+          root: workspace.root, targetBranch, assertCurrent, ...(lease === undefined ? {} : { lease }),
+          gitEnvironment: Object.fromEntries(Object.entries(workspaceGitEnvironment()).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined)),
+          repositoryRevision: async () => (await this.#readGitDiff(workspaceId, [], {})).repositoryRevision,
+          advanceCheckout: async (path, branch, oid) => {
+            assertCurrent(path);
+            await runProcess(this.#gitExecutable, [
+              "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "branch." + branch + ".mergeOptions=",
+              "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", oid
+            ], path, 60_000, 4 * 1024 * 1024, new Set([0]), undefined, "git-write");
+          }
+        });
+      } catch (error) {
+        if (!(error instanceof WorktreeServiceError)) throw error;
+        if (lease === undefined) return { state: "blocked" };
+        throw new WorkspaceGitReviewError("Local merge is unavailable or changed. Preview it again.",
+          error.code === "SESSION_CONFLICT" ? "stale" : "apply_failed");
+      }
+    };
+    return lease === undefined ? attempt() : this.#serializeGitMutation(attempt);
+  }
+
   async applyGitDiffHunk(workspaceId: string, input: WorkspaceGitHunkMutation): Promise<string> {
     if (this.#isRemote(workspaceId)) {
       return this.#remoteInvoke(workspaceId, "applyGitDiffHunk", [input]);
@@ -3211,7 +3270,9 @@ export class WorkspaceService {
     ].filter((value): value is string => value !== undefined));
     if (upstreamRef !== undefined && !defaultRefs.has(upstreamRef)) {
       const existing = byRef.get(upstreamRef);
-      if (existing !== undefined) byRef.set(upstreamRef, { ...existing, kind: "upstream" });
+      if (existing !== undefined) byRef.set(upstreamRef, {
+        ...existing, kind: "upstream", ...(existing.kind === "local" ? { isLocalUpstream: true } : {})
+      });
     }
     const priority = (candidate: WorkspaceGitBranchBaseCandidate): number => {
       if (candidate.kind === "remote-default") return 0;

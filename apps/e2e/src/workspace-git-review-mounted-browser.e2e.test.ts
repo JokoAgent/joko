@@ -169,6 +169,7 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
     ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
       { key: "workspace.diff", supported: true }, { key: "workspace.diff.sources", supported: true },
       { key: "workspace.diff.unstage", supported: true },
+      { key: "workspace.diff.local_merge", supported: true },
       { key: "workspace.files", supported: true }]
   }] });
   const root = fixture.workspaceDirectory;
@@ -183,6 +184,8 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await writeFile(join(root, "qa-backslash", "note.txt"), "sibling baseline\n");
   await git("add", "--", ":(top,literal)\\qa-backslash/note.txt", ":(top,literal)qa-backslash/note.txt");
   await git("commit", "-m", "Baseline");
+  await git("branch", "release/review");
+  await git("commit", "--allow-empty", "-m", "Reviewed local commit");
   await writeFile(join(root, "\\qa-backslash", "note.txt"), "literal backslash content\nkeep staged\n");
   await git("add", "--", ":(top,literal)\\qa-backslash/note.txt");
 
@@ -231,4 +234,19 @@ mountedPosixIt("opens and reviews a POSIX literal-backslash path in Files and Ch
   await added.waitFor({ state: "detached" });
   expect(await readFile(join(root, "\\qa-backslash", "note.txt"), "utf8")).toBe("literal backslash content\nkeep staged\n");
   expect((await git("show", ":qa-backslash/note.txt")).stdout).toBe("sibling baseline\n");
+  const before = (await git("rev-parse", "release/review")).stdout;
+  const head = (await git("rev-parse", "HEAD")).stdout;
+  expect(before).not.toBe(head);
+  await page.getByRole("combobox", { name: "Review source", exact: true }).click();
+  await page.getByRole("option", { name: "Branch", exact: true }).click();
+  await page.getByRole("combobox", { name: "Local target branch", exact: true }).click();
+  await page.getByRole("option", { name: "release/review", exact: true }).click();
+  await page.getByRole("button", { name: "Preview merge", exact: true }).click();
+  await page.getByText("Your uncommitted changes will stay in this checkout.", { exact: true }).waitFor();
+  expect((await git("rev-parse", "release/review")).stdout).toBe(before);
+  await page.getByRole("button", { name: "Fast-forward local branch", exact: true }).click();
+  await expect.poll(async () => (await git("rev-parse", "release/review")).stdout, { timeout: 20_000 }).toBe(head);
+  await page.getByText("Local branch updated.", { exact: true }).waitFor();
+  expect((await git("show", ":\\qa-backslash/note.txt")).stdout).toBe("literal baseline\nkeep staged\n");
+  expect(await readFile(join(root, "\\qa-backslash", "note.txt"), "utf8")).toBe("literal backslash content\nkeep staged\n");
 });

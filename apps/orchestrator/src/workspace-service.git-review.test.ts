@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
@@ -726,6 +727,102 @@ describe("WorkspaceService Git Review backend", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 20_000);
+
+  describe("Review local merge", () => {
+    async function fixture() {
+      const root = await initializedRepository("joko-review-local-merge-");
+      const service = new WorkspaceService();
+      await git(root, "symbolic-ref", "HEAD", "refs/heads/task");
+      await writeFile(join(root, "notes.txt"), "base\n");
+      await git(root, "add", "-A"); await git(root, "commit", "-m", "base");
+      await git(root, "branch", "release/topic");
+      await git(root, "branch", "--set-upstream-to=release/topic");
+      await writeFile(join(root, "notes.txt"), "task\n");
+      await git(root, "commit", "-am", "task");
+      await service.register({ id: "task", root, displayName: "Task", trusted: true });
+      return { root, service, dispose: async () => { await service.close(); await rm(root, { force: true, recursive: true }); } };
+    }
+
+    it("fast-forwards only the confirmed local upstream and rechecks authorization under the ref locks", async () => {
+      const { root, service, dispose } = await fixture();
+      const branch = "release/topic";
+      const merge = (lease?: string) => service.localMerge("task", branch, () => "actor", lease);
+      try {
+        expect((await service.gitReviewSources("task", {})).branchCandidates).toContainEqual(expect.objectContaining({
+          ref: branch, kind: "upstream", isLocalUpstream: true
+        }));
+        const head = await git(root, "rev-parse", "HEAD"), base = await git(root, "rev-parse", branch);
+        await writeFile(join(root, "draft.txt"), "unfinished\n");
+        const initial = await merge();
+        expect(initial).toMatchObject({ state: "ready", sourceBranch: "task", targetBranch: branch, sourceOid: head,
+          targetOid: base, commitCount: 1, fileCount: 1, excludesUncommitted: true });
+        if (initial.state !== "ready") throw new Error("Missing local merge preview.");
+        await writeFile(join(root, "draft.txt"), "unreviewed\n");
+        await expect(merge(initial.lease)).rejects.toMatchObject({ kind: "stale" });
+        const next = await merge();
+        if (next.state !== "ready") throw new Error("Missing local merge preview.");
+        await expect(service.localMerge("task", branch, () => "other-owner", next.lease)).rejects.toMatchObject({ kind: "stale" });
+        await expect(service.localMerge("task", branch, () => {
+          if (existsSync(join(root, ".git", "refs", "heads", "release", "topic.lock"))) throw new Error("revoked under lock");
+          return "actor";
+        }, next.lease)).rejects.toThrow("revoked under lock");
+        expect(await git(root, "rev-parse", branch)).toBe(base);
+        expect(await merge(next.lease)).toEqual({ state: "merged" });
+        expect(await git(root, "rev-parse", branch)).toBe(head);
+        expect(await git(root, "status", "--porcelain")).toBe("?? draft.txt");
+        expect(await merge()).toEqual({ state: "current" });
+        await expect(merge(next.lease)).rejects.toMatchObject({ kind: "stale" });
+      } finally { await dispose(); }
+    }, 60_000);
+
+    it("requires the same trusted clean checkout and never pushes, switches or removes it", async () => {
+      const { root, service, dispose } = await fixture();
+      const target = await makeTestDirectory(join(tmpdir(), "joko-review-merge-target-"));
+      const branch = "release/topic";
+      const merge = (lease?: string) => service.localMerge("task", branch, id => id ?? "actor", lease);
+      try {
+        const vacant = await merge();
+        if (vacant.state !== "ready") throw new Error("Missing local merge preview.");
+        await git(root, "worktree", "add", target, branch);
+        await expect(merge()).rejects.toMatchObject({ kind: "unsupported" });
+        await service.register({ id: "target", root: target, displayName: "Release", trusted: true });
+        await expect(merge(vacant.lease)).rejects.toMatchObject({ kind: "stale" });
+        await writeFile(join(target, "notes.txt"), "dirty\n");
+        expect(await merge()).toEqual({ state: "dirty" });
+        await git(target, "restore", "--", "notes.txt");
+        const admin = await git(target, "rev-parse", "--absolute-git-dir");
+        await writeFile(join(admin, "index.lock"), "");
+        expect(await merge()).toEqual({ state: "operation" });
+        await rm(join(admin, "index.lock"));
+        const preview = await merge();
+        if (preview.state !== "ready") throw new Error("Missing local merge preview.");
+        expect(await merge(preview.lease)).toEqual({ state: "merged" });
+        expect(await readFile(join(target, "notes.txt"), "utf8")).toBe("task\n");
+        expect(await git(target, "symbolic-ref", "--short", "HEAD")).toBe(branch);
+        expect(await git(root, "symbolic-ref", "--short", "HEAD")).toBe("task");
+        expect(await git(root, "remote")).toBe("");
+      } finally { await dispose(); await rm(target, { recursive: true, force: true }); }
+    }, 60_000);
+
+    it("distinguishes divergent and conflicting branches and refuses symbolic targets", async () => {
+      const { root, service, dispose } = await fixture();
+      try {
+        await git(root, "switch", "release/topic");
+        await writeFile(join(root, "distinct.txt"), "other\n");
+        await git(root, "add", "."); await git(root, "commit", "-m", "distinct");
+        await git(root, "switch", "-c", "both");
+        await writeFile(join(root, "notes.txt"), "other\n");
+        await git(root, "commit", "-am", "same file");
+        await git(root, "switch", "task");
+        await git(root, "symbolic-ref", "refs/heads/alias", "refs/heads/both");
+        const inspect = (branch: string) => service.localMerge("task", branch, () => "actor");
+        expect(await inspect("release/topic")).toEqual({ state: "diverged" });
+        expect(await inspect("both")).toEqual({ state: "conflict", conflictPaths: ["notes.txt"] });
+        for (const invalid of ["alias", "task", "HEAD~1", "-f", "absent"]) expect(await inspect(invalid)).toEqual({ state: "blocked" });
+        expect(await git(root, "status", "--porcelain")).toBe("");
+      } finally { await dispose(); }
+    }, 60_000);
+  });
 
   describe("Review line selection", () => {
     const index = async (cwd: string, path: string) =>

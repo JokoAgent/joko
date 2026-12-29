@@ -109,6 +109,7 @@ export const CAPABILITIES = [
   "workspace.diff.revert",
   "workspace.diff.commit",
   "workspace.diff.push",
+  "workspace.diff.local_merge",
   "workspace.rewind",
   "workspace.extra_dirs",
   "interaction.permission",
@@ -176,6 +177,7 @@ export const HOST_COMPOSED_CAPABILITIES = [
   "workspace.diff.revert",
   "workspace.diff.commit",
   "workspace.diff.push",
+  "workspace.diff.local_merge",
   "workspace.rewind"
 ] as const satisfies readonly KnownCapability[];
 

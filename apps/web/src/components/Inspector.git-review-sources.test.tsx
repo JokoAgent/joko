@@ -11,6 +11,7 @@ import type {
   WorkspaceView
 } from "../model.js";
 import { ChangesPanel } from "./Inspector.js";
+import { ReviewLocalMerge } from "./ReviewLocalMerge.js";
 
 const roots: Root[] = [];
 beforeAll(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
@@ -75,6 +76,42 @@ const sourcesFixture: WorkspaceGitReviewSourcesView = {
 };
 
 describe("Inspector Git Review commit and branch selectors (D4-4A12)", () => {
+  it("offers a local upstream, resets a retired preview and confirms only the reviewed target", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const sources: WorkspaceGitReviewSourcesView = { ...sourcesFixture, branchCandidates: [
+      ...sourcesFixture.branchCandidates,
+      { refName: "release", oid: baseCommit, kind: "upstream", isLocalUpstream: true, isStaleRisk: false },
+      { refName: "origin/topic", oid: originMainOid, kind: "upstream", isStaleRisk: false }
+    ] };
+    const previewWorkspaceLocalMerge = vi.fn<AppController["previewWorkspaceLocalMerge"]>(async () => ({
+      state: "ready", sourceBranch: workspace.branch!, targetBranch: "release", sourceOid: commit2, targetOid: baseCommit,
+      commitCount: 2, fileCount: 1, excludesUncommitted: true, lease: "lease"
+    }));
+    const mergeWorkspaceBranch = vi.fn(async () => {});
+    const refresh = vi.fn(async () => {});
+    const render = (disabled: boolean) => act(async () => root.render(<ReviewLocalMerge
+      controller={{ previewWorkspaceLocalMerge, mergeWorkspaceBranch }} t={key => key} sessionId={session.id}
+      workspaceId={workspace.id} sourceBranch={workspace.branch!} sources={sources} disabled={disabled} refresh={refresh} />));
+    const click = (key: string) => act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === key)!.click());
+    await render(false);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="workspace.localMergeTarget"]')!.click());
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options.map(item => item.textContent)).not.toContain("origin/topic");
+    await act(async () => options.find(item => item.textContent === "release")!.click());
+    await click("workspace.localMergePreview");
+    expect(host.textContent).toContain("workspace.localMergeExcluded");
+    expect(mergeWorkspaceBranch).not.toHaveBeenCalled();
+    await render(true);
+    await render(false);
+    expect(host.textContent).not.toContain("workspace.localMergeConfirm");
+    await click("workspace.localMergePreview");
+    await click("workspace.localMergeConfirm");
+    expect(mergeWorkspaceBranch).toHaveBeenCalledExactlyOnceWith(workspace.id, session.id, "release", "lease");
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it("renders branch base candidates, displays stale-base warning with switch-to-remote action, and lists mergeBase..HEAD commits", async () => {
     const getWorkspaceDiff = vi.fn<AppController["getWorkspaceDiff"]>(async (_wsId, query): Promise<WorkspaceDiffView> => ({
       files: [],
