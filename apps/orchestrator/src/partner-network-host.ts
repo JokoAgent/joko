@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
-  partnerNetworkIdleGuestRepliesPaused,
+  partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
@@ -170,7 +170,7 @@ export class PartnerNetworkHost {
     return create(contract.AcceptPartnerNetworkResponseSchema, { room: this.#room(result.room, result.memberId), memberId: result.memberId });
   }
   snapshot(request: contract.GetPartnerNetworkRequest, actorId: string): contract.PartnerNetworkSnapshot {
-    const { room } = this.storage.assertJoined(request.roomId, actorId), before = networkInteger(request.beforeSequence);
+    const { room, actor } = this.storage.assertJoined(request.roomId, actorId), before = networkInteger(request.beforeSequence);
     let messages = this.storage.messages(room.id).filter(message => !before || message.sequence < before);
     if (request.threadRootId) {
       const root = this.storage.message(room.id, request.threadRootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
@@ -189,7 +189,7 @@ export class PartnerNetworkHost {
     const page = forward ? forward.slice(0, 50) : messages.slice(-100);
     const hasMore = forward ? forward.length < messages.length : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
     if (request.threadRootId && !page.some(message => message.id === request.threadRootId)) page.unshift(this.storage.message(room.id, request.threadRootId));
-    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room.id, page, actorId), hasMore,
+    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room, page, actor), hasMore,
       pendingApplicationCount: applications.length, pendingApplications: applications.slice(0, 50).map(networkApplication),
       readingAfterSequence: after === undefined ? undefined : BigInt(after),
       nextAfterSequence: forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined,
@@ -204,7 +204,7 @@ export class PartnerNetworkHost {
       const replies = messages.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined"), last = replies.at(-1);
       if (!last) return [];
       const reader = this.storage.reader(roomId, actorId, root.id), unread = newest.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined" && message.authorId !== actorId && message.sequence > reader.readSequence);
-      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
+      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: root.topicTitle || contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
         replyCount: BigInt(replies.length), readSequence: BigInt(reader.readSequence), unreadCount: BigInt(unread.length), latestUnreadSequence: BigInt(unread.at(-1)?.sequence ?? 0),
         mentioned: unread.some(message => message.mentions.includes(actorId)), following: reader.following, authorName: last.authorName,
         text: contract.groupOwnWords(last.text).slice(0, 160) || last.attachments.map(file => file.name).join(", ").slice(0, 160), updatedAtMs: BigInt(last.createdAt) })];
@@ -213,17 +213,18 @@ export class PartnerNetworkHost {
   failures(request: contract.ReadPartnerNetworkFailuresRequest, actorId: string): contract.ReadPartnerNetworkFailuresResponse {
     return create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: readCurrentPartnerNetworkFailures(this.storage, request.roomId, actorId, request.sourceMessageIds).map(networkExecution) });
   }
-  #projectMessages(roomId: string, messages: readonly NetworkMessage[], readerId: string): contract.PartnerNetworkMessage[] {
-    const available = this.storage.messages(roomId), byId = new Map(available.map(message => [message.id, message]));
+  #projectMessages(room: NetworkRoom, messages: readonly NetworkMessage[], reader: NetworkActor): contract.PartnerNetworkMessage[] {
+    const readerId = reader.id, available = this.storage.messages(room.id), byId = new Map(available.map(message => [message.id, message]));
     return messages.map(message => {
       const value = networkMessage(message, readerId), replies = available.filter(reply => !reply.deleted && reply.threadRootId === message.id);
+      value.canRenameTopic = partnerNetworkCanRenameTopic(room, reader, message);
       if (!message.threadRootId && replies.length) { const latest = replies.at(-1)!; value.threadPreview = create(contract.PartnerNetworkThreadPreviewSchema,
         { rootId: message.id, replyCount: BigInt(replies.length), latestReplyId: latest.id, authorId: latest.authorId, authorName: latest.authorName, text: contract.groupOwnWords(latest.text).slice(0, 160) || latest.task?.title || "" }); }
       if (message.kind === "thread-share" && message.threadShareId) {
         const source = byId.get(message.threadShareId), root = source?.threadRootId ? byId.get(source.threadRootId) : undefined;
         if (source && !source.deleted && root && !root.deleted) value.sharedReply = networkMessage(source, readerId);
       }
-      if (message.deleted) { value.text = ""; value.attachments = []; value.sharedReply = undefined; value.threadPreview = undefined; value.task = undefined; }
+      if (message.deleted) { value.text = ""; value.topicTitle = ""; value.attachments = []; value.sharedReply = undefined; value.threadPreview = undefined; value.task = undefined; }
       return value;
     });
   }
@@ -240,6 +241,7 @@ export class PartnerNetworkHost {
     return this.storage.readAvatar(request.roomId, actorId, request.sha256, request.actorId);
   }
   async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
+    if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
     if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "mark-failures-read") {

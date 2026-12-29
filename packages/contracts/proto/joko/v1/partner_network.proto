@@ -117,6 +117,8 @@ message PartnerNetworkMessage {
   bool locked = 25;
   // Captured at send time. This standard message starts its own reply thread.
   bool reply_in_thread = 26;
+  // The host grants this reader permission to retitle this exact root.
+  bool can_rename_topic = 27;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -339,6 +341,7 @@ message ManagePartnerNetworkRequest {
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar, member-avatar.
+  // rename-topic uses thread_root_id for the original message and value for its nonempty title.
   string action = 5;
   string actor_id = 6;
   string value = 7;
@@ -435,6 +438,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   // rename, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar, member-avatar.
+  // rename-topic uses thread_root_id for the original message and value for its nonempty title.
   string action = 5;
   string actor_id = 6;
   string value = 7;

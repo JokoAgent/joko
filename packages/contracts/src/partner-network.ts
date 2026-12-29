@@ -82,6 +82,39 @@ export function partnerNetworkTopicTitle(title: string): string {
   return Array.from(title.replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
 }
 
+/** Limit inserted text, retaining the unedited end of a full title. */
+export function editPartnerNetworkTopicTitle(previous: string, value: string, caret?: number) {
+  const clean = value.replace(/[\uD800-\uDFFF]/gu, "");
+  const head = Array.from(clean.slice(0, 160));
+  if (clean.length <= 160 && head.length <= 80) return clean;
+  const before = Array.from(previous);
+  let suffix = caret === undefined ? undefined : value.slice(caret);
+  if (suffix === undefined || !previous.endsWith(suffix) || !clean.endsWith(suffix) || /^[\uDC00-\uDFFF]/u.test(suffix)) {
+    let prefix = 0, end = 0;
+    while (prefix < before.length && before[prefix] === head[prefix]) prefix++;
+    const tail = Array.from(clean.slice(-160));
+    while (end < before.length - prefix && tail.at(-1 - end) === before.at(-1 - end)) end++;
+    suffix = before.slice(before.length - end).join("");
+  }
+  const space = 80 - Array.from(suffix).length;
+  return space < 0 ? head.slice(0, 80).join("") : head.slice(0, space).join("") + suffix;
+}
+
+export function startPartnerNetworkTopicRename(room: PartnerNetworkRoom, root: PartnerNetworkMessage, operationId: string) {
+  return { roomId: room.id, joinId: room.joinId, selfId: room.selfId, expectedRevision: room.revision,
+    threadRootId: root.id, original: root.topicTitle, draft: root.topicTitle, operationId };
+}
+export type PartnerNetworkTopicRename = ReturnType<typeof startPartnerNetworkTopicRename>;
+
+/** Keep an open editor and its retries on the same visible title and membership. */
+export function currentPartnerNetworkTopicRename(edit: PartnerNetworkTopicRename | undefined, room: PartnerNetworkRoom | undefined,
+  messages: readonly PartnerNetworkMessage[]) {
+  if (!edit || !room || room.state !== "active" || edit.roomId !== room.id || edit.joinId !== room.joinId || edit.selfId !== room.selfId
+    || !room.members.some(actor => actor.id === room.selfId && actor.state === "joined" && actor.kind === "human")) return;
+  const root = messages.find(message => message.id === edit.threadRootId);
+  if (root?.canRenameTopic && !root.deleted && !root.threadRootId && root.topicTitle === edit.original) return edit;
+}
+
 export function partnerNetworkTopicAccess(room: PartnerNetworkRoom | undefined, thread: string, root?: PartnerNetworkMessage) {
   const post = !thread && room?.chatMode === "topic";
   const member = room?.members.find(actor => actor.id === room.selfId && actor.state === "joined");
@@ -246,6 +279,7 @@ export function partnerNetworkMessages(locale: string) {
     chatMode: "群聊模式", standardMode: "普通群聊", topicMode: "话题群聊", topicTitle: "话题标题（选填）", newTopic: "发布话题",
     postPermission: "谁能发布话题", allMembers: "全体成员", managersOnly: "仅管理员", topicRestricted: "仅管理员可发布新话题。你可以回复已有话题。",
     topicInterval: "发布话题间隔", replyInterval: "回复间隔", topicLocked: "话题已锁定", lockTopic: "锁定话题", unlockTopic: "解锁话题",
+    renameTopic: "修改话题标题", newTitle: "新话题标题",
     slowmode: "成员消息间隔", slowmodeOff: "不限速", slowmodeSeconds: "{seconds} 秒", slowmodeWait: "{seconds} 秒后可以再次发送",
     groupAddress: "公开群地址", publishGroupAddress: "发布群地址", disableGroupAddress: "停用公开地址",
     addressHelp: "3 至 24 位小写字母或数字，可在中间使用连字符。任何取得链接的人都能按当前入群规则加入或申请。更换地址会令旧链接失效。",
@@ -285,6 +319,7 @@ export function partnerNetworkMessages(locale: string) {
     chatMode: "Conversation mode", standardMode: "Standard chat", topicMode: "Topics", topicTitle: "Topic title (optional)", newTopic: "Post topic",
     postPermission: "Who can post topics", allMembers: "All members", managersOnly: "Managers only", topicRestricted: "Only managers can post topics. You can reply to existing topics.",
     topicInterval: "Topic post interval", replyInterval: "Reply interval", topicLocked: "Topic locked", lockTopic: "Lock topic", unlockTopic: "Unlock topic",
+    renameTopic: "Rename topic", newTitle: "New topic title",
     slowmode: "Member message interval", slowmodeOff: "No limit", slowmodeSeconds: "{seconds} s", slowmodeWait: "Send again in {seconds} s",
     groupAddress: "Public group address", publishGroupAddress: "Publish group address", disableGroupAddress: "Disable public address",
     addressHelp: "Use 3–24 lowercase letters or digits, with optional internal hyphens. Anyone with the link may join or apply under the current rules. Changing it retires the previous link.",

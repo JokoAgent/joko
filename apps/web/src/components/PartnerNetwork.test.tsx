@@ -1018,6 +1018,25 @@ describe("Shared conversation UI receipts", () => {
       action: "chat-mode", value: "topic", expectedRevision: 1n
     }), expect.anything());
   });
+  it("renames a locked topic only with host authorization and retries the same lost receipt", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "root", topicRoot: true, locked: true,
+      topicTitle: "Before", authorId: "partner", canRenameTopic: true, text: "Body", sequence: 1n }),
+    create(wire.PartnerNetworkMessageSchema, { id: "other", topicRoot: true, authorId: "human", text: "Other", sequence: 2n }));
+    f.api.managePartnerNetwork.mockRejectedValueOnce(new Error("lost"));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    expect([...view.element.querySelectorAll("button")].filter(element => element.textContent === m.renameTopic)).toHaveLength(1);
+    await act(async () => { button(m.renameTopic, view.element).click(); await settle(); });
+    const input = view.element.querySelector<HTMLInputElement>(`input[aria-label="${m.newTitle}"]`)!;
+    expect(input.value).toBe("Before"); expect(button(m.save, view.element).disabled).toBe(true);
+    await fill(input, "  New   name ");
+    for (let attempt = 0; attempt < 2; attempt++) await act(async () => { button(m.save, view.element).click(); await settle(); });
+    expect(f.api.managePartnerNetwork.mock.calls[0]?.[0]).toMatchObject({
+      action: "rename-topic", value: "New name", roomId: room.id, threadRootId: "root", expectedRevision: 1n
+    });
+    expect(f.api.managePartnerNetwork.mock.calls[1]?.[0]).toEqual(f.api.managePartnerNetwork.mock.calls[0]?.[0]);
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
   it("posts a named topic and locks only its original root", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

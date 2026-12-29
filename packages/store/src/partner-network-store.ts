@@ -120,6 +120,18 @@ export function networkReplyThread(source: Pick<NetworkMessage, "replyInThread" 
   return source.topicRoot || source.replyInThread ? source.id : source.threadRootId;
 }
 
+export function partnerNetworkCanRenameTopic(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage): boolean {
+  // Locking stops replies. It does not remove control over the root's title.
+  return room.state === "active" && actor.kind === "human" && actor.state === "joined"
+    && !message.deleted && !message.threadRootId && (!message.kind || message.kind === "message")
+    && (room.chatMode === "topic" || !!message.topicRoot || !!message.topicTitle)
+    && (actor.role === "owner" || actor.role === "admin" || actor.id === message.authorId);
+}
+
+function topicTitle(value: string) {
+  return Array.from(value.replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
+}
+
 export function networkNextMessageAt(room: NetworkRoom, actor?: NetworkActor, topicPost = false): number {
   const interval = topicPost ? room.topicPostSlowmodeSeconds : room.slowmodeSeconds;
   if (!actor || actor.kind !== "human" || actor.state !== "joined" || actor.role !== "member" || !interval) return 0;
@@ -440,6 +452,15 @@ export class PartnerNetworkStore {
         throw new PartnerNetworkStoreError("invalid");
       }
     } else if (avatar !== undefined) throw new PartnerNetworkStoreError("invalid");
+    if (input.action === "rename-topic") {
+      if (!input.threadRootId || input.targetId || input.throughSequence || input.following !== undefined || input.partner || input.guestRequests) {
+        throw new PartnerNetworkStoreError("invalid");
+      }
+      networkText(input.value, 400);
+      if (!partnerNetworkCanRenameTopic(current, actor, this.message(current.id, networkIdentity(input.threadRootId)))) {
+        throw new PartnerNetworkStoreError("denied");
+      }
+    }
     if (restoring) {
       this.#active(current);
       if (input.targetId && input.targetId !== input.actorId) throw new PartnerNetworkStoreError("denied");
@@ -516,6 +537,13 @@ export class PartnerNetworkStore {
           if (room.chatMode !== "topic" || input.value !== "all" && input.value !== "managers") throw new PartnerNetworkStoreError("invalid");
           room.topicPostPermission = input.value;
           break;
+        case "rename-topic": {
+          const root = this.message(room.id, input.threadRootId!);
+          if (!partnerNetworkCanRenameTopic(room, actor, root)) throw new PartnerNetworkStoreError("denied");
+          root.topicTitle = topicTitle(input.value);
+          this.#put(room.id, "message:" + root.id, root);
+          break;
+        }
         case "lock-topic":
         case "unlock-topic": {
           this.#active(room); this.#admin(actor);
@@ -713,7 +741,7 @@ export class PartnerNetworkStore {
       if (input.topicPost !== undefined && input.topicPost !== topicRoot) throw new PartnerNetworkStoreError("changed");
       if (root?.locked || topicRoot && room.topicPostPermission === "managers" && actor.role === "member") throw new PartnerNetworkStoreError("denied");
       if (input.topicTitle && !topicRoot || topicRoot && input.forcePlan) throw new PartnerNetworkStoreError("invalid");
-      const title = Array.from(networkText(input.topicTitle ?? "", 512, true).replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
+      const title = topicTitle(networkText(input.topicTitle ?? "", 512, true));
       const quote = input.quoteId ? this.message(room.id, input.quoteId) : undefined;
       if (quote && (quote.deleted || topicRoot || (root ? quote.id !== root.id && quote.threadRootId !== root.id : !!quote.threadRootId))) {
         throw new PartnerNetworkStoreError("changed", "The quoted message is unavailable.");

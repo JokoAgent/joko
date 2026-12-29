@@ -605,6 +605,23 @@ it("separates manager-only topic posting from replies and respects a locked root
   expect(container.textContent).not.toContain(m.unlockTopic);
   await fill("Cannot reply"); await click(m.send); expect(f.send).not.toHaveBeenCalled();
 });
+it("renames the original phone topic without changing its reply draft and retires editing on background", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.chatMode = "topic"; f.room.members[0]!.role = "member";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "root", authorId: f.room.selfId,
+    locked: true, topicRoot: true, canRenameTopic: true, text: "Body", sequence: 1n }));
+  const { container, setForeground } = await mount(f); await click(f.room.name);
+  await fill("Other post", m.topicTitle); await click(m.renameTopic);
+  await fill("   ", m.newTitle); await click(m.save); expect(f.manage).not.toHaveBeenCalled();
+  await fill(" New   🚀 name ", m.newTitle); await click(m.save);
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({
+    action: "rename-topic", roomId: f.room.id, threadRootId: "root", value: "New 🚀 name", expectedRevision: 1n
+  }), expect.anything());
+  expect(container.querySelector<HTMLInputElement>(`input[aria-label="${m.topicTitle}"]`)?.value).toBe("Other post");
+  await click(m.renameTopic); await fill("Unsent", m.newTitle); await setForeground(false); await setForeground(true);
+  expect(container.querySelector(`input[aria-label="${m.newTitle}"]`)).toBeNull();
+  expect(f.send).not.toHaveBeenCalled();
+});
 it("sends a normalized topic title from the original phone composer", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.chatMode = "topic"; f.room.topicPostPermission = "managers";

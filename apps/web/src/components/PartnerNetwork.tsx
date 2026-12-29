@@ -408,6 +408,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
+  const [topicEdit, setTopicEdit] = useState<wire.PartnerNetworkTopicRename>();
+  const rename = wire.currentPartnerNetworkTopicRename(topicEdit, room, messages);
+  const renamedTitle = wire.partnerNetworkTopicTitle(rename?.draft ?? "");
+  useEffect(() => { if (topicEdit && !rename) setTopicEdit(undefined); }, [topicEdit, rename]);
   const topic = wire.partnerNetworkTopicAccess(room, thread, messages.find(item => item.id === thread));
   const [sendDelay, setSendDelay] = useState(0);
   useEffect(() => wire.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
@@ -630,18 +634,29 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [focusId, messages, snapshot]);
   const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: wire.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
-    if (!room || busy) return; setBusy(true); setError(undefined);
+    if (!room || busy || lifetime.current.signal.aborted) return;
+    const edit = action === "rename-topic" ? rename : undefined;
+    if (action === "rename-topic" && (!edit || !renamedTitle || renamedTitle === edit.original)) return;
+    setBusy(true); setError(undefined);
     const signal = avatar ? AbortSignal.any([lifetime.current.signal, avatar.signal]) : lifetime.current.signal;
     try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests,
-      avatarSelection: avatar ? { value: avatar.value } : undefined, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal });
+      avatarSelection: avatar ? { value: avatar.value } : undefined, ...(action === "stop" ? { threadRootId: thread } : {}),
+      ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (!lifetime.current.signal.aborted && result.room) {
+        if (edit) setTopicEdit(undefined);
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
         const updated = result.room;
         setSnapshot(previous => previous?.room && previous.room.revision > updated.revision ? previous
           : previous ? { ...previous, room: updated } : create(wire.PartnerNetworkSnapshotSchema, { room: updated }));
         if (action === "leave" || action === "remove-list") controller.navigate({ kind: "partners" }); else await read();
       } }
-    catch (reason) { if (avatar) throw reason; if (!signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
+    catch (reason) {
+      if (avatar) throw reason;
+      if (!signal.aborted) {
+        if (edit && wire.partnerMutationWasRejected(reason)) setTopicEdit(undefined);
+        setError(errorText(reason, m));
+      }
+    } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const submit = (item: Pending) => {
     const id = item.request.operationId, signal = lifetime.current.signal;
@@ -925,6 +940,15 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
           {room && wire.canLockPartnerNetworkTopic(room, message) && <Button tone="ghost" disabled={busy}
             onClick={() => { void manage(message.locked ? "unlock-topic" : "lock-topic", "", message.id); }}>{message.locked ? m.unlockTopic : m.lockTopic}</Button>}
+          {room && allowed && message.canRenameTopic && (rename?.threadRootId === message.id ? <>
+            <input autoFocus aria-label={m.newTitle} value={rename.draft} disabled={busy}
+              onChange={event => setTopicEdit({ ...rename, operationId: randomUuid(), draft: wire.editPartnerNetworkTopicTitle(
+                rename.draft, event.currentTarget.value, event.currentTarget.selectionEnd ?? undefined) })}
+              onKeyDown={event => { if (event.key === "Escape" && !busy) setTopicEdit(undefined); }} />
+            <Button disabled={busy || !renamedTitle || renamedTitle === rename.original} onClick={() => { void manage("rename-topic"); }}>{m.save}</Button>
+            <Button tone="ghost" disabled={busy} onClick={() => setTopicEdit(undefined)}>{m.cancel}</Button>
+          </> : <Button tone="ghost" disabled={busy || !!rename}
+            onClick={() => setTopicEdit(wire.startPartnerNetworkTopicRename(room, message, randomUuid()))}>{m.renameTopic}</Button>)}
           {room?.chatMode !== "topic" && !!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
           <details open={reactionPicker === message.id} onToggle={event => {
             const open = event.currentTarget.open;
@@ -966,7 +990,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {room && <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
       {topic.blocked ? <p role="status">{topic.locked ? m.topicLocked : m.topicRestricted}</p> : topic.post &&
         <input aria-label={m.topicTitle} placeholder={m.topicTitle} value={topicTitle} disabled={!allowed || busy}
-          onChange={event => setTopicTitle(Array.from(event.currentTarget.value).slice(0, 80).join(""))} />}
+          onChange={event => setTopicTitle(wire.editPartnerNetworkTopicTitle(topicTitle, event.currentTarget.value, event.currentTarget.selectionEnd ?? undefined))} />}
       {sendDelay > 0 && <p role="status">{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</p>}
       <GroupDraftQuotes key={timelineId} timeline={list} quotes={quotes} locale={controller.state.effectiveLocale} disabled={!allowed || topic.blocked || busy || shareMode}
         onChange={next => { setQuotes(next); attempt.current = undefined; }} focus={() => editor.current?.focus()} />

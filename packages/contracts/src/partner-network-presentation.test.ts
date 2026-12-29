@@ -2,9 +2,30 @@ import { create } from "@bufbuild/protobuf";
 import { expect, it, vi } from "vitest";
 import { readPartnerNetworkWindow } from "./partner-network-reading.js";
 import { partnerNetworkFailureViews, partnerNetworkFailureDetails } from "./partner-network-failure-projection.js";
-import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema, GetPartnerNetworkResponseSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
-import { canChangePartnerMemberPhoto, orderPartnerNetworkMembers, readPartnerMemberPhoto } from "./partner-network.js";
+import { PartnerNetworkActorSchema, PartnerNetworkMessageSchema, PartnerNetworkRoomSchema, GetPartnerNetworkResponseSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
+import { canChangePartnerMemberPhoto, currentPartnerNetworkTopicRename, editPartnerNetworkTopicTitle, orderPartnerNetworkMembers, readPartnerMemberPhoto, startPartnerNetworkTopicRename } from "./partner-network.js";
 import { PartnerNetworkReactions, PartnerReactionRecents } from "./partner-network-reactions.js";
+
+it("preserves the unedited suffix of a topic title and counts whole code points", () => {
+  const start = "汉".repeat(77), text = start + "旧字🐈";
+  expect(editPartnerNetworkTopicTitle(text, start + "🐞".repeat(4000) + "🐈")).toBe(start + "🐞🐞🐈");
+  expect(editPartnerNetworkTopicTitle(text, start + "新旧字🐈", 78)).toBe(text);
+  expect(editPartnerNetworkTopicTitle(text, start + "旧🚀结束", 82)).toBe(start + "旧🚀结");
+  expect(editPartnerNetworkTopicTitle("", "🐈".repeat(81))).toBe("🐈".repeat(80));
+  expect(editPartnerNetworkTopicTitle("", "  \udc00x \ud800y  ")).toBe("  x y  ");
+});
+
+it("retires the topic editor with its title, root, permission or original membership", () => {
+  const room = create(PartnerNetworkRoomSchema, { id: "room", joinId: "first", state: "active", revision: 3n,
+    selfId: "me", members: [{ id: "me", kind: "human", state: "joined" }] });
+  const root = create(PartnerNetworkMessageSchema, { id: "root", canRenameTopic: true, topicTitle: "Original" });
+  const edit = startPartnerNetworkTopicRename(room, root, "operation");
+  expect(currentPartnerNetworkTopicRename(edit, { ...room, revision: 4n }, [root])).toMatchObject({ expectedRevision: 3n });
+  expect(currentPartnerNetworkTopicRename(edit, { ...room, joinId: "replacement" }, [root])).toBeUndefined();
+  for (const change of [{ id: "other" }, { topicTitle: "Changed" }, { deleted: true }, { canRenameTopic: false }]) {
+    expect(currentPartnerNetworkTopicRename(edit, room, [{ ...root, ...change }])).toBeUndefined();
+  }
+});
 
 it("orders joined members for the viewer while preserving the original order within each tier", () => {
   const rows = [["guest", "human"], ["theirs", "partner", "", "another"], ["own-b", "partner", "", "me"],

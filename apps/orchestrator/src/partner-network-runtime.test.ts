@@ -767,6 +767,50 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("retitles only the observed root as its author or a current manager without reopening a locked conversation", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const read = async (threadRootId = "") => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { ...target, threadRootId }), authority());
+    const revision = () => BigInt(f.host.storage.get(roomId).revision);
+    const rename = (threadRootId: string, value: string) => create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, operationId: crypto.randomUUID(), action: "rename-topic", threadRootId, value, expectedRevision: revision()
+    });
+    const submit = (request: contract.ManagePartnerNetworkRequest) => f.foreign.manage(request, authority());
+    const original = (await f.owner.sendPartnerNetwork({ roomId, operationId: "ordinary", text: "Ordinary" })).message!;
+    await expect(f.owner.managePartnerNetwork({ ...rename(original.id, "No"), joinId: "" })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("chat-mode", "", "topic");
+    const root = await f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId: "topic", topicPost: true, text: "Main body" }), authority());
+    const reply = (await f.owner.sendPartnerNetwork({ roomId, operationId: "reply", threadRootId: root.id, text: "Reply" })).message!;
+    const stale = rename(root.id, "Stale");
+    await f.manage("lock-topic", "", root.id);
+    await expect(submit(stale)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(submit(rename(root.id, "  "))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(submit(rename(original.id, "Other"))).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const page = await read(root.id);
+    expect(page.messages.find(message => message.id === root.id)).toMatchObject({ canRenameTopic: true, locked: true });
+    expect(page.messages.find(message => message.id === reply.id)?.canRenameTopic).toBe(false);
+    await expect(f.owner.managePartnerNetwork({ ...rename(reply.id, "Reply"), joinId: "" })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const request = rename(root.id, "  New    title  ");
+    const result = await submit(request);
+    expect((await submit(request)).revision).toBe(result.revision);
+    await expect(submit(create(contract.ManagePartnerNetworkRequestSchema, { ...request, value: "Changed retry" }))).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await read()).messages.find(message => message.id === root.id)).toMatchObject({
+      topicTitle: "New title", text: root.text, sequence: root.sequence, locked: true
+    });
+    await f.manage("chat-mode", "", "standard");
+    await f.owner.managePartnerNetwork({ ...rename(root.id, "🚀".repeat(81)), joinId: "" });
+    const updated = await read(root.id);
+    expect(updated.messages.find(message => message.id === root.id)).toMatchObject({ topicTitle: "🚀".repeat(80), canRenameTopic: true, locked: true });
+    expect(updated.threads.find(item => item.rootId === root.id)?.rootText).toBe("🚀".repeat(80));
+    await expect(submit(rename(original.id, "No"))).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("set-role", f.joined.selfId, "admin");
+    await f.manage("chat-mode", "", "topic");
+    await submit(rename(original.id, "Formerly an ordinary message"));
+    await f.manage("set-role", f.joined.selfId, "member");
+    await expect(submit(rename(original.id, "Demoted"))).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await read()).messages.find(message => message.id === original.id)?.canRenameTopic).toBe(false);
+  });
   it("isolates topic openings from replies, manager locks, and companion execution scopes", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const actor = f.room.members.find(member => member.kind === "partner")!;
