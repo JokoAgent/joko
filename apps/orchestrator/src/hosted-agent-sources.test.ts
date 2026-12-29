@@ -31,7 +31,7 @@ import { ScheduleScriptDevices } from "./schedule-script-device.js";
 import { SessionHost } from "./session-host.js";
 import { WorkspaceService } from "./workspace-service.js";
 
-it("preserves a paired Source's remote project authority and follows an adopted task for its saved Automation", { timeout: 40_000 }, async () => {
+it.each(["live", "detached"] as const)("preserves a paired Source's remote project authority and follows an adopted task for its saved Automation (%s)", { timeout: 40_000 }, async runtime => {
   const temporaryRoot = await realpath(tmpdir());
   const root = await realpath(await mkdtemp(join(temporaryRoot, "joko-source-device-project-")));
   const projectPath = join(root, "device-project");
@@ -372,6 +372,11 @@ it("preserves a paired Source's remote project authority and follows an adopted 
     expect(renamed.operation?.state, renamed.operation?.error?.message).toBe(contract.OperationState.SUCCEEDED);
     const historyClient = createClient(contract.SchedulerService, transport);
     expect((await historyClient.listScheduleRunHistory({ scheduleId }, auth)).history).toEqual([]);
+    const firstBinding = store.getSession(originalSessionId).descriptor.binding;
+    expect(opens.filter(item => item.sessionId === originalSessionId)).toEqual([
+      expect.objectContaining({ start: "create", generation: firstBinding.generation, nativeSessionId: firstBinding.nativeSessionId })
+    ]);
+    if (runtime === "detached") await host.detach(originalSessionId);
     scheduleClock = dueAt;
     await scheduler.tick();
     await vi.waitFor(async () => {
@@ -385,8 +390,14 @@ it("preserves a paired Source's remote project authority and follows an adopted 
     const adoptedBinding = store.getSession(originalSessionId).descriptor.binding;
     const opening = { backendId: "device-pi", targetId: "automation-project", nativeSessionId: adoptedBinding.nativeSessionId };
     expect(adoptedOpens[0]).toMatchObject({ ...opening, start: "create" });
-    expect(adoptedOpens).toHaveLength(2);
-    expect(adoptedOpens[1]).toMatchObject({ ...opening, start: "resume", generation: adoptedBinding.generation });
+    if (runtime === "detached") {
+      expect(adoptedOpens).toHaveLength(2);
+      expect(adoptedOpens[1]).toMatchObject({ ...opening, start: "resume", generation: adoptedBinding.generation });
+      expect(adoptedBinding.generation).toBe(firstBinding.generation + 1);
+    } else {
+      expect(adoptedOpens).toHaveLength(1);
+      expect(adoptedBinding).toEqual(firstBinding);
+    }
     expect(store.getSchedule(scheduleId)).toMatchObject({ enabled: false, name: "Renamed original plan", lastRunAt: dueAt });
 
     let releaseQuota!: () => void;
