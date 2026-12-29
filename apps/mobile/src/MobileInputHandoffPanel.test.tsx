@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputHandoffPicture, InputHandoffSnapshot, InputHandoffSubmission } from "@joko/contracts";
 import type { MobileInputHandoffApi } from "./mobile-input-handoff";
 
-const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(value: string) => void>(), copy: vi.fn(async () => true), image: vi.fn(async () => {}), open: vi.fn(async () => {}) }));
+const native = vi.hoisted(() => ({ state: "active", share: vi.fn(async (_picture: InputHandoffPicture, current: () => boolean) => current()), listeners: new Set<(value: string) => void>(), copy: vi.fn(async () => true), image: vi.fn(async () => {}), open: vi.fn(async () => {}) }));
 vi.mock("react-native-svg", () => ({
   default: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel: string }) =>
     createElement("svg", { "aria-label": accessibilityLabel }, children),
   Rect: "rect"
 }));
+vi.mock("./mobile-input-handoff-share", () => ({ shareMobileInputHandoffQr: native.share }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: native.copy, setImageAsync: native.image }));
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
@@ -18,8 +19,11 @@ vi.mock("react-native", () => {
     Text: ({ children, onPress, accessibilityRole, style }: { children?: ReactNode; onPress?: () => void; accessibilityRole?: string; style?: unknown }) =>
       createElement("span", { onClick: onPress, role: accessibilityRole, "data-style": JSON.stringify(style) }, children),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
-    Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) =>
-      createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
+    Pressable: ({ children, onPress, onLayout, disabled, accessibilityLabel }: { children?: ReactNode; onPress?: (event: unknown) => void; onLayout?: (event: unknown) => void; disabled?: boolean; accessibilityLabel?: string }) =>
+      createElement("button", { onClick: () => {
+        onLayout?.({ nativeEvent: { layout: { width: 200, height: 100 } } });
+        onPress?.({ nativeEvent: { locationX: 100, locationY: 25 } });
+      }, disabled, "aria-label": accessibilityLabel }, children),
     Image: ({ source, accessibilityLabel }: { source: { uri: string }; accessibilityLabel: string }) => createElement("img", { src: source.uri, alt: accessibilityLabel }),
     TextInput: forwardRef<HTMLInputElement, { value?: string; onChangeText?: (value: string) => void; accessibilityLabel?: string; secureTextEntry?: boolean;
       autoComplete?: string; textContentType?: string; editable?: boolean; onSubmitEditing?: () => void }>((props, ref) => createElement("input", { ref, value: props.value,
@@ -44,7 +48,7 @@ function api(snapshot = step, ownerKey = "owner-one"): MobileInputHandoffApi {
   return { ownerKey, sessionId: "session", deviceId: "phone", isCurrent: () => true, list: vi.fn(async () => [snapshot]),
     openLiveView: vi.fn<MobileInputHandoffApi["openLiveView"]>(), decide: vi.fn(async () => true), submit: vi.fn(async () => true), picture: vi.fn(async () => picture) };
 }
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active"; native.copy.mockClear(); native.image.mockClear(); native.open.mockClear();
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active"; native.copy.mockClear(); native.image.mockClear(); native.open.mockClear(); native.share.mockClear();
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); native.listeners.clear(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 async function render(value: MobileInputHandoffApi) { await act(async () => root.render(createElement(MobileInputHandoffPanel, { api: value, colors, locale: "en" }))); }
@@ -83,23 +87,50 @@ describe("native mobile input handoff owner surface", () => {
     expect(opened).toHaveBeenCalledOnce();
     expect(host.textContent).not.toContain("View input window");
   });
-  it("renders a source-only account challenge locally without opening it or allowing private input", async () => {
-    const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue="
-      + encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
-    const account = api({ ...step, controls: [], picture: true, qr: "scan", accountVerification: true,
-      source: { app: "Antigravity", origin: "https://accounts.google.com" } });
-    vi.mocked(account.picture).mockResolvedValue({ accountVerification: true, qr: { url, text: url } });
-    await render(account);
-    expect(account.picture).not.toHaveBeenCalled();
-    await click("View sign-in QR code");
-    expect(host.querySelectorAll('svg[aria-label="Current sign-in QR code"] rect').length).toBeGreaterThan(100);
-    expect(host.querySelector("input")).toBeNull();
-    expect(native.open).not.toHaveBeenCalled();
-    await click("Open on this device · accounts.google.com");
-    expect(native.open).toHaveBeenCalledExactlyOnceWith(url);
-    await click("Check account");
-    expect(account.decide).toHaveBeenCalledOnce();
-    expect(account.submit).not.toHaveBeenCalled();
+  it("opens only the authorized account QR, refreshes the original challenge and cancels the last revision", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue=" +
+        encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
+      const original: InputHandoffSnapshot = { ...step, controls: [], picture: true, qr: "scan", accountVerification: true,
+        source: { app: "Antigravity", origin: "https://accounts.google.com" } };
+      const held = api({ ...original, holder: { deviceId: "another" } }, "other");
+      await render(held);
+      expect(held.picture).not.toHaveBeenCalled(); expect(host.querySelector('[role="dialog"]')).toBeNull();
+      const account = api(original);
+      vi.mocked(account.picture).mockResolvedValue({ accountVerification: true, qr: { url, text: url } });
+      await render(account);
+      const dialog = () => host.querySelector('[role="dialog"]')!;
+      const press = async (label: string) => {
+        const button = dialog().querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+        expect(button, label).not.toBeNull(); await act(async () => button.click());
+      };
+      expect(account.picture).toHaveBeenCalledExactlyOnceWith(original, expect.any(AbortSignal));
+      expect(dialog().querySelectorAll('svg[aria-label="Current sign-in QR code"] rect').length).toBeGreaterThan(100);
+      expect(host.innerHTML).not.toContain("plt=synthetic");
+      expect(host.querySelector("input")).toBeNull();
+      expect(host.textContent).not.toMatch(/Copy QR|Share QR/);
+      expect(native.open).not.toHaveBeenCalled();
+      await press("Current sign-in QR code");
+      expect(native.open).toHaveBeenCalledExactlyOnceWith(url);
+      await press("Check account");
+      expect(account.decide).toHaveBeenCalledExactlyOnceWith(original, "done", expect.any(AbortSignal));
+      await press("Refresh step");
+      expect(account.decide).toHaveBeenLastCalledWith(original, "refresh", expect.any(AbortSignal));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(account.picture).toHaveBeenCalledOnce();
+      const updated = { ...original, revision: 2 }, next = url.replace("synthetic", "renewed");
+      vi.mocked(account.list).mockResolvedValue([updated]);
+      vi.mocked(account.picture).mockResolvedValue({ accountVerification: true, qr: { url: next, text: next } });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(account.picture).toHaveBeenCalledTimes(2);
+      await press("Open on this device · accounts.google.com");
+      expect(native.open).toHaveBeenLastCalledWith(next);
+      await press("Cancel input");
+      expect(account.decide).toHaveBeenLastCalledWith(updated, "cancel", expect.any(AbortSignal));
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+      expect(account.submit).not.toHaveBeenCalled(); expect(native.share).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
   it("claims a private form once without sending its values, waits after acceptance and reopens only a fresh step", async () => {
     vi.useFakeTimers();
@@ -189,11 +220,18 @@ describe("native mobile input handoff owner surface", () => {
     expect(host.querySelector('button[aria-label="Fill on this device"]')).toBeNull(); await click("Take over on this device");
     expect(held.decide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request" }), "claim", expect.any(AbortSignal));
     const qr = api({ ...step, picture: true, qr: "scan" }, "qr-owner"); vi.mocked(qr.picture).mockResolvedValue({ ...picture, qr: { text: "https://login.example.test/qr", url: "https://login.example.test/qr" } });
-    await render(qr); await click("View sign-in QR code"); expect(host.querySelector("input")).toBeNull(); expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/");
+    await render(qr); expect(qr.picture).not.toHaveBeenCalled(); await click("View sign-in QR code"); expect(host.querySelector("input")).toBeNull(); expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/");
+    await click("Share QR image");
+    expect(native.share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: "/9j/" }), expect.any(Function));
+    const stillCurrent = native.share.mock.calls[0]![1];
+    expect(stillCurrent()).toBe(true);
     await click("Copy QR image"); expect(native.image).toHaveBeenCalledExactlyOnceWith("/9j/");
     await click("Open on this device · login.example.test"); expect(native.open).toHaveBeenCalledExactlyOnceWith("https://login.example.test/qr");
+    await click("Current sign-in QR code");
+    expect(qr.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: "request" }),
+      { expectedRevision: 1, action: { kind: "tap", x: 0.5, y: 0.25 }, values: {} }, expect.any(AbortSignal));
     const code = api({ ...step, controls: [], deviceCode: { code: "ABCD-EFGH", url: "https://login.example.test/device", origin: "https://login.example.test" } }, "device-owner");
-    await render(code); await click("Fill on this device"); expect(host.textContent).toContain("ABCD-EFGH"); expect(host.querySelector("input")).toBeNull();
+    await render(code); expect(stillCurrent()).toBe(false); await click("Fill on this device"); expect(host.textContent).toContain("ABCD-EFGH"); expect(host.querySelector("input")).toBeNull();
     await click("Copy code"); expect(native.copy).toHaveBeenCalledExactlyOnceWith("ABCD-EFGH");
   });
 });

@@ -3,6 +3,7 @@ import { Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Scrol
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
+import { shareMobileInputHandoffQr } from "./mobile-input-handoff-share";
 import { MobileQr } from "./MobileQr";
 import { inputHandoffHeldElsewhere, inputHandoffQrLink, inputHandoffStepKey, isInputHandoffDeviceCode,
   type InputHandoffAction, type InputHandoffDecision, type InputHandoffPrivatePicture, type InputHandoffSnapshot, type InputHandoffValues } from "@joko/contracts";
@@ -46,10 +47,10 @@ function PanelScope(props: Props) {
 
 export function MobileInputHandoffCard(props: Props & { readonly snapshot: InputHandoffSnapshot }) {
   const { snapshot, api } = props;
-  const [wanted, setWanted] = useState(false);
+  const [wanted, setWanted] = useState(snapshot.accountVerification === true);
   const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId });
-  useEffect(() => { if (held || snapshot.terminal) setWanted(false); }, [held, snapshot.terminal]);
-  const key = JSON.stringify([inputHandoffStepKey(snapshot), snapshot.source, snapshot.failure, snapshot.command, held]);
+  useEffect(() => { if (held || snapshot.terminal) setWanted(false); else if (snapshot.accountVerification) setWanted(true); }, [held, snapshot.terminal, snapshot.accountVerification]);
+  const key = JSON.stringify([inputHandoffStepKey(snapshot), snapshot.source, snapshot.failure, snapshot.command, snapshot.accountVerification, held]);
   return <MobileInputHandoffStep key={key} {...props} wanted={wanted} setWanted={setWanted} />;
 }
 
@@ -59,7 +60,8 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   const [accepted, setAccepted] = useState<number>(), started = useRef(false);
   const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
   const [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({});
-  const [picture, setPicture] = useState<InputHandoffPrivatePicture>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [loaded, setPicture] = useState<{ revision: number; value: InputHandoffPrivatePicture }>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const picture = loaded?.revision === snapshot.revision ? loaded.value : undefined;
   const live = useRef({ active: true, pending: false, serial: 0, abort: new AbortController(), api, snapshot }); live.current.api = api; live.current.snapshot = snapshot;
   const pictureBounds = useRef({ width: 0, height: 0 });
   const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId }), actionable = !snapshot.terminal && snapshot.phase === "ready";
@@ -80,7 +82,7 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
     if (!open || !snapshot.picture || held || !actionable || !current()) return;
     const owner = live.current; let active = true;
     setPicture(undefined); setError("");
-    void api.picture(snapshot, owner.abort.signal).then(value => { if (active && current() && owner.snapshot.revision === snapshot.revision) setPicture(value); })
+    void api.picture(snapshot, owner.abort.signal).then(value => { if (active && current() && owner.snapshot.revision === snapshot.revision) setPicture({ revision: snapshot.revision, value }); })
       .catch(() => { if (active && current() && owner.snapshot.revision === snapshot.revision) setError(t("pictureFailed")); });
     return () => { active = false; };
   }, [open, snapshot.picture, snapshot.revision, held, actionable]);
@@ -93,7 +95,10 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   };
   const decide = (action: InputHandoffDecision["action"]) => { void run(async (latest, signal) => {
     const ok = await api.decide(latest, action, signal);
-    if (ok && action === "claim" && !signal.aborted && current()) setWanted(true);
+    if (ok && !signal.aborted && current()) {
+      if (action === "claim") setWanted(true);
+      if (action === "cancel") { setWanted(false); clear(); }
+    }
     return ok;
   }); };
   const change = (id: string, value: string) => {
@@ -129,6 +134,20 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   };
   const copy = (effect: () => Promise<unknown>) => { if (!current() || busy) return; void effect().then(value => { if (current()) setNotice(t(value === false ? "copyFailed" : "copied")); }, () => { if (current()) setNotice(t("copyFailed")); }); };
   const qr = picture?.qr, link = qr ? inputHandoffQrLink(qr) : null, code = isInputHandoffDeviceCode(snapshot.deviceCode) ? snapshot.deviceCode : undefined;
+  const dismiss = () => { if (!snapshot.accountVerification) close(); else if (!busy) decide("cancel"); };
+  const stillVisible = () => current() && open && live.current.snapshot.revision === snapshot.revision && !live.current.snapshot.terminal
+    && !inputHandoffHeldElsewhere(live.current.snapshot, { deviceId: live.current.api.deviceId });
+  const openQr = () => {
+    if (!link || busy || !stillVisible()) return;
+    void Linking.openURL(link.url).catch(() => { if (stillVisible()) setError(t("unknown")); });
+  };
+  const share = () => {
+    if (!picture?.qr || snapshot.accountVerification || !stillVisible()) return;
+    void run(async (_latest, signal) => {
+      const currentQr = () => !signal.aborted && stillVisible();
+      if (!await shareMobileInputHandoffQr(picture, currentQr) && currentQr()) setError(t("shareFailed"));
+    }, false);
+  };
   const hasContent = Boolean(snapshot.picture || code || snapshot.controls.some(control => control.kind === "text")) && snapshot.qr !== "scanned";
   const button = (label: string, onPress: () => void, disabled = busy) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled }} disabled={disabled} onPress={() => { if (current()) onPress(); }}
@@ -157,36 +176,45 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
       {!snapshot.terminal && button(t("cancel"), () => decide("cancel"))}
     </View>
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
-    {open && actionable && !held && <Modal visible transparent={false} animationType="slide" onRequestClose={close}>
+    {open && actionable && !held && <Modal visible transparent={false} animationType="slide" onRequestClose={dismiss}>
       <SafeAreaView style={[styles.fill, { backgroundColor: colors.background }]}>
         <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheet}>
-            <View style={styles.heading}><Text style={[styles.title, { color: colors.ink }]}>{t(snapshot.qr === "scan" ? "qrOpen" : "open")}</Text>{button(t("close"), close, false)}</View>
+            <View style={styles.heading}><Text style={[styles.title, { color: colors.ink }]}>{t(snapshot.qr === "scan" ? "qrOpen" : "open")}</Text>{snapshot.accountVerification ? button(t("cancel"), dismiss) : button(t("close"), dismiss, false)}</View>
             <Text style={{ color: colors.ink }}>{snapshot.source.origin ?? snapshot.source.app}</Text>
             {snapshot.picture && (picture && "accountVerification" in picture
-              ? <MobileQr value={picture.qr.url} label={t("qrLabel")} />
+              ? <Pressable accessibilityRole="button" accessibilityLabel={t("qrLabel")} disabled={busy || !link} onPress={openQr}>
+                <MobileQr value={picture.qr.url} label={t("qrLabel")} />
+              </Pressable>
               : picture ? <Pressable accessibilityRole="imagebutton" accessibilityLabel={t(qr ? "qrLabel" : "pictureLabel")}
-              disabled={busy || Boolean(qr) || snapshot.remoteInput !== true} onPress={event => { const target = event.nativeEvent; const { width, height } = pictureBounds.current;
+              disabled={busy || snapshot.accountVerification || snapshot.remoteInput !== true} onPress={event => { const target = event.nativeEvent; const { width, height } = pictureBounds.current;
                 if (width > 0 && height > 0) submit({ kind: "tap", x: Math.max(0, Math.min(1, target.locationX / width)), y: Math.max(0, Math.min(1, target.locationY / height)) }); }}
               onLayout={event => { pictureBounds.current = event.nativeEvent.layout; }} style={{ width: "100%", aspectRatio: picture.width / picture.height }}>
                 <Image accessibilityLabel={t(qr ? "qrLabel" : "pictureLabel")} source={{ uri: `data:image/jpeg;base64,${picture.data}` }} resizeMode="contain" style={styles.fill} />
               </Pressable> : <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{t("pictureLoading")}</Text>)}
             {qr && <View style={styles.actions}>
-              {link && button(`${t("openLink")} · ${link.site}`, () => { void Linking.openURL(link.url).catch(() => { if (current()) setError(t("unknown")); }); })}
-              {button(t("copyText"), () => copy(() => Clipboard.setStringAsync(qr.text)))}
-              {picture && "data" in picture && button(t("copyImage"), () => copy(() => Clipboard.setImageAsync(picture.data)))}
+              {link && button(`${t("openLink")} · ${link.site}`, openQr)}
+              {!snapshot.accountVerification && button(t("copyText"), () => copy(() => Clipboard.setStringAsync(qr.text)))}
+              {!snapshot.accountVerification && picture && "data" in picture && <>
+                {button(t("copyImage"), () => copy(() => Clipboard.setImageAsync(picture.data)))}
+                {button(t("share"), share)}
+              </>}
+            </View>}
+            {snapshot.accountVerification && <View style={styles.actions}>
+              {button(t("refresh"), () => decide("refresh"))}
+              {button(t("checkAccount"), () => decide("done"))}
             </View>}
             {code && <View style={styles.stack}><Text selectable style={[styles.code, { color: colors.ink }]}>{code.code}</Text><Text style={{ color: colors.muted }}>{code.origin}</Text>
               {button(t("openLink"), () => { void Linking.openURL(code.url).catch(() => { if (current()) setError(t("unknown")); }); })}
               {button(t("copyCode"), () => copy(() => Clipboard.setStringAsync(code.code)))}</View>}
-            {!qr && !code && <>
+            {!snapshot.accountVerification && !qr && !code && <>
               <MobileInputHandoffFields snapshot={snapshot} draft={draft} disabled={busy || snapshot.remoteInput !== true} colors={colors} locale={locale}
                 onChange={change} onSubmit={() => submit({ kind: "submit" })} />
               <View style={styles.actions}>{snapshot.picture && button(t("fill"), () => submit({ kind: "fill" }), busy || !picture || snapshot.remoteInput !== true)}
                 {button(t(snapshot.picture ? "enter" : "submit"), () => submit({ kind: "submit" }), busy || Boolean(snapshot.picture && !picture) || snapshot.remoteInput !== true)}</View>
             </>}
             {viewWindow && button(t("viewWindow"), viewWindow)}
-            {snapshot.picture && !qr && button(t("form"), () => decide("refresh"))}
+            {!snapshot.accountVerification && snapshot.picture && !qr && button(t("form"), () => decide("refresh"))}
             {!snapshot.picture && !code && button(t("picture"), () => decide("picture"))}
             {notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{notice}</Text>}
             {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}

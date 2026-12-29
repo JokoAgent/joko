@@ -174,7 +174,7 @@ jobs:
       - name: Verify foreground task header ownership and transport recovery
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
-          src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts src/MobileInputHandoffPanel.test.tsx src/mobile-input-handoff.test.ts
+          src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts src/MobileInputHandoffPanel.test.tsx src/mobile-input-handoff.test.ts src/mobile-input-handoff-share.test.ts
           src/MobileTaskHeader.test.tsx src/mobile-task-home-navigation.test.ts
           src/use-mobile-partner-read.test.tsx src/mobile-directory-read-recovery.test.ts
           src/mobile-partner-roster.test.ts src/mobile-partner-group-roster.test.ts

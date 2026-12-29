@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InputHandoffSnapshot, InputHandoffSubmission } from "@joko/contracts";
@@ -124,21 +124,67 @@ it("translates product controls in English while keeping the external form text"
   expect(button("Fill and continue")).toBeDefined();
 });
 
-it("renders an account QR only after an owner request and rechecks without submitting text", async () => {
+it("keeps the active account challenge after a Strict Mode effect restart and ignores a retired reply", async () => {
+  const f = api(), viewer = { deviceId: "owner" };
+  const page = (step: InputHandoffSnapshot) => <StrictMode><InputHandoffCard t={t} api={f.value} snapshot={step} viewer={viewer} /></StrictMode>;
+  const original = snapshot({ controls: [], accountVerification: true, picture: true, qr: "scan" });
+  let resolve!: (value: { accountVerification: true; qr: { url: string; text: string } }) => void;
+  vi.mocked(f.value.readInputHandoffPicture).mockImplementation(async (step, signal) => {
+    signal?.throwIfAborted();
+    if (step.revision === 2) return new Promise(done => { resolve = done; });
+    const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic";
+    return { accountVerification: true, qr: { url, text: url } };
+  });
+  const mounted = await mount(page(original));
+  expect(document.querySelector('svg[aria-label="当前登录二维码"]')).not.toBeNull();
+  expect(f.value.readInputHandoffPicture).toHaveBeenCalledOnce();
+  await act(async () => mounted.root.render(page({ ...original, revision: 2 })));
+  expect(document.querySelector('svg[aria-label="当前登录二维码"]')).toBeNull();
+  await act(async () => mounted.root.render(page({ ...original, revision: 3, holder: { deviceId: "another" } })));
+  await act(async () => resolve({ accountVerification: true, qr: { url: "https://retired.example", text: "retired" } }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.body.innerHTML).not.toContain("retired");
+});
+
+it("auto-opens only an authorized account QR and cancels the last revision without copying private data", async () => {
   const f = api();
   const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue=" +
     encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
   const original = snapshot({ controls: [], accountVerification: true, picture: true, qr: "scan",
     source: { app: "Antigravity", origin: "https://accounts.google.com" } });
   vi.mocked(f.value.readInputHandoffPicture).mockResolvedValue({ accountVerification: true, qr: { url, text: url } });
-  await mount(<InputHandoffCard api={f.value} snapshot={original} viewer={{ deviceId: "owner" }} t={t} />);
-  expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled();
-  expect(document.body.innerHTML).not.toContain("plt=synthetic");
-  await act(async () => button("查看登录二维码").click());
-  expect(document.querySelectorAll('svg[aria-label="当前登录二维码"] rect').length).toBeGreaterThan(100);
-  expect(document.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe(url);
-  expect(document.querySelector("input")).toBeNull();
-  await act(async () => button("检查账号").click());
-  expect(f.value.decideInputHandoff).toHaveBeenCalledWith(original.requestId, { kind: "input_handoff", action: "done", expectedRevision: 1 }, expect.anything());
-  expect(f.sent).toEqual([]);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const page = (step: InputHandoffSnapshot) => <InputHandoffCard api={f.value} snapshot={step} viewer={{ deviceId: "owner" }} t={t} />;
+  try {
+    const mounted = await mount(page({ ...original, holder: { deviceId: "other" } }));
+    expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => mounted.root.render(page(original)));
+    expect(f.value.readInputHandoffPicture).toHaveBeenCalledExactlyOnceWith(original, expect.any(AbortSignal));
+    expect(document.body.innerHTML).not.toContain("plt=synthetic");
+    expect(document.body.textContent).not.toContain("复制二维码");
+    expect(document.querySelectorAll('svg[aria-label="当前登录二维码"] rect').length).toBeGreaterThan(100);
+    expect(document.querySelector("input")).toBeNull();
+    const press = async (label: string) => {
+      const current = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(item => item.textContent === label);
+      expect(current, label).toBeDefined(); await act(async () => current!.click());
+    };
+    expect(open).not.toHaveBeenCalled();
+    await press("在此设备打开 accounts.google.com");
+    expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
+    await press("检查账号");
+    expect(f.value.decideInputHandoff).toHaveBeenCalledExactlyOnceWith(original.requestId, { kind: "input_handoff", action: "done", expectedRevision: 1 }, expect.any(AbortSignal));
+    await press("刷新步骤");
+    expect(f.value.decideInputHandoff).toHaveBeenLastCalledWith(original.requestId, { kind: "input_handoff", action: "refresh", expectedRevision: 1 }, expect.any(AbortSignal));
+    const next = url.replace("synthetic", "renewed");
+    vi.mocked(f.value.readInputHandoffPicture).mockResolvedValue({ accountVerification: true, qr: { url: next, text: next } });
+    await act(async () => mounted.root.render(page({ ...original, revision: 3 })));
+    expect(f.value.readInputHandoffPicture).toHaveBeenCalledTimes(2);
+    await press("在此设备打开 accounts.google.com");
+    expect(open).toHaveBeenLastCalledWith(next, "_blank", "noopener,noreferrer");
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(f.value.decideInputHandoff).toHaveBeenLastCalledWith(original.requestId, { kind: "input_handoff", action: "cancel", expectedRevision: 3 }, expect.any(AbortSignal));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(f.sent).toEqual([]);
+  } finally { open.mockRestore(); }
 });
