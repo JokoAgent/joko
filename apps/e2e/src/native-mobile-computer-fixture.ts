@@ -70,6 +70,9 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
   if (platform === "android" && !browser) throw new Error("The original screen plugin requires a local Chrome executable.");
   let armed = false;
   let requested = false;
+  const callId = "phone-" + randomUUID();
+  let requestId: string | undefined;
+  let rejection: "no-result" | "rejected" | "invalid-result" = "no-result";
   const fixture = await RealPiSystemFixture.start({
     workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
     ...(browser ? { externalBrowserExecutable: browser } : {}),
@@ -79,8 +82,17 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       if (armed && !requested && tools?.some(tool => tool.function?.name === helper)
         && JSON.stringify(request.body["messages"] ?? []).includes(diagnosticsPrompt)) {
         requested = true;
-        return { kind: "tool", name: helper, callId: "phone-" + randomUUID(),
+        return { kind: "tool", name: helper, callId,
           arguments: { name: "request_phone_diagnostic_logs", args: { purpose: diagnosticsPurpose } } };
+      }
+      if (requested && !requestId) {
+        const messages = request.body["messages"] as { role: string; tool_call_id?: string; content?: string }[];
+        const reply = messages.find(message => message.role === "tool" && message.tool_call_id === callId);
+        if (reply?.content) {
+          const result = JSON.parse(reply.content) as { ok?: boolean; data?: { requestId?: string } };
+          if (result.ok && result.data?.requestId && /^[a-z0-9-]{1,128}$/iu.test(result.data.requestId)) requestId = result.data.requestId;
+          else rejection = result.ok === false ? "rejected" : "invalid-result";
+        }
       }
       return { kind: "text", text: "Connection observed." };
     }
@@ -153,6 +165,8 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         const input = rows().find(row => row.body.text === diagnosticsPrompt);
         if (!input || store.getOperation(input.operationId).connectionId !== phone().id) throw new Error("The requesting phone changed.");
         await completed(input.runId);
+        if (!requestId) throw new Error("The diagnostic tool did not confirm the phone request: " + rejection);
+        if (!connections.taskActivity.hasConnectionTaskView(task, phone())) throw new Error("The phone left the task before consent.");
       },
       async verifyRecording() {
         const input = rows().find(row => row.body.text === diagnosticsPrompt);
@@ -168,7 +182,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         await waitFor(async () => rows().length, count => count >= 3, "the phone's explicit share", 25_000);
         const shared = rows().filter(row => row.operationId.startsWith("phone-diagnostic:"));
         const row = shared[0];
-        if (shared.length !== 1 || !row || row.body.files?.length !== 1
+        if (shared.length !== 1 || !row || !requestId || row.operationId !== "phone-diagnostic:" + requestId + ":1" || row.body.files?.length !== 1
           || store.getOperation(row.operationId).connectionId !== phone().id) throw new Error("Unexpected diagnostic attachment owner.");
         await completed(row.runId);
         const blob = row.body.files[0]!.blob;
