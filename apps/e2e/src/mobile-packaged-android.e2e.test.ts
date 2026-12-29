@@ -53,6 +53,7 @@ const evidenceSteps = {
   "restore-and-return-paired-draft": { action: "draft-sync", assertions: ["revision-committed-while-stopped", "original-editor-reopened", "remote-clear-visible", "native-edit-committed", "no-extra-run"] },
   "restore-canonical-file": { action: "lifecycle", assertions: ["restored-file-contents", "restored-line-focus", "no-duplicate-dispatch", "one-persisted-run", "one-mobile-connection", "no-application-crash", "run-succeeded"] },
   "system-back-from-files": { action: "navigation", assertions: ["opened-task-files-root", "system-back-restores-same-task"] },
+  "zoom-workspace-diagram": { action: "gesture", assertions: ["rendered-original-mermaid", "two-finger-native-pinch", "larger-painted-node", "source-and-fresh-render"] },
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
   "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
   "choose-task-model-favorite": { action: "model-picker", assertions: ["matching-provider-only", "two-effort-and-speed-labels", "explicit-model-receipt", "no-extra-run"] },
@@ -84,7 +85,7 @@ const evidenceSteps = {
     "private-note-original-name-and-home", "enabled-member-actions", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
-type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back" | "system-home";
+type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "pinch" | "force-stop" | "install" | "system-back" | "system-home";
 type WallpaperVisibility = 0 | 12 | 90;
 type WallpaperTheme = "light" | "dark";
 type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored"}`;
@@ -97,6 +98,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
+  | "diagram-original" | "diagram-zoomed" | "diagram-source" | "diagram-restored"
   | "model-favorites-error"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "html-large-link" | "html-large-chapter" | "html-large-back"
@@ -374,6 +376,8 @@ async function runNativeScenario(): Promise<void> {
   await writeFile(join(current.workspaceDirectory, protectedPdfName),
     await readFile(new URL(`../../mobile/fixtures/${protectedPdfName}`, import.meta.url)));
   await mkdir(join(current.workspaceDirectory, "html-guide"));
+  await writeFile(join(current.workspaceDirectory, "html-guide", "zoom.mmd"),
+    "flowchart LR\nA[Plan] --> B[Zoom] --> C[Plan]\nstyle B fill:#176bcc,stroke:#176bcc,color:#fff\n");
   await writeFile(join(current.workspaceDirectory, "html-guide", "index.html"),
     '<meta name="viewport" content="width=device-width"><a style="display:block;padding:20px;font-size:24px" href="./details.html#chapter">Open the guide</a>');
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
@@ -814,9 +818,13 @@ async function runNativeScenario(): Promise<void> {
     && !items.some(node => node.contentDescription === "Back to Task"), "original task after Android Back on Files", 15_000);
   await completeStep();
 
-  await beginStep("browse-workspace-html");
+  await beginStep("zoom-workspace-diagram");
   await tap("Files");
   await tap("Open directory html-guide");
+  await verifyAndroidDiagramPinch();
+  await completeStep();
+
+  await beginStep("browse-workspace-html");
   const detailsAddress = "html-guide/details.html#chapter";
   const isAddressField = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Page address";
   const waitAddress = (value: string) => waitNode((node) => isAddressField(node) && (node.text ?? "") === value,
@@ -1296,6 +1304,59 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     try { if (reversed) await adb("reverse", "--remove", port); }
     finally { await second.close(); }
   }
+}
+
+async function observeDiagramNode(name: "diagram-original" | "diagram-zoomed" | "diagram-restored",
+  matches: (width: number, height: number) => boolean) {
+  const sharp = createRequire(new URL("../../orchestrator/package.json", import.meta.url))("sharp");
+  const observed = await waitFor(async () => {
+    const frame = await screenshot(name);
+    const png = await readFile(join(dirname(apkPath!), "ui-evidence", frame.file));
+    const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+    const pixels: Buffer = await sharp(png, { limitInputPixels: 16_777_216 }).removeAlpha().toColourspace("srgb").raw().toBuffer();
+    if (pixels.length !== width * height * 3) throw new Error("Missing the native screenshot RGB channels.");
+    // The test document gives its middle Mermaid node a unique fill. Ignore
+    // background, source text and icons by checking both extent and density.
+    let left = width, right = -1, top = height, bottom = -1, total = 0;
+    for (let point = width * Math.floor(height * 0.2); point < width * Math.floor(height * 0.9); point++) {
+      const offset = point * 3;
+      if (Math.abs(pixels[offset]! - 23) > 15 || Math.abs(pixels[offset + 1]! - 107) > 15
+        || Math.abs(pixels[offset + 2]! - 204) > 15) continue;
+      const x = point % width, y = Math.floor(point / width);
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+      total++;
+    }
+    const across = right - left + 1, down = bottom - top + 1;
+    if (across < width * 0.1 || down < width * 0.06 || left >= width / 2 || right <= width / 2
+      || total < across * down * 0.70 || !matches(across, down)) return;
+    return { across, down, total, sha256: frame.sha256 };
+  }, value => value !== undefined, "painted center of the original Mermaid diagram for " + name, 15_000);
+  if (!observed) throw new Error("Missing the original diagram in the native WebView.");
+  console.info(JSON.stringify({ phase: name, ...observed }));
+  return observed;
+}
+
+async function verifyAndroidDiagramPinch() {
+  if (!readerInstalled) throw new Error("The isolated AVD requires the signed diagram gesture test APK.");
+  await tap("Preview file zoom.mmd");
+  await waitNode(node => node.enabled && node.clickable && shows(node, "Share zoom.mmd"), "the original Workspace diagram");
+  const initial = await observeDiagramNode("diagram-original", () => true);
+  await interaction("pinch", async () => {
+    const result = await adb("shell", "am", "instrument", "-w", "-r", readerPackage + "/.DiagramPinch");
+    expect(result).toMatch(/^INSTRUMENTATION_RESULT: diagramPinch=true\r?$/mu);
+    expect(result).toMatch(/^INSTRUMENTATION_CODE: -1\r?$/mu);
+  });
+  const zoomed = await observeDiagramNode("diagram-zoomed", (width, height) =>
+    width > initial.across * 1.4 && height > initial.down * 1.4);
+  expect(zoomed.total).toBeGreaterThan(initial.total * 1.8);
+  await tap("Source");
+  await waitNode(node => node.text === "flowchart LR", "the original Mermaid source line");
+  await screenshot("diagram-source");
+  await tap("Rendered");
+  await observeDiagramNode("diagram-restored", (width, height) =>
+    Math.abs(width - initial.across) <= 2 && Math.abs(height - initial.down) <= 2);
+  await tap("Back to Files");
 }
 
 async function observePluginScreen(name: "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated") {
