@@ -7906,19 +7906,20 @@ export class SessionHost {
     return token;
   }
 
-  /** Reacquire plugin tools only when a local Pi session next crosses a
-   * safe activation boundary. The grant of an in-flight turn stays frozen. */
-  publishExtensionToolCatalogChange(includes: (target: TargetDescriptor) => boolean): void {
+  /** Reacquire tools at the next safe native activation. Local ACP already
+   * checks its effective MCP fingerprint before each supported dispatch. */
+  publishLocalToolCatalogChange(includes?: (target: TargetDescriptor) => boolean): void {
     if (this.#disposed) return;
-    const pi = new Set(this.#store.listBackends().filter(({ descriptor }) => descriptor.adapterKind === "pi")
+    const native = new Set(this.#store.listBackends().filter(({ descriptor }) =>
+      descriptor.adapterKind === "pi" || descriptor.adapterKind === "codex" || descriptor.adapterKind === "claude-agent-sdk-stdio")
       .map(({ descriptor }) => descriptor.id));
     const epoch = ++this.#resourceCatalogEpoch;
     for (const target of this.#store.listTargets()) {
       const row = target.descriptor;
-      if (!pi.has(row.backendId) || row.remoteWorkspace || !row.trusted || isTargetDeleted(target)) continue;
+      if (!native.has(row.backendId) || row.remoteWorkspace || !row.trusted || isTargetDeleted(target)) continue;
       // A damaged policy must retire the stale declaration too. Grant creation
       // still requires an authoritative, readable project policy.
-      try { if (!includes(row)) continue; } catch { /* Recheck when activating. */ }
+      try { if (includes?.(row) === false) continue; } catch { /* Recheck when activating. */ }
       this.#targetToolCatalogEpochs.set(row.id, epoch);
     }
   }
@@ -18939,11 +18940,12 @@ export class SessionHost {
       // Adopt published resources by resuming the same native Session once
       // its current owner can be retired safely.
       const backend = this.#store.getBackend(descriptor.backendId).descriptor;
-      const refreshResources = (!this.activeResourceCatalogIsCurrent(active)
-        || active.resourceCatalogEpoch < (this.#targetToolCatalogEpochs.get(active.targetId) ?? 0n))
-        && (this.#backendResourceCatalogFences.get(descriptor.backendId)?.size ?? 0) === 0
-        && (backend.adapterKind === "pi" && this.isOrdinaryLocalSession(stored)
-          || backend.adapterKind === "codex" && !this.isReviewReadOnlySession(sessionId));
+      const refreshTools = active.resourceCatalogEpoch < (this.#targetToolCatalogEpochs.get(active.targetId) ?? 0n)
+        && this.isOrdinaryLocalSession(stored) && !this.isReviewReadOnlySession(sessionId);
+      const refreshResources = (this.#backendResourceCatalogFences.get(descriptor.backendId)?.size ?? 0) === 0
+        && (refreshTools || !this.activeResourceCatalogIsCurrent(active)
+          && (backend.adapterKind === "pi" && this.isOrdinaryLocalSession(stored)
+            || backend.adapterKind === "codex" && !this.isReviewReadOnlySession(sessionId)));
       if ((!idleExit && !refreshResources && active.appendSystemPromptDigest === this.serviceRuntimeDigest(descriptor)
         && this.activeMemoryIsCurrent(active))
         || !this.canRefreshPrivatePromptAtBoundary(sessionId)) {

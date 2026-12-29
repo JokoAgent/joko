@@ -1353,7 +1353,9 @@ export async function createOrchestratorApplication(
   let partnerLearning: PartnerLearningManager | undefined;
   let mcpApps: McpAppsManager | undefined;
   let mcpAppSurfaces: McpAppSurfaces | undefined;
+  let sessionHostForPi: SessionHost | undefined;
   const mcpRouter = new McpRouter({
+    onCatalogChange: () => sessionHostForPi?.publishLocalToolCatalogChange(),
     store,
     credentials,
     // A standalone deployment owns its private memory and the MCP servers
@@ -1419,7 +1421,7 @@ export async function createOrchestratorApplication(
     catalog: extensionCatalog, resources: () => piResources.list(), sources: () => extensionSources.snapshot().sources });
   await setupPluginCredentials.initialize();
   const extensionProjects = new ExtensionProjectPolicies(store, projectId =>
-    sessionHostForPi?.publishExtensionToolCatalogChange(target => extensionProjectForTarget(target).id === projectId));
+    sessionHostForPi?.publishLocalToolCatalogChange(target => extensionProjectForTarget(target).id === projectId));
   const extensionConnections = new ExtensionNetworkConnections({ store, credentials });
   const extensionNetwork = new ExtensionNetworkSettings({ catalog: extensionCatalog, connections: extensionConnections, credentials });
   await extensionNetwork.initialize();
@@ -1993,7 +1995,6 @@ export async function createOrchestratorApplication(
   // Internal bridge grants must never transit the user-advertised LAN/public
   // origin. This endpoint follows the actual bind and is not discoverable.
   const bridgeEndpoint = internalBridgeEndpoint(config);
-  let sessionHostForPi: SessionHost | undefined;
   const piHostCapabilities = [
     "review.isolated",
     ...HOST_COMPOSED_CAPABILITIES,
@@ -3926,7 +3927,7 @@ export async function createOrchestratorApplication(
     vault: credentialVault, surfaces: extensionMainViews, cards: extensionCards, tasks: extensionTasks, targets: extensionTargets, text: { oneshot: (...args) => extensionText!.oneshot(...args) }, media: extensionCardMedia, oauthCards: extensionOAuthCards, workspaces, extraDirectories: sessionHost.extraDirectories, remoteFiles: (binding, signal) => remoteExecution.files(binding, signal), connections: extensionConnections, oauth: extensionOAuthAccounts,
     registerProvider: provider => {
       const unregister = mcpRouter.registerBridgeToolProvider(provider);
-      const changed = () => sessionHost.publishExtensionToolCatalogChange(target => provider.includeForTarget?.(target.id) !== false);
+      const changed = () => sessionHost.publishLocalToolCatalogChange(target => provider.includeForTarget?.(target.id) !== false);
       changed();
       return () => { unregister(); changed(); };
     },
@@ -5952,7 +5953,6 @@ function createTargetAwarePiBridgeGeneration(
         sessionId: context.sessionId,
         targetId: context.target.id,
         expectedPiGeneration: context.generation,
-        previousPiSnapshot: scoped.get(`${context.sessionId}\u0000${context.target.id}\u0000${context.generation - 1}`)?.snapshot,
         localPiActivation,
         publishCompleteOutput: localPiActivation,
         nativeAuthLease,

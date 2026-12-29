@@ -410,7 +410,6 @@ interface BridgeGrant {
   readonly appToolCatalogs: ReadonlyMap<string, AppToolCatalog>;
   readonly audioResultMappings: ReadonlyMap<string, McpAudioResultMapping>;
   readonly publishCompleteOutput: boolean;
-  readonly localPiActivation: boolean;
   readonly expectedPiGeneration?: number;
   readonly workerReferenceScope?: string;
   readonly productScope?: {
@@ -528,6 +527,8 @@ export interface McpRouterOptions {
   readonly bridgeProviderIds?: readonly string[];
   readonly credentials: CredentialManager;
   readonly onAppToolCall?: (input: McpAppCaptureInput) => Promise<McpAppCapture | undefined>;
+  /** Publish only after a committed catalog change has finished discovery. */
+  readonly onCatalogChange?: () => void;
   readonly onAppConnectionOpen?: (connection: AppConnection) => void;
   readonly onAppConnectionRelease?: (connection: AppConnection) => Promise<void>;
   readonly resultArtifacts?: McpResultArtifactStore;
@@ -694,6 +695,12 @@ export class McpRouter {
   #nativeToolAdmission?: NativeToolAdmission;
   #localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean;
   readonly #targetReferences: McpRouterOptions["targetReferences"];
+  readonly #onCatalogChange: McpRouterOptions["onCatalogChange"];
+  // Managed generations can be replaced while their native sessions finish.
+  // Keep only detached tool names for a task's next Pi grant, never a token.
+  readonly #localPiCatalogs = new Map<string, {
+    readonly generation: number; readonly targetId: string; readonly names: ReadonlySet<string>; expiresAt: number;
+  }>();
   readonly #isGroupSession: McpRouterOptions["isGroupSession"];
   readonly #capturePartnerLearningSave: McpRouterOptions["capturePartnerLearningSave"];
   readonly #partnerLearningAuthorities = new Map<string, {
@@ -709,6 +716,7 @@ export class McpRouter {
   constructor(options: McpRouterOptions) {
     this.#bridgeProviderIds = options.bridgeProviderIds && new Set(options.bridgeProviderIds);
     this.#targetReferences = options.targetReferences;
+    this.#onCatalogChange = options.onCatalogChange;
     this.#isGroupSession = options.isGroupSession;
     this.#capturePartnerLearningSave = options.capturePartnerLearningSave;
     this.#store = options.store;
@@ -988,6 +996,7 @@ export class McpRouter {
       if (input.enabled) {
         try { await this.#start(next, assertCurrent); } catch { /* return durable error state */ }
       }
+      if (existing?.input.enabled || input.enabled) this.#onCatalogChange?.();
       await this.#retireUnused(input.id);
       assertCurrent?.();
       return this.#descriptor(next);
@@ -1017,6 +1026,7 @@ export class McpRouter {
       }
       this.#states.set(serverId, { state: "starting", generation: next.generation });
       try { await this.#start(next, assertCurrent); } catch { /* descriptor contains failure */ }
+      this.#onCatalogChange?.();
       await this.#retireUnused(serverId);
       return this.#descriptor(next);
     });
@@ -1040,6 +1050,7 @@ export class McpRouter {
       // Deletion changes the catalog used by future snapshots. Existing
       // generation grants continue to own their exact server runtime until
       // their Pi runtime releases the grant.
+      if (existing.input.enabled) this.#onCatalogChange?.();
       await this.#retireUnused(serverId);
       return true;
     });
@@ -1249,8 +1260,7 @@ export class McpRouter {
     readonly sessionId?: string;
     readonly targetId?: string;
     readonly expectedPiGeneration?: number;
-    /** Used only to compare tool membership. Never reuses its authority. */
-    readonly previousPiSnapshot?: PiMcpBridgeSnapshot;
+    /** Only the local Pi adapter needs to restore re-enabled declarations. */
     readonly localPiActivation?: boolean;
     readonly ttlMs?: number;
     /** Omit tools that need a native root identity when the protocol cannot attest one. */
@@ -1314,12 +1324,12 @@ export class McpRouter {
     const serverGenerations = new Map<string, number>();
     const appToolCatalogs = new Map<string, AppToolCatalog>();
     const references = input.targetId === undefined ? undefined : this.#targetReferences?.(input.targetId, input.sessionId);
-    const previous = input.previousPiSnapshot && this.#snapshotGrants.get(input.previousPiSnapshot);
-    const previousNames = previous?.productScope && previous.productScope.sessionId === input.sessionId
-      && previous.productScope.targetId === input.targetId && previous.expectedPiGeneration !== undefined
-      && previous.expectedPiGeneration + 1 === input.expectedPiGeneration && previous.localPiActivation
-      && input.localPiActivation && !previous.workerReferenceScope && !references?.workerReferenceScope
-      ? new Set(previous.tools.map(tool => JSON.stringify([tool.serverId, tool.name]))) : undefined;
+    const localPi = input.localPiActivation && input.sessionId !== undefined && input.targetId !== undefined
+      && input.expectedPiGeneration !== undefined && references === undefined && !this.#isGroupSession?.(input.sessionId)
+      ? { sessionId: input.sessionId, targetId: input.targetId, generation: input.expectedPiGeneration } : undefined;
+    const previous = localPi && this.#localPiCatalogs.get(localPi.sessionId);
+    const previousNames = previous && previous.targetId === localPi?.targetId && previous.generation + 1 === localPi.generation
+      ? previous.names : undefined;
     const tools: PiMcpToolDescriptor[] = [];
     const audioResultMappings = new Map<string, McpAudioResultMapping>();
     for (const server of this.#servers.values()) {
@@ -1336,6 +1346,7 @@ export class McpRouter {
           serverId: tool.serverId,
           name: tool.name,
           policySubject: "mcp",
+          ...(previousNames && !previousNames.has(JSON.stringify([tool.serverId, tool.name])) ? { activateOnGrant: true as const } : {}),
           description: tool.description,
           inputSchema: tool.inputSchema,
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
@@ -1432,7 +1443,6 @@ export class McpRouter {
       appToolCatalogs,
       audioResultMappings,
       publishCompleteOutput: productScope !== undefined && input.publishCompleteOutput === true,
-      localPiActivation: productScope !== undefined && input.localPiActivation === true,
       ...(input.expectedPiGeneration === undefined ? {} : { expectedPiGeneration: input.expectedPiGeneration }),
       ...(productScope === undefined ? {} : { productScope }),
       ...(workerReferenceScope === undefined ? {} : { workerReferenceScope }),
@@ -1475,6 +1485,8 @@ export class McpRouter {
           throw new Error("MCP bridge renewal lifetime is invalid.");
         }
         current.expiresAt = this.#now() + renewalTtl;
+        const catalog = localPi && this.#localPiCatalogs.get(localPi.sessionId);
+        if (catalog && catalog.generation === localPi?.generation && catalog.targetId === localPi.targetId) catalog.expiresAt = current.expiresAt;
         return current.expiresAt;
       },
       revoke: () => {
@@ -1483,6 +1495,10 @@ export class McpRouter {
         void this.#retireAllUnused();
       }
     };
+    if (localPi && (!previous || previous.generation < localPi.generation)) {
+      this.#localPiCatalogs.set(localPi.sessionId, { generation: localPi.generation, targetId: localPi.targetId,
+        names: new Set(tools.map(tool => JSON.stringify([tool.serverId, tool.name]))), expiresAt });
+    }
     this.#snapshotGrants.set(snapshot, grant);
     return snapshot;
   }
@@ -1958,6 +1974,7 @@ export class McpRouter {
   async dispose(): Promise<void> {
     this.#partnerLearningAuthorities.clear();
     this.#grants.clear();
+    this.#localPiCatalogs.clear();
     this.#nativeRootProofs.clear();
     await Promise.allSettled([...this.#modelChannels].map(channel => channel.release()));
     this.#detachedNativeAuthLeases.clear();
@@ -3279,6 +3296,7 @@ export class McpRouter {
   #purgeGrants(): void {
     const now = this.#now();
     for (const [key, grant] of this.#grants) if (grant.expiresAt <= now) this.#grants.delete(key);
+    for (const [key, catalog] of this.#localPiCatalogs) if (catalog.expiresAt <= now) this.#localPiCatalogs.delete(key);
     for (const [key, proof] of this.#nativeRootProofs) if (proof.expiresAt <= now || this.#grants.get(proof.grant.digest.toString("hex")) !== proof.grant) this.#nativeRootProofs.delete(key);
     this.#retireModelChannels();
   }

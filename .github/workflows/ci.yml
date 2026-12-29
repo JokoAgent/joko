@@ -155,7 +155,7 @@ jobs:
         run: |
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/computer-driver-maintenance.e2e.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings|keeps a disabled Android provider callable only through an already-frozen two-tool grant|MCP initialization issue|already-open remote model channel|activates only a newly approved plugin declaration'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings|keeps a disabled Android provider callable only through an already-frozen two-tool grant|MCP initialization issue|already-open remote model channel|activates only a newly approved plugin declaration|publishes local tool catalog changes'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/tool-policy-settings.test.ts src/lsp-tool-bridge.test.ts src/browser-settings.test.ts src/provider-fast-policy.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.features.test.ts src/connect-services.model-sources.test.ts -t 'exclusive owner operation|serves the owner runtime-control generation|commits the Backend-observed effort|commits browser backend migration|rejects a queued upload policy change|previews a keyless catalog|previews a self-hosted catalog|binds saved headers|saves a discovered model|confirms active Codex image route changes|detects deployments|every runtime governance setting'
           pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/runtime-launcher.test.ts src/ollama-client.test.ts src/installer.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
@@ -397,7 +397,8 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts src/extension-message-attachments.test.ts src/extension-targets.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'MCP App|MCP policy identity|ordinary native MCP deny'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'MCP App|MCP policy identity|ordinary native MCP deny|adopts a changed local tool catalog'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-mcp-catalog.e2e.test.ts
       - name: Verify task deletion, queued creation and queued input across browser restarts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

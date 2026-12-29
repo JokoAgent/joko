@@ -3388,6 +3388,42 @@ describe("SessionHost", () => {
     expect(() => check(second)).toThrow(/catalog/u);
   });
 
+  it.each(["pi", "codex", "claude-agent-sdk-stdio", "plugin-acp", "partner"])(
+    "adopts a changed local tool catalog at one safe %s dispatch without interrupting the previous turn", async adapterKind => {
+      const adapter = new ScheduleLifetimeFakeAdapter();
+      vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: adapterKind === "partner" ? "pi" : adapterKind });
+      const close = vi.spyOn(adapter, "closeSession");
+      const { host, store, connection } = await createFixture(adapter, {
+        partnerSessionPolicy: () => adapterKind === "partner" ? { identity: "partner", status: "ready",
+          modelChain: [{ backendId: adapter.id, providerId: "provider-a", modelId: "reasoner" }] } : undefined
+      });
+      const sessionId = (await host.createSession({ operationId: "catalog-session", connection, targetId: "target-one",
+        title: "Catalog", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const binding = () => store.getSession(sessionId).descriptor.binding;
+      const initial = binding();
+      const send = (operationId: string) => host.enqueueInput({ operationId, connection, sessionId,
+        prompt: { text: operationId, images: [], files: [], mentions: [], disposition: "prompt" } });
+      host.publishLocalToolCatalogChange(target => target.id === "another-project");
+      send("catalog-first");
+      await eventually(() => adapter.contexts.length === 1);
+      expect(adapter.contexts[0]!.generation).toBe(initial.generation);
+      host.publishLocalToolCatalogChange();
+      host.publishLocalToolCatalogChange(target => target.id === "target-one");
+      await host.getResources(sessionId);
+      send("catalog-next");
+      expect(close).not.toHaveBeenCalled();
+      expect(binding()).toEqual(initial);
+      await adapter.contexts[0]!.emit({ type: "done", outcome: "completed" });
+      await eventually(() => adapter.contexts.length === 2);
+      const refreshes = adapterKind === "plugin-acp" || adapterKind === "partner" ? 0 : 1;
+      expect(close).toHaveBeenCalledTimes(refreshes);
+      expect(adapter.contexts[1]!.generation).toBe(initial.generation + refreshes);
+      expect(binding().nativeSessionId).toBe(initial.nativeSessionId);
+      await adapter.contexts[1]!.emit({ type: "done", outcome: "completed" });
+      await host.getResources(sessionId);
+      expect(close).toHaveBeenCalledTimes(refreshes);
+    });
+
   it("keeps an old active runtime resource catalog revoked after a managed snapshot refresh", async () => {
     const adapter = new FakeBackendAdapter({
       ...PI_LIKE_PROFILE,

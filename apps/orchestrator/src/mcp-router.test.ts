@@ -119,7 +119,7 @@ class FakeMcpFactory implements McpClientFactory {
   }
 }
 
-interface FixtureOptions extends Partial<Pick<McpRouterOptions, "now" | "bridgeProviderIds" | "bridgeGrantTtlMs" | "nativeAuthLeaseTtlMs" | "nativeAuth" | "nativeAuthRecovery" | "trustedManagedRunnerScriptSha256" | "toolDiscoveryPolicy" | "targetReferences" | "capturePartnerLearningSave" | "onAppToolCall">> {
+interface FixtureOptions extends Partial<Pick<McpRouterOptions, "now" | "bridgeProviderIds" | "bridgeGrantTtlMs" | "nativeAuthLeaseTtlMs" | "nativeAuth" | "nativeAuthRecovery" | "trustedManagedRunnerScriptSha256" | "toolDiscoveryPolicy" | "targetReferences" | "capturePartnerLearningSave" | "onAppToolCall" | "onCatalogChange">> {
   readonly clientFactory?: McpClientFactory;
   readonly maximumBlobBytes?: number;
   readonly audioResultDownloader?: McpAudioResultDownloader;
@@ -250,6 +250,7 @@ async function fixture(options: FixtureOptions = {}) {
       ? {} : { trustedManagedRunnerScriptSha256: options.trustedManagedRunnerScriptSha256 }),
     ...(options.toolDiscoveryPolicy === undefined ? {} : { toolDiscoveryPolicy: options.toolDiscoveryPolicy }),
     ...(options.targetReferences === undefined ? {} : { targetReferences: options.targetReferences }),
+    ...(options.onCatalogChange === undefined ? {} : { onCatalogChange: options.onCatalogChange }),
     ...(options.capturePartnerLearningSave === undefined ? {} : { capturePartnerLearningSave: options.capturePartnerLearningSave }),
     ...(options.onAppToolCall === undefined ? {} : { onAppToolCall: options.onAppToolCall })
   });
@@ -527,8 +528,33 @@ describe("McpRouter", () => {
     } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
   });
 
+  it("publishes local tool catalog changes only for committed, effective MCP decisions", async () => {
+    const changed = vi.fn();
+    const f = await fixture({ onCatalogChange: changed });
+    const input = { id: "reader", displayName: "Reader", enabled: true, transport: "streamable_http" as const,
+      endpoint: "http://127.0.0.1:4321/mcp", credentialBindings: [] };
+    try {
+      await expect(f.router.upsert(input, 0n, () => { throw new Error("revoked"); })).rejects.toThrow("revoked");
+      await expect(f.router.upsert(input, 0n, undefined, () => {})).rejects.toThrow("did not apply");
+      await f.router.upsert({ ...input, enabled: false }, 0n);
+      await expect(f.router.upsert(input, 0n)).rejects.toThrow("concurrently");
+      await expect(f.router.restart(input.id)).rejects.toThrow("Disabled");
+      expect(changed).not.toHaveBeenCalled();
+      await f.router.upsert(input, 1n);
+      await f.router.restart(input.id);
+      await f.router.upsert({ ...input, enabled: false }, 3n);
+      expect(changed).toHaveBeenCalledTimes(3);
+      await f.router.delete(input.id);
+      expect(changed).toHaveBeenCalledTimes(3);
+      await f.router.upsert(input, 0n);
+      await f.router.delete(input.id);
+      expect(changed).toHaveBeenCalledTimes(5);
+    } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it("activates only a newly approved plugin declaration on the same local Pi task", async () => {
-    const f = await fixture();
+    let worker = false;
+    const f = await fixture({ targetReferences: () => worker ? { workerReferenceScope: "project" } : undefined });
     const scope = { endpoint: "http://127.0.0.1:4318/internal/mcp", localPiActivation: true,
       sessionId: "session-1", targetId: "target-1" };
     let allowed = false;
@@ -544,7 +570,11 @@ describe("McpRouter", () => {
       const old = f.router.createPiBridgeSnapshot({ ...scope, expectedPiGeneration: 1 });
       expect(old.mcpBridge.tools.map(tool => tool.serverId)).toEqual(["unchanged"]);
       allowed = true;
-      const next = { ...scope, expectedPiGeneration: 2, previousPiSnapshot: old };
+      const next = { ...scope, expectedPiGeneration: 2 };
+      worker = true;
+      expect(f.router.createPiBridgeSnapshot(next).mcpBridge.tools.some(tool => tool.activateOnGrant)).toBe(false);
+      worker = false;
+      expect(f.router.createPiBridgeSnapshot({ ...next, localPiActivation: false }).mcpBridge.tools.some(tool => tool.activateOnGrant)).toBe(false);
       const added = f.router.createPiBridgeSnapshot(next);
       expect(added.mcpBridge.tools.filter(tool => tool.activateOnGrant).map(tool => tool.serverId)).toEqual(["new-plugin"]);
       expect(old.mcpBridge.tools.map(tool => tool.serverId)).toEqual(["unchanged"]);
@@ -555,7 +585,7 @@ describe("McpRouter", () => {
       unregister();
       expect(() => added.assertCurrent()).toThrow();
       register("new-plugin", 2, true, () => true);
-      const replaced = f.router.createPiBridgeSnapshot({ ...scope, expectedPiGeneration: 3, previousPiSnapshot: added });
+      const replaced = f.router.createPiBridgeSnapshot({ ...scope, expectedPiGeneration: 3 });
       expect(replaced.mcpBridge.tools.some(tool => tool.activateOnGrant)).toBe(false);
       expect(callTool).not.toHaveBeenCalled();
     } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
