@@ -4,7 +4,7 @@ import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION
   EXTENSION_HOST_UI_CONTEXT_PERMISSION, isExtensionSelectedText } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
-import { localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
+import { extensionControlSession } from "./extension-remote-status.js";
 import { acceptsAssistantSelection, hostActionVisible } from "./extension-surface-manifest.js";
 import { composerArguments, type ComposerInput } from "./extension-composer.js";
 import { projectMessageAction } from "./extension-message-actions.js";
@@ -19,6 +19,7 @@ export interface ExtensionHostAction {
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
   readonly selectedText?: string;
   readonly message?: import("@joko/contracts").ExtensionMessageInput;
+  readonly remoteStatus?: import("@joko/contracts").ExtensionRemoteStatusOwner;
 }
 
 export interface ExtensionHostItems {
@@ -36,14 +37,17 @@ const presentation = z.strictObject({
  * A client selects only a declared action and (when applicable) a displayed value. */
 export function resolveHostAction(request: ExtensionHostAction, extension: ExtensionCatalogDescriptor, store: OperationalStore) {
   request.signal.throwIfAborted(); request.assertCurrent();
-  const session = localExtensionTaskViewSession(store, request.sessionId), host = extension.hostUi;
+  const host = extension.hostUi;
+  const control = request.kind === "contribution" ? host?.contributions.find(item => item.id === request.id) : undefined;
+  const session = extensionControlSession(store, request.sessionId, extension, control, request.remoteStatus);
   if (!session || session.worktree?.checkoutPending || BigInt(session.binding.generation) !== request.generation
     || !store.getTarget(session.targetId).descriptor.trusted || extension.id !== request.extensionId || extension.revision !== request.revision
     || extension.owner.kind !== "resource" || !extension.enabled || !extension.installed || !host || !extension.runtime
     || host.extensionEntry !== extension.runtime.extensionEntry || !["ready", "not_required"].includes(extension.setup.state)
     || !extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted)
     || extension.permissions.some(item => item.required && !item.granted)) throw new Error("The original plugin control is unavailable.");
-  const control = request.kind === "contribution" ? host.contributions.find(item => item.id === request.id) : undefined;
+  if (request.remoteStatus && (request.message || request.composer || request.list || request.selectedText !== undefined
+    || request.selectionToken !== undefined || request.value !== undefined)) throw new Error("Remote status accepts only the approved button.");
   const action = request.kind === "command" ? host.commands?.find(item => item.id === request.id) : control;
   if (request.message && !control?.messageAccess) throw new Error("Message access was not declared.");
   const message = control?.messageAccess ? projectMessageAction(request, extension, control.messageAccess, store) : undefined;

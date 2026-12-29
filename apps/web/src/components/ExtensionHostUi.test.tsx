@@ -66,6 +66,48 @@ it("reviews plugin controls only on a verified task, cancels stale confirmation 
   expect(reviewHostUi).toHaveBeenCalledOnce();
 });
 
+it("keeps only approved status slots for the original paired device and retires them on revocation", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const remote = { ...entry, hostUi: { contributions: [...entry.hostUi.contributions,
+    { ...control, contributionId: "foreign", title: "Local status", position: "statusbar" },
+    { ...control, contributionId: "bad", title: "Other", position: "composer.header", remoteSessions: true },
+    { ...control, contributionId: "device", title: "Ping", position: "statusbar", remoteSessions: true },
+    { contributionId: "paired", title: "Waiting", position: "statusbar.trailing", remoteSessions: true, status: true }
+  ] } };
+  const listExtensions = vi.fn(async () => ({ extensions: [remote] }));
+  const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async () => undefined);
+  const peer = { controllerDeviceId: "original", targetDeviceId: "desktop" };
+  const render = async (id: string, effective = true, presence = "online", revision = 2n) => {
+    const controller = { state: { activeProfile: { id: "profile", serverId: "server", deviceId: id }, connectionState: "connected",
+      connectionGeneration: 1, snapshot: { extensionCatalogRevision: 3n, extensions: [remote],
+        devices: [{ id: "desktop", revision: 3n, presence, kind: "desktop", remoteControlEnabled: true }],
+        deviceControlRelations: [{ ...peer, outboundEnabled: true, inboundAllowed: true, effective, revision }] } },
+      listExtensions, runExtensionHostUi: run } as unknown as AppController;
+    await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
+      session={{ id: "task", generation: 1n, remoteWorkspace: { ...peer, kind: "device_peer", workspaceRoot: "/project" } } as SessionView}>
+      <ExtensionHostUiSlot position="composer.header" t={t} />
+      <ExtensionHostUiSlot position="statusbar" t={t} />
+      <ExtensionHostUiSlot position="statusbar.trailing" t={t} />
+    </ExtensionHostUiScope>));
+  };
+  await render("another");
+  await render("original", false);
+  await render("original", true, "offline");
+  expect(listExtensions).not.toHaveBeenCalled();
+  await render("original");
+  expect(document.body.textContent).toBe("PingWaiting");
+  await act(async () => document.querySelector("button")!.click());
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "task", generation: 1n,
+    remoteStatus: { ...peer, targetDeviceRevision: "3", relationRevision: "2" } }), expect.anything());
+  await render("original", false);
+  expect(document.body.textContent).toBe("");
+  await render("original", true, "online", 4n);
+  expect(listExtensions).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toBe("PingWaiting");
+  expect(run).toHaveBeenCalledOnce();
+});
+
 it("offers only explicit plugin choices and invokes the displayed item on the verified original task", async () => {
   const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async input => input.list ? choices : undefined);
   await fixture(run)(7n);

@@ -50,7 +50,9 @@ export interface ExtensionHostUiContribution {
   readonly id: string;
   readonly title: string;
   readonly position: ExtensionHostUiPosition;
-  readonly kind?: "status" | "select";
+  readonly kind?: "status" | "select" | "button";
+  readonly presentation?: "popover";
+  readonly remoteSessions?: true;
   readonly view?: string;
   readonly tool?: string;
   readonly arguments?: Readonly<Record<string, unknown>>;
@@ -83,7 +85,7 @@ export interface ExtensionAppearanceAsset {
 
 export interface ExtensionHostUiDescriptor {
   readonly settings?: readonly PluginSettingField[];
-  readonly capabilities?: readonly ("context" | "draft" | "visibility" | "appearance")[];
+  readonly capabilities?: readonly ("context" | "draft" | "visibility" | "appearance" | "history")[];
   readonly appearance?: { readonly fields: readonly ExtensionAppearanceField[]; readonly resources?: readonly ExtensionAppearanceAsset[] };
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
@@ -710,7 +712,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings", "appearance"], [], "Extension host UI");
   const settings = raw.settings === undefined ? [] : parsePluginSettingFields(raw.settings);
   if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || !raw.capabilities.length
-    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft" && item !== "visibility" && item !== "appearance")))
+    || new Set(raw.capabilities).size !== raw.capabilities.length || raw.capabilities.some(item => item !== "context" && item !== "draft" && item !== "visibility" && item !== "appearance" && item !== "history")))
     throw new Error("Invalid extension host capabilities.");
   let appearance: ExtensionHostUiDescriptor["appearance"];
   if (raw.appearance !== undefined) {
@@ -745,11 +747,20 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept", "messageAccess", "icon", "iconOnly"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept", "messageAccess", "icon", "iconOnly", "remoteSessions", "presentation"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
     const body = item.position === "message.body" || item.position === "tool.body";
+    const remote = item.remoteSessions === true;
+    if (item.remoteSessions !== undefined && typeof item.remoteSessions !== "boolean"
+      || item.presentation !== undefined && (!remote || item.presentation !== "popover" || item.view === undefined)
+      || remote && (!Array.isArray(raw.capabilities) || !raw.capabilities.includes("history")
+        || item.position !== "statusbar" && item.position !== "statusbar.trailing"
+        || item.kind !== "status" && (item.kind !== "button" || !(item.tool !== undefined && item.view === undefined
+          || item.view !== undefined && item.tool === undefined && item.presentation === "popover"))
+        || item.dynamicItems || item.options !== undefined || item.inline !== undefined))
+      throw new Error("Remote task controls require explicit history access and a status, tool button or popover on the status bar.");
     const menu = ["message.menu", "message.selection", "workdir.menu", "window.titlebar", "session.menu", "sidebar.navigation"].includes(item.position);
     if (menu && item.kind !== undefined && item.kind !== "button" || body && item.tool !== undefined)
       throw new Error("Invalid menu or message display.");
@@ -788,6 +799,8 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         || typeof icon !== "string" || icon.length > 64 || !icon.trim() || FORBIDDEN_TEXT.test(icon)))
       throw new Error("Invalid message action icon.");
     const selection = { ...(item.match === undefined ? {} : { match }), ...(icon === undefined ? {} : { icon }),
+      ...(remote && { remoteSessions: true as const, ...(item.kind === "button" && { kind: "button" as const }),
+        ...(item.presentation === "popover" && { presentation: "popover" as const }) }),
       ...(iconOnly === true && { iconOnly: true as const }) };
     if (item.tool !== undefined) {
       const tool = hostTool(item);

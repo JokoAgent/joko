@@ -17,6 +17,19 @@ describe("Extension surface manifest", () => {
     const parsed = inspect({ commands: [command], contributions: [dynamic, choice] })[0]!.hostUi!;
     expect(parsed).toMatchObject({ commands: [command], contributions: [dynamic, choice] });
     expect(parseExtensionHostUi(parsed)).toEqual(parsed);
+    const remote = { id: "paired", title: "Check", kind: "button", position: "statusbar", tool: "approved", remoteSessions: true };
+    const popup = { ...remote, id: "device", position: "statusbar.trailing", tool: undefined, view: "details", presentation: "popover" };
+    const status = { ...remote, id: "state", tool: undefined, kind: "status" };
+    const slots = { capabilities: ["history"], views: [{ id: "details", title: "Details", html: files[4], scope: "task" }],
+      contributions: [remote, popup, status] };
+    const approved = inspect(slots)[0]!.hostUi!;
+    expect(approved.contributions.filter(item => item.remoteSessions)).toHaveLength(3);
+    expect(parseExtensionHostUi(approved)).toEqual(approved);
+    expect(() => inspect({ ...slots, capabilities: ["draft"] })).toThrow();
+    for (const invalid of [{ ...remote, kind: undefined }, { ...remote, position: "composer.header" }, { ...remote, dynamicItems: true },
+      { ...remote, tool: "unknown" }, { ...popup, presentation: undefined }, { ...popup, presentation: "dialog" },
+      { ...remote, kind: "select", options: choice.options }, { ...remote, remoteSessions: 1 }])
+      expect(() => inspect({ ...slots, contributions: [invalid] })).toThrow();
     const reply = { ...command, position: "message.actions", messageAccess: "transform", icon: "A", iconOnly: true };
     for (const messageAccess of ["read", "append", "transform"]) {
       const current = inspect({ contributions: [{ ...reply, messageAccess }] })[0]!.hostUi!;

@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { ComposerTransfer } from "./extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
+import { extensionControlSession } from "./extension-remote-status.js";
 
 const request: ExtensionHostAction = { connectionId: "owner", extensionId: "extension", revision: 1n, sessionId: "task", generation: 1n,
   kind: "contribution", id: "choices", signal: new AbortController().signal, assertCurrent: vi.fn() };
@@ -29,6 +30,52 @@ it("rechecks the exact displayed dynamic item against the authenticated task, sa
     expect(() => snapshot(selected, { ...state, ...patch })).toThrow();
   expect(() => snapshot(selected, state, "restarted")).toThrow();
   expect(snapshot({ ...request, list: true }, { items: state.items }).items).toEqual([]);
+});
+
+it("rechecks a paired status control against the original controller, task, device grant and plugin", () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "owner", targetDeviceId: "device", workspaceRoot: "/project" };
+    store.upsertBackend({ id: "runtime", displayName: "Runtime", version: "test", health: "healthy", adapterKind: "pi", instanceGeneration: 0,
+      installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+    for (const id of ["owner", "device"]) store.createDevice({ id, defaultName: id, kind: "desktop", platform: "linux", appVersion: "test" });
+    const device = store.setDeviceRemoteControlEnabled("device", true);
+    const grant = (inboundAllowed: boolean) => store.setDeviceControlRelation({ controllerDeviceId: "owner", targetDeviceId: "device",
+      outboundEnabled: true, inboundAllowed });
+    const relation = grant(true);
+    store.upsertTarget({ id: "peer", backendId: "runtime", displayName: "Device", workspaceRoot: "/project", managed: false, trusted: true, remoteWorkspace });
+    store.createSession({ id: "task", backendId: "runtime", targetId: "peer", title: "Task", binding: { opaqueRef: "native", generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1, remoteWorkspace });
+    const owner = { controllerDeviceId: "owner", targetDeviceId: "device", relationRevision: relation.revision.toString(), targetDeviceRevision: device.revision.toString() };
+    const control = { id: "choices", title: "Open", position: "statusbar", kind: "button", remoteSessions: true,
+      tool: "approved", arguments: { scope: "fixed" } } as const;
+    const popup = { id: "details", title: "Details", position: "statusbar.trailing", kind: "button", remoteSessions: true,
+      view: "details", presentation: "popover" } as const;
+    const extension = { id: "extension", revision: 1n, installed: true, enabled: true, setup: { state: "ready" }, owner: { kind: "resource" },
+      permissions: [{ id: EXTENSION_HOST_UI_PERMISSION, granted: true }, { id: "extension-host-ui-remote-status", granted: true }],
+      runtime: { extensionEntry: "main", tools: [{ name: "approved" }] },
+      hostUi: { extensionEntry: "main", capabilities: ["history"], contributions: [control, popup, { ...control, id: "local", remoteSessions: false }],
+        commands: [control] } } as unknown as ExtensionCatalogDescriptor;
+    const input = { ...request, remoteStatus: owner };
+    const run = (change: Partial<ExtensionHostAction> = {}, plugin = extension) => resolveHostAction({ ...input, ...change }, plugin, store);
+    expect(run()).toMatchObject({ tool: "approved", args: { scope: "fixed" } });
+    expect(extensionControlSession(store, "task", extension, popup, owner)?.id).toBe("task");
+    for (const remoteStatus of [undefined, { ...owner, targetDeviceId: "other" }, { ...owner, controllerDeviceId: "other" },
+      { ...owner, targetDeviceRevision: "wrong" }, { ...owner, relationRevision: "wrong" }])
+      expect(() => run({ remoteStatus })).toThrow();
+    for (const change of [{ id: "local" }, { id: "details" }, { generation: 2n }, { kind: "command" as const },
+      { value: "forged" }, { selectedText: "forged" }, { list: true as const }]) expect(() => run(change)).toThrow();
+    expect(() => run({}, { ...extension, permissions: extension.permissions.slice(0, 1) })).toThrow();
+    expect(() => run({}, { ...extension, hostUi: { ...extension.hostUi!, capabilities: ["draft"] } })).toThrow();
+    grant(false);
+    expect(() => run()).toThrow();
+    const fresh = grant(true);
+    expect(() => run()).toThrow();
+    const next = { remoteStatus: { ...owner, relationRevision: fresh.revision.toString() } };
+    expect(run(next)).toMatchObject({ tool: "approved" });
+    store.setDeviceRemoteControlEnabled("device", false);
+    expect(() => run(next)).toThrow();
+  } finally { store.close(); }
 });
 
 it("resolves only the inspected tool and arguments under a current approved local task", () => {

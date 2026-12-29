@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { EXTENSION_MESSAGE_ACCESS, extensionMessagePermission } from "@joko/contracts";
 
-import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_APPEARANCE_FIELDS, extensionAppearancePermission, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_APPEARANCE_FIELDS, extensionAppearancePermission, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION, EXTENSION_REMOTE_STATUS_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
@@ -904,7 +904,7 @@ export class ExtensionCatalogManager {
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
-            || permission.id === CARD_PREVIEW_SETUP.id
+            || permission.id === CARD_PREVIEW_SETUP.id || permission.id === EXTENSION_REMOTE_STATUS_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -1050,6 +1050,11 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
       description: toolActions
         ? "Shows controls that can list choices for this task and run declared plugin tools when selected. · 允许插件在当前任务显示选项，选中时运行声明的工具。"
         : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
+      kind: "confirmation" as const, required: false
+    }] : []),
+    ...(hostUi.contributions.some(item => item.remoteSessions) ? [{
+      id: EXTENSION_REMOTE_STATUS_PERMISSION, label: "Paired task status · 配对任务状态",
+      description: "When you use a status bar control on a paired task, share its task and device IDs with this plugin. · 点击配对任务的状态栏控件时，允许插件读取该任务和目标设备的标识。",
       kind: "confirmation" as const, required: false
     }] : []),
     ...EXTENSION_MESSAGE_ACCESS.filter(access => hostUi.contributions.some(control => control.messageAccess === access))

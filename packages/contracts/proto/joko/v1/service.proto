@@ -3349,6 +3349,7 @@ message OpenExtensionHostUiRequest {
   optional string selected_text = 9;
   // Only for one of the returned, task-scoped views of a message action.
   ExtensionMessageView message_view = 10;
+  ExtensionRemoteStatusBinding remote_status = 11;
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
@@ -3390,6 +3391,7 @@ message InvokeExtensionHostUiRequest {
   // Exclusive of menu choices. Never supplied to a command or list request.
   optional string selected_text = 9;
   ExtensionMessageInput message = 10;
+  ExtensionRemoteStatusBinding remote_status = 11;
 }
 message InvokeExtensionHostUiResponse {
   bool completed = 1;

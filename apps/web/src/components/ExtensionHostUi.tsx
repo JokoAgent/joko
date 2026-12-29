@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { SelectedReply } from "./SelectionQuoteButton.js";
-import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts";
+import type { ExtensionHostUiPosition, ExtensionRemoteStatusOwner, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
@@ -33,6 +33,7 @@ const HostUiContext = createContext<{
   readonly controller: AppController;
   readonly owner: string;
   readonly session?: SessionView;
+  readonly remoteStatus?: ExtensionRemoteStatusOwner;
   readonly entries: readonly CatalogItem[];
   readonly review?: ExtensionCatalogEntryView;
   readonly selected?: Selection;
@@ -80,6 +81,20 @@ export function ExtensionComposerLayer({ interaction, hidden, children }: {
   </WaitingForApproval.Provider>;
 }
 
+function pairedStatus(controller: AppController, session?: SessionView): ExtensionRemoteStatusOwner | undefined {
+  const { activeProfile, snapshot } = controller.state;
+  const peer = session?.remoteWorkspace;
+  if (peer?.kind !== "device_peer" || peer.controllerDeviceId !== activeProfile?.deviceId
+    || peer.targetDeviceId === peer.controllerDeviceId || session?.pairedWorkerOrigin || session?.derivationOrigin?.sideChat) return;
+  const device = snapshot.devices.find(item => item.id === peer.targetDeviceId);
+  const relation = snapshot.deviceControlRelations.find(item => item.controllerDeviceId === peer.controllerDeviceId
+    && item.targetDeviceId === peer.targetDeviceId);
+  if (!device || device.revoked || !device.remoteControlEnabled || device.presence !== "online"
+    || device.kind !== "desktop" && device.kind !== "service" || !relation?.effective || !relation.inboundAllowed || !relation.outboundEnabled) return;
+  return { controllerDeviceId: peer.controllerDeviceId, targetDeviceId: device.id,
+    targetDeviceRevision: device.revision.toString(), relationRevision: relation.revision.toString() };
+}
+
 export function ExtensionHostUiScope({ controller, session, enabled = true, t, children }: {
   readonly controller: AppController;
   readonly session?: SessionView;
@@ -88,13 +103,15 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   readonly children: ReactNode;
 }) {
   const { activeProfile, connectionGeneration, connectionState, snapshot, sessionAccess } = controller.state;
+  const remoteStatus = pairedStatus(controller, session);
   const current = useRef(controller);
   current.current = controller;
   const active = enabled && sessionAccess?.role !== "guest" && !!activeProfile && connectionState === "connected"
-    && !session?.archived && !session?.remoteWorkspace
+    && !session?.archived && (!session?.remoteWorkspace || !!remoteStatus)
     && snapshot.extensions.some(entry => approvedHostUi(entry) || !!session && needsExtensionControlReview(entry));
   const owner = JSON.stringify([activeProfile?.id, activeProfile?.serverId, activeProfile?.deviceId, activeProfile?.origin,
-    activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation.toString(10), snapshot.extensionCatalogRevision.toString(10)]);
+    activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation.toString(10), snapshot.extensionCatalogRevision.toString(10),
+    remoteStatus]);
   const [verified, setVerified] = useState<{ owner: string; entries: readonly ExtensionCatalogEntryView[] }>();
   const [selected, select] = useState<Selection>();
   const [pending, setPending] = useState<readonly PendingTool[]>([]);
@@ -115,8 +132,14 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   }, [active, owner, sessionId]);
   // Retire selection and in-flight reads on the same render that changes ownership.
   const candidates = !active ? [] : sessionId === undefined ? snapshot.extensions : verified?.owner === owner ? verified.entries : [];
-  const entries = candidates.filter(approvedHostUi);
-  const review = sessionId === undefined ? undefined : candidates.find(needsExtensionControlReview);
+  const approved = candidates.filter(approvedHostUi);
+  const entries: readonly CatalogItem[] = !remoteStatus ? approved : approved.flatMap(entry => {
+    const contributions = entry.hostUi.contributions.filter(item => item.remoteSessions
+      && (item.position === "statusbar" || item.position === "statusbar.trailing")
+      && !item.dynamicItems && !item.options && !item.inline && !item.messageAccess);
+    return contributions.length ? [{ ...entry, hostUi: { contributions } }] : [];
+  });
+  const review = sessionId === undefined || remoteStatus ? undefined : candidates.find(needsExtensionControlReview);
   const selectedExtension = selected?.owner === owner
     ? entries.find(entry => entry.id === selected.extensionId && entry.revision === selected.revision) : undefined;
   const choice = selectedExtension?.hostUi.contributions.find(item => item.contributionId === selected?.contributionId);
@@ -163,7 +186,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
     if (!active || selected && selected.owner !== owner) select(undefined);
     if (!active || failure && failure.owner !== owner) setFailure(undefined);
   }, [active, owner, selected, failure]);
-  return <HostUiContext.Provider value={{ controller, owner, session, entries, review, selected: selection, select, pending, duringTool,
+  return <HostUiContext.Provider value={{ controller, owner, session, entries, review, remoteStatus, selected: selection, select, pending, duringTool,
     selecting, runSelection }}>
     {children}
     {active && failure?.owner === owner && createPortal(<div role="alert" className="extension-selection-error">
@@ -174,7 +197,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
       closeLabel={t("common.close")} size="large">
       <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session} ownerDocument={selection.document}
         presentation={selection.presentation} selectedText={selection.selectedText}
-        placement={{ kind: "contribution", id: selection.contributionId }} dismiss={close} t={t} />
+        placement={{ kind: "contribution", id: selection.contributionId, ...(remoteStatus && { remoteStatus }) }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
 }
@@ -419,6 +442,7 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
       const message = reply && await reply.begin(key, item.messageAccess === "transform", abort);
       if (abort.signal.aborted || item.messageAccess && (!message || hidden())) return;
       const request = { extensionId, revision, sessionId, generation, id, kind: "contribution" as const, value,
+        ...(scope.remoteStatus && { remoteStatus: scope.remoteStatus }),
         selectionToken: choices?.selectionToken, ...(message && { message }) };
       let response = await scope.duringTool(extensionId, revision, () => controller.runExtensionHostUi!(request, abort.signal));
       while (reply && message && response && "message" in response && !abort.signal.aborted) {

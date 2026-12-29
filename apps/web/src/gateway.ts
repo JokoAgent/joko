@@ -8678,7 +8678,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (!result.selectionToken) throw new GatewayError("The plugin choices expired.");
       return { items: mapExtensionHostChoices(result.items), selectionToken: result.selectionToken };
     }
-    const result = await client.invokeExtensionHostUi({ ...owner,
+    const result = await client.invokeExtensionHostUi({ ...owner, remoteStatus: remoteStatusBinding(input.remoteStatus),
       placement: { case: input.kind === "command" ? "commandId" : "contributionId", value: input.id },
       value: input.value, selectionToken: input.selectionToken, selectedText: input.selectedText, message: input.message }, { signal: scope.signal });
     scope.signal.throwIfAborted();
@@ -8705,6 +8705,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const client = createClient(ExtensionService, scope.transport);
     const response = await client.openExtensionHostUi({
       extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation, selectedText,
+      remoteStatus: placement.kind === "contribution" ? remoteStatusBinding(placement.remoteStatus) : undefined,
       messageView: placement.kind === "contribution" ? placement.messageView : undefined,
       placement: placement.kind === "composerPet" ? { case: "composerPet", value: true }
         : { case: placement.kind === "command" ? "commandId" : placement.kind === "page" ? "pageId" : "contributionId", value: placement.id }
@@ -22666,6 +22667,10 @@ function mapExtensionHostChoices(items: readonly import("./model.js").ExtensionH
   return items.map(({ value, title, disabled }) => ({ value, title, disabled }));
 }
 
+function remoteStatusBinding(owner: import("@joko/contracts").ExtensionRemoteStatusOwner | undefined) {
+  return owner && { targetDeviceId: owner.targetDeviceId, relationRevision: BigInt(owner.relationRevision),
+    targetDeviceRevision: BigInt(owner.targetDeviceRevision) };
+}
 function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import("./model.js").ExtensionHostUiView | undefined {
   if (!value) return undefined;
   const title = (text: string, limit = 80) => text.length > 0 && text.length <= limit && text.trim() === text && !/[\r\n]/u.test(text);
@@ -22703,11 +22708,13 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       || (position === "composer.completion" ? trigger !== "/" && trigger !== "@" : trigger !== undefined)
       || (position === "composer.attachment" ? !isExtensionComposerAccept(accept) : Object.keys(accept).length > 0))
       throw new GatewayError("Invalid plugin composer provider.");
-    if (position === "message.selection" && (item.dynamicItems || options.length || inline || status)
+    if (item.remoteSessions && (position !== "statusbar" && position !== "statusbar.trailing" || item.dynamicItems || options.length || inline || match)
+      || position === "message.selection" && (item.dynamicItems || options.length || inline || status)
       || item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
+      ...(item.remoteSessions && { remoteSessions: true as const }),
       ...(messageAccess && { messageAccess }), ...(item.icon && { icon: item.icon }), ...(item.iconOnly && { iconOnly: true as const }),
       ...(trigger === "/" || trigger === "@" ? { trigger: trigger as "/" | "@" } : {}), ...(position === "composer.attachment" && { accept }),
       ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }), ...(match && { match }) }];

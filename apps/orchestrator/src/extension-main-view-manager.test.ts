@@ -39,6 +39,7 @@ afterEach(async () => {
 async function fixture(options: { readonly now?: () => number; readonly ttlMs?: number;
   readonly maximumAssetBytes?: number;
   readonly appHtml?: string;
+  readonly pairedStatus?: true;
   readonly font?: Buffer;
   readonly onSurfaceRevoked?: (surfaceId: string, connectionId: string) => void } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-extension-main-view-"));
@@ -70,6 +71,10 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
             extensions: [{
               entry: authority.extensionEntry,
               mainView: surfaceManifest,
+              ...(options.pairedStatus && { hostUi: { capabilities: ["history", "draft", "context"],
+                views: [{ id: "details", title: "Details", html: "ui/review/secondary.html", scope: "task" }],
+                contributions: [{ id: "details", title: "Details", kind: "button", position: "statusbar.trailing",
+                  view: "details", remoteSessions: true, presentation: "popover" }] } }),
               ...(options.font && { hostUi: {
                 views: [{ id: "reading", title: "Reading", html: "ui/review/index.html" }],
                 commands: [{ id: "edit", title: "Edit", view: "reading" }],
@@ -124,6 +129,28 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
 }
 
 describe("ExtensionMainViewManager", () => {
+  it("isolates a paired status popover to its task and source device without a draft or selection bridge", async () => {
+    const f = await fixture({ pairedStatus: true });
+    try {
+      const page = { html: "ui/review/secondary.html", title: "Details" };
+      const remoteStatus = { controllerDeviceId: "private-controller", targetDeviceId: "paired-device", relationRevision: "7", targetDeviceRevision: "9" };
+      const open = (draftEnabled?: true) => f.manager.open({ connectionId: "controller",
+        authority: { ...authority, mainView: page, taskView: { ...page, sessionId: "paired-task", sessionCreatedAt: 1, targetId: "target" },
+          hostUi: { placement: { kind: "contribution", id: "details", remoteStatus }, scope: "task", viewId: "details",
+            approvalRevision: "1", taskGeneration: 1, ...(draftEnabled && { draftEnabled }) } }, assertAuthorityCurrent: () => {} });
+      await expect(open(true)).rejects.toThrow();
+      const document = await open(), [, , , , id, token, entry] = document.endpoint.split("/");
+      const html = await f.manager.serve({ surfaceId: id!, token: token!, assetPath: entry!, method: "GET", isolatedDocument: true });
+      const scripts = [...html.body!.toString().matchAll(/data:text\/javascript;base64,([A-Za-z0-9+/=]+)/gu)]
+        .map(match => Buffer.from(match[1]!, "base64").toString());
+      const window: { joko?: { taskContext: unknown } } = {};
+      new Script(scripts.find(script => script.includes("paired-task"))!).runInNewContext({ window });
+      expect(window.joko).toEqual({ taskContext: { sessionId: "paired-task", deviceId: "paired-device" } });
+      expect(Object.isFrozen(window.joko?.taskContext)).toBe(true);
+      expect(scripts.join("\n")).not.toMatch(/private-controller|joko:host-presentation-ready|joko:extension-draft|extension-library-request/u);
+      await expect(f.manager.getSurface(document.id, "other")).rejects.toMatchObject({ statusCode: 404 });
+    } finally { await f.manager.close(); }
+  });
   it("binds declared appearance assets to the original foreground surface, field grant and package generation", async () => {
     const font = Buffer.alloc(80);
     font.writeUInt32BE(0x10000);

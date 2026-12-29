@@ -310,6 +310,11 @@ export class ExtensionMainViewManager {
         const placement = hostUi?.placement;
         const contribution = placement?.kind === "contribution"
           ? extension?.hostUi?.contributions.find(item => item.id === placement.id) : undefined;
+        const remoteStatus = placement?.kind === "contribution" ? placement.remoteStatus : undefined;
+        if (remoteStatus && (!input.authority.taskView || !contribution?.remoteSessions || contribution.kind !== "button"
+          || contribution.presentation !== "popover" || contribution.position !== "statusbar" && contribution.position !== "statusbar.trailing"
+          || !extension?.hostUi?.capabilities?.includes("history") || hostUi?.draftEnabled || hostUi?.contextEnabled))
+          throw new Error("The paired task status page is unavailable.");
         if ((contribution?.position === "message.selection") !== !!hostUi?.acceptsSelection)
           throw new Error("The original plugin selection control changed.");
         const hostView = hostUi === undefined ? undefined : hostUi.placement.kind === "page"
@@ -367,6 +372,10 @@ export class ExtensionMainViewManager {
           })();`, "utf8") }
           : hostUi?.placement.kind === "page" ? { taskContextScript: Buffer.from(`(() => {
             const taskContext = Object.freeze({ sessionId: ${JSON.stringify(hostUi.placement.id)} });
+            Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
+          })();`, "utf8") }
+          : remoteStatus ? { taskContextScript: Buffer.from(`(() => {
+            const taskContext = Object.freeze(${JSON.stringify({ sessionId: input.authority.taskView!.sessionId, deviceId: remoteStatus.targetDeviceId })});
             Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
           })();`, "utf8") }
           : input.authority.taskView === undefined || hostUi?.scope === "global" ? {}

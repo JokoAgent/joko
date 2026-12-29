@@ -15,6 +15,8 @@ import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { ExtensionCatalogManager } from "./extension-catalog.js";
+import { resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
+import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { ExtensionSourceDescriptor } from "./extension-source-manager.js";
 import type { McpServerDescriptor } from "./mcp-router.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
@@ -317,6 +319,86 @@ it("requires a separate current grant for a packaged worker even when HTTPS is a
     entry = catalog.reconcile([{ ...installation, enabled: false }], []).entries[0]!;
     expect(isGranted()).toBe(false);
   } finally { store.close(); }
+});
+
+it("derives the paired status controller from the authenticated connection and fences an open popover", async () => {
+  const { root, store, catalog } = await fixture();
+  const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+  const host = new SessionHost(store, artifacts, []);
+  try {
+    await artifacts.initialize(); await host.initialize();
+    const connection = (id: string) => {
+      store.createConnection({ id, name: id, authKeyDigest: digestAuthKey(id), device: { kind: "desktop", defaultName: id } });
+      return { headers: { authorization: `Bearer ${id}` } };
+    };
+    const auth = connection("original"), other = connection("other");
+    connection("device");
+    const device = store.setDeviceRemoteControlEnabled("device", true);
+    const relation = store.setDeviceControlRelation({ controllerDeviceId: "original", targetDeviceId: device.id,
+      outboundEnabled: true, inboundAllowed: true });
+    const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "original", targetDeviceId: device.id, workspaceRoot: "/project" };
+    store.upsertBackend({ id: "pi", displayName: "Runtime", version: "test", health: "healthy", adapterKind: "pi", instanceGeneration: 1,
+      installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "peer", backendId: "pi", displayName: "Peer", workspaceRoot: "/project", managed: false, trusted: true, remoteWorkspace });
+    store.createSession({ id: "task", backendId: "pi", targetId: "peer", title: "Task", binding: { opaqueRef: "native", generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1, remoteWorkspace });
+    const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html",
+      tools: [{ name: "check", description: "Check", inputSchema: { type: "object" }, readOnly: true }] });
+    const hostUi = parseExtensionHostUi({ capabilities: ["history", "draft"], views: [
+      { id: "info", title: "Info", scope: "task", html: "ui/info/index.html" }
+    ], contributions: [
+      { id: "run", title: "Check", position: "statusbar", kind: "button", remoteSessions: true, tool: "check" },
+      { id: "details", title: "Details", position: "statusbar.trailing", kind: "button", remoteSessions: true, view: "info", presentation: "popover" },
+      { id: "only-here", title: "Local", position: "statusbar", kind: "button", tool: "check" }
+    ] });
+    const installed = resource({ kind: "package", packageIdentity: "test-status",
+      resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime, hostUi }] });
+    let entry = catalog.reconcile([installed], []).entries[0]!;
+    const grant = (paired: boolean) => {
+      entry = catalog.beginSetup(entry.id, entry.revision);
+      const attemptId = entry.setup.attemptId!;
+      for (const fieldId of [contract.EXTENSION_HOST_UI_PERMISSION, contract.EXTENSION_COMPOSER_DRAFT_PERMISSION,
+        ...(paired ? [contract.EXTENSION_REMOTE_STATUS_PERMISSION] : [])])
+        entry = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId, value: true, expectedRevision: entry.revision });
+      entry = catalog.completeSetup(entry.id, attemptId, entry.revision);
+    };
+    let recheck: (() => void) | undefined;
+    const open = vi.fn(async (input: { authority: ExtensionMainViewSurface["authority"]; assertAuthorityCurrent: () => void }) => {
+      recheck = input.assertAuthorityCurrent;
+      return { id: "surface", extensionId: entry.id, endpoint: "/page", expiresAt: NOW + 1000, authority: input.authority };
+    });
+    const invoked = vi.fn();
+    const application = { config: { publicOrigin: "https://orchestrator.example.test" }, store, adapters: [],
+      sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store), extensionProjects: new ExtensionProjectPolicies(store),
+      extensionMainViews: { open }, extensionHostActions: { hostAction: async (action: ExtensionHostAction) => {
+        const selected = resolveHostAction(action, catalog.get(action.extensionId), store);
+        invoked(selected.tool, action.remoteStatus);
+      } }, piResources: { list: () => [installed], get: () => installed }
+    } as unknown as OrchestratorApplication;
+    const extensions = createClient(contract.ExtensionService, createRouterTransport(router => registerConnectServices(router, application)));
+    const read = async () => (await extensions.getExtension({ extensionId: entry.id }, auth)).extension!.hostUi!.contributions;
+    grant(false);
+    expect((await read()).map(control => control.remoteSessions)).toEqual([false, false, false]);
+    grant(true);
+    expect((await read()).map(control => control.remoteSessions)).toEqual([true, true, false]);
+    const request = { sessionId: "task", extensionId: entry.id, expectedSessionGeneration: 1n, expectedRevision: { value: entry.revision },
+      placement: { case: "contributionId" as const, value: "run" }, remoteStatus: { targetDeviceId: device.id,
+        targetDeviceRevision: device.revision, relationRevision: relation.revision } };
+    await expect(extensions.invokeExtensionHostUi(request, other)).rejects.toThrow();
+    await expect(extensions.invokeExtensionHostUi({ ...request, remoteStatus: undefined }, auth)).rejects.toThrow();
+    await expect(extensions.invokeExtensionHostUi({ ...request, placement: { ...request.placement, value: "only-here" } }, auth)).rejects.toThrow();
+    await expect(extensions.invokeExtensionHostUi(request, auth)).resolves.toMatchObject({ completed: true });
+    expect(invoked).toHaveBeenCalledOnce();
+    expect(invoked).toHaveBeenCalledWith("check", expect.objectContaining({ controllerDeviceId: "original", targetDeviceId: "device" }));
+    const popup = { ...request, placement: { ...request.placement, value: "details" } };
+    await expect(extensions.openExtensionHostUi(popup, other)).rejects.toThrow();
+    await expect(extensions.openExtensionHostUi({ ...popup, expectedSessionGeneration: undefined }, auth)).rejects.toThrow();
+    await expect(extensions.openExtensionHostUi(popup, auth)).resolves.toMatchObject({ surface: { taskSessionId: "task", draftEnabled: false } });
+    expect(open).toHaveBeenCalledOnce();
+    expect(recheck).not.toThrow();
+    store.setDeviceControlRelation({ controllerDeviceId: "original", targetDeviceId: device.id, inboundAllowed: false });
+    expect(recheck).toThrow();
+  } finally { await host.dispose(); store.close(); }
 });
 
 it("defers, enables and withdraws only the original installed plugin controls without replacing other setup decisions", async () => {

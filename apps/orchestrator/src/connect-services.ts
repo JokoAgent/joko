@@ -279,6 +279,7 @@ import {
 } from "./extension-main-view-manager.js";
 import { composerProvider, ExtensionComposerUploads } from "./extension-composer-uploads.js";
 import { localExtensionTaskViewSession, type ExtensionTaskViewDispatcher, type ExtensionTaskViewOpen } from "./extension-task-view-dispatcher.js";
+import { extensionControlSession, remoteStatusOwner } from "./extension-remote-status.js";
 import type { ExtensionLiveScreens, LiveScreenCaller } from "./extension-live-screens.js";
 import type {
   ExtensionPackageExportAuthority as NativeExtensionPackageExportAuthority,
@@ -6327,6 +6328,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         kind: action.case === "commandId" ? "command" : "contribution", id: action.value,
         connectionId: connection.id, assertCurrent, signal: context.signal,
         ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken,
+          ...(request.remoteStatus && { remoteStatus: remoteStatusOwner(connection.deviceId, request.remoteStatus) }),
           selectedText: request.selectedText, message: request.message } : { list: true })
       });
       assertCurrent();
@@ -6702,6 +6704,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
         placement = { kind: selected.case === "commandId" ? "command" : "contribution", id: selected.value };
       } else throw invalidArgument("A declared plugin UI placement is required.");
       const sessionId = request.sessionId === undefined ? undefined : nonBlankRequest(request.sessionId, "session_id");
+      if (request.remoteStatus) {
+        if (!sessionId || placement.kind !== "contribution" || request.messageView || request.selectedText !== undefined)
+          throw invalidArgument("A paired status button needs its original task.");
+        placement = { ...placement, remoteStatus: remoteStatusOwner(connection.deviceId, request.remoteStatus) };
+      }
       if (request.messageView) {
         const { target, token, viewId } = request.messageView;
         if (placement.kind !== "contribution" || !target || !sessionId || !request.expectedRevision
@@ -6716,7 +6723,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         fromProtoRevision(request.expectedRevision, "open_extension_host_ui.expected_revision"), false, undefined, sessionId, placement);
       const generation = authority.hostUi?.taskGeneration;
       const expected = request.expectedSessionGeneration;
-      const needsGeneration = !!authority.hostUi?.acceptsSelection || placement.kind === "command" && sessionId !== undefined;
+      const needsGeneration = !!authority.hostUi?.acceptsSelection || !!request.remoteStatus || placement.kind === "command" && sessionId !== undefined;
       if (authority.hostUi?.acceptsSelection ? !contract.isExtensionSelectedText(request.selectedText) : request.selectedText !== undefined) {
         throw invalidArgument("The selected text does not match the plugin view.");
       }
@@ -14671,6 +14678,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
       : item.messageAccess === "append" ? contract.ExtensionMessageAccess.APPEND : item.messageAccess === "read"
       ? contract.ExtensionMessageAccess.READ : contract.ExtensionMessageAccess.UNSPECIFIED,
     icon: item.icon, iconOnly: !!item.iconOnly,
+    remoteSessions: !!item.remoteSessions && !!hostUi.capabilities?.includes("history") && allowed(contract.EXTENSION_REMOTE_STATUS_PERMISSION),
     invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
     trigger: item.trigger, acceptExtensions: [...item.accept?.extensions ?? []], acceptMimeTypes: [...item.accept?.mimeTypes ?? []],
     matchRoles: [...item.match?.roles ?? []], matchTools: [...item.match?.tools ?? []], matchPlugins: [...item.match?.plugins ?? []],
@@ -14964,7 +14972,8 @@ function requireExtensionMainViewAuthority(
       || extension.setup.state !== "ready" && extension.setup.state !== "not_required")) {
     throw new ConnectError("Extension main view is not ready.", Code.FailedPrecondition);
   }
-  const task = taskSessionId === undefined ? undefined : localExtensionTaskViewSession(dependencies.store, taskSessionId);
+  const remoteStatus = hostPlacement?.kind === "contribution" ? hostPlacement.remoteStatus : undefined;
+  const task = taskSessionId === undefined ? undefined : extensionControlSession(dependencies.store, taskSessionId, extension, control, remoteStatus);
   if (hostPlacement?.kind === "contribution" && hostPlacement.messageView) {
     if (!task || task.worktree?.checkoutPending || !dependencies.store.getTarget(task.targetId).descriptor.trusted
       || !control?.messageAccess || !extension.permissions.some(item =>
@@ -15053,7 +15062,7 @@ function requireExtensionMainViewAuthority(
       ...(!control?.messageAccess && control?.position !== "message.body" && control?.position !== "tool.body" && hostUi?.capabilities?.includes("visibility")
         && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_VISIBILITY_PERMISSION && item.granted)
         ? { visibilityEnabled: true as const } : {}),
-      ...(hostView.scope === "task" && task && !task.worktree?.checkoutPending && dependencies.store.getTarget(task.targetId).descriptor.trusted
+      ...(!remoteStatus && hostView.scope === "task" && task && !task.worktree?.checkoutPending && dependencies.store.getTarget(task.targetId).descriptor.trusted
         && (hostPlacement.kind === "command" || hostPlacement.kind === "contribution"
           && !control?.messageAccess && control?.position !== "message.body" && control?.position !== "tool.body")
         && hostUi?.capabilities?.includes("draft")

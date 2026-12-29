@@ -922,6 +922,16 @@ message ExtensionHostUiContribution {
   ExtensionMessageAccess message_access = 16;
   optional string icon = 17;
   bool icon_only = 18;
+  // Only for approved status items, declared buttons and popovers.
+  bool remote_sessions = 19;
+}
+
+// Optimistic checks for a paired task status control. The authenticated
+// connection supplies the controller identity, never the plugin.
+message ExtensionRemoteStatusBinding {
+  string target_device_id = 1;
+  uint64 relation_revision = 2;
+  uint64 target_device_revision = 3;
 }
 
 enum ExtensionMessageAccess {

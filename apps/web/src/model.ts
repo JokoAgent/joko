@@ -4854,6 +4854,7 @@ export interface ExtensionHostUiView {
     readonly contributionId: string;
     readonly title: string;
     readonly position: ExtensionHostUiPosition;
+    readonly remoteSessions?: true;
     readonly messageAccess?: import("@joko/contracts").ExtensionMessagePermission;
     readonly icon?: string;
     readonly iconOnly?: true;
@@ -4904,6 +4905,7 @@ export interface ExtensionComposerResponse {
   readonly files: readonly File[];
 }
 export interface ExtensionHostUiActionView {
+  readonly remoteStatus?: import("@joko/contracts").ExtensionRemoteStatusOwner;
   readonly extensionId: string; readonly revision: bigint;
   readonly sessionId: string; readonly generation: bigint;
   readonly kind: "command" | "contribution"; readonly id: string;

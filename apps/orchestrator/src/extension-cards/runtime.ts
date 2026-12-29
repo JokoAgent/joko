@@ -257,7 +257,7 @@ export class ExtensionCardRuntime {
       AbortSignal.timeout(input.composer.type === "completion" ? 2_000 : 30 * 60_000)]) : input.signal;
     const response = await this.#call(instance, selected.tool, selected.args, signal, {
       sessionId: input.sessionId, targetId: selected.session.targetId, generation: selected.session.binding.generation, assertCurrent: guard
-    }, input.composer?.type === "attachment" ? input.composer.transfer : undefined);
+    }, input.composer?.type === "attachment" ? input.composer.transfer : undefined, input.remoteStatus?.targetDeviceId);
     signal.throwIfAborted(); guard();
     if (response.isError || response.structuredContent?.setup_required) throw new Error("The declared plugin action did not complete.");
     if (selected.message && response.structuredContent?.message !== undefined) return display(response.structuredContent.message);
@@ -892,7 +892,8 @@ export class ExtensionCardRuntime {
       this.#projectInstances.delete(instance);
     }
   }
-  async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext, composer?: ComposerTransfer): Promise<BridgeToolCallResult> {
+  async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined,
+    context: BridgeToolCallContext, composer?: ComposerTransfer, statusDeviceId?: string): Promise<BridgeToolCallResult> {
     this.#assert(instance); signal?.throwIfAborted(); validateExtensionEnvelope(args);
     if (!instance.authority.runtime.tools.some(tool => tool.name === name) || instance.calls.size >= 16) throw new Error("Extension tool unavailable.");
     const assertCurrent = () => {
@@ -947,6 +948,7 @@ export class ExtensionCardRuntime {
       const value: unknown = await Promise.race([page.evaluate(async input => {
         return (window as unknown as { __jokoRuntime: { tool(value: unknown): Promise<unknown> } }).__jokoRuntime.tool(input);
       }, { name, arguments: preparedArgs, callId, sessionId: context.sessionId, ...(composer && { composerFile: true }),
+        ...(statusDeviceId && { deviceId: statusDeviceId }),
         ...(usage ? { usageNonce: usage.nonce } : {}),
         ...(usage?.invocationId && { invocationId: usage.invocationId }),
         readOnly: this.options.store.findSessionRuntimePolicy(context.sessionId)?.policy === "review_read_only" }), cancelled]);
