@@ -768,6 +768,19 @@ describe("Shared conversation UI receipts", () => {
     expect(reopened.element.querySelector(".partner-network-thread")?.textContent).toContain("Reply pending");
     expect(f.api.sendPartnerNetwork).toHaveBeenCalledTimes(2);
   });
+  it("copies visible excerpts from the original human reply without exposing hidden transport markers", async () => {
+    const f = setup(), writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "share", sequence: 2n, kind: "thread-share", authorId: "partner",
+      threadShareId: "reply", sharedReply: { id: "reply", authorId: "human", threadRootId: "original",
+        text: wire.formatGroupQuotes([{ author: "Nova", text: "@Everyone" }], "Check") } }),
+    create(wire.PartnerNetworkMessageSchema, { id: "missing", sequence: 3n, kind: "thread-share", threadShareId: "missing", text: "Old preview" }));
+    const { element } = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    expect([...element.querySelectorAll("button")].filter(button => button.textContent === "Copy message")).toHaveLength(1);
+    await act(async () => { button("Copy message", element).click(); await settle(); });
+    expect(writeText).toHaveBeenCalledWith("Nova: @Everyone\n\nCheck");
+    expect(element.textContent).toContain("Copied");
+  });
   it("keeps multiple selected excerpts separate from the network addressee and restores them on outbox edit", async () => {
     const f = setup();
     f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "excerpt", authorName: "Nova", authorId: "partner", text: "One @Everyone", sequence: 1n }));

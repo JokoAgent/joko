@@ -18,7 +18,7 @@ import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js"
 import type { PartnerProfileView, TimelineItemView, AttachmentDraft } from "../model.js";
 import type { Translator } from "./types.js";
 import { GroupAttachmentContext } from "./TimelineReferenceContent.js";
-import { GroupDraftQuotes, GroupQuotes, NetworkMessageText } from "./GroupQuotes.js";
+import { CopyGroupMessage, GroupDraftQuotes, GroupQuotes, NetworkMessageText } from "./GroupQuotes.js";
 import { Button, IconButton, Modal, Spinner } from "./ui.js";
 import { ShareSelectionBar } from "./ShareSelectionBar.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
@@ -937,7 +937,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         }} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}
         <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {wire.groupOwnWords(message.threadPreview.text)}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
-        <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
+        <div className="partner-network-message-actions" data-rendered-share-exclude="">
+          {room && <CopyGroupMessage text={wire.partnerNetworkMessageCopyText(room, message)} locale={controller.state.effectiveLocale} />}
+          <Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
           {room && wire.canLockPartnerNetworkTopic(room, message) && <Button tone="ghost" disabled={busy}
             onClick={() => { void manage(message.locked ? "unlock-topic" : "lock-topic", "", message.id); }}>{message.locked ? m.unlockTopic : m.lockTopic}</Button>}
           {room && allowed && message.canRenameTopic && (rename?.threadRootId === message.id ? <>

@@ -1,7 +1,16 @@
 import { expect, it } from "vitest";
 import { inspectPartnerGroupMentions } from "./partner-group-mentions.js";
 import { inspectNetworkMentions } from "./partner-network-mentions.js";
-import { clipGroupSelection, formatGroupQuotes, groupOwnWords, parseGroupQuotes } from "./partner-group-quotes.js";
+import { clipGroupSelection, formatGroupQuotes, groupMessageCopyText, groupOwnWords, parseGroupQuotes } from "./partner-group-quotes.js";
+
+it("copies attributed human excerpts without silent mention guards or Markdown transport markers", () => {
+  const quotes = [{ author: "A", text: "@Everyone\nline two" }, { author: "@B", text: "at 7:00" }];
+  const text = formatGroupQuotes(quotes, "reply");
+  expect(groupMessageCopyText(text, true)).toBe("A: @Everyone\nline two\n\n@B: at 7:00\n\nreply");
+  expect(groupMessageCopyText(text, false)).toBe(text);
+  expect(groupMessageCopyText(formatGroupQuotes([quotes[0]!], ""), true)).toBe("A: @Everyone\nline two");
+  for (const raw of ["  > body\n\ntext", "> A: \uFEFFbad\rheader"]) expect(groupMessageCopyText(raw, true)).toBe(raw);
+});
 
 it("round-trips separate multiline selections, silencing author, member and broadcast tags without hiding the reply", () => {
   const snippets = [{ author: " Ze\n @All ", text: "\r\n  @Ann\r\n\r\n@Bots \r" }, { author: "李", text: "> 复查 @\uFEFF所有人" }];

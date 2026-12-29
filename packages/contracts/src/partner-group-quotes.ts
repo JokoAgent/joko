@@ -41,7 +41,7 @@ export function parseGroupQuotes(text: string): { quotes: GroupQuote[]; body: st
   while (lines[i]?.startsWith("> ")) {
     const first = lines[i]!;
     const split = first.indexOf(separator, 2);
-    if (split < 0) break;
+    if (split < 0 || first.includes("\r")) break;
     const excerpt = [first.slice(split + separator.length)];
     i++;
     while (lines[i]?.startsWith(">")) excerpt.push(lines[i++]!.replace(/^> ?/u, ""));
@@ -56,8 +56,18 @@ export function groupOwnWords(text: string): string {
   return body.trim() || !quotes.length ? body : quotes.map(quote => quote.author + ": " + quote.text).join("\n");
 }
 
+/** Only human authors encode selections. Keep the attribution and body in the clipboard. */
+export function groupMessageCopyText(text: string, human: boolean): string {
+  if (!human) return text;
+  const { quotes, body } = parseGroupQuotes(text);
+  if (!quotes.length) return text;
+  return [...quotes.map(quote => quote.author + ": " + quote.text), body].filter(Boolean).join("\n\n");
+}
+
 export function groupQuoteCopy(locale: string) {
   return locale === "zh-CN"
-    ? { add: "引用选段", remove: "移除引文", me: "我", limit: "引文和正文合计不能超过 8000 个字符" }
-    : { add: "Quote selection", remove: "Remove quote", me: "Me", limit: "Quotes and message must fit within 8,000 characters" };
+    ? { add: "引用选段", remove: "移除引文", me: "我", limit: "引文和正文合计不能超过 8000 个字符",
+        copy: "复制消息", copied: "已复制", copyFailed: "无法复制消息" }
+    : { add: "Quote selection", remove: "Remove quote", me: "Me", limit: "Quotes and message must fit within 8,000 characters",
+        copy: "Copy message", copied: "Copied", copyFailed: "Could not copy message" };
 }

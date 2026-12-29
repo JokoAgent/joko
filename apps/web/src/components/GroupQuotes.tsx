@@ -2,6 +2,19 @@ import { useEffect, useState, type RefObject } from "react";
 import { clipGroupSelection, groupQuoteCopy, parseGroupQuotes, type GroupQuote } from "@joko/contracts";
 import { StreamingMarkdown } from "./Timeline.js";
 import type { Translator } from "./types.js";
+import { Button } from "./ui.js";
+
+export function CopyGroupMessage({ text, locale }: { text: string; locale: string }) {
+  const [receipt, setReceipt] = useState<{ text: string; copied: boolean }>();
+  const labels = groupQuoteCopy(locale);
+  if (!text.trim()) return null;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setReceipt({ text, copied: true }); }
+    catch { setReceipt({ text, copied: false }); }
+  };
+  return <span data-rendered-share-exclude=""><Button type="button" tone="ghost" onClick={() => { void copy(); }}>{labels.copy}</Button>
+    {receipt?.text === text && <small role="status">{receipt.copied ? labels.copied : labels.copyFailed}</small>}</span>;
+}
 
 function rangeText(range: Range) {
   const part = range.cloneContents();

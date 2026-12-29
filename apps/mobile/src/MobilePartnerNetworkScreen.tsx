@@ -33,7 +33,7 @@ import { MobilePartnerNetworkInvite, MobilePartnerNetworkInviteSettings } from "
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import type { MobileComposerImageEditorSession } from "./mobile-composer-image-editor";
-import { MobileGroupQuoteAction, MobileGroupQuotes } from "./MobileGroupQuotes";
+import { MobileCopyGroupMessage, MobileGroupQuoteAction, MobileGroupQuotes } from "./MobileGroupQuotes";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-failures";
@@ -1082,6 +1082,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
+              {room && foreground && <MobileCopyGroupMessage text={contract.partnerNetworkMessageCopyText(room, item)} colors={colors} locale={locale} />}
               {!topic.post && (!thread || room?.supportsTopicReplyRules) && canSend && button(m.quote, () => quoteMessage(item), busy || topic.blocked)}
               {canSend && button(m.reaction, () => setReactionPicker(open => open === item.id ? "" : item.id))}</View>
             {canSend && reactionPicker === item.id && <View style={styles.actions}>{(fullPicker ? contract.partnerNetworkReactionChoices : recents?.choices ?? contract.partnerNetworkReactionChoices.slice(0, 6)).map(emoji =>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, Text, View } from "react-native";
 import { clipGroupSelection, groupQuoteCopy, type GroupQuote } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -8,6 +8,34 @@ import { MobileQuoteSelectionSheet } from "./MobileQuoteSelectionSheet";
 interface Appearance {
   colors: MobilePartnersColors;
   locale: MobileSupportedLocale;
+}
+
+export function MobileCopyGroupMessage({ text, colors, locale }: Appearance & { text: string }) {
+  const [receipt, setReceipt] = useState<{ text: string; copied: boolean }>();
+  const pending = useRef<object | undefined>(undefined);
+  useLayoutEffect(() => () => { pending.current = undefined; }, [text]);
+  const labels = groupQuoteCopy(locale);
+  if (!text.trim()) return null;
+  const copy = async () => {
+    if (AppState.currentState !== "active") return;
+    const request = pending.current = {};
+    try {
+      const clipboard = await import("expo-clipboard");
+      if (pending.current !== request || AppState.currentState !== "active") return;
+      const copied = await clipboard.setStringAsync(text);
+      if (pending.current === request) setReceipt({ text, copied });
+    }
+    catch { if (pending.current === request) setReceipt({ text, copied: false }); }
+  };
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityLabel={labels.copy} onPress={() => { void copy(); }}
+      style={{ minHeight: 44, paddingHorizontal: 8, justifyContent: "center" }}>
+      <Text style={{ color: colors.muted }}>{labels.copy}</Text>
+    </Pressable>
+    {receipt?.text === text && <Text accessibilityLiveRegion="polite" style={{ color: receipt.copied ? colors.muted : colors.negative }}>
+      {receipt.copied ? labels.copied : labels.copyFailed}
+    </Text>}
+  </View>;
 }
 
 export function MobileGroupQuoteAction({ text, author, colors, locale, onQuote }: Appearance & {

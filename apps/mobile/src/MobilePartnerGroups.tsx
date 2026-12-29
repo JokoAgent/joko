@@ -24,7 +24,7 @@ import type { MobileComposerImageEditorSession } from "./mobile-composer-image-e
 import { MobileImageLightbox } from "./MobileImageLightbox";
 import { MobileGroupAttachments } from "./MobileGroupAttachments";
 import { MobileComposerRichInput, type MobileComposerRichInputHandle } from "./MobileComposerRichInput";
-import { MobileGroupQuoteAction, MobileGroupQuotes } from "./MobileGroupQuotes";
+import { MobileCopyGroupMessage, MobileGroupQuoteAction, MobileGroupQuotes } from "./MobileGroupQuotes";
 import { plainTextMobileComposerDraft, replaceMobileComposerRange, type MobileComposerSelection } from "./mobile-composer-document";
 import type { GroupShareStore } from "./use-incoming-group-draft";
 import { useIncomingGroupDraft } from "./use-incoming-group-draft";
@@ -253,7 +253,7 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
     <MobileGroupQuotes quotes={quotes} colors={colors} locale={locale} />
     {!!body && <View style={[styles.userBubble, { borderColor: colors.border, backgroundColor: colors.wallpaper?.raisedSurface ?? colors.surface }]}><Text selectable style={[styles.body, { color: colors.ink }]}>{wire.splitPartnerGroupMentionSegments(body, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <Text key={index} style={{ backgroundColor: colors.wallpaper?.raisedBrand ?? colors.brandBackground, fontWeight: "500" }}>{segment.text}</Text> : segment.text)}</Text></View>}
-    {quoteAction}
+    <View style={styles.choices}>{quoteAction}<MobileCopyGroupMessage text={wire.groupMessageCopyText(message.content, true)} colors={colors} locale={locale} /></View>
   </View></View>;
   const avatar = <MobilePartnerAvatar closeUp preset={author?.avatar} fallbackName={member?.name} partner={author} colors={colors} size={28} />;
   const mention = member && onMention ? () => onMention(member.partnerId) : undefined;
@@ -263,7 +263,7 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
     {!continued && <View style={styles.authorRow}><Text style={[styles.authorName, { color: colors.ink }]}>{isPlan ? plan!.organizerName : message.authorName}</Text>{isPlan && <View style={[styles.organizerBadge, { backgroundColor: colors.brandBackground }]}><Text style={[styles.organizerText, { color: colors.muted }]}>{m.organizer}</Text></View>}</View>}
     {isPlan ? <MobileGroupPlan plan={plan!} view={view} group={group} partners={partners} colors={colors} locale={locale} /> : !!message.content && <MobileMarkdownMessage text={message.content} colors={colors} locale={locale} ownerKey={`${view.api.ownerKey}:${group.id}`} messageId={message.id} answerStateKey={`${view.api.ownerKey}:${group.id}:${message.id}`} />}
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
-    {quoteAction}
+    <View style={styles.choices}>{quoteAction}{!isPlan && <MobileCopyGroupMessage text={message.content} colors={colors} locale={locale} />}</View>
     {message.files.length > 0 && <View style={styles.choices}>{message.files.map(path => <Pressable key={path} accessibilityRole="button" accessibilityLabel={path} onPress={() => Alert.alert(path, m.readOnlyFiles)} style={[styles.fileChip, { borderColor: colors.border, backgroundColor: colors.wallpaper?.raisedBackground ?? colors.surface }]}><MobileGroupIcon name="file" color={colors.muted} size={13} /><Text numberOfLines={1} style={[styles.caption, { color: colors.ink }]}>{path.split(/[\\/]/u).at(-1)}</Text></Pressable>)}</View>}
     </View>
   </View>;

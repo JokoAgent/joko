@@ -1103,6 +1103,18 @@ it("restores an unknown native send after reconnect and explicitly retries its o
   await click("Retry"); expect(f.send).toHaveBeenCalledTimes(2); expect(f.send.mock.calls[1]![0]).toEqual(original); expect(f.rows).toHaveLength(1);
 });
 
+it("copies visible human excerpts and their body on the phone and reports a refused clipboard write", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "message", authorId: f.room.selfId, sequence: 1n,
+    text: contract.formatGroupQuotes([{ author: "Nova", text: "@Everyone" }], "Check") }));
+  const { container } = await mount(f); await click(f.room.name);
+  copyInvitation.mockClear(); copyInvitation.mockResolvedValueOnce(false);
+  await click("Copy message"); expect(container.textContent).toContain("Could not copy message");
+  await click("Copy message"); expect(container.textContent).toContain("Copied");
+  expect(copyInvitation.mock.calls).toEqual([["Nova: @Everyone\n\nCheck"], ["Nova: @Everyone\n\nCheck"]]);
+  copyInvitation.mockClear();
+});
+
 it("selects a native group excerpt without pinging the author or quoted broadcast, removes it and retries only the original send", async () => {
   const f = fixture();
   f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "source", authorId: "partner", authorName: "Nova", text: "One @Everyone", sequence: 1n }));

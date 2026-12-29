@@ -14,7 +14,7 @@ import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model
 import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
-import { GroupDraftQuotes, GroupQuotes } from "./GroupQuotes.js";
+import { CopyGroupMessage, GroupDraftQuotes, GroupQuotes } from "./GroupQuotes.js";
 import { StreamingMarkdown, TimelineImageLightbox } from "./Timeline.js";
 import { useTimelineArtifactUrlCache } from "./timeline-artifact-url-cache.js";
 import type { TimelineGalleryImage } from "./timeline-image-gallery.js";
@@ -221,11 +221,13 @@ function GroupMessage({ message, plans, group, partners, view, controller, m, t 
     {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
     <GroupQuotes quotes={quotes} />
     {body && <div className="partner-group-user-bubble" data-group-quote-author={message.authorName || groupWire.groupQuoteCopy(controller.state.effectiveLocale).me}>{groupWire.splitPartnerGroupMentionSegments(body, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <span key={index} className="partner-group-mention">{segment.text}</span> : segment.text)}</div>}
+    <CopyGroupMessage text={groupWire.groupMessageCopyText(message.content, true)} locale={controller.state.effectiveLocale} />
   </div></article>;
   return <article className="partner-group-message is-partner">
     <PartnerAvatar closeUp preset={partner?.avatar} fallbackName={isPlan ? plan!.organizerName : message.authorName} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
       {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <div data-group-quote-author={message.authorName}><StreamingMarkdown text={message.content} streaming={false} t={t} /></div>}
       {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
+      {!isPlan && <CopyGroupMessage text={message.content} locale={controller.state.effectiveLocale} />}
       {message.files.length > 0 && <div className="partner-group-handoffs" aria-label={m.handoff}>{message.files.map(path => <ArtifactDownloadButton key={path} ownerKey={`${view.api.ownerKey}:${message.id}:${path}`} connectionOwner={controller.state.activeProfile} label={path} errorLabel={m.unavailable}
         action={async context => { const blob = await view.api.file(group.id, message.id, path, context.signal); const result = await controller.openArtifactFile(blob.blobId, blob.fileName, Number(blob.byteSize), context);
           if (result.status === "unavailable") return controller.downloadArtifact(blob.blobId, blob.fileName, context); if (result.status !== "opened") throw new Error(m.unavailable); return result; }}><FileText aria-hidden="true" /><span title={path}>{path.split(/[\\/]/u).at(-1)}</span></ArtifactDownloadButton>)}</div>}

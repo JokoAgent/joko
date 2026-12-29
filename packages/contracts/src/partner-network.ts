@@ -3,6 +3,7 @@ import { PartnerNetworkRoomSchema, type InvitePartnerNetworkRequest, type Invite
   type ManagePartnerNetworkRequest, type SendPartnerNetworkRequest, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
+import { groupMessageCopyText } from "./partner-group-quotes.js";
 
 /** Check a membership receipt, never the limited public invitation preview. */
 export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
@@ -251,6 +252,13 @@ export function partnerNetworkMessageBody(message: PartnerNetworkMessage, locale
     return partnerNetworkFailureMessage(message.capabilityNoticeCode, locale);
   }
   return message.task && message.text === `${message.task.title} — ${partnerNetworkTaskStatus(message.task.status, locale)}` ? "" : networkAttachmentMarkdown(message);
+}
+export function partnerNetworkMessageCopyText(room: PartnerNetworkRoom, message: PartnerNetworkMessage): string {
+  if (message.deleted) return "";
+  const source = message.kind === "thread-share" ? message.sharedReply : message;
+  if (!source || source.deleted || message.kind === "thread-share" && (!source.threadRootId || source.id !== message.threadShareId)) return "";
+  // Links to local attachment handlers are presentation-only. The public text holds the original labels.
+  return groupMessageCopyText(source.text, room.members.some(actor => actor.id === source.authorId && actor.kind === "human"));
 }
 export function mergePartnerNetworkPlans(plans: readonly PartnerNetworkPlan[]): PartnerNetworkPlan[] {
   const latest = new Map<string, PartnerNetworkPlan>();
