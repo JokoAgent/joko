@@ -9568,6 +9568,10 @@ describe("SessionHost", () => {
       expect(store.getQueueItem(input.queueItemId).state).toBe("backend_accepted");
     });
 
+  const nativeHandoff = (text: string, sender: string) =>
+    text + '\n\n[Joko] If a reply is needed, use send_to_session with target_session_id="' + sender +
+    '" and optional receipt_status="done", "failed" or "blocked". The dispatcher can already see progress. Do not send acknowledgements or automatically retry.';
+
   it.each(["strict sent", "strict retired", "strict rejected", "strict unknown", "prefer sent", "prefer retired", "prefer rejected", "prefer unknown"] as const)(
     "binds a new task steer to the exact native turn and honors the requested fallback (%s)", async mode => {
       let active: AdapterContext | undefined, captures = 0;
@@ -9612,7 +9616,11 @@ describe("SessionHost", () => {
       await host.currentQueueDrain(sessionId);
       const fallback = !strict && !accepted && !unknown;
       if (fallback) await eventually(() => read()[0]?.state === "completed");
-      expect(sent.filter(text => text === "prompt:new")).toHaveLength(fallback ? 1 : 0);
+      expect(sent).toEqual([
+        ...(mode.endsWith("retired") ? [] : [nativeHandoff("steer:new", senderSessionId)]),
+        ...(fallback ? [nativeHandoff("prompt:new", senderSessionId)] : [])
+      ]);
+      expect(read()[0]?.body.text).toBe("new");
       expect(store.getQueueControl(sessionId).paused).toBe(unknown);
       expect(read()).toHaveLength(1);
     }
@@ -9661,17 +9669,22 @@ describe("SessionHost", () => {
       expect(store.getQueueControl(sessionId).paused).toBe(outcome === "unknown");
       expect(store.getQueueItem(older).state).toBe("accepted");
       expect(store.getQueueItem(running.queueItemId).state).toBe("backend_accepted");
-      expect(sent).toEqual(["retired", "revoked"].includes(outcome) ? [] : ["steer:selected"]);
+      const selectedSteer = nativeHandoff("steer:selected", senderSessionId);
+      expect(sent).toEqual(["retired", "revoked"].includes(outcome) ? [] : [selectedSteer]);
+      expect(item().body.text).toBe("selected");
       await active!.emit({ type: "done", outcome: "completed" });
       if (outcome === "unknown") {
         await host.currentQueueDrain(sessionId);
         expect(item().state).toBe("dispatch_unknown");
         await expect(applyQueueAction(store, host, sessionId, senderSessionId, "", { case: "setPaused", value: false }, () => {}))
           .resolves.toMatchObject({ case: "execution", value: { queuePaused: true, queueBlock: { code: "DISPATCH_UNKNOWN", queueItemId: selected } } });
-        expect(sent).toEqual(["steer:selected"]);
+        expect(sent).toEqual([selectedSteer]);
       } else {
         await eventually(() => item().state === "completed" && store.getQueueItem(older).state === "completed");
-        expect(sent.filter(text => text.startsWith("prompt:"))).toEqual(outcome === "sent" ? ["prompt:older"] : ["prompt:older", "prompt:selected"]);
+        const prompts = outcome === "sent" ? ["prompt:older"] : ["prompt:older", "prompt:selected"];
+        expect(sent.filter(text => text.startsWith("prompt:"))).toEqual(prompts.map(text => nativeHandoff(text, senderSessionId)));
+        expect(store.getQueueItem(older).body.text).toBe("older");
+        expect(item().body.text).toBe("selected");
       }
     }
   );
