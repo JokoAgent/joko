@@ -3,7 +3,11 @@ import {
   type PiManagedModel, type PiModelDiscoveryMetadata, type PiModelMetadataField, type PiSupportedApi
 } from "@joko/adapter-pi";
 import { CODEX_RESPONSES_EFFORTS } from "@joko/adapter-codex/cli-version";
-import { publicModelNativeApi, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel } from "@joko/contracts";
+import {
+  MODEL_EFFORT_ORDER, publicBaseReasoning, publicModelNativeApi, publicPresetLimits, publicProviderCatalogId,
+  publicProviderInterfaces, publicProviderModel, type PublicProviderModelDefaults
+} from "@joko/contracts";
+import { publicModelReferenceForAlias } from "@joko/local-model-runtime";
 
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -20,8 +24,9 @@ export function withPresetCapacity(model: PiManagedModel, presetId: string | und
 /** Project defaults for discovered members of the exact public connection. */
 export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string | undefined, backend: string,
   api: PiSupportedApi | undefined): PiManagedModel {
-  const effective = catalogDefaults(model, endpoint, backend, api);
-  const live = effective.discoveredMetadata;
+  const route = catalogMetadata(model, endpoint, backend, api);
+  const effective = route ? materializeDiscoveredModel(model, route) : model;
+  const live = route ?? model.discoveredMetadata;
   if (backend !== "codex" || (effective.api ?? api) !== "openai-responses"
     || !live?.efforts || live.supportsReasoning === false || live.nativeApi && live.nativeApi !== "openai-responses"
     || effective.metadataOverrides?.includes("thinkingLevelMap")
@@ -36,15 +41,35 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
   };
 }
 
-function catalogDefaults(model: PiManagedModel, endpoint: string | undefined, backend: string,
-  api: PiSupportedApi | undefined): PiManagedModel {
+function resolveReasoning(live: PiModelDiscoveryMetadata,
+  defaults: Pick<PublicProviderModelDefaults, "efforts" | "defaultEffort">): PiModelDiscoveryMetadata {
+  // Some relays advertise only the wire spelling of Off. A real empty list or a
+  // separate capability declaration still controls the offered levels.
+  const noneOnly = !!defaults.efforts?.length && live.reasoningOffEffort === "none"
+    && live.efforts?.length === 0 && live.supportsReasoning === undefined;
+  const efforts = noneOnly ? defaults.efforts : live.efforts ?? defaults.efforts;
+  const intent = defaults.defaultEffort !== undefined ? defaults.defaultEffort : live.defaultEffort;
+  const offered = efforts === undefined ? undefined : MODEL_EFFORT_ORDER.filter(value => efforts.includes(value));
+  const defaultEffort = !intent || offered === undefined || offered.includes(intent) ? intent
+    : offered.filter(value => MODEL_EFFORT_ORDER.indexOf(value) <= MODEL_EFFORT_ORDER.indexOf(intent)).at(-1) ?? offered[0];
+  return { ...live, efforts, defaultEffort, ...(noneOnly && { reasoningOffEffort: undefined }) };
+}
+
+function baseMetadata(model: PiManagedModel): PiModelDiscoveryMetadata {
+  const ref = publicModelReferenceForAlias(model.id);
+  const defaults = ref && publicBaseReasoning(ref);
+  return defaults ? resolveReasoning(model.discoveredMetadata!, defaults) : model.discoveredMetadata!;
+}
+
+function catalogMetadata(model: PiManagedModel, endpoint: string | undefined, backend: string,
+  api: PiSupportedApi | undefined): PiModelDiscoveryMetadata | undefined {
   const live = model.discoveredMetadata;
-  if (live === undefined || endpoint === undefined) return model;
+  if (live === undefined || endpoint === undefined) return undefined;
   const catalog = publicProviderCatalogId(endpoint);
-  if (catalog === undefined) return model;
+  if (catalog === undefined) return undefined;
   const declaration = publicProviderModel(catalog, model.id);
   if (declaration === undefined || declaration.status === "retired"
-    || (backend !== "pi" && !declaration.agents.includes(backend))) return model;
+    || (backend !== "pi" && !declaration.agents.includes(backend))) return undefined;
   const stripTrailingSlash = (value: string): string => {
     let end = value.length;
     while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
@@ -54,18 +79,13 @@ function catalogDefaults(model: PiManagedModel, endpoint: string | undefined, ba
     && stripTrailingSlash(item.baseUrl) === stripTrailingSlash(endpoint));
   const defaults = { ...declaration.baseDefaults, ...declaration.defaults, ...profile?.defaults, ...declaration.perBackend?.[backend] };
   const nativeApi = publicModelNativeApi(catalog, model.id, live.mode ?? defaults.mode);
-  const efforts = live.efforts ?? defaults.efforts;
-  const intent = live.defaultEffort === null || defaults.defaultEffort === undefined ? live.defaultEffort : defaults.defaultEffort;
-  const offered = efforts === undefined ? undefined : thinkingLevels.filter(value => efforts.includes(value));
-  const defaultEffort = !intent || offered === undefined || offered.includes(intent) ? intent
-    : offered.filter(value => thinkingLevels.indexOf(value) <= thinkingLevels.indexOf(intent)).at(-1) ?? offered[0];
   // Pi tracks total API capacity and applies its working budget separately.
   const capacity = catalog === "openai" && backend === "pi"
     ? declaration.baseDefaults.contextWindow ?? defaults.contextWindow : defaults.contextWindow;
   const ceiling = live.contextWindowMax;
   const contextWindow = declaration.forceOverrides?.contextWindow ?? live.contextWindow
     ?? (capacity === undefined || ceiling === undefined ? capacity ?? ceiling : Math.min(capacity, ceiling));
-  return materializeDiscoveredModel(model, {
+  return {
     mode: defaults.mode, name: defaults.name,
     maxOutputTokens: defaults.maxOutputTokens,
     nativeApi: nativeApi === "anthropic-messages" || nativeApi === "openai-responses" || nativeApi === "openai-completions"
@@ -75,12 +95,10 @@ function catalogDefaults(model: PiManagedModel, endpoint: string | undefined, ba
     supportsImages: defaults.supportsImageInput,
     supportsTools: defaults.supportsToolCalls,
     supportsFastMode: defaults.supportsFastMode,
-    ...live,
+    ...resolveReasoning(live, defaults),
     contextWindow,
-    efforts,
-    defaultEffort,
     ...(live.inputModalities === undefined || live.supportsImages !== undefined ? {} : { supportsImages: live.inputModalities.includes("image") })
-  });
+  };
 }
 
 /** Keep facts separate from the values explicitly declared by the owner. */
@@ -129,7 +147,7 @@ export function saveDiscoveredModelConfiguration(current: PiManagedModel | undef
     metadataOverrides: [...privateOverrides, ...editableOverrides] });
 }
 
-export function materializeDiscoveredModel(model: PiManagedModel, metadata = model.discoveredMetadata!): PiManagedModel {
+export function materializeDiscoveredModel(model: PiManagedModel, metadata = baseMetadata(model)): PiManagedModel {
   const live = model.discoveredMetadata!;
   const overrides = new Set(model.metadataOverrides);
   const user = Object.fromEntries(PI_MODEL_METADATA_FIELDS.filter(field => overrides.has(field)).map(field => [field, model[field]]));

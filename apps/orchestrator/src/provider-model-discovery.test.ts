@@ -170,6 +170,54 @@ describe("Provider model discovery", () => {
       .toMatchObject({ complete: false });
   });
 
+  it.each(["pi", "claude-code", "codex"])("resolves none-only reasoning against the exact public identity for %s", backend => {
+    const api = backend === "claude-code" ? "anthropic-messages" : "openai-responses";
+    const baseUrl = "https://custom.example/v1";
+    const id = "gpt-6.3-astra";
+    const read = (modelId: string, levels: string[], fields: Record<string, unknown> = {}) => {
+      const live = parseProviderModels({ data: [{ id: modelId, default_reasoning_level: "none",
+        supported_reasoning_levels: levels.map(effort => ({ effort })), ...fields }] })[0]!.metadata!;
+      return refreshDiscoveredModel({ id: modelId, metadataOverrides: [],
+        discoveredMetadata: { efforts: [], defaultEffort: null } }, live);
+    };
+    const visible = (model: ReturnType<typeof read>) => {
+      const resolved = publicDiscoveryDefaults(model, baseUrl, backend, api);
+      return piProviderModel({ id: "relay", api, baseUrl, models: [resolved] },
+        resolved, backend === "pi" ? undefined : api);
+    };
+    for (const modelId of [id, "openai/" + id]) for (const levels of [["none"], ["none", "future"]]) {
+      const found = read(modelId, levels);
+      expect(found.discoveredMetadata).toEqual({ efforts: [], defaultEffort: null, reasoningOffEffort: "none" });
+      expect(visible(found)).toMatchObject({ thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "high", contextWindow: 128_000, maxOutputTokens: 16_384 });
+      expect(found.referenceApi).toBeUndefined();
+      expect(found.supportsFastMode).toBeUndefined();
+      expect(found.cost).toBeUndefined();
+      const saved = saveDiscoveredModelConfiguration(found, { id: modelId, name: "Pinned", metadataOverrides: ["name"] });
+      expect(visible(saved)).toMatchObject({ displayName: "Pinned", defaultEffort: "high" });
+      expect(visible(saveDiscoveredModelConfiguration(found, {
+        id: modelId, reasoning: false, metadataOverrides: ["reasoning"]
+      })).thinkingLevels).toEqual([]);
+      expect(visible(saveDiscoveredModelConfiguration(found, {
+        id: modelId, thinkingLevelMap: Object.fromEntries(["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(key => [key, null])),
+        metadataOverrides: ["thinkingLevelMap"]
+      })).thinkingLevels).toEqual([]);
+    }
+    for (const found of [read("unknown", ["none"]), read("private/" + id, ["none"]), read(id, []),
+      read(id, ["none"], { supportsReasoning: false }), read(id, ["none"], { reasoning: false })]) {
+      expect(visible(found).thinkingLevels).toEqual([]);
+      expect(visible(found).defaultEffort).toBeUndefined();
+    }
+    expect(visible(read(id, ["none", "low", "high"]))).toMatchObject({ thinkingLevels: ["low", "high"], defaultEffort: "high" });
+    expect(visible(read(id, ["low", "medium", "xhigh"])).defaultEffort).toBe("medium");
+    expect(visible(read("qwen/qwen3.8-flash-next", ["none"]))).toMatchObject({
+      thinkingLevels: ["low", "medium", "xhigh"], defaultEffort: "medium"
+    });
+    const official = publicDiscoveryDefaults(read(id, ["none"]), "https://api.openai.com/v1", backend, api);
+    expect(official).toMatchObject({ reasoning: true, defaultEffort: "high" });
+    expect(official.thinkingLevelMap?.ultra).toBe(backend === "codex" ? "ultra" : undefined);
+  });
+
   it("imports reasoning_levels without turning unknown or partial lists into an explicit withdrawal", () => {
     const read = (fields: Record<string, unknown>, url?: string) =>
       parseProviderModels({ data: [{ id: "learned", reasoning_levels: ["ultra"], ...fields }] }, url)[0]!.metadata;

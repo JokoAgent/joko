@@ -1042,6 +1042,42 @@ describe("ProviderCatalogManager", () => {
     } finally { store.close(); }
   });
 
+  it("keeps a none-only report distinct from withdrawal and manual overrides across catalog reopen", async () => {
+    const { store, credentials } = await fixture();
+    const open = () => {
+      const catalog = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      catalog.initialize();
+      return catalog;
+    };
+    const catalog = open();
+    const id = "gpt-6.3-astra", disabled = "openai/" + id, privateId = "private/" + id;
+    await catalog.upsert({ backendId: "codex", credentialOrigin: "http://127.0.0.1:11434", displayName: "Local", enabled: true,
+      kind: "local_keyless", credentialBindings: {}, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+      provider: { id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-responses", keyless: true,
+        models: [{ id }, { id: disabled, reasoning: false }, { id: privateId }] } });
+    const refresh = (owner: ProviderCatalogManager, efforts: string[]) =>
+      owner.discoverProviderModels("codex", "local", (async () => Response.json({
+        data: [id, disabled, privateId].map(key => ({ id: key, default_reasoning_level: "none",
+          supported_reasoning_levels: efforts.map(effort => ({ effort })) }))
+      })) as typeof fetch);
+    await refresh(catalog, ["none", "future"]);
+    const reopened = open();
+    const read = (owner: ProviderCatalogManager, key: string) => owner.resolveSessionModel("codex", "local", key);
+    expect(read(reopened, id)).toMatchObject({ reasoning: true, defaultEffort: "high",
+      thinkingLevelMap: { low: "low", max: "max" },
+      discoveredMetadata: { efforts: [], defaultEffort: null, reasoningOffEffort: "none" } });
+    expect(read(reopened, id)?.thinkingLevelMap?.ultra).toBeUndefined();
+    expect(read(reopened, disabled)?.reasoning).toBe(false);
+    expect(read(reopened, privateId)?.reasoning).toBe(false);
+    await refresh(reopened, []);
+    const withdrawn = open();
+    expect(read(withdrawn, id)?.reasoning).toBe(false);
+    expect(read(withdrawn, id)?.defaultEffort).toBeUndefined();
+    expect(read(withdrawn, id)?.discoveredMetadata?.reasoningOffEffort).toBeUndefined();
+    await refresh(withdrawn, ["none", "low", "medium"]);
+    expect(read(open(), id)).toMatchObject({ defaultEffort: "medium", thinkingLevelMap: { low: "low", high: null } });
+  });
+
   it("retains discovered persistent effort only for its Codex Responses route across catalog reopen and retirement", async () => {
     const { store, credentials } = await fixture();
     const open = () => {

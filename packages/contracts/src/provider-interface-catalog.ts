@@ -873,3 +873,27 @@ const publicModelRoutes: readonly PublicModelRoute[] = [
   {"providerId":"longcat","modelId":"LongCat-2.5","agents":["claude-code","codex"],"nativeApi":"openai-completions","baseDefaults":{},"defaults":{"name":"LongCat-2.5"}},
   {"providerId":"longcat","modelId":"LongCat-2.0","agents":["claude-code","codex"],"nativeApi":"openai-completions","baseDefaults":{},"defaults":{"name":"LongCat-2.0"}}
 ];
+
+type PublicReasoning = Pick<PublicProviderModelDefaults, "efforts" | "defaultEffort">;
+// Entries without a Provider route still have public reasoning settings.
+const baseReasoningByRef = new Map<string, PublicReasoning>([
+  ["bytedance-seed/seed-2.1-pro", { efforts: ["minimal", "low", "medium", "high"], defaultEffort: "high" }],
+  ["qwen/qwen3.8-max-preview", { efforts: ["low", "high", "xhigh"], defaultEffort: "high" }],
+  ["deepseek/deepseek-v4-flash", { efforts: ["low", "high", "max"], defaultEffort: "high" }],
+  ["qwen/qwen3.8-27b", { efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" }],
+  ["tencent/hy3", { efforts: ["low", "medium", "high"], defaultEffort: "high" }],
+  ["tencent/hy4", { efforts: ["high"], defaultEffort: "high" }],
+  ["tencent/hy4-flash", { efforts: ["high"], defaultEffort: "high" }],
+  ["qwen/qwen3.8-flash-next", { efforts: ["low", "medium", "xhigh"], defaultEffort: "medium" }],
+  ["qwen/qwen4-35b-a3b", { efforts: ["low", "high", "xhigh"], defaultEffort: "high" }],
+  ["meta/muse-wonder-1.0", { efforts: ["minimal", "low", "medium", "high", "xhigh", "max"], defaultEffort: "high" }],
+  ["meta/muse-ember-1.0", { efforts: ["minimal", "low", "medium", "high", "xhigh", "max"], defaultEffort: "high" }],
+  ["meta/muse-ember-1.1", { efforts: ["minimal", "low", "medium", "high", "xhigh", "max"], defaultEffort: "high" }]
+]);
+for (const { modelRef, baseDefaults: { efforts, defaultEffort } } of publicModelRoutes) {
+  if (modelRef && efforts?.length) baseReasoningByRef.set(modelRef, { efforts, defaultEffort });
+}
+
+export function publicBaseReasoning(modelRef: string): PublicReasoning | undefined {
+  return baseReasoningByRef.get(modelRef);
+}
