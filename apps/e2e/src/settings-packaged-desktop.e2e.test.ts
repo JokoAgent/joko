@@ -28,6 +28,8 @@ import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom,
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
 import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
+import { createE2eClients } from "./connect-clients.js";
+import { verifyPackagedPluginAppearance } from "./packaged-plugin-appearance.js";
 import { verifyPackagedProviderSharing } from "./packaged-provider-sharing.js";
 import { verifyPackagedAttachment } from "./packaged-attachment.js";
 import { verifyRecordingAudio, withX11AudioLab } from "./x11-recording-audio-fixture.js";
@@ -220,6 +222,20 @@ async function managedOwner(page: Page) {
   if (!connectionId) throw new Error("The managed connection has no original owner.");
   return { connection, authKey, transport, connectionId };
 }
+
+packagedIt("restores only the approved plugin wallpaper after cold launch and retires its file and hidden regions on disable",
+  { timeout: 180_000 }, async () => {
+    const profile = await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
+    profileDirectory = profile;
+    await verifyPackagedPluginAppearance(profile, async () => {
+      const { application } = await launchSettingsDesktop(profile, undefined, true);
+      const page = await application.firstWindow();
+      const { connection, authKey, connectionId } = await managedOwner(page);
+      await connectManagedDesktop(page, connection.profileId);
+      return { page, origin: connection.origin, owner: { authKey, connectionId, deviceId: connection.deviceId,
+        clients: createE2eClients(connection.origin, authKey) } };
+    }, () => closeDesktop(false, "quit"));
+  });
 
 packagedIt("keeps local Provider notes separate and exports only the original managed roster after picker confirmation",
   { timeout: 170_000 }, async () => {
@@ -2370,16 +2386,16 @@ async function personalized(page: Page, prompt: string, fade: boolean, rail: boo
   }
 }
 
-async function closeDesktop(afterFailure = false): Promise<void> {
+async function closeDesktop(afterFailure = false, shutdown: "exit" | "quit" = "exit"): Promise<void> {
   if (process.platform !== "win32" && desktop !== undefined) {
     const child = desktop.process();
     if (child.exitCode === null && child.signalCode === null) {
       await Promise.all([
         desktop.waitForEvent("close", { timeout: 30_000 }),
-        desktop.evaluate(({ app }, launchedPid) => {
+        desktop.evaluate(({ app }, { launchedPid, shutdown }) => {
           if (process.pid !== launchedPid) throw new Error("Settings Desktop cleanup refused a different process.");
-          setTimeout(() => app.exit(0), 50);
-        }, child.pid)
+          setTimeout(() => { if (shutdown === "quit") app.quit(); else app.exit(0); }, 50);
+        }, { launchedPid: child.pid, shutdown })
       ]);
     }
     desktop = undefined;

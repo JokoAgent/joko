@@ -1,13 +1,11 @@
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { create } from "@bufbuild/protobuf";
-import { ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, WorkspaceKind } from "@joko/contracts";
 import type { ElectronApplication, Page } from "playwright-core";
 import { expect } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
 import { waitFor } from "./fixture.js";
-import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { openPackagedPluginTask } from "./packaged-extension-task.js";
 
 type FormResult = { ok: boolean; outcome?: string; errorCode?: string; values?: Record<string, unknown> };
 const frame = "iframe.extension-main-view-page__frame";
@@ -45,22 +43,7 @@ export async function exercisePackagedExtensionForms(application: ElectronApplic
   await writeLibraryPackageCatalog(catalogDirectory, { desktopForms: true });
   const extension = await installLibraryExtension({ catalogDirectory }, owner);
   expect(extension.permissions).toContainEqual(expect.objectContaining({ permissionId: "extension-form", granted: true }));
-  const providerId = "packaged-form-model", modelId = "form-model", backendId = "pi";
-  const provider = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload: { case: "upsertProvider",
-    value: { provider: { providerId, displayName: "Form receiver", enabled: true, kind: ProviderKind.CUSTOM_ENDPOINT, version: { revision: { value: 0n } },
-      runtimes: [{ backendId, apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS, endpoint, keyless: true,
-        models: [{ modelId, displayName: "Form receiver", inputModalities: [ModelInputModality.TEXT], contextWindowTokens: 32_000n, maximumOutputTokens: 4096n }] }] } }
-  } }));
-  expect(provider.state, provider.error?.message).toBe(OperationState.SUCCEEDED);
-  const target = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload: { case: "createTarget", value: {
-    backendId, displayName: "Form receiver", workspace: { kind: WorkspaceKind.MANAGED_DIALOGUE, createIfMissing: true }
-  } } }));
-  if (target.result?.payload.case !== "target") throw new Error(target.error?.message || "The form receiver project was not created.");
-  const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
-    backendId, providerId, modelId, targetId: target.result.payload.value.targetId, displayName: "Receiving form window"
-  })));
-  await main.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, sessionId);
-  await main.locator('.timeline[data-timeline-session-id="' + sessionId + '"]').waitFor();
+  const sessionId = await openPackagedPluginTask(main, owner, endpoint, "Receiving form window");
   // Keep the installed plugin in its single main view. The separately owned task
   // document receives the form while the originating plugin continues waiting.
   await main.locator('.session-header-menu > summary[aria-haspopup="menu"]').click();

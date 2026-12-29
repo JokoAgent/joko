@@ -53,7 +53,8 @@ describe("mounted Extension Library main-view bridge", () => {
   });
 
   const mountPlugin = async (targetCase: "views" | "pages" | "composer" | "review" | "visibility" | "appearance") => {
-    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, hostAppearance: targetCase === "appearance", webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, ...(targetCase === "appearance" && { hostAppearance: "fonts" }),
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
       externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE") });
     const owner = await fixture.pair("Plugin control owner");
     const installed = await installLibraryExtension(fixture, owner);
@@ -754,7 +755,7 @@ describe("mounted Extension Library main-view bridge", () => {
 
   async function installPiHostViews(pi: RealPiSystemFixture, reading = false, liveStatus: boolean | "remote" = false) {
     const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading, liveStatus: !!liveStatus, remoteStatus: liveStatus === "remote" });
+    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, ...(reading && { hostAppearance: "fonts" }), liveStatus: !!liveStatus, remoteStatus: liveStatus === "remote" });
     const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
     const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
       const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));

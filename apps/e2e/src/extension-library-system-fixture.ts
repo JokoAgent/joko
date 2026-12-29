@@ -30,7 +30,7 @@ export const LIBRARY_EXTENSION_LABEL = "Library Surface";
 export interface ExtensionLibrarySystemFixtureOptions {
   readonly desktopForms?: boolean;
   readonly hostUi?: boolean;
-  readonly hostAppearance?: boolean;
+  readonly hostAppearance?: "fonts" | "wallpaper";
   readonly liveScreens?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
@@ -308,7 +308,11 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
     mkdir(join(packageDirectory, "extensions"), { recursive: true }),
     mkdir(viewDirectory, { recursive: true })
   ]);
-  if (options.hostAppearance) {
+  if (options.hostAppearance === "wallpaper") {
+    await writeFile(join(packageDirectory, "poster.png"),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+  }
+  if (options.hostAppearance === "fonts") {
     const face = process.platform === "win32" ? join(process.env["WINDIR"]!, "Fonts", "arial.ttf")
       : process.platform === "darwin" ? "/System/Library/Fonts/Supplemental/Arial.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
     await copyFile(face, join(packageDirectory, "reading.ttf"));
@@ -343,7 +347,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context", "draft", "visibility", ...(options.remoteStatus ? ["history"] : [])],
-              ...(options.hostAppearance && { appearance: {
+              ...(options.hostAppearance === "wallpaper" && { appearance: {
+                fields: ["wallpaper"], resources: [{ id: "poster", kind: "image", path: "poster.png" }]
+              } }),
+              ...(options.hostAppearance === "fonts" && { appearance: {
                 fields: ["uiFont", "codeFont", "bodyFont", "reading"],
                 resources: [{ id: "reading", kind: "font", path: "reading.ttf" }, { id: "broken", kind: "font", path: "view/app.js" }]
               } }),
