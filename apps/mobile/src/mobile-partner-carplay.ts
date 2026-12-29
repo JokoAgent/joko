@@ -17,7 +17,8 @@ export class MobilePartnerCarPlay {
   #port?: MobilePartnerVoiceTransport;
   #partners: readonly VoicePartner[] = [];
   #selected = "";
-  #reason = "connecting";
+  #rosterReason = "connecting";
+  #actionReason?: string;
   #scope = "";
   #renderVersion = 0;
   #subscriptions: { remove(): void }[] = [];
@@ -78,7 +79,8 @@ export class MobilePartnerCarPlay {
     const epoch = ++this.#epoch, request = new AbortController();
     this.#request = request;
     const current = () => this.#epoch === epoch && !request.signal.aborted && this.connected && !this.#closed;
-    this.#reason = "connecting";
+    this.#actionReason = undefined;
+    this.#rosterReason = "connecting";
     try {
       // Attach before awaiting the Keychain so an unpaired or locked cold launch can give a reason and accept Retry.
       if (!this.#scope) { this.#scope = this.id + "/" + epoch; await this.native.attach(this.#scope); }
@@ -86,7 +88,7 @@ export class MobilePartnerCarPlay {
       const unlocked = await this.native.prepareConnectionCredentials();
       if (!current()) return;
       if (!unlocked) {
-        this.#reason = "unlock"; this.#partners = []; this.#selected = ""; this.#port = undefined;
+        this.#rosterReason = "unlock"; this.#partners = []; this.#selected = ""; this.#port = undefined;
         await this.#render(); return;
       }
       const port = await this.resolve(() => this.connected, request.signal);
@@ -98,17 +100,17 @@ export class MobilePartnerCarPlay {
         if (!current()) return;
       }
       this.#port = port;
-      if (!port) { this.#reason = "signIn"; await this.#render(); return; }
+      if (!port) { this.#rosterReason = "signIn"; await this.#render(); return; }
       this.#tasks = new MobileCarPlayTasks(port, this.native, this.#scope, epoch, async reason => {
         if (!current()) return;
-        if (reason !== undefined) this.#reason = reason;
+        this.#actionReason = reason;
         await this.#render();
       }, task => {
         const partner = this.voice.state.partner;
         if (current() && partner?.sessionId === task.sessionId && partner.generation === task.sessionGeneration
           && partner.carPlay && (task.phoneOnly || partner.carPlay.recentTask && task.listenOnly)
           && this.voice.ownerKey === port.ownerKey) {
-          this.#reason = task.phoneOnly ? "phoneOnly" : "unavailableTask";
+          this.#actionReason = task.phoneOnly ? "phoneOnly" : "unavailableTask";
           this.voice.clear();
         }
       }, () => this.#busy() || this.#starting !== undefined);
@@ -126,12 +128,13 @@ export class MobilePartnerCarPlay {
         await this.voice.prepare(port, { ...selected, carPlay: { recentTask: false, voicePartnerId: selected.id } }, true);
       }
       if (!current()) return;
-      this.#reason = selected ? "" : "noCompanions";
+      this.#rosterReason = selected ? "" : "noCompanions";
     } catch (error) {
       if (!current()) return;
       this.#partners = []; this.#selected = "";
-      this.#reason = error instanceof MobilePartnerVoiceAccessError ? error.reason : "connectionFailed";
+      this.#rosterReason = error instanceof MobilePartnerVoiceAccessError ? error.reason : "connectionFailed";
       if (error instanceof MobilePartnerVoiceAccessError) {
+        this.#actionReason = undefined;
         const owner = this.#port?.ownerKey;
         this.#stopTasks(); request.abort(); this.#port = undefined;
         if (owner && this.voice.ownerKey === owner) this.voice.clear();
@@ -172,7 +175,7 @@ export class MobilePartnerCarPlay {
     const taskId = action.startsWith("resume:") ? action.slice(7) : undefined;
     const task = taskId ? this.#tasks?.task(taskId, false) : undefined;
     if (taskId !== undefined && !task) {
-      this.#reason = this.#tasks?.rejection(taskId) ?? "unavailableTask";
+      this.#actionReason = this.#tasks?.rejection(taskId) ?? "unavailableTask";
       await this.#render(); return;
     }
     const partner = this.#partners.find(row => row.id === (selecting ? action.slice(7) : this.#selected));
@@ -183,27 +186,27 @@ export class MobilePartnerCarPlay {
     };
     this.#starting = target;
     this.#selected = partner.id;
-    this.#reason = "";
+    this.#actionReason = undefined;
     try {
       if (!selecting && !await this.native.microphoneGranted()) {
-        if (this.#starting === target) this.#reason = "microphone";
+        if (this.#starting === target) this.#actionReason = "microphone";
         return;
       }
       if (!this.#foreground || this.#port !== port || this.#starting !== target || this.#busy()) return;
-      if (taskId && !this.#tasks?.task(taskId, false)) { this.#reason = this.#tasks?.rejection(taskId) ?? "unavailableTask"; return; }
+      if (taskId && !this.#tasks?.task(taskId, false)) { this.#actionReason = this.#tasks?.rejection(taskId) ?? "unavailableTask"; return; }
       port.assertCurrent();
       await this.voice.prepare(port, target, true);
       if (!this.#foreground || this.#port !== port || this.#starting !== target || this.voice.state.partner !== target) return;
       if (selecting) {
         try { await this.selection?.save(port.ownerKey, partner.id); }
-        catch { if (this.#starting === target) this.#reason = "saveFailed"; }
+        catch { if (this.#starting === target) this.#actionReason = "saveFailed"; }
       } else {
-        if (taskId && !this.#tasks?.task(taskId, false)) { this.#reason = "unavailableTask"; return; }
-        if (!this.voice.state.selection) { this.#reason = "configureVoice"; return; }
+        if (taskId && !this.#tasks?.task(taskId, false)) { this.#actionReason = this.#tasks?.rejection(taskId) ?? "unavailableTask"; return; }
+        if (!this.voice.state.selection) { this.#actionReason = "configureVoice"; return; }
         await this.voice.start(true);
       }
     } catch (error) {
-      if (this.#starting === target) this.#reason = error instanceof MobilePartnerVoiceAccessError
+      if (this.#starting === target) this.#actionReason = error instanceof MobilePartnerVoiceAccessError
         ? error.reason : task ? "unavailableTask" : "voiceFailed";
     } finally {
       if (this.#starting === target) { this.#starting = undefined; await this.#render(); }
@@ -218,7 +221,7 @@ export class MobilePartnerCarPlay {
     const partner = active ? state.partner : undefined;
     const selected = partner?.id ?? this.#selected;
     const partners = partner && !this.#partners.some(row => row.id === partner.id) ? [...this.#partners, partner] : this.#partners;
-    let reason = active || reading ? "" : this.#reason;
+    let reason = active || reading ? "" : this.#actionReason ?? this.#rosterReason;
     if (!active && !reading && !reason && (!own && state.phase !== "ended" || !state.selection)) reason = state.phase === "error" ? "voiceFailed" : "configureVoice";
     if (!reading && !reason && state.phase === "error" && state.partner?.id === this.#selected) reason = /permission/i.test(state.error ?? "") ? "microphone" : "voiceFailed";
     const phase = reading ?? (reason ? "unavailable" : state.phase === "speaking" || state.phase === "listening" ? state.phase :

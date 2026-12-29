@@ -34,7 +34,7 @@ function fixture() {
   const requests = (action: Action): Request[] => control.mock.calls.map(args => args[1]).filter(item => item.action === action);
   return { voice, audio, call, port, control, requests, send: (bytes: Uint8Array) => send(bytes), read: (fields: Fields) => deliver(fields) };
 }
-async function carScene() {
+async function carScene(roster: "ready" | "noCompanions" | "connectionFailed" = "ready") {
   const f = fixture();
   const task = create(CarPlayTaskSchema, { sessionId: "original-local-task", sessionGeneration: 6n, revision: 3n, title: "Short title" });
   const listeners = new Map<string, (event: any) => void>();
@@ -43,7 +43,10 @@ async function carScene() {
   const read = vi.fn(async (_item: CarPlayTask, _signal: AbortSignal) => "Ready to review.");
   const port: MobilePartnerVoiceTransport = {
     ...f.port,
-    list: async () => [{ ...partner, hostName: "Computer", hostOnline: true }],
+    list: async () => {
+      if (roster === "connectionFailed") throw new Error("Offline");
+      return roster === "noCompanions" ? [] : [{ ...partner, hostName: "Computer", hostOnline: true }];
+    },
     async *watchCarPlayTasks(signal) {
       try {
         yield latest;
@@ -72,7 +75,8 @@ async function carScene() {
   const bridge = new MobilePartnerCarPlay(native as CarPlayBinding, f.voice, async () => port, () => false, "scene");
   await bridge.mount();
   await vi.waitFor(() => {
-    expect(native.update).toHaveBeenLastCalledWith(scope, "ready");
+    expect(native.update).toHaveBeenLastCalledWith(scope, roster === "ready" ? "ready" : "unavailable");
+    expect(native.configure.mock.calls.at(-1)?.[3]).toBe(roster === "ready" ? "" : roster);
     expect(native.setRecent).toHaveBeenCalledOnce();
   });
   const rows = () => native.setRecent.mock.calls.at(-1)![1];
@@ -84,6 +88,25 @@ async function carScene() {
 }
 
 describe("paired car task scene", () => {
+  it.each(["ready", "noCompanions", "connectionFailed"] as const)(
+    "restores the original %s roster after a successful read supersedes a missing result",
+    async roster => {
+      const f = await carScene(roster);
+      try {
+        f.read.mockResolvedValueOnce("");
+        f.command("read:" + f.id);
+        await vi.waitFor(() => expect(f.native.configure.mock.calls.at(-1)?.[3]).toBe("noResult"));
+        f.command("read:" + f.id);
+        await vi.waitFor(() => expect(f.native.speak).toHaveBeenCalledOnce());
+        f.command("readFinished:" + f.native.speak.mock.calls[0]![2]);
+        await vi.waitFor(() => expect(f.native.update).toHaveBeenLastCalledWith(f.scope(), roster === "ready" ? "ready" : "unavailable"));
+        expect(f.native.configure.mock.calls.at(-1)?.[3]).toBe(roster === "ready" ? "" : roster);
+        expect(f.native.microphoneGranted).not.toHaveBeenCalled();
+        expect(f.requests(Action.START)).toHaveLength(0);
+      } finally { f.bridge.dispose(); }
+    }
+  );
+
   it("only sends compact rows and speaks on demand without microphone, draft, handoff or transcript", async () => {
     const f = await carScene();
     try {
