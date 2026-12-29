@@ -253,6 +253,33 @@ it("rechecks the selected account after native verification and keeps other acco
   } finally { await close(); }
 });
 
+it("keeps the plugin group continuation reserve on the tightest window and rechecks the bound account before dispatch", async () => {
+  const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
+  const sibling = "account-" + "7".repeat(32);
+  request.mockImplementation(async (method, params): ReturnType<ExtensionEngineAccountWorker["request"]> => {
+    if (typeof params !== "object" || Array.isArray(params)) throw Error("Missing account parameters.");
+    if (method === "accountStatus") return status(params.accountDir ? "Sibling" : "Original");
+    return { updatedAt: Date.now(), windows: [
+      { label: "Week", remainingPercent: 99, windowMinutes: 10_080 },
+      { label: "Day", remainingPercent: params.accountDir ? 31 : 30, models: ["alpha"], windowMinutes: 300 },
+      { label: "Other", remainingPercent: 0, models: ["beta"], windowMinutes: 300 }
+    ] };
+  });
+  try {
+    pool.save([{ id: "default", paused: false }, { id: sibling, paused: false }], { strategy: "order", providers: [] });
+    expect(await pool.providerGroupModel(backendId, "alpha", signal)).toMatchObject({ minWindowLeft: 31, headroom: 99 });
+    const lease = (await pool.acquire("reserved", "alpha", false, signal, backendId, undefined, undefined, 30))!;
+    expect(lease.id).toBe(sibling);
+    lease.idle();
+    await expect(lease.startPrompt("alpha", signal, 31)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    await lease.startPrompt("alpha", signal, 30);
+    expect(() => lease.assertDispatchable("alpha", 31)).toThrow(EngineAccountUnavailable);
+    expect(() => lease.assertDispatchable("alpha", 30)).not.toThrow();
+    lease.release();
+    await expect(pool.acquire("blocked", "alpha", false, signal, backendId, undefined, undefined, 31)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+  } finally { await close(); }
+});
+
 it("requires fresh timed quota for the exact plugin group continuation model and never exports account details", async () => {
   const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
   let mode: "valid" | "stale" | "failed" | "exhausted" | "unknown" | "logged-out" = "valid";

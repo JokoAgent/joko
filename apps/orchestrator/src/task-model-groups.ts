@@ -74,6 +74,7 @@ function slotReserve(config: Configuration, group: Group | undefined, candidate:
 }
 
 interface Choice {
+  readonly reservePercent?: number;
   readonly slot: TaskModelGroupSource;
   readonly source: ProviderGroupDirectorySource;
   readonly reference: TaskModelGroupSource;
@@ -85,6 +86,7 @@ interface Choice {
 }
 
 export interface TaskModelGroupAssignment {
+  readonly reservePercent?: number;
   readonly groupName: string;
   readonly effectiveGroupName: string;
   readonly model: ProviderModel;
@@ -396,9 +398,12 @@ export class TaskModelGroups {
     if (!binding || profile.backendId !== binding.source.backendId || profile.providerId !== binding.source.providerId
       || profile.modelId !== binding.source.modelId) return undefined;
     const config = this.config, slot = binding.selectedSlot ?? binding.source;
-    const group = config.groups.find(item => item.groupId === binding.effectiveGroupId);
-    const candidate = group?.candidates.find(item => candidateKey(item.source) === candidateKey(slot));
-    return slotReserve(config, group, candidate ?? { source: slot, disabled: false }) || undefined;
+    const original = config.groups.find(item => item.groupId === binding.groupId);
+    if (!original) return binding.groupId.startsWith(autoProviderPrefix) && slot.providerRouteId
+      ? slotReserve(config, undefined, { source: slot, disabled: false }) || undefined : undefined;
+    const group = scheduledGroup(original, config.groups, new Date(this.options.now()).getHours());
+    const candidate = group.candidates.find(item => candidateKey(item.source) === candidateKey(slot));
+    return candidate && !candidate.disabled ? slotReserve(config, group, candidate) || undefined : undefined;
   }
 
   async boundQuota(sessionId: string, signal: AbortSignal): Promise<ProviderGroupQuota | undefined> {
@@ -419,7 +424,7 @@ export class TaskModelGroups {
     }
     const percent = this.boundReserve(sessionId, reference);
     if (!percent || !belowQuotaReserve(quota, percent)) return quota;
-    const resetAt = Math.max(0, ...quota.reserveWindows?.filter(window => window.left <= percent).map(window => window.resetAt ?? 0) ?? []);
+    const resetAt = Math.max(0, ...(quota.reserveWindows ?? []).filter(window => window.left <= percent).map(window => window.resetAt ?? 0));
     if (!resetAt) throw new StoreError("The selected model has reached its quota reserve.");
     return { ...quota, limited: true, resetAt };
   }
@@ -481,9 +486,9 @@ export class TaskModelGroups {
         if (belowQuotaReserve(status.quota, reserve)) return undefined;
         if (reserve && source.agentKind === ACP_ENGINE_KIND) {
           const state = await this.options.directory.pluginModel(status.member, model.modelId, options.signal);
-          if (state && (state.exhausted || belowQuotaReserve(state, reserve))) return undefined;
+          if (state && (state.exhausted || belowQuotaReserve({ minWindowLeft: state.minWindowLeft }, reserve))) return undefined;
         }
-        return { source, reference, slot: candidate.source, status, model, weight: candidate.weight ?? 1, cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST
+        return { source, reference, slot: candidate.source, status, model, weight: candidate.weight ?? 1, reservePercent: reserve || undefined, cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST
           ? this.cost(source, model, status, now) : Infinity } satisfies Choice;
       } catch {
         options.signal.throwIfAborted();
@@ -535,6 +540,7 @@ export class TaskModelGroups {
     };
     let isolated = false;
     return {
+      ...(picked.reservePercent ? { reservePercent: picked.reservePercent } : {}),
       source: picked.source, model: picked.model, status: picked.status, profile: {
         backendId: picked.reference.backendId, providerId: picked.reference.providerId, modelId: picked.reference.modelId,
         ...(effort === undefined ? {} : { effort }), fastMode: false

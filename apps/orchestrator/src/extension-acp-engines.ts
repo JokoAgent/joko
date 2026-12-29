@@ -378,7 +378,9 @@ export class ExtensionAcpEngines {
   private async open(slot: EngineSlot, generation: number, context: AdapterContext, selection: AcpAccountSelection): Promise<ExtensionAcpProcess> {
     const previous = taskEngineAccountBinding(this.options.store, slot.id, context.sessionId);
     if (previous !== undefined && !slot.accounts) throw new Error("The task's original engine account approval is unavailable.");
-    const reservation = await slot.accounts?.acquire(context.sessionId, selection.modelId, selection.resuming, context.signal, selection.providerId, selection.excluded, selection.handoff);
+    const route = context.modelSelection ?? (selection.modelId ? { modelId: selection.modelId, providerId: selection.providerId ?? slot.id } : undefined);
+    const reservation = await slot.accounts?.acquire(context.sessionId, selection.modelId, selection.resuming, context.signal,
+      selection.providerId, selection.excluded, selection.handoff, route && context.resolveModelReservePercent?.(route));
     try {
       reservation?.assertCurrent();
       const owner = await this.openProcess(slot, generation, context.signal, context.sessionId, context, reservation?.directory);

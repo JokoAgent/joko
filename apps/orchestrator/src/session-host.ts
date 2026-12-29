@@ -17529,6 +17529,11 @@ export class SessionHost {
         backendInstanceGeneration,
         sessionWorktree
       ), operationId: claim.operation.id };
+      if (taskModelAssignment?.reservePercent) {
+        const { profile, reservePercent } = taskModelAssignment;
+        context = { ...context, resolveModelReservePercent: selection =>
+          selection.providerId === profile.providerId && selection.modelId === profile.modelId ? reservePercent : undefined };
+      }
       let catalogBinding: NativeSessionBinding | undefined;
       if (nativeStart.kind === "attach") {
         if (catalogEntry === undefined
@@ -21804,6 +21809,8 @@ export class SessionHost {
         ? { activeLocalWorktree: true } : {}),
       ...(snapshot || this.#canUsePrivateMemory?.(sessionId) === false ? { privateMemoryDisabled: true } : {}),
       ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
+      ...(this.#providerGroups ? { resolveModelReservePercent: selection =>
+        this.#providerGroups?.taskModels.boundReserve(sessionId, { backendId: target.backendId, ...selection }) } : {}),
       ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),
       ...(this.#captureModelImageInput ? { resolveModelImageInputOverride: selection => capturedBudget(selection)?.imageInput } : {}),
       policySnapshot: policySnapshotFor(this.#store, target),

@@ -465,6 +465,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     control?.assertCurrent();
     const selected = config(session, "model");
     const model = selected?.value;
+    const reserve = () => context.modelSelection && context.resolveModelReservePercent?.(context.modelSelection);
     const operation = new AcpManualCompaction(session.usage, control?.reading);
     const compactionId = "acp.compaction:" + randomUUID();
     const boundary = { type: "compaction", reason: "manual", automatic: false, compactionId, nativeHistory: {},
@@ -476,7 +477,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         || this.backgroundBusy(session) || config(session, "model")?.value !== model || session.modeUnconfirmed) {
         throw acpError("ACP_COMPACTION_UNAVAILABLE", "The engine can no longer compact this session.");
       }
-      owner.account?.assertDispatchable(model);
+      owner.account?.assertDispatchable(model, reserve());
     };
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let stop: ReturnType<typeof setTimeout> | undefined;
@@ -486,7 +487,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     let started = false;
     session.compaction = operation;
     try {
-      await owner.account?.startPrompt(model, context.signal);
+      await owner.account?.startPrompt(model, context.signal, reserve());
       assertDispatch();
       await context.emit({ ...boundary, state: "started" });
       started = true;
@@ -502,7 +503,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             finishModel = owner.modelRelay.begin(context.signal, () => {
               assertLive();
               control.assertCurrent();
-              owner.account?.assertDispatchable(model);
+              owner.account?.assertDispatchable(model, reserve());
               if (session.compaction !== operation || !operation.dispatched || operation.timedOut || operation.responded) {
                 throw acpError("ACP_COMPACTION_UNAVAILABLE", "The compaction request has ended.");
               }
@@ -787,6 +788,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       blocks: [], totalCharacters: 0, dispatched: false, cancelled: false
     };
     const model = config(session, "model")?.value;
+    const reserve = () => context.modelSelection && context.resolveModelReservePercent?.(context.modelSelection);
     const assertPromptDispatch = () => {
       assertSending(); this.assertReportedModel(session);
       assertResources();
@@ -798,9 +800,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
         throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm the requested permission mode.");
       }
-      session.owner.account?.assertDispatchable(model);
+      session.owner.account?.assertDispatchable(model, reserve());
     };
-    await session.owner.account?.startPrompt(model, context.signal);
+    await session.owner.account?.startPrompt(model, context.signal, reserve());
     try { assertSending(); }
     catch (error) { session.owner.account?.idle(); throw error; }
     session.turn = turn;
@@ -815,7 +817,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           || !session.owner.transport.running) throw new Error("The original task engine prompt ended.");
         assertSending();
         session.owner.assertCurrent();
-        session.owner.account?.assertDispatchable(model);
+        session.owner.account?.assertDispatchable(model, reserve());
       });
     };
     const takeModelUsage = () => {

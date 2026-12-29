@@ -13,7 +13,7 @@ import { accountStrategy, eligibleEngineAccount, engineAccountQuota, EngineAccou
 import { toProtoTimestamp } from "./proto-mapper.js";
 import { finishEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { EngineAccountIdentities } from "./extension-engine-account-identity.js";
-import { PROVIDER_GROUP_QUOTA_MAX_AGE_MS } from "./provider-group-quota.js";
+import { belowQuotaReserve, PROVIDER_GROUP_QUOTA_MAX_AGE_MS } from "./provider-group-quota.js";
 
 const poolKey = "plugin-acp.accounts.v1";
 const bindingKey = "plugin-acp.account-binding.v1";
@@ -39,8 +39,8 @@ export interface EngineAccountLease {
   readonly providerId: string;
   readonly directory?: string;
   assertCurrent(): void;
-  startPrompt(modelId: string | undefined, signal: AbortSignal): Promise<void>;
-  assertDispatchable(modelId: string | undefined): void;
+  startPrompt(modelId: string | undefined, signal: AbortSignal, reservePercent?: number): Promise<void>;
+  assertDispatchable(modelId: string | undefined, reservePercent?: number): void;
   idle(): void;
   cool(failure: AcpAccountFailure, modelId?: string): void;
   clearRefusedStart(): boolean;
@@ -448,9 +448,10 @@ export class ExtensionEngineAccountPool {
       if (scoped.limited) return [];
       exhausted = false;
       return eligibleEngineAccount(member) && scoped.headroom !== undefined ? [scoped] : [];
-    }).sort((a, b) => (b.urgency ?? -1) - (a.urgency ?? -1))[0];
-    return { usesAccounts, exhausted, fiveHourTight: ready?.fiveHourTight ?? false,
-      ...(ready && { headroom: ready.headroom, minWindowLeft: ready.minWindowLeft, urgency: ready.urgency }) };
+    }).sort((a, b) => (b.urgency ?? -1) - (a.urgency ?? -1));
+    const preferred = ready[0];
+    return { usesAccounts, exhausted, fiveHourTight: preferred?.fiveHourTight ?? false,
+      ...(preferred && { headroom: preferred.headroom, minWindowLeft: Math.max(...ready.map(item => item.minWindowLeft!)), urgency: preferred.urgency }) };
   }
 
   async shareableQuotas(providerId: string, signal: AbortSignal): Promise<readonly (EngineQuota | undefined)[]> {
@@ -579,8 +580,15 @@ export class ExtensionEngineAccountPool {
     this.changed();
   }
 
+  private reserved(accountId: string, model: string | undefined, now: number, percent?: number): boolean {
+    if (!percent) return false;
+    const facts = this.observations.get(accountId), quota = facts?.quota;
+    if (!quota || facts?.quotaReadFailed || now - quota.updatedAt > PROVIDER_GROUP_QUOTA_MAX_AGE_MS || quota.updatedAt - now > 60_000) return false;
+    return belowQuotaReserve(engineAccountQuota(quota, model, now, 0), percent);
+  }
+
   async acquire(sessionId: string, modelId: string | undefined, resuming: boolean, signal: AbortSignal, requestedProvider?: string,
-    excluded?: ReadonlySet<string>, move?: EngineAccountHandoff): Promise<EngineAccountLease | undefined> {
+    excluded?: ReadonlySet<string>, move?: EngineAccountHandoff, reservePercent?: number): Promise<EngineAccountLease | undefined> {
     const { backendId, store } = this.options;
     if (move) {
       this.assertHandoff(sessionId, move);
@@ -604,6 +612,9 @@ export class ExtensionEngineAccountPool {
       this.assertCurrent(); signal.throwIfAborted();
       if (this.settings().revision !== original.revision) throw new Error("The engine accounts changed during selection.");
       const now = Date.now(), members = this.members(candidates, original.accounts, modelId, now, resuming);
+      if (!resuming && reservePercent) for (const member of members) {
+        if (this.reserved(member.id, modelId, now, reservePercent)) member.available = false;
+      }
       return pinned ? members.find(member => member.id === pinned && member.available && member.running < member.capacity)?.id
         : this.routing.pick(providerId, strategy, members, now);
     };
@@ -629,8 +640,9 @@ export class ExtensionEngineAccountPool {
       this.assertCurrent();
       if (released || !this.settings().accounts.some(account => account.id === id && !account.paused)) throw new Error("The task's engine account changed.");
     };
-    const assertDispatchable = (model: string | undefined) => {
+    const assertDispatchable = (model: string | undefined, percent?: number) => {
       assertCurrent();
+      if (this.reserved(id, model, Date.now(), percent)) throw new EngineAccountUnavailable();
       // The pinned native session owns the conversation. Observed quota controls
       // fresh assignments; the original engine decides a turn on its own account.
       const accounts = this.settings().accounts, member = this.member(accounts.find(account => account.id === id)!, accounts, model, Date.now(), true);
@@ -641,7 +653,7 @@ export class ExtensionEngineAccountPool {
     occupy();
     try {
       const directory = await this.directory(id);
-      assertDispatchable(modelId); signal.throwIfAborted();
+      assertDispatchable(modelId, resuming ? undefined : reservePercent); signal.throwIfAborted();
       const tentative = !binding && !move ? store.setSetting("session", sessionId, bindingKey, { backendId, accountId: id, providerId }) : undefined;
       if (tentative) this.changed();
       return { directory, id, providerId, assertCurrent, assertDispatchable, idle, release,
@@ -651,9 +663,9 @@ export class ExtensionEngineAccountPool {
           if (removed) this.changed();
           return removed;
         },
-        startPrompt: async (model, caller) => {
+        startPrompt: async (model, caller, percent) => {
           await this.probeAccounts([id], caller);
-          caller.throwIfAborted(); assertDispatchable(model);
+          caller.throwIfAborted(); assertDispatchable(model, percent);
           if (this.active.get(id)?.has(token)) throw new Error("The engine account already reserved this task.");
           occupy();
         },

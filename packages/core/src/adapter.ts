@@ -84,6 +84,8 @@ export interface AdapterContext {
   readonly modelSelection?: { readonly providerId: string; readonly modelId: string };
   /** Private route-aware working budget; declared model capacity remains separate. */
   readonly resolveModelWorkingContext?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
+  /** Private quota floor for the exact task route, never an authorization. */
+  readonly resolveModelReservePercent?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
   /** Supplier/model override captured with the same original turn as the working budget. */
   readonly resolveModelAutoCompactionThreshold?: (selection: { readonly providerId: string; readonly modelId: string }) => number | undefined;
   readonly resolveModelImageInputOverride?: (selection: { readonly providerId: string; readonly modelId: string }) => boolean | undefined;
