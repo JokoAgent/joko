@@ -619,21 +619,38 @@ it("retires the original group favorite on explicit deletion without carrying it
   expect(settings.snapshot().modelGroupIds).toEqual([]);
 });
 
-it.each(["messaging", "partner", "session_handoff"] as const)("pins a reviewed %s source through native admission without automatic reassignment", async serviceKind => {
+it.each(["messaging", "partner", "session_handoff", "extension"] as const)("pins a reviewed %s source through native admission without automatic reassignment", async serviceKind => {
   const f = await fixture("enforceModelAccess");
-  const source = vi.spyOn(f.second, "createSession");
+  const handoffs = new SessionRuntimeHandoffStore(f.store), createNative = f.second.createSession.bind(f.second);
+  const source = vi.spyOn(f.second, "createSession").mockImplementation(async (input, context) => {
+    const admission = { operationId: context.operationId!, sessionId: context.sessionId, generation: context.generation,
+      backendId: context.target.backendId, backendInstanceGeneration: context.backendInstanceGeneration!,
+      targetId: context.target.id, workspaceRoot: context.target.workspaceRoot };
+    expect(handoffs.creation(context.operationId!)).toMatchObject({ phase: "effect", backendId: f.second.id });
+    expect(handoffs.admitsTarget(admission)).toBe(true);
+    expect(handoffs.admitsTarget({ ...admission, sessionId: "another-task" })).toBe(false);
+    expect(handoffs.admitsTarget({ ...admission, workspaceRoot: join(f.root, "other") })).toBe(false);
+    expect(handoffs.admitsTarget({ ...admission, generation: 2 })).toBe(false);
+    expect(handoffs.admitsTarget({ ...admission, backendInstanceGeneration: admission.backendInstanceGeneration + 1 })).toBe(false);
+    expect(input.assertNativeCreationCurrent).toBeDefined();
+    input.assertNativeCreationCurrent!();
+    return createNative(input, context);
+  });
   const fallback = vi.spyOn(f.first, "createSession");
   const automatic = vi.spyOn(f.groups.service, "assignBeforeStart");
   let live = true;
   const request = {
     operationId: randomUUID(), targetId: "target", title: "Reviewed chat", fastMode: false, planMode: false,
     permissionMode: "ask" as const, serviceKind, providerId: "test", modelId: "text", runtimeBackendId: f.second.id,
+    ...(serviceKind === "extension" && { onExtensionAdmitted: vi.fn() }),
     explicitModelSourceKey: "a".repeat(64), assertServiceScope: () => { if (!live) throw new Error("Chat source retired."); }
   };
   await expect(f.host.createServiceSession({ ...request, assertServiceScope: undefined })).rejects.toThrow(/authority/);
   await expect(f.host.createServiceSession({ ...request, savedModelGroupId: "later" })).rejects.toThrow(/exact route/);
   await expect(f.host.createServiceSession({ ...request, explicitModelSourceKey: "untrusted" })).rejects.toThrow(/exact route/);
   const { value } = await f.host.createServiceSession(request);
+  expect(handoffs.creation(request.operationId)).toBeUndefined();
+  if (serviceKind === "extension") expect(request.onExtensionAdmitted).toHaveBeenCalledOnce();
   expect(f.store.getSession(value.sessionId).descriptor).toMatchObject({ targetId: "target", backendId: f.second.id, modelId: "text" });
   expect(f.store.getTarget("target").descriptor.backendId).toBe(f.first.id);
   expect((await f.host.createServiceSession(request)).replayed).toBe(true);
@@ -643,6 +660,31 @@ it.each(["messaging", "partner", "session_handoff"] as const)("pins a reviewed %
   expect(automatic).not.toHaveBeenCalled();
   expect(fallback).not.toHaveBeenCalled();
   expect(source).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("protects the original plugin source through native admission after revocation (uncertain %s)", async uncertain => {
+  const f = await fixture("enforceModelAccess"), handoffs = new SessionRuntimeHandoffStore(f.store);
+  const operationId = randomUUID(), adopted = vi.fn(), refusal = vi.fn();
+  let live = true;
+  const start = vi.spyOn(f.second, "createSession").mockImplementation(async input => {
+    live = false;
+    try { input.assertNativeCreationCurrent?.(); } catch (error) { refusal(error); }
+    throw new JokoError({ code: "SOURCE_WITHDRAWN", message: "Source withdrawn.", retryable: false, stateMayHaveChanged: uncertain,
+      phase: "session_start", recovery: "Review the original task source." });
+  });
+  const request = { operationId, serviceKind: "extension" as const, targetId: "target", title: "Plugin", fastMode: false as const,
+    planMode: false, permissionMode: "ask" as const, providerId: "test", modelId: "text", runtimeBackendId: f.second.id,
+    explicitModelSourceKey: "a".repeat(64), onExtensionAdmitted: adopted,
+    assertServiceScope: () => { if (!live) throw new Error("Source withdrawn."); } };
+  await expect(f.host.createServiceSession(request)).rejects.toThrow();
+  expect(start).toHaveBeenCalledOnce();
+  expect(refusal).toHaveBeenCalledWith(expect.objectContaining({ message: "Source withdrawn." }));
+  expect(adopted).not.toHaveBeenCalled();
+  expect(f.store.listSessions()).toHaveLength(0);
+  expect(handoffs.creation(operationId)?.phase).toBe(uncertain ? "unknown" : undefined);
+  live = true;
+  await expect(f.host.createServiceSession(request)).rejects.toThrow();
+  expect(start).toHaveBeenCalledOnce();
 });
 
 it("binds an explicit handoff to its local Backend and refuses stale model choices without falling back", async () => {

@@ -17383,6 +17383,8 @@ export class SessionHost {
     const pairedWorkerCreation = "onPairedWorkerAdmitted" in input && input.onPairedWorkerAdmitted !== undefined;
     const workerGroup = "workerModelGroup" in input ? input.workerModelGroup : undefined;
     const explicitSource = "explicitModelSourceKey" in input && input.explicitModelSourceKey !== undefined;
+    const selectedHandoff = "serviceKind" in input && input.serviceKind === "session_handoff" && !!input.assertServiceScope;
+    const reviewedRuntime = explicitSource || selectedHandoff && input.runtimeBackendId !== undefined;
     try {
       if (pairedWorkerCreation) {
         privateCreationSessionId = serviceSessionIdForOperation(input.operationId);
@@ -17390,7 +17392,6 @@ export class SessionHost {
           { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
       }
       const registeredTarget = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
-      const selectedHandoff = "serviceKind" in input && input.serviceKind === "session_handoff" && !!input.assertServiceScope;
       const handoffGroup = selectedHandoff && input.savedModelGroupId !== undefined;
       const runtimeBackendId = historyFork?.backendId ?? ("runtimeBackendId" in input ? input.runtimeBackendId : undefined);
       if (runtimeBackendId !== undefined && (!historyFork && !selectedHandoff && !explicitSource && (!("serviceKind" in input) || input.serviceKind !== "partner")
@@ -17713,11 +17714,14 @@ export class SessionHost {
         this.#store.setSetting("service", sessionId, PRIVATE_CREATION_RECEIPT_KEY, { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
         input.assertServiceScope(); await input.beforeNativeCreation(sessionId, runtimeTarget); input.assertServiceScope();
       }
-      const creationAuthority = (authorized && runtimeTarget.remoteWorkspace?.kind === "ssh") || taskModelAssignment !== undefined || selectedHandoff ? {
+      const creationAuthority = (authorized && runtimeTarget.remoteWorkspace?.kind === "ssh") || taskModelAssignment !== undefined || selectedHandoff || explicitSource ? {
         assertNativeCreationCurrent: () => {
           this.#assertOpen();
           if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
           else if ("assertServiceScope" in input) input.assertServiceScope?.();
+          if (reviewedRuntime && !this.#runtimeHandoffs.admitsTarget({ operationId: claim.operation.id, sessionId,
+            targetId: runtimeTarget.id, backendId: runtimeTarget.backendId, generation: 1, backendInstanceGeneration,
+            workspaceRoot: runtimeTarget.workspaceRoot })) throw new StoreError("The reviewed runtime creation is no longer current.");
           taskModelAssignment?.assertCurrent();
         }
       } : {};
@@ -17837,7 +17841,10 @@ export class SessionHost {
             }
             try {
               if (historyFork || authorized && input.signal) assertCreationAdoption();
-              if (historyFork || groupAssignment || taskModelAssignment) {
+              // Before the session exists, native resource readers can admit
+              // only the reviewed operation, target revision and runtime.
+              if (reviewedRuntime) input.assertServiceScope?.();
+              if (historyFork || groupAssignment || taskModelAssignment || reviewedRuntime) {
                 assertWorkerGroup();
                 groupAssignment?.assertCurrent();
                 taskModelAssignment?.assertCurrent();
@@ -17846,7 +17853,7 @@ export class SessionHost {
                   backendInstanceGeneration, workspaceRoot: runtimeTarget.workspaceRoot });
                 this.#runtimeHandoffs.creationPhase(claim.operation.id, "effect"); groupCreationEffectDispatched = true;
               }
-              if ("assertServiceScope" in input) input.assertServiceScope?.();
+              if (!reviewedRuntime && "assertServiceScope" in input) input.assertServiceScope?.();
               if (provisionalReadiness !== undefined && "connection" in input && this.assertProvisionalCreationReady(input) !== provisionalReadiness) {
                 throw new StoreError("Draft runtime approval changed before native startup.");
               }
@@ -17870,14 +17877,14 @@ export class SessionHost {
               if (evidence.stateMayHaveChanged === false) cancellableNativeStart = false;
               const closed = evidence.stateMayHaveChanged === false || dedicatedScheduleCreation && !personalNativeCreationDispatched;
               if (dedicatedScheduleCreation || workerGroup) personalNativeCreationClosed = closed;
-              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
-              if (historyFork) {
+              if (historyFork || reviewedRuntime) {
                 if (groupCreationEffectDispatched) {
                   this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
                   if (closed) groupCreationEffectDispatched = false;
                 }
                 throw error;
               }
+              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment) throw error;
               if (pairedWorkerCreation && privateCreationSessionId !== undefined && closed) {
                 this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
                   { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
@@ -18203,9 +18210,9 @@ export class SessionHost {
             { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
         } catch { /* A failed native cleanup keeps the original creation unknown. */ }
       }
-      if ((historyFork || dedicatedScheduleCreation || workerGroup) && (!groupCreationEffectDispatched || personalNativeCreationClosed)) {
+      if ((historyFork || dedicatedScheduleCreation || workerGroup || reviewedRuntime) && (!groupCreationEffectDispatched || personalNativeCreationClosed)) {
         this.#runtimeHandoffs.finishCreation(claim.operation.id);
-      } else if ((dedicatedScheduleCreation || workerGroup) && groupCreationEffectDispatched) {
+      } else if ((dedicatedScheduleCreation || workerGroup || reviewedRuntime) && groupCreationEffectDispatched) {
         this.#runtimeHandoffs.creationPhase(claim.operation.id, "unknown");
       }
       // An interrupted native start may still own the checkout. Keep its
