@@ -719,6 +719,35 @@ export class PiSessionStore {
     return binding;
   }
 
+  /** Bind a remote native deletion to the exact closed mirror or its one keyed
+   * recovery file. Neither an unrelated file nor a missing pair is a receipt. */
+  async remoteTrashCandidate(binding: NativeSessionBinding, cwd: string, recoveryKey: string) {
+    if (!/^[a-f0-9]{64}$/u.test(recoveryKey) || !binding.nativeSessionId) throw portableSessionExportChanged();
+    const source = await this.assertManagedSessionReference(binding.opaqueRef, { requireExists: false });
+    const trash = await lstat(this.trashRoot);
+    if (!samePath(dirname(source), this.sessionsRoot) || !samePath(source, binding.opaqueRef)
+      || !trash.isDirectory() || trash.isSymbolicLink() || !samePath(await realpath(this.trashRoot), this.trashRoot)) {
+      throw portableSessionExportChanged();
+    }
+    const fileName = basename(source);
+    const destination = join(this.trashRoot, recoveryKey + "-" + fileName);
+    const inspect = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    const [active, recovered] = await Promise.all([inspect(source), inspect(destination)]);
+    const info = active ?? recovered;
+    if (!info || (active && recovered) || !ownedSessionFile(info, DEFAULT_PORTABLE_SESSION_LIMIT_BYTES)
+      || info.nlink !== 1) throw portableSessionExportChanged();
+    const data = await this.#readPortableSessionFile(active ? source : destination, info, DEFAULT_PORTABLE_SESSION_LIMIT_BYTES);
+    const newline = data.bytes.indexOf(10);
+    if (newline < 1 || newline > 65536) throw portableSessionExportChanged();
+    const header: unknown = JSON.parse(Buffer.from(data.bytes.subarray(0, newline)).toString("utf8"));
+    if (!isRecord(header) || header["version"] !== CURRENT_SESSION_VERSION || header["cwd"] !== cwd
+      || data.nativeSessionId !== binding.nativeSessionId) throw portableSessionExportChanged();
+    return { fileName, nativeSessionId: data.nativeSessionId, sha256: data.sha256, recoveryKey };
+  }
+
   async moveToTrash(path: string, recoveryKey?: string): Promise<string> {
     if (recoveryKey !== undefined && !/^[a-f0-9]{64}$/u.test(recoveryKey)) {
       throw piError("PI_SESSION_TRASH_KEY_INVALID", "Native session trash recovery key is invalid", "session");

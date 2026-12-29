@@ -73,6 +73,21 @@ describe("RemotePiProcessFactory", () => {
     expect(await readdir(artifacts)).toEqual([]);
   });
 
+  it("keeps a retired native Session out of the active Pi mirror on repeated synchronization", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-remote-pi-retired-mirror-"));
+    temporaryDirectories.push(directory);
+    const files = new PiMemoryRemoteFiles();
+    const saved = "/remote/.trash-" + "c".repeat(64);
+    await files.write({ path: saved, content: Buffer.from("retired"), createParents: true });
+    await files.write({ path: "/remote/active.jsonl", content: Buffer.from("active"), createParents: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await syncRemotePiMirror(files, "/remote", directory, "sessions");
+      expect(await readdir(directory)).toEqual(["active.jsonl"]);
+      expect(await readFile(join(directory, "active.jsonl"), "utf8")).toBe("active");
+      expect(Buffer.from(await files.read({ path: saved, maximumBytes: 16 })).toString()).toBe("retired");
+    }
+  });
+
   it.each(["sessions", "artifacts"] as const)("removes just its private temporary file when Pi %s mirror publication fails", async kind => {
     const directory = await mkdtemp(join(tmpdir(), "joko-remote-pi-mirror-retry-"));
     temporaryDirectories.push(directory);
@@ -576,11 +591,19 @@ describe("RemotePiProcessFactory", () => {
     expect(store).toBeDefined();
     const scanInput = { sessionId: productSessionId, sessionKey, limitBytes: 256 * 1024 };
     const captures = scopes.length;
+    const nativeSession = { fileName: "session-a.jsonl", nativeSessionId: "native-id",
+      recoveryKey: "a".repeat(64), sha256: "b".repeat(64) };
+    const deletion = { sessionId: productSessionId, sessionKey, deletionReceipt: MANAGED_STORE_DELETION_RECEIPT, nativeSession };
+    await expect(store!.finalizeDeletion({ ...deletion, nativeSession: { ...nativeSession, fileName: "../another.jsonl" } }))
+      .rejects.toThrow("no exact file identity");
+    await expect(store!.finalizeDeletion({ ...deletion, sessionId: "unrelated" })).rejects.toThrow("Session identity fence");
     managedAuthority.targetTrusted = false;
+    await expect(store!.finalizeDeletion(deletion)).rejects.toThrow("Target authority changed");
     await expect(store!.scan(scanInput)).rejects.toThrow("Target authority changed");
     expect(scopes).toHaveLength(captures);
     managedAuthority.targetTrusted = true;
     managedAuthority.executionCurrent = false;
+    await expect(store!.finalizeDeletion(deletion)).rejects.toThrow("Remote execution authority changed");
     await expect(store!.scan(scanInput)).rejects.toThrow("Remote execution authority changed");
     expect(managedStoreOperations).toEqual([]);
     managedAuthority.executionCurrent = true;
@@ -657,11 +680,31 @@ describe("RemotePiProcessFactory", () => {
       removed: true,
       deletionReceipt: MANAGED_STORE_DELETION_RECEIPT
     });
-    await rediscovered!.finalizeDeletion({
-      sessionId: productSessionId,
-      sessionKey,
-      deletionReceipt: MANAGED_STORE_DELETION_RECEIPT
+    const activePath = remotePath.join(remoteSessions, nativeSession.fileName);
+    const last = Buffer.from(testNativeSession("last approved bytes"));
+    await files.write({ path: activePath, content: last, mode: 0o600 });
+    const originalRead = files.read.bind(files);
+    let releaseRead!: () => void;
+    const paused = new Promise<void>(resolve => { releaseRead = resolve; });
+    let captured = false;
+    const pendingRead = vi.spyOn(files, "read").mockImplementation(async request => {
+      const content = await originalRead(request);
+      if (request.path === activePath && !captured) { captured = true; await paused; }
+      return content;
     });
+    const mirror = syncRemotePiMirror(files, remoteSessions, sessions, "sessions");
+    try {
+      await waitUntil(() => captured);
+      let settled = false;
+      const retire = rediscovered!.finalizeDeletion({ ...deletion, nativeSession: {
+        ...nativeSession, nativeSessionId: "native", sha256: createHash("sha256").update(last).digest("hex")
+      } }).then(() => { settled = true; });
+      await waitUntil(() => !files.has(activePath));
+      expect(settled).toBe(false);
+      releaseRead();
+      await retire;
+      expect(await readFile(join(sessions, nativeSession.fileName))).toEqual(last);
+    } finally { releaseRead(); pendingRead.mockRestore(); await mirror; }
     const initiallyFinalizedAuthority = JSON.parse(
       await readFile(join(authorityRoot, provisionalAuthorityFile!), "utf8")
     ) as Record<string, any>;
@@ -2229,7 +2272,11 @@ class SessionFileRemoteProcess extends EventEmitter implements RemoteProcessHand
           const header = JSON.parse(existing.toString("utf8").split("\n")[0]!);
           if (header.type !== "session" || header.version !== 3 || header.id !== body.nativeSessionId || header.cwd !== body.cwd) throw new Error("Identity mismatch");
         }
-        if (body.action === "remove") {
+        if (body.action === "trash") {
+          if (!existing || createHash("sha256").update(existing).digest("hex") !== body.sha256) throw new Error("Wrong deletion snapshot");
+          await files.remove(body.path);
+          this.stdout.end(JSON.stringify({ ok: true, trashed: true, sha256: body.sha256, recoveryKey: body.recoveryKey }));
+        } else if (body.action === "remove") {
           if (existing !== undefined) await files.remove(body.path);
           this.stdout.end(JSON.stringify({ ok: true, removed: existing !== undefined }));
         } else {

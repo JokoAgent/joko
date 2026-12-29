@@ -942,6 +942,8 @@ function fencePiStartup(authority: RemoteWorkspaceAuthority, assertStartupCurren
   };
 }
 
+type NativeTrashCandidate = Parameters<PiManagedDurableStore["finalizeDeletion"]>[0]["nativeSession"];
+
 class RemotePiManagedDurableStore implements PiManagedDurableStore {
   readonly #scope: RemoteManagedStoreScope;
   readonly #remoteExecution: Pick<RemoteExecutionRouter, "workspace">;
@@ -1191,19 +1193,21 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
     };
   }
 
-  async finalizeDeletion(input: {
-    readonly sessionId: string;
-    readonly sessionKey: string;
-    readonly deletionReceipt: string;
-  }): Promise<void> {
+  async finalizeDeletion(input: Parameters<PiManagedDurableStore["finalizeDeletion"]>[0]): Promise<void> {
     this.#assertSession(input.sessionId, input.sessionKey);
     const deletionReceipt = exactDigest(input.deletionReceipt, "managed deletion receipt");
+    const native = input.nativeSession;
+    if (native && (!canMirrorRemoteEntry(native.fileName) || !native.fileName.endsWith(".jsonl")
+      || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(native.nativeSessionId)
+      || !/^[a-f0-9]{64}$/u.test(native.sha256) || !/^[a-f0-9]{64}$/u.test(native.recoveryKey))) {
+      throw new Error("Remote native Session deletion has no exact file identity.");
+    }
     await this.#request({
       operation: "finalize-deletion",
       sessionId: input.sessionId,
       sessionKey: input.sessionKey,
       deletionReceipt
-    });
+    }, native && { ...native });
   }
 
   async dispose(): Promise<void> {
@@ -1220,14 +1224,14 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
     }
   }
 
-  async #request(operation: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    const request = this.#performRequest(operation);
+  async #request(operation: Readonly<Record<string, unknown>>, native?: NativeTrashCandidate): Promise<Record<string, unknown>> {
+    const request = this.#performRequest(operation, native);
     this.#requests.add(request);
     try { return await request; }
     finally { this.#requests.delete(request); }
   }
 
-  async #performRequest(operation: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  async #performRequest(operation: Readonly<Record<string, unknown>>, native?: NativeTrashCandidate): Promise<Record<string, unknown>> {
     const signal = this.#lifetime.signal;
     const assertTargetCurrent = (): void => { signal.throwIfAborted(); this.#assertTargetCurrent(); };
     assertTargetCurrent();
@@ -1306,6 +1310,21 @@ class RemotePiManagedDurableStore implements PiManagedDurableStore {
         if (value["ok"] !== true || value["authorityVerified"] !== true || value["finalized"] !== true
             || exactDigest(value["deletionReceipt"], "managed finalized deletion receipt") !== deletionReceipt) {
           throw new Error("Remote managed durable store deletion finalization was rejected.");
+        }
+        if (native) {
+          // The authenticated broker confirms this exact Session's deletion
+          // receipt first. Resolve the file only inside that Target's root.
+          const root = targetPaths.join(home, ".joko", "sessions", stableIdentity(this.#scope.targetId, this.#scope.routeIdentity));
+          executionAuthority.assertCurrent();
+          const path = targetPaths.join(root, native.fileName);
+          await remoteSessionRequest(executionAuthority, this.#scope.binding, {
+            action: "trash", root, path, cwd: canonicalWorkspace,
+            nativeSessionId: native.nativeSessionId, recoveryKey: native.recoveryKey, sha256: native.sha256
+          }, signal);
+          // A sibling may have already read the old JSONL during its own
+          // synchronization. Finish those writes before moving the local copy.
+          await Promise.allSettled(sessionMirrorWrites.get(mirrorKey(path)) ?? []);
+          executionAuthority.assertCurrent();
         }
         await this.#authorityStore.markDeletion(this.#scope.identity, deletionReceipt, authority.authority.attestation, executionAuthority.assertCurrent);
       }
@@ -3186,6 +3205,12 @@ async function remoteSessionRequest(
     if (terminal.code !== 0) throw new Error("Remote Pi native Session effect was not confirmed.");
     const value: unknown = JSON.parse(bytes.toString("utf8"));
     if (!isPlainRecord(value)) throw new Error("Remote Pi native Session response is invalid.");
+    if (body["action"] === "trash") {
+      assertExactKeys(value, ["ok", "trashed", "recoveryKey", "sha256"]);
+      if (value["ok"] !== true || value["trashed"] !== true || value["recoveryKey"] !== body["recoveryKey"]
+        || value["sha256"] !== body["sha256"]) throw new Error("The original remote native Session move is unconfirmed.");
+      return;
+    }
     const field = body["action"] === "remove" ? "removed" : "created";
     assertExactKeys(value, ["ok", field]);
     if (value["ok"] !== true || typeof value[field] !== "boolean" || body["action"] === "confirm" && value[field] !== false) {
@@ -3345,6 +3370,22 @@ async function runtimeControlContent(local: string, childRuntimeGeneration?: num
   return content;
 }
 
+const sessionMirrorWrites = new Map<string, Set<Promise<void>>>();
+const mirrorKey = (path: string) => remotePathsFor(path) === win32 ? path.toLowerCase() : path;
+
+async function trackSessionMirrorWrite(path: string, write: () => Promise<void>): Promise<void> {
+  const key = mirrorKey(path);
+  const writes = sessionMirrorWrites.get(key) ?? new Set<Promise<void>>();
+  sessionMirrorWrites.set(key, writes);
+  const current = Promise.resolve().then(write);
+  writes.add(current);
+  try { await current; }
+  finally {
+    writes.delete(current);
+    if (writes.size === 0) sessionMirrorWrites.delete(key);
+  }
+}
+
 export async function syncRemotePiMirror(
   files: RemoteFileTransportPort,
   remoteRoot: string,
@@ -3378,10 +3419,14 @@ export async function syncRemotePiMirror(
         if (++budget.files > MAXIMUM_SYNC_FILES) throw new Error("Remote Pi synchronization exceeded its file limit.");
         const remaining = Math.min(MAXIMUM_SYNC_FILE_BYTES, MAXIMUM_SYNC_BYTES - budget.bytes);
         // The transport uses positive read limits. An empty file still fits an exhausted byte budget.
-        const content = await files.read({ path: remote, maximumBytes: Math.max(1, remaining) });
-        if (content.byteLength > remaining) throw new Error("Remote Pi synchronization exceeded its byte limit.");
-        budget.bytes += content.byteLength;
-        await publishMirroredFile(local, content);
+        const publish = async () => {
+          const content = await files.read({ path: remote, maximumBytes: Math.max(1, remaining) });
+          if (content.byteLength > remaining) throw new Error("Remote Pi synchronization exceeded its byte limit.");
+          budget.bytes += content.byteLength;
+          await publishMirroredFile(local, content);
+        };
+        if (kind === "sessions") await trackSessionMirrorWrite(remote, publish);
+        else await publish();
       }
     }
   };

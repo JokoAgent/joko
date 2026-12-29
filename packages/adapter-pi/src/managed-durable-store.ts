@@ -101,6 +101,13 @@ export interface PiManagedDurableStore {
     readonly sessionId: string;
     readonly sessionKey: string;
     readonly deletionReceipt: string;
+    /** Present only when the owner requested native Session deletion, never just runner cleanup. */
+    readonly nativeSession?: {
+      readonly fileName: string;
+      readonly nativeSessionId: string;
+      readonly sha256: string;
+      readonly recoveryKey: string;
+    };
   }): Promise<void>;
 
   /** Releases only this service attachment. It never stops or removes a runner. */

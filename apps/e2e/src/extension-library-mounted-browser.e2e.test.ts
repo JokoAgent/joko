@@ -1,5 +1,5 @@
-import { join, resolve } from "node:path";
-import { mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
@@ -896,6 +896,16 @@ describe("mounted Extension Library main-view bridge", () => {
       await authorizePeer(controller, target);
       await waitForPeer(controller.clients, target.deviceId);
       await expect(controller.clients.extension.openExtensionHostUi(request)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      const { binding } = pi.application.store.getSession(sessionId).descriptor;
+      const sessions = join(peerHome, ".joko", "sessions");
+      const roots = await readdir(sessions);
+      expect(roots).toEqual([expect.stringMatching(/^[a-f0-9]{32}$/u)]);
+      const peerSessions = join(sessions, roots[0]!);
+      const activePath = join(peerSessions, basename(binding.opaqueRef));
+      const original = await readFile(activePath);
+      expect(JSON.parse(original.toString().split("\n")[0]!)).toMatchObject({
+        type: "session", id: binding.nativeSessionId, cwd: join(pi.rootDirectory, "peer-project")
+      });
       for (const mutation of [archiveMutation(sessionId, true), deleteMutation(sessionId, true)]) {
         const receipt = await submit(controller.clients.operation, controller.connectionId, mutation);
         const completed = await waitFor(async () => {
@@ -909,7 +919,18 @@ describe("mounted Extension Library main-view bridge", () => {
           operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED,
           "delete archived peer task after reauthorization " + mutation.payload.case, 75_000);
         expect(completed?.state, completed?.error?.message).toBe(OperationState.SUCCEEDED);
+        if (mutation.payload.case === "deleteSession") {
+          expect(await submit(controller.clients.operation, controller.connectionId, mutation, receipt.operationId))
+            .toMatchObject({ operationId: receipt.operationId, state: OperationState.SUCCEEDED });
+        } else {
+          expect(await readFile(activePath)).toEqual(original);
+        }
       }
+      const saved = await readdir(peerSessions);
+      expect(saved).toEqual([expect.stringMatching(/^\.trash-[a-f0-9]{64}$/u)]);
+      expect(await readFile(join(peerSessions, saved[0]!))).toEqual(original);
+      await expect(readFile(activePath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(binding.opaqueRef)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       try { await browser?.close(); browser = undefined; }
       finally {

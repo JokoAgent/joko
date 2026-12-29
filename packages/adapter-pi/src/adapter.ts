@@ -1395,6 +1395,7 @@ export class PiBackendAdapter implements
         if (bindingOpaqueRef === undefined) {
           throw new Error("Remote managed Subagent lineage lacks its native Session binding.");
         }
+        const original = await this.#sessionStore.readStoredPortableSession(binding);
         const result = await durableStore.stopAndRemoveSession({
           sessionId: context.sessionId,
           sessionKey: managedSubagentSessionKey(context.sessionId),
@@ -1402,8 +1403,13 @@ export class PiBackendAdapter implements
         });
         if (!result.removed) throw new Error("Remote managed Subagent deletion did not confirm durable removal.");
         remoteLineageRemoved = true;
+        const recoveryKey = remoteSubagentTrashRecoveryKey({ sessionId: context.sessionId, targetId: context.target.id,
+          bindingDigest: createHash("sha256").update(bindingOpaqueRef).digest("hex"), deletionReceipt: result.deletionReceipt });
+        const candidate = await this.#sessionStore.remoteTrashCandidate(binding, runtimeWorkspaceRoot(context.target), recoveryKey);
+        if (original && original.sha256 !== candidate.sha256) throw new Error("The native Session changed while retiring its runners.");
         const deletion = await persistRemoteSubagentDeletionReceipt(this.#sessionStore.root, {
           scope: "session",
+          nativeSha256: candidate.sha256,
           sessionId: context.sessionId,
           targetId: context.target.id,
           bindingOpaqueRef,
@@ -1417,12 +1423,7 @@ export class PiBackendAdapter implements
           managedSubagentObservationRoot(this.#sessionStore.root),
           context.sessionId
         );
-        await this.#sessionStore.moveToTrash(binding.opaqueRef, deletion.trashRecoveryKey);
-        await durableStore.finalizeDeletion({
-          sessionId: context.sessionId,
-          sessionKey: managedSubagentSessionKey(context.sessionId),
-          deletionReceipt: result.deletionReceipt
-        });
+        await this.#finalizeRemoteDeletion(durableStore, deletion, binding, context);
         await durableStore.dispose();
         await removeRemoteSubagentDeletionReceipt(this.#sessionStore.root, deletion);
       }
@@ -1446,6 +1447,25 @@ export class PiBackendAdapter implements
     this.#spawnProfiles.delete(context.sessionId);
     this.#artifactRefsBySession.delete(context.sessionId);
     this.#unresolvedRemoteSubagentOwners.delete(context.sessionId);
+  }
+
+  async #finalizeRemoteDeletion(
+    store: PiManagedDurableStore, deletion: RemoteSubagentDeletionReceipt, binding: NativeSessionBinding, context: AdapterContext
+  ): Promise<void> {
+    const candidate = async () => {
+      context.signal.throwIfAborted();
+      const current = await this.#sessionStore.remoteTrashCandidate(binding, runtimeWorkspaceRoot(context.target), deletion.trashRecoveryKey);
+      if (current.sha256 !== deletion.nativeSha256) throw new Error("The remote native Session deletion snapshot changed.");
+      return current;
+    };
+    const nativeSession = deletion.scope === "session" ? await candidate() : undefined;
+    await store.finalizeDeletion({ sessionId: context.sessionId, sessionKey: deletion.sessionKey,
+      deletionReceipt: deletion.deletionReceipt, ...(nativeSession && { nativeSession }) });
+    if (nativeSession) {
+      await candidate();
+      await this.#sessionStore.moveToTrash(binding.opaqueRef, deletion.trashRecoveryKey);
+      await candidate();
+    }
   }
 
   supportsDetachedSessionDeletion(context: AdapterContext): boolean {
@@ -2293,14 +2313,7 @@ export class PiBackendAdapter implements
           managedSubagentObservationRoot(this.#sessionStore.root),
           context.sessionId
         );
-        if (pendingDeletion.scope === "session") {
-          await this.#sessionStore.moveToTrash(binding.opaqueRef, pendingDeletion.trashRecoveryKey);
-        }
-        await durableStore.finalizeDeletion({
-          sessionId: context.sessionId,
-          sessionKey: pendingDeletion.sessionKey,
-          deletionReceipt: pendingDeletion.deletionReceipt
-        });
+        await this.#finalizeRemoteDeletion(durableStore, pendingDeletion, binding, context);
         await durableStore.dispose();
         disposed = true;
         await removeRemoteSubagentDeletionReceipt(this.#sessionStore.root, pendingDeletion);
@@ -8751,6 +8764,7 @@ interface RemoteSubagentDeletionReceipt {
   readonly bindingDigest: string;
   readonly deletionReceipt: string;
   readonly trashRecoveryKey: string;
+  readonly nativeSha256?: string;
   readonly recordedAt: number;
 }
 
@@ -8848,6 +8862,7 @@ async function persistRemoteSubagentDeletionReceipt(
   sessionRoot: string,
   input: {
     readonly scope: "session" | "lineage";
+    readonly nativeSha256?: string;
     readonly sessionId: string;
     readonly targetId: string;
     readonly bindingOpaqueRef: string;
@@ -8863,6 +8878,7 @@ async function persistRemoteSubagentDeletionReceipt(
   const record: RemoteSubagentDeletionReceipt = {
     format: 1,
     scope: input.scope,
+    ...(input.nativeSha256 !== undefined && { nativeSha256: input.nativeSha256 }),
     sessionId: input.sessionId,
     targetId: input.targetId,
     sessionKey: managedSubagentSessionKey(input.sessionId),
@@ -8936,10 +8952,13 @@ async function readRemoteSubagentDeletionReceipt(path: string): Promise<RemoteSu
       || typeof value["bindingDigest"] !== "string" || !/^[0-9a-f]{64}$/u.test(value["bindingDigest"])
       || typeof value["deletionReceipt"] !== "string" || !/^[0-9a-f]{64}$/u.test(value["deletionReceipt"])
       || typeof value["trashRecoveryKey"] !== "string" || !/^[0-9a-f]{64}$/u.test(value["trashRecoveryKey"])
+      || (value["scope"] === "session"
+        ? typeof value["nativeSha256"] !== "string" || !/^[0-9a-f]{64}$/u.test(value["nativeSha256"])
+        : value["nativeSha256"] !== undefined)
       || !Number.isSafeInteger(value["recordedAt"]) || Number(value["recordedAt"]) < 0
       || Object.keys(value).some((key) => ![
         "format", "scope", "sessionId", "targetId", "sessionKey", "bindingDigest",
-        "deletionReceipt", "trashRecoveryKey", "recordedAt"
+        "deletionReceipt", "trashRecoveryKey", "recordedAt", "nativeSha256"
       ].includes(key))) {
     throw new Error("remote managed Subagent deletion retry journal failed validation");
   }
@@ -8953,7 +8972,8 @@ function sameRemoteSubagentDeletionReceipt(
   return left.format === right.format && left.scope === right.scope
     && left.sessionId === right.sessionId && left.targetId === right.targetId
     && left.sessionKey === right.sessionKey && left.bindingDigest === right.bindingDigest
-    && left.deletionReceipt === right.deletionReceipt && left.trashRecoveryKey === right.trashRecoveryKey;
+    && left.deletionReceipt === right.deletionReceipt && left.trashRecoveryKey === right.trashRecoveryKey
+    && left.nativeSha256 === right.nativeSha256;
 }
 
 function parseRuntimeOwnerManifest(raw: string): PiRuntimeOwnerManifest {

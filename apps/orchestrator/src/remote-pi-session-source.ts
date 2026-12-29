@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 
 export const REMOTE_PI_SESSION_SOURCE = String.raw`
 import { constants } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
-import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { link, lstat, open, realpath, unlink } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const MAX_REQUEST_BYTES = 90 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024 * 1024;
@@ -96,9 +97,12 @@ function header(bytes, request) {
   return value;
 }
 function requestValue(value) {
-  if (!record(value) || !["materialize", "confirm", "remove"].includes(value.action)) fail();
+  if (!record(value) || !["materialize", "confirm", "remove", "trash"].includes(value.action)) fail();
   const keys = Object.keys(value).sort().join(",");
-  if (keys !== "action,cwd,nativeSessionId,path,root" && keys !== "action,content,cwd,nativeSessionId,path,root") fail();
+  if (value.action === "trash") {
+    if (keys !== "action,cwd,nativeSessionId,path,recoveryKey,root,sha256"
+      || !/^[a-f0-9]{64}$/.test(text(value.recoveryKey, 64)) || !/^[a-f0-9]{64}$/.test(text(value.sha256, 64))) fail();
+  } else if (keys !== "action,cwd,nativeSessionId,path,root" && keys !== "action,content,cwd,nativeSessionId,path,root") fail();
   const root = normalizedPath(value.root);
   const path = normalizedPath(value.path);
   normalizedPath(value.cwd);
@@ -114,13 +118,14 @@ function requestValue(value) {
     if (content.byteLength === 0 || content.byteLength > MAX_CONTENT_BYTES || content.toString("base64") !== value.content) fail();
     expectedHeader = header(content, value);
   }
-  if (value.action !== "remove" && content === undefined) fail();
+  if (value.action === "trash" && dirname(path) !== root) fail();
+  if (value.action !== "trash" && value.action !== "remove" && content === undefined) fail();
   return { ...value, content, expectedHeader };
 }
-async function checkedFile(handle, path) {
+async function checkedFile(handle, path, links = 1n) {
   const info = await handle.stat({ bigint: true });
   const pathInfo = await lstat(path, { bigint: true });
-  if (!info.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink() || info.nlink !== 1n
+  if (!info.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink() || info.nlink !== links
     || !privateMode(info) || !sameOwner(info) || !sameFile(info, pathInfo)
     || !samePath(await realpath(path), path)) fail();
   return info;
@@ -149,6 +154,58 @@ async function confirmExisting(request, snapshots) {
     return { ok: true, created: false };
   } finally { await handle.close(); }
 }
+async function optionalInfo(path) {
+  try { return await lstat(path, { bigint: true }); }
+  catch (error) { if (error?.code === "ENOENT") return undefined; throw error; }
+}
+async function verifiedTrashInput(handle, path, request, links) {
+  const before = await checkedFile(handle, path, links);
+  if (before.size <= 0n || before.size > BigInt(MAX_CONTENT_BYTES)) fail();
+  const hash = createHash("sha256");
+  const block = Buffer.alloc(128 * 1024);
+  let offset = 0;
+  const first = [];
+  while (offset < Number(before.size)) {
+    const { bytesRead } = await handle.read(block, 0, Math.min(block.length, Number(before.size) - offset), offset);
+    if (!bytesRead) fail();
+    hash.update(block.subarray(0, bytesRead));
+    if (offset <= MAX_HEADER_BYTES) first.push(Buffer.from(block.subarray(0, Math.min(MAX_HEADER_BYTES + 1 - offset, bytesRead))));
+    offset += bytesRead;
+  }
+  header(Buffer.concat(first), request);
+  if (hash.digest("hex") !== request.sha256 || !sameFile(before, await checkedFile(handle, path, links))) fail();
+  return before;
+}
+async function moveToTrash(request, snapshots) {
+  // The keyed copy has no .jsonl suffix and is outside the active mirror set.
+  // link() publishes without overwriting an existing copy. A retry can finish
+  // the unlink only for these exact two names of the same original inode.
+  const trash = join(request.root, ".trash-" + request.recoveryKey);
+  const [source, saved] = await Promise.all([optionalInfo(request.path), optionalInfo(trash)]);
+  if (!source && !saved) fail();
+  if (source && saved && !sameFile(source, saved)) fail();
+  const original = source || saved;
+  if (!original.isFile() || original.isSymbolicLink()) fail();
+  const path = source ? request.path : trash;
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const verified = await verifiedTrashInput(handle, path, request, source && saved ? 2n : 1n);
+    if (!sameFile(original, verified)) fail();
+    await recheckDirectories(snapshots);
+    if (source) {
+      if (!saved) await link(request.path, trash);
+      const linked = await verifiedTrashInput(handle, trash, request, 2n);
+      if (!sameIdentity(original, linked) || linked.size !== original.size || linked.mtimeNs !== original.mtimeNs) fail();
+      await recheckDirectories(snapshots);
+      if (!sameFile(linked, await checkedFile(handle, request.path, 2n))) fail();
+      await unlink(request.path);
+    }
+    await verifiedTrashInput(handle, trash, request, 1n);
+    await recheckDirectories(snapshots);
+    await stillAbsent(request.path);
+    return { ok: true, trashed: true, sha256: request.sha256, recoveryKey: request.recoveryKey };
+  } finally { await handle.close(); }
+}
 async function execute(request) {
   const cwd = await directory(request.cwd, false);
   const parents = await pathParents(request.root, request.path, request.action);
@@ -158,6 +215,7 @@ async function execute(request) {
     await stillAbsent(parents.missingParent);
     return { ok: true, removed: false };
   }
+  if (request.action === "trash") return moveToTrash(request, snapshots);
   if (request.action === "confirm") return confirmExisting(request, snapshots);
   if (request.action === "materialize") {
     await recheckDirectories(snapshots);

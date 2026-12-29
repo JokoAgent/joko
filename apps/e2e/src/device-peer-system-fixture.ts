@@ -48,6 +48,11 @@ export async function stopPeerBroker(home: string) {
   };
   for (const id of await readdir(join(root, "sessions"))) {
     if (!/^[0-9a-f]{32}$/u.test(id)) continue;
+    // A timed-out startup can still own a bootstrap sentinel. The broker
+    // retires that process before removing this marker, after writing the
+    // owner record. Never tear down its private directory mid-handoff.
+    await waitFor(async () => !!(await metadata(join(root, "sessions", id, "bootstrap.json"))),
+      pending => !pending, "private peer broker bootstrap retirement", 20_000);
     const record = await metadata(join(root, "sessions", id, "owner.json"));
     if (!record) continue;
     const runtime = join(home, ".joko", "runtime", id, "assets") + (process.platform === "win32" ? "\\" : "/");

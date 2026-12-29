@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { access, mkdir, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import type { AdapterContext, BlobRef, EventPayload, NativeSessionBinding, PartnerLearningTurnSource, PolicySnapshot, ProviderModel, TargetDescriptor } from "@joko/core";
 import { createCommandConcurrencyGate } from "@joko/runtime-governance";
@@ -1504,13 +1504,13 @@ describe("PiBackendAdapter", () => {
     }
   });
 
-  it("finishes a retained remote delegated-run deletion journal before detached startup observation", async () => {
+  it.each(["ready", "revoked", "changed"] as const)("finishes a retained remote delegated-run deletion journal before detached startup observation (%s)", async mode => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-remote-lineage-home-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-remote-lineage-workspace-"));
     const revision = createHash("sha256").update("empty remote lineage").digest("hex");
     const deletionReceipt = createHash("sha256").update("remote lineage deleted").digest("hex");
     const stopAndRemoveSession = vi.fn(async () => ({ terminalRunIds: [], removed: true as const, deletionReceipt }));
-    const finalizeDeletion = vi.fn(async () => undefined);
+    const finalizeDeletion = vi.fn(async (_input: Parameters<PiManagedDurableStore["finalizeDeletion"]>[0]) => undefined);
     const scan = vi.fn(async () => ({ revision, unchanged: false, retryAfterMs: 500, runs: [] }));
     const disposeStore = vi.fn(async () => undefined);
     const store: PiManagedDurableStore = {
@@ -1598,13 +1598,32 @@ describe("PiBackendAdapter", () => {
       await interrupted.dispose();
     }
 
+    const original = await readFile(binding.opaqueRef);
     const scanCallsBeforeRecovery = scan.mock.calls.length;
     cleanupAllowed = true;
     const recovered = createPiAdapter(options);
     try {
+      if (mode === "revoked") finalizeDeletion.mockRejectedValueOnce(new Error("Original device is offline"));
+      if (mode === "changed") finalizeDeletion.mockImplementationOnce(async () => {
+        await writeFile(binding.opaqueRef, Buffer.concat([original, Buffer.from('{"type":"session_info","name":"later"}\n')]));
+      });
+      if (mode !== "ready") {
+        await expect(recovered.observeDetachedSubagents(deletionContext)).rejects.toMatchObject({
+          publicError: { code: "PI_SUBAGENT_DELETION_RECOVERY_INCOMPLETE" }
+        });
+        expect(await readdir(join(agentHome, "subagent-deletions"))).toHaveLength(1);
+        const latest = await readFile(binding.opaqueRef);
+        if (mode === "changed") {
+          expect(latest.toString()).toContain("later");
+          await expect(recovered.observeDetachedSubagents(deletionContext)).rejects.toThrow("snapshot changed");
+          expect(finalizeDeletion).toHaveBeenCalledOnce();
+          await writeFile(binding.opaqueRef, original);
+        } else expect(latest).toEqual(original);
+      }
       await recovered.observeDetachedSubagents(deletionContext);
 
-      expect(storeFor).toHaveBeenCalledTimes(3);
+      const retries = mode === "ready" ? 0 : mode === "revoked" ? 1 : 2;
+      expect(storeFor).toHaveBeenCalledTimes(3 + retries);
       expect(storeFor.mock.calls[1]?.[0]).toMatchObject({
         sessionId: context.sessionId,
         targetId: target.id,
@@ -1617,19 +1636,23 @@ describe("PiBackendAdapter", () => {
         sessionKey: managedSubagentSessionKey(context.sessionId),
         timeoutMs: 5_000
       });
-      expect(finalizeDeletion).toHaveBeenCalledExactlyOnceWith({
+      expect(finalizeDeletion).toHaveBeenCalledTimes(mode === "ready" ? 1 : 2);
+      expect(finalizeDeletion).toHaveBeenLastCalledWith({
         sessionId: context.sessionId,
         sessionKey: managedSubagentSessionKey(context.sessionId),
-        deletionReceipt
+        deletionReceipt,
+        nativeSession: { fileName: basename(binding.opaqueRef), nativeSessionId: binding.nativeSessionId,
+          sha256: createHash("sha256").update(original).digest("hex"), recoveryKey: expect.stringMatching(/^[a-f0-9]{64}$/u) }
       });
-      expect(onManagedSubagentLineageRemoved).toHaveBeenCalledTimes(2);
+      expect(finalizeDeletion.mock.calls[0]).toEqual(finalizeDeletion.mock.calls.at(-1));
+      expect(onManagedSubagentLineageRemoved).toHaveBeenCalledTimes(2 + retries);
       expect(onManagedSubagentLineageRemoved).toHaveBeenLastCalledWith({
         sessionId: context.sessionId,
         targetId: target.id
       });
       expect(scan).toHaveBeenCalledTimes(scanCallsBeforeRecovery);
       expect(processFactory).toHaveBeenCalledTimes(1);
-      expect(disposeStore).toHaveBeenCalledTimes(3);
+      expect(disposeStore).toHaveBeenCalledTimes(3 + retries);
       await expect(access(binding.opaqueRef)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(access(observationDirectory)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await readdir(join(agentHome, "subagent-deletions"))).toEqual([]);
@@ -1700,6 +1723,7 @@ describe("PiBackendAdapter", () => {
           bindingDigest,
           deletionReceipt,
           trashRecoveryKey,
+          ...(scope === "session" && { nativeSha256: "b".repeat(64) }),
           recordedAt: Date.now()
         }), "utf8");
       }

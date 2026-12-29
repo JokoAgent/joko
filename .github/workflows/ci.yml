@@ -766,7 +766,7 @@ jobs:
       - name: Verify remote Pi mirror limits and local publication
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi|routes a Win32 Device-peer Pi broker|routes explicit termination to the broker-owned child identity' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|keeps a retired native Session|removes just its private temporary file when Pi|routes a Win32 Device-peer Pi broker|routes explicit termination to the broker-owned child identity' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
       - name: Verify account discovery, native request compatibility and scoped configuration snapshots
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -869,7 +869,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-artwork.test.ts src/project-profile.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extra-directory-manager.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'installs the broker, sends secrets'
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'installs SSH project grants|persists a fresh empty remote Session|materializes an empty fresh native Session|validates canonical Windows device-peer'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'installs SSH project grants|persists a fresh empty remote Session|materializes an empty fresh native Session|validates canonical Windows device-peer|finishes a retained remote delegated-run deletion|fails closed on unsafe or conflicting retained remote deletion'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-session-source.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'routes a remote Target through its exact runtime'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'serializes project trust|replaces only the reviewed project directories|reviewed project import|reviewed project creation'

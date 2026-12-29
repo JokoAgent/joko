@@ -38,8 +38,8 @@ async function fixture() {
   })}\n`;
   const base = { root, path, cwd, nativeSessionId };
   const materialize = { ...base, action: "materialize", content: Buffer.from(source).toString("base64") };
-  const run = (request: unknown): Promise<Result> => new Promise((resolveResult, reject) => {
-    const child = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] });
+  const run = (request: unknown, preload?: string): Promise<Result> => new Promise((resolveResult, reject) => {
+    const child = spawn(process.execPath, [...(preload ? ["--require", preload] : []), script], { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
@@ -77,6 +77,61 @@ describe("remote Pi Session file helper", () => {
     const state = await fixture();
     rejected(await state.run({ ...state.materialize, action: "confirm" }));
     expect(await readdir(state.root)).toEqual([]);
+  });
+
+  it("recovers only the original keyed Session move and leaves no active JSONL for resynchronization", async () => {
+    const state = await fixture();
+    const recoveryKey = "a".repeat(64), sha256 = createHash("sha256").update(state.source).digest("hex");
+    const request = { ...state.base, action: "trash", recoveryKey, sha256 };
+    const receipt = { ok: true, trashed: true, sha256, recoveryKey };
+    const trash = join(state.root, ".trash-" + recoveryKey);
+    rejected(await state.run(request));
+    accepted(await state.run(state.materialize), { ok: true, created: true });
+    rejected(await state.run({ ...request, sha256: "b".repeat(64) }));
+    rejected(await state.run({ ...request, nativeSessionId: "unrelated" }));
+    rejected(await state.run({ ...request, cwd: state.temporary }));
+    expect(await readFile(state.path, "utf8")).toBe(state.source);
+    accepted(await state.run(request), receipt);
+    accepted(await state.run(request), receipt);
+    expect(await readFile(trash, "utf8")).toBe(state.source);
+    expect(await readdir(state.root)).toEqual([".trash-" + recoveryKey]);
+    rejected(await state.run({ ...request, recoveryKey: "b".repeat(64) }));
+    await writeFile(state.path, state.source, { mode: 0o600 });
+    rejected(await state.run(request));
+    expect(await readFile(state.path, "utf8")).toBe(state.source);
+    expect(await readFile(trash, "utf8")).toBe(state.source);
+  });
+
+  it("finishes an interrupted link only if no third name points at the original session", async () => {
+    const state = await fixture();
+    const recoveryKey = "a".repeat(64), sha256 = createHash("sha256").update(state.source).digest("hex");
+    const request = { ...state.base, action: "trash", recoveryKey, sha256 };
+    accepted(await state.run(state.materialize), { ok: true, created: true });
+    const other = join(state.root, "unrelated");
+    const trash = join(state.root, ".trash-" + recoveryKey);
+    await link(state.path, other);
+    rejected(await state.run(request));
+    await link(state.path, trash);
+    rejected(await state.run(request));
+    expect(await readFile(other, "utf8")).toBe(state.source);
+    await rm(other);
+    accepted(await state.run(request), { ok: true, trashed: true, sha256, recoveryKey });
+    expect(await readFile(trash, "utf8")).toBe(state.source);
+    await expect(readFile(state.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rejects a Session that changes after the exclusive trash publication before releasing the active name", async () => {
+    const state = await fixture();
+    const recoveryKey = "a".repeat(64), sha256 = createHash("sha256").update(state.source).digest("hex");
+    accepted(await state.run(state.materialize), { ok: true, created: true });
+    const hook = join(state.temporary, "concurrent-append.cjs");
+    await writeFile(hook, [
+      'const fs = require("node:fs/promises"), publish = fs.link;',
+      'fs.link = async (path, target) => { await publish(path, target); await fs.appendFile(path, "new input"); };',
+      'require("node:module").syncBuiltinESMExports();'
+    ].join("\n"));
+    rejected(await state.run({ ...state.base, action: "trash", recoveryKey, sha256 }, hook));
+    expect(await readFile(state.path, "utf8")).toBe(state.source + "new input");
   });
 
   it.each(["id", "cwd", "parentSession"] as const)("rejects an existing Session with a different %s without changing it", async (field) => {
