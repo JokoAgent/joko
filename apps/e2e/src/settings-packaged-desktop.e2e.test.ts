@@ -30,6 +30,7 @@ import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-nati
 import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
 import { verifyPackagedProviderSharing } from "./packaged-provider-sharing.js";
 import { verifyPackagedAttachment } from "./packaged-attachment.js";
+import { verifyRecordingAudio, withX11AudioLab } from "./x11-recording-audio-fixture.js";
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
@@ -690,11 +691,76 @@ x11PackagedIt("records the selected X11 pixels across a pause and copies the det
     expect(await realpath(path)).toBe(path);
     const bytes = await readFile(path);
     expect(bytes.readUInt32BE(0)).toBe(0x1a45dfa3);
+    await verifyRecordingAudio(path, false);
     expect(await capture.locator("#clip-info").textContent()).toBe("WebM · 320 × 240 · " + (bytes.length / 1024 / 1024).toFixed(2) + " MiB");
     await closeX11Capture(capture);
     expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
   } finally { shaped.stdin?.end(); }
 });
+
+x11PackagedIt("records two actual PipeWire signals on the selected X11 display with no monitor during pause",
+  { timeout: 150_000 }, async () => withX11AudioLab(async lab => {
+    expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
+    expect(process.env.XDG_SESSION_TYPE).toBe("x11");
+    fixture = await OrchestratorE2eFixture.start();
+    const { application, profilePath } = await launchSettingsDesktop(undefined, undefined, false, lab.runtime);
+    const closeX11Capture = await prepareX11CaptureClose(application, profilePath);
+    const main = await application.firstWindow();
+    expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+    await pairSettingsDesktop(main, fixture);
+    await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
+    await lab.play(500);
+    await main.locator('[data-shortcut-id="capture-region"]').getByRole("button", { name: /^(Capture now|开始截图)$/u }).click();
+    const capture = await openX11Capture(application);
+    await capture.locator('[data-mode="screen"] #capture').waitFor();
+    await capture.mouse.move(200, 280);
+    await capture.mouse.down();
+    await capture.mouse.move(520, 520, { steps: 4 });
+    await capture.mouse.up();
+    await capture.locator("#edit-actions").waitFor();
+    await capture.locator("#audio summary").click();
+    expect(await capture.locator("#microphone").isChecked()).toBe(false);
+    expect(await capture.locator("#system-audio").isChecked()).toBe(false);
+    await capture.locator("#system-audio").check();
+    await capture.locator("#audio summary").click();
+    expect(await lab.monitors()).toEqual([]);
+    await capture.locator("#video-format").selectOption("video");
+    await capture.locator("#video").click();
+    const status = capture.locator("#live-status"), pause = capture.locator("#pause");
+    await status.filter({ hasText: /^(Starting in|即将录制) [1-3]$/u }).waitFor();
+    const before = await lab.monitors();
+    expect(before).toHaveLength(1);
+    await status.filter({ hasText: / · [2-9]\d*s$/u }).waitFor();
+    await capture.bringToFront();
+    await pause.click();
+    await pause.filter({ hasText: /^(Resume|继续)$/u }).waitFor();
+    await expect.poll(lab.monitors).toEqual([]);
+    const elapsed = Number((await status.textContent())!.match(/(\d+)s$/u)![1]);
+    await lab.play(1000);
+    expect(await lab.monitors()).toEqual([]);
+    await pause.click();
+    await pause.filter({ hasText: /^(Pause|暂停)$/u }).waitFor();
+    const after = await lab.monitors();
+    expect(after).toHaveLength(1);
+    expect(after).not.toEqual(before);
+    await capture.waitForFunction(value =>
+      Number(document.getElementById("live-status")!.textContent?.match(/(\d+)s$/u)?.[1]) >= value + 2, elapsed);
+    await capture.locator("#finish").click();
+    const video = capture.locator("#playback");
+    await video.waitFor({ state: "visible" });
+    await expect.poll(lab.monitors).toEqual([]);
+    await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => clip.readyState >= 2 && Number.isFinite(clip.duration)
+      && clip.duration >= 4 && clip.videoWidth === 320 && clip.videoHeight === 240)).toBe(true);
+    await application.evaluate(({ clipboard }) => clipboard.clear());
+    await capture.locator("#copy-recording").click();
+    await capture.locator("#status").filter({ hasText: /^(Copied|已复制)$/u }).waitFor();
+    const path = fileURLToPath(await application.evaluate(({ clipboard }) => clipboard.readBuffer("text/uri-list").toString("utf8").trim()));
+    expect(relative(join(await realpath(profilePath), "clipboard-files"), path)).toMatch(/^[a-f0-9-]{36}\/Screen recording \d+\.webm$/u);
+    expect(await realpath(path)).toBe(path);
+    await verifyRecordingAudio(path, true);
+    await closeX11Capture(capture);
+    expect(await lab.monitors()).toEqual([]);
+  }));
 
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
@@ -2124,7 +2190,7 @@ windowsPackagedIt("uses the original native CONNECT host after a real file draft
   }
 });
 
-async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string, managedOrchestrator = false):
+async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string, managedOrchestrator = false, audioRuntime?: string):
   Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
   const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const profilePath = existingProfile ?? await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
@@ -2136,6 +2202,7 @@ async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: 
     env: {
       ...process.env,
       ...(developmentUrl === undefined ? {} : { JOKO_WEB_DEV_URL: developmentUrl }),
+      ...(audioRuntime && { PIPEWIRE_RUNTIME_DIR: audioRuntime, PIPEWIRE_REMOTE: "pipewire-0" }),
       JOKO_DESKTOP_MANAGED_ORCHESTRATOR: managedOrchestrator ? "1" : "0",
       JOKO_DESKTOP_PACKAGED_SMOKE: "1",
       JOKO_DESKTOP_SMOKE_SCOPE: "external",
