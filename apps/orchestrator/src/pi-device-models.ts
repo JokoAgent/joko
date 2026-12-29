@@ -1,4 +1,4 @@
-import { deviceModelSnapshot, nativePiDeviceAccounts, piProviderModel, type PiDeviceModel } from "@joko/adapter-pi";
+import { deviceModelSnapshot, nativePiDeviceAccounts, piProviderModel, type PiDeviceCatalogEntry } from "@joko/adapter-pi";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { discoveredManagedModel, type ProviderCatalogManager } from "./credential-manager.js";
 import { fetchProviderModels, type DiscoveredProviderModel } from "./provider-model-discovery.js";
@@ -8,14 +8,18 @@ const accounts = nativePiDeviceAccounts();
 type Route = typeof accounts.routes[number];
 interface Catalog {
   readonly grant: string;
-  readonly rows: readonly PiDeviceModel[];
+  readonly rows: readonly PiDeviceCatalogEntry[];
 }
 
 export function deviceCatalogKey(id: string): string {
   return "pi_device_models." + id;
 }
 
-function forRoute(route: Route, model: DiscoveredProviderModel): PiDeviceModel[] {
+function forRoute(route: Route, model: DiscoveredProviderModel): PiDeviceCatalogEntry[] {
+  if (accounts.isChinaPlanModel(route.id, model.id)) {
+    const ceiling = model.metadata?.contextWindowMax;
+    return ceiling === undefined ? [] : [{ modelId: model.id, contextWindowMax: ceiling }];
+  }
   const flash = route.id === "minimax-cn-plan" && model.id === "DeepSeek-Flash";
   if (!flash && route.id !== "nous-portal") return [];
   // An explicit catalog denial or supplied efforts outrank plan defaults.
@@ -36,7 +40,7 @@ export function deviceModelCatalog(route: Route, providers: ProviderCatalogManag
   const key = deviceCatalogKey(route.id);
   let catalog = store.findSetting<Catalog>("service", scope, key)?.value;
   return {
-    list(grantId: string): readonly PiDeviceModel[] {
+    list(grantId: string): readonly PiDeviceCatalogEntry[] {
       return catalog?.grant === operationBodyHash(grantId) ? catalog.rows : [];
     },
     async prepare(credential: PiOAuthCredential, signal: AbortSignal): Promise<() => void> {

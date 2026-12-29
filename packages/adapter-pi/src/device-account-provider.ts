@@ -12,6 +12,9 @@ export type PiDeviceModel = Pick<ProviderModel, "modelId" | "displayName" | "con
   | "contextWindowMax" | "supportsImages" | "supportsTools" | "thinkingLevels" | "defaultEffort"
   | "contextWindowSource" | "maxOutputTokensSource" | "cost" | "pricing">;
 
+/** A limit on a bundled model cannot create a route or replace the native model. */
+export type PiDeviceCatalogEntry = PiDeviceModel | { readonly modelId: string; readonly contextWindowMax: number };
+
 export function deviceModelSnapshot(model: PiDeviceModel): PiDeviceModel {
   const { modelId, displayName, contextWindow, maxOutputTokens, contextWindowMax, supportsImages, supportsTools,
     thinkingLevels, defaultEffort, contextWindowSource, maxOutputTokensSource, cost, pricing } = model;
@@ -156,7 +159,7 @@ export function createPiDeviceAccounts(completions?: ProviderStreams) {
     readonly credential: () => unknown;
     readonly clientId?: string;
     readonly catalog?: {
-      readonly list: (grantId: string) => readonly PiDeviceModel[];
+      readonly list: (grantId: string) => readonly PiDeviceCatalogEntry[];
       readonly prepare: (credential: Credential, signal: AbortSignal) => Promise<() => void>;
     };
   };
@@ -225,9 +228,14 @@ export function createPiDeviceAccounts(completions?: ProviderStreams) {
     };
   }
 
-  function discovered(route: Route, rows: readonly PiDeviceModel[]): Model[] {
+  function isChinaPlanModel(providerId: string, modelId: string): boolean {
+    return providerId === "minimax-cn-plan" && (modelId === "MiniMax-M2.7" || modelId === "MiniMax-M2.7-highspeed");
+  }
+
+  function discovered(route: Route, rows: readonly PiDeviceCatalogEntry[]): Model[] {
     const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    return rows.filter(row => route.id === "nous-portal" || route.id === "minimax-cn-plan" && row.modelId === "DeepSeek-Flash")
+    return rows.filter((row): row is PiDeviceModel => "displayName" in row
+      && (route.id === "nous-portal" || route.id === "minimax-cn-plan" && row.modelId === "DeepSeek-Flash"))
       .map(row => {
         const reasoning = row.thinkingLevels.length > 0;
         return { type: "chat", id: row.modelId, name: row.displayName, api: route.api, provider: route.id, baseUrl: route.baseUrl,
@@ -247,10 +255,10 @@ export function createPiDeviceAccounts(completions?: ProviderStreams) {
     const baseUrl = route.baseUrl;
     const models = (base?.getModels() ?? []).filter(model => model.provider === route.provider
       && model.api === "anthropic-messages" && model.baseUrl === baseUrl && !model.headers).map((model): Model => {
-      const legacy = route.id === "minimax-cn-plan" && (model.id === "MiniMax-M2.7" || model.id === "MiniMax-M2.7-highspeed")
+      const metered = isChinaPlanModel(route.id, model.id)
         && model.contextWindow === 204_800 && model.input.length === 1 && model.input[0] === "text";
       return { ...model, provider: id, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        ...(legacy ? { contextWindow: 1_000_000, maxTokens: 524_288, input: ["text", "image"] } : {}) };
+        ...(metered ? { contextWindow: 1_000_000, maxTokens: 524_288, input: ["text", "image"] } : {}) };
     });
     if (!models.length && route.id !== "nous-portal") return undefined;
     const catalog = "owner" in options ? options.owner.catalog : undefined;
@@ -258,7 +266,13 @@ export function createPiDeviceAccounts(completions?: ProviderStreams) {
       const current = "owner" in options ? grant(id, options.owner.credential()) : undefined;
       if ("owner" in options && !current) return [];
       const extra = "owner" in options ? catalog?.list(current!.grantId) : options.models;
-      const known = [...models, ...discovered(route, extra ?? []).filter(row => !models.some(seed => seed.id === row.id))];
+      const scoped = models.map(model => {
+        if (!isChinaPlanModel(route.id, model.id)) return model;
+        const ceiling = extra?.find(row => row.modelId === model.id)?.contextWindowMax;
+        return ceiling !== undefined && Number.isSafeInteger(ceiling) && ceiling > 0 && ceiling < model.contextWindow
+          ? { ...model, contextWindow: ceiling } : model;
+      });
+      const known = [...scoped, ...discovered(route, extra ?? []).filter(row => !models.some(seed => seed.id === row.id))];
       return "owner" in options ? known : known.filter(model => options.modelIds.includes(model.id));
     };
     function checked(model: Model) {
@@ -282,5 +296,5 @@ export function createPiDeviceAccounts(completions?: ProviderStreams) {
       streamSimple: (model, context, streamOptions) => streams.streamSimple(checked(model), context, streamOptions)
     };
   }
-  return { routes, byId, provider, grant, assertRefresh };
+  return { routes, byId, provider, grant, assertRefresh, isChinaPlanModel };
 }

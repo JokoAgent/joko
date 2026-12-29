@@ -485,9 +485,9 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
       provider === "minimax-cn-plan" && endpoint === routes["minimax-cn"].baseUrl
       || provider === "minimax-plan" && endpoint === routes.minimax.baseUrl)) {
       if (provider === "minimax-cn-plan" && (model.id === "MiniMax-M2.7" || model.id === "MiniMax-M2.7-highspeed")
-        && model.contextWindow === 1_000_000 && model.maxTokens === 524_288) {
+        && model.contextWindow !== undefined && model.contextWindow > 0 && model.contextWindow <= 1_000_000 && model.maxTokens === 524_288) {
         // The plan declares video. The installed Pi transport only accepts text and images.
-        return { cost: {}, declared: { contextWindowMax: 1_000_000, supportsTools: true,
+        return { cost: {}, declared: { contextWindowMax: model.contextWindow, supportsTools: true,
           declaredInputModalities: ["text", "image", "video"], declaredOutputModalities: ["text"] } };
       }
       return { cost: {}, ...(model.id === "MiniMax-M4" ? { defaultEffort: "max" } : {}) };

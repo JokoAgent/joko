@@ -375,6 +375,7 @@ describe("PiProviderAuthSupervisor", () => {
     vi.stubEnv("JOKO_MINIMAX_OAUTH_CLIENT_ID", undefined);
     const requests: { url: string; fields: URLSearchParams }[] = [];
     let flashMetadata: Record<string, unknown> = {};
+    let planMaximum: number | undefined = 640_000;
     const modelQueries: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       expect(init.redirect).toBe("error");
@@ -382,6 +383,7 @@ describe("PiProviderAuthSupervisor", () => {
         modelQueries.push(new Headers(init.headers).get("authorization") ?? "");
         return Response.json({ data: [
           { id: "MiniMax-M2.7", context_window: 204_800, supports_image_input: false },
+          { id: "MiniMax-M2.7-highspeed", max_context_window: planMaximum },
           { id: "DeepSeek-Flash", context_window: 128_000, max_output_tokens: 16_384, ...flashMetadata }
         ] });
       }
@@ -430,6 +432,9 @@ describe("PiProviderAuthSupervisor", () => {
     expect(flash(supervisor)).toBeUndefined();
     expect(await supervisor.refreshModelCatalogs({ providerId: id, automatic: false })).toMatchObject({ addedModelCount: 1 });
     expect(modelQueries).toEqual(["Bearer account-token-2"]);
+    const highspeed = (runtime: PiProviderAuthSupervisor) => plan(runtime).find(model => model.modelId === "MiniMax-M2.7-highspeed");
+    expect(highspeed(supervisor)).toMatchObject({ contextWindow: 640_000, contextWindowMax: 640_000, maxOutputTokens: 524_288,
+      declaredInputModalities: ["text", "image", "video"], supportsTools: true, supportsImages: true, cost: {} });
     expect(flash(supervisor)).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 16_384,
       thinkingLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" });
     const generation = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "plan-generations") });
@@ -451,12 +456,17 @@ describe("PiProviderAuthSupervisor", () => {
     onTestFinished(() => next.close());
     expect(plan(next).find(m => m.modelId === "MiniMax-M2.7")?.contextWindow).toBe(1_000_000);
     expect(flash(next)?.defaultEffort).toBe("high");
+    expect(highspeed(next)).toMatchObject({ contextWindow: 640_000, contextWindowMax: 640_000 });
+    planMaximum = 1_500_000;
     flashMetadata = { supported_efforts: ["low", "medium"], default_effort: "low" };
     await next.refreshModelCatalogs({ providerId: id, automatic: false });
     expect(flash(next)).toMatchObject({ thinkingLevels: ["low", "medium"], defaultEffort: "low" });
+    expect(highspeed(next)).toMatchObject({ contextWindow: 1_000_000, contextWindowMax: 1_000_000 });
+    planMaximum = undefined;
     flashMetadata = { reasoning: false };
     await next.refreshModelCatalogs({ providerId: id, automatic: false });
     expect(flash(next)?.thinkingLevels).toEqual([]);
+    expect(highspeed(next)).toMatchObject({ contextWindow: 1_000_000, contextWindowMax: 1_000_000 });
     expect(flash(next)?.defaultEffort).toBeUndefined();
     await reloaded.refreshCredential(id);
     expect(requests.at(-1)?.fields.get("refresh_token")).toBe("private-refresh-value");

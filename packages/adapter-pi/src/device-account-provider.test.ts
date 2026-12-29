@@ -101,6 +101,26 @@ describe("Pi device accounts", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("applies only the matching China plan ceiling in the provisioned worker without changing native capabilities", async () => {
+    const { base, runtime } = await setup();
+    const { createPiDeviceAccounts: provisioned } = await import(
+      `data:text/javascript;base64,${Buffer.from(MANAGED_MODEL_CATALOG_RUNTIME_SOURCE).toString("base64")}`
+    ) as { createPiDeviceAccounts: typeof createPiDeviceAccounts };
+    const accounts = provisioned();
+    const entry = { modelId, displayName: "untrusted", contextWindow: 90_000, contextWindowMax: 600_000,
+      maxOutputTokens: 1, supportsImages: false, thinkingLevels: [], cost: { input: 99 } };
+    const ids = [modelId, "MiniMax-M2.7-highspeed"];
+    const worker = accounts.provider(id, base, { modelIds: ids, models: [entry] })!;
+    const model = worker.getModels().find(row => row.id === modelId)!;
+    expect(model).toMatchObject({ contextWindow: 600_000, maxTokens: 524_288, input: ["text", "image"], cost: { input: 0 } });
+    expect(model.name).not.toBe(entry.displayName);
+    expect(worker.getModels().find(row => row.id === ids[1])?.contextWindow).toBe(1_000_000);
+    const global = accounts.provider("minimax-plan", runtime.getProvider("minimax"), { modelIds: ids,
+      models: [{ ...entry, contextWindowMax: 50_000 }] })!;
+    expect(global.getModels().find(row => row.id === modelId)?.contextWindow).toBe(204_800);
+    expect(base.getModels().find(row => row.id === modelId)?.contextWindow).toBe(204_800);
+  });
+
   it("runs the provisioned ESM through published Pi with the scoped model and actual bearer header", async () => {
     const { credentials, base, runtime } = await setup();
     const { createPiDeviceAccounts: provisioned } = await import(
