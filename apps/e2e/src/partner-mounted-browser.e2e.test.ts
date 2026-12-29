@@ -28,6 +28,12 @@ import {
   SendPartnerNetworkRequestSchema,
   SendPartnerNetworkResponseSchema,
   SettlePartnerNetworkRequestSchema,
+  MessagingChannel,
+  MessagingConnectionRuntimeStatus,
+  TelegramEmojiReactions,
+  TelegramGroupActivation,
+  TelegramMessagingConfigurationSchema,
+  TelegramReplyQuoteMode,
   OperationState,
   PermissionMode,
   RunState
@@ -35,7 +41,7 @@ import {
 import { chromium, type Browser, type Page, type Request, type Response, type Route } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { queueRunIdFrom, resolvePermissionMutation, sendInputMutation, submit } from "./operations.js";
+import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import {
   REAL_PI_MODEL_ID,
   REAL_PI_PROVIDER_ID,
@@ -44,6 +50,7 @@ import {
   type RealPiProviderResponder
 } from "./real-pi-fixture.js";
 import { waitFor } from "./fixture.js";
+import { TELEGRAM_SYSTEM_OWNER_ID, TELEGRAM_SYSTEM_TOKEN, TelegramSystemFixture } from "./telegram-system-fixture.js";
 
 const PRIVATE_COMMAND = "PARTNER_E3_SEND_PRIVATE";
 const PRIVATE_MESSAGE = "PRIVATE_BOUNDARY_E3: verify the durable recovery fence.";
@@ -61,9 +68,18 @@ const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !==
   && nonBlankEnvironment("JOKO_MOUNTED_WEB_DIR") !== undefined;
 const mountedIt = MOUNTED_CHAIN_ENABLED ? it : it.skip;
 
+async function captureGlance(page: Page, label: string) {
+  if (!process.env.RUNNER_TEMP) return;
+  const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "partners");
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, "glance-" + label + ".png"), animations: "disabled",
+    mask: [page.locator("input,textarea,.partner-glance__content p strong")] });
+}
+
 describe("mounted Partner collaboration product chain", () => {
   let fixture: RealPiSystemFixture | undefined;
   let browser: Browser | undefined;
+  let telegramFixture: TelegramSystemFixture | undefined;
   let restoreNativeRpcObservation: (() => void) | undefined;
 
   afterEach(async ({ task }) => {
@@ -95,8 +111,12 @@ describe("mounted Partner collaboration product chain", () => {
     }
     await browser?.close();
     browser = undefined;
-    await fixture?.close({ removeRoot: true });
-    fixture = undefined;
+    try { await fixture?.close({ removeRoot: true }); }
+    finally {
+      fixture = undefined;
+      await telegramFixture?.close();
+      telegramFixture = undefined;
+    }
   });
 
   mountedIt("applies a shuffled Partner portrait in both poses and restores the selected frame after dollar lenses", { timeout: 90_000 }, async () => {
@@ -878,11 +898,193 @@ describe("mounted Partner collaboration product chain", () => {
     const draft = pane.locator(".composer-rich-editor__content");
     await draft.fill("Keep this separate composer draft.");
     await openGlance();
+    await pane.locator(".partner-glance__content").getByText("Home computer · Online", { exact: false }).waitFor();
+    await captureGlance(page, "reconnected-1280");
     expect(await draft.innerText()).toBe("Keep this separate composer draft.");
     expect((await catalog()).routines.filter(row => row.builtin)).toEqual([]);
     expect(mutations).toEqual([]);
     expect(fixture.application.store.listQueueItems({ sessionId: partner.canonicalSessionId })).toEqual([]);
     expect(fixture.providerRequests).toHaveLength(0);
+  });
+
+  mountedIt("moves a Partner home task from a silent native turn back into the inbox on the next explicit notification", { timeout: 120_000 }, async () => {
+    const notices: unknown[] = [];
+    fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true,
+      providerResponder: async ({ request, requestNumber }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call"))
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The owner chose this turn's result policy." }) };
+        if (lastMessageRole(request) === "tool") {
+          const message = (request.body["messages"] as readonly { content: string }[]).at(-1)!;
+          notices.push(JSON.parse(message.content));
+          return { kind: "text", text: "The inspection is complete." };
+        }
+        return { kind: "tool", name: "mcp__joko_session_helper__call_tool", callId: `glance-${requestNumber}`,
+          arguments: { name: latestUserText(request).includes("Quiet check") ? "silence_current_turn" : "notify_current_turn", args: {} } };
+      }
+    });
+    const node = fixture, owner = await node.pair("Partner activity owner");
+    const partner = await createPartner(node, owner, "Sasha", "mint-crane");
+    const targetId = node.application.store.getSession(partner.canonicalSessionId).descriptor.targetId;
+    const title = "Harbor inspection";
+    const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId, displayName: title, permissionMode: PermissionMode.AUTO,
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    })));
+    const quiet = await sendPartnerPrompt(node, owner, sessionId, "Quiet check");
+    expect(notices).toMatchObject([{ ok: true }]);
+    expect(node.application.store.findSetting("session", sessionId, "task.activity")?.value).toMatchObject({ runId: quiet, inboxPolicy: "silent" });
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US" });
+    await pairPartnerBrowser(page, node, "Partner activity browser");
+    await page.locator(partnerCard(partner.partnerId)).getByRole("button", { name: "Open task", exact: true }).click();
+    const pane = page.locator(`.session-pane[data-input-session-id="${partner.canonicalSessionId}"]`);
+    const toggle = pane.locator('.partner-conversation-header[aria-busy="false"] details.partner-glance > summary');
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    const sections = pane.locator(".partner-glance__content section");
+    const quietSection = sections.filter({ has: page.getByRole("heading", { name: "Silent tasks", exact: true }) });
+    await quietSection.getByRole("button", { name: title, exact: true }).waitFor();
+    await captureGlance(page, "silent-1280");
+    await toggle.click();
+    const active = await sendPartnerPrompt(node, owner, sessionId, "Notify me about this inspection");
+    expect(notices).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(node.application.store.findSetting("session", sessionId, "task.activity")?.value).toMatchObject({ runId: active, inboxPolicy: "notify" });
+    await toggle.click();
+    const inbox = sections.filter({ has: page.getByRole("heading", { name: "Inbox", exact: true }) });
+    await inbox.getByRole("button").filter({ hasText: title }).waitFor();
+    expect(await quietSection.count()).toBe(0);
+    await captureGlance(page, "notify-1280");
+    expect(node.application.store.listQueueItems({ sessionId: partner.canonicalSessionId })).toHaveLength(0);
+  });
+
+  mountedIt("opens and pins only the original hidden Partner channel after two real Pi topic replies", { timeout: 120_000 }, async () => {
+    const telegram = telegramFixture = await TelegramSystemFixture.start();
+    const chatId = -100123;
+    fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true,
+      telegramApiBaseUrl: telegram.baseUrl, messagingPollTimeoutSeconds: 1, messagingRetryDelayMs: 250,
+      providerResponder: async ({ request }) => {
+        const harbor = latestUserText(request).includes("Harbor departure");
+        if (JSON.stringify(request.body).includes("Create a concise task title")) {
+          return { kind: "text", text: harbor ? "Harbor departure" : "Mountain arrival" };
+        }
+        return { kind: "text", text: harbor ? "Harbor reply for the original topic." : "Reply for the other topic." };
+      }
+    });
+    const node = fixture, manager = await node.pair("Partner channel owner"), messaging = manager.clients.messaging;
+    const partner = await createPartner(node, manager, "Tess", "mint-crane");
+    const profile = required((await manager.clients.partner.getPartner({ partnerId: partner.partnerId })).partner, "the Partner profile");
+    const created = required((await messaging.createMessagingConnection({
+      channel: MessagingChannel.TELEGRAM, ownerProviderUserId: String(TELEGRAM_SYSTEM_OWNER_ID),
+      telegramConfiguration: create(TelegramMessagingConfigurationSchema, {
+        emojiReactions: TelegramEmojiReactions.OFF,
+        replyQuoteDm: TelegramReplyQuoteMode.FIRST, replyQuoteGroup: TelegramReplyQuoteMode.FIRST,
+        groupActivationRules: [{ chatId: String(chatId), activation: TelegramGroupActivation.MENTION }]
+      })
+    })).connection, "the Telegram connection");
+    const bound = required((await messaging.setPartnerMessagingBinding({
+      operationId: "bind-tess-channel", connectionId: created.connectionId, expectedConnectionRevision: created.revision,
+      expectedConnectionGeneration: created.generation, expectedBindingRevision: 0n,
+      destination: { case: "partnerId", value: partner.partnerId }, expectedPartnerRevision: profile.revision
+    })).connection, "the original bound connection");
+    const ticket = required((await messaging.beginMessagingCredentialUpload({ connectionId: bound.connectionId,
+      expectedRevision: bound.revision, expectedGeneration: bound.generation })).ticket, "the Telegram upload ticket");
+    const upload = await fetch(new URL(ticket.relativeEndpoint, node.baseUrl), {
+      method: "PUT", headers: { authorization: `Bearer ${manager.authKey}`, "content-type": "application/octet-stream" },
+      body: Buffer.from(TELEGRAM_SYSTEM_TOKEN)
+    });
+    expect(upload.status).toBe(204);
+    await messaging.commitMessagingCredential({ credentialUploadTicketId: ticket.ticketId, enable: true });
+    await waitFor(() => messaging.getMessagingSettings({}), state => state.connections.some(row =>
+      row.connectionId === bound.connectionId && row.runtimeStatus === MessagingConnectionRuntimeStatus.CONNECTED),
+    "the Partner's Telegram connection", 15_000);
+    const glance = () => manager.clients.partner.getPartnerGlance({ partnerId: partner.partnerId });
+    const deliver = async (threadId: number, prompt: string, reply: string) => {
+      telegram.enqueueGroupMessage({ chatId, threadId, messageId: 100 + threadId, updateId: 200 + threadId,
+        text: "@joko_system_bot " + prompt });
+      await waitFor(async () => telegram.outboundMessages, messages => messages.some(message =>
+        message.chatId === chatId && message.threadId === threadId && message.text.includes(reply)), "the native topic reply", 30_000);
+    };
+    await deliver(7, "Harbor departure", "Harbor reply");
+    const first = required((await glance()).rows.find(row => row.channel), "the first hidden topic");
+    await deliver(8, "Mountain arrival", "Reply for the other topic");
+    const both = (await glance()).rows.filter(row => row.channel);
+    expect(both).toHaveLength(2);
+    const other = required(both.find(row => row.sessionId !== first.sessionId), "the sibling topic");
+    expect(first.channel!.connectionKey).toBe(other.channel!.connectionKey);
+    expect(first.channel!.bindingKey).not.toBe(other.channel!.bindingKey);
+    expect(first.title).toBe("Telegram · Harbor departure");
+    expect(other.title).toBe("Telegram · Mountain arrival");
+    const inputs = node.providerRequests.length;
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", hasTouch: true });
+    await pairPartnerBrowser(page, node, "Partner channel browser");
+    await page.locator(partnerCard(partner.partnerId)).getByRole("button", { name: "Open task", exact: true }).click();
+    const pane = page.locator(`.session-pane[data-input-session-id="${partner.canonicalSessionId}"]`);
+    await pane.locator('.partner-conversation-header[aria-busy="false"] details.partner-glance > summary').click();
+    const content = pane.locator(".partner-glance__content");
+    await content.getByRole("button", { name: "All channel tasks", exact: true }).click();
+    const assertInsidePane = async () => {
+      const bounds = required(await pane.boundingBox(), "the active task pane");
+      const box = required(await content.boundingBox(), "the channel panel");
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+      expect(await content.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    };
+    await assertInsidePane();
+    const connection = content.getByRole("heading", { name: first.channel!.displayName, exact: true });
+    await connection.waitFor();
+    expect(await connection.count()).toBe(1);
+    // Check the activity order and both original conversations before changing the older one.
+    const topics = connection.locator("..").locator("ul > li > button");
+    expect(await topics.allTextContents()).toEqual([other.title, first.title]);
+    const detail = content.locator(".partner-channel-detail");
+    await topics.nth(0).click();
+    await detail.getByText("Reply for the other topic.", { exact: false }).waitFor();
+    expect(await detail.innerText()).toContain("Mountain arrival");
+    expect(await detail.innerText()).not.toContain("Harbor departure");
+    await topics.nth(1).click();
+    await detail.getByText("Harbor reply for the original topic.", { exact: false }).waitFor();
+    expect(await detail.innerText()).toContain("Harbor departure");
+    expect(await detail.innerText()).not.toContain("Mountain arrival");
+    await captureGlance(page, "channel-1280");
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname === "/joko.v1.PartnerService/SetPartnerChannelPinned");
+    await detail.getByRole("button", { name: "Pin to inbox", exact: true }).click();
+    expect((await saved).status()).toBe(200);
+    await topics.filter({ hasText: first.title }).filter({ hasText: "Pinned" }).waitFor();
+    expect(await topics.count()).toBe(2);
+    await content.getByRole("button", { name: "Back to tasks", exact: true }).click();
+    const inbox = content.locator("section").filter({ has: page.getByRole("heading", { name: "Inbox", exact: true }) });
+    const pinnedButton = inbox.getByRole("button").filter({ hasText: first.title }).filter({ hasText: "Pinned" });
+    await pinnedButton.waitFor();
+    expect(await inbox.getByRole("button").filter({ hasText: other.title }).count()).toBe(0);
+    const pinned = (await glance()).rows.filter(row => row.channel?.pinned);
+    expect(pinned.map(row => row.sessionId)).toEqual([first.sessionId]);
+    expect(node.application.store.getSession(first.sessionId).descriptor).toMatchObject({ hidden: true, pinned: true });
+    expect(node.application.store.getSession(other.sessionId).descriptor).toMatchObject({ hidden: true, pinned: false });
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const navigation = page.locator(".sidebar.is-open");
+    if (await navigation.count()) await navigation.getByRole("button", { name: "Close navigation", exact: true }).tap();
+    const details = page.locator(".inspector-dock-group[data-edge]").getByRole("button", { name: "Close details", exact: true });
+    if (await details.isVisible()) await details.tap();
+    await pinnedButton.tap();
+    await detail.getByText("Harbor reply for the original topic.", { exact: false }).waitFor();
+    await assertInsidePane();
+    const unpin = detail.getByRole("button", { name: "Unpin", exact: true });
+    expect(await unpin.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(0);
+    await captureGlance(page, "pinned-390");
+    await unpin.tap();
+    await waitFor(glance, value => value.rows.length === 2 && value.rows.every(row => row.channel && !row.channel.pinned),
+      "both original hidden topics to be unpinned");
+    expect(node.application.store.getSession(first.sessionId).descriptor).toMatchObject({ hidden: true, pinned: false });
+    await pinnedButton.waitFor({ state: "hidden" });
+    await topics.filter({ hasText: first.title }).waitFor();
+    expect(await topics.count()).toBe(2);
+    await captureGlance(page, "unpinned-390");
+    expect(node.providerRequests).toHaveLength(inputs);
+    expect(await pane.isVisible()).toBe(true);
   });
 
   mountedIt("opens the verified native Pi memory file from its original Partner reply after reload", { timeout: 120_000 }, async () => {

@@ -157,9 +157,11 @@
 .partner-unread-divider { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--text-soft); font-size: var(--text-10); }
 .partner-unread-divider::before, .partner-unread-divider::after { content: ""; height: 1px; flex: 1; background: var(--line); }
 .partner-private-receipt { display: flex; justify-content: center; padding: 8px 0; }
-.partner-glance { position: relative; font-size: .85rem; }
+.partner-conversation-header { position: relative; }
+.partner-glance { font-size: .85rem; }
 .partner-glance > summary { cursor: pointer; padding: .45rem; }
-.partner-glance__content { position: absolute; z-index: 35; right: 0; top: 100%; width: min(26rem, calc(100vw - 2rem)); max-height: min(36rem, 75dvh); overflow: auto; padding: .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow-float); }
+.partner-glance__content { position: absolute; z-index: 35; right: .75rem; top: 100%; width: min(26rem, calc(100% - 1.5rem)); max-height: min(36rem, 75dvh); overflow: auto; padding: .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: var(--shadow-float); }
+.session-header__actions .partner-glance__content .button { font-size: var(--text-12); }
 .partner-glance__content ul { list-style: none; padding: 0; }
 .partner-channel-detail { text-align: start; overflow-wrap: anywhere; }
 .partner-channel-detail p { white-space: pre-wrap; }
