@@ -276,6 +276,78 @@ describe("mounted Collaboration Goal product chain", () => {
     expect(node.providerRequests.some(request => JSON.stringify(request.body).includes(identitySource))).toBe(true);
   });
 
+  mountedIt("keeps new Worker preferences separate from the existing Worker's runtime through production Web", { timeout: 120_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true,
+      providerSupportsThinking: true, providerResponder: () => ({ kind: "text", text: "WORKER_RUNTIME_SETTLED" })
+    });
+    const owner = await node.pair("Worker settings manager");
+    const { collaboration, operation } = owner.clients;
+    const targetId = "workspace-real-pi";
+    const sessionId = sessionIdFrom(await submit(operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+      effortId: "off", permissionMode: PermissionMode.AUTO
+    }), "mounted-worker-settings-lead"));
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    await page.goto(`${node.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Worker settings Web");
+    const open = page.getByRole("button", { name: "Open collaboration", exact: true });
+    await open.click();
+    const panel = page.locator(".collaboration-panel");
+    await panel.getByLabel("Goal title").fill(GOAL_TITLE);
+    await panel.getByLabel("Objective").fill(GOAL_OBJECTIVE);
+    await panel.getByRole("button", { name: "Create Goal", exact: true }).click();
+    const add = panel.locator(".collaboration-panel__create-worker > summary");
+    await add.click();
+    const form = panel.locator(".collaboration-panel__create-worker form");
+    const permission = form.getByLabel("Permission");
+    expect(await permission.inputValue()).toBe("default");
+    expect(await permission.locator("option:checked").textContent()).toBe("Follow default · Ask");
+    await form.getByLabel("Label").fill(WORKER_LABEL);
+    await form.getByLabel("Role").fill("Independent reviewer");
+    await form.getByLabel("Initial assignment").fill("Summarize your assigned project.");
+    await form.getByLabel("Effort").selectOption("low");
+    await permission.selectOption("auto");
+    await form.getByRole("button", { name: "Add worker", exact: true }).click();
+    await panel.locator(".collaboration-panel__worker-header").getByText("Completed", { exact: true }).waitFor();
+    const goals = await collaboration.listCollaborationGoals({ sessionId });
+    const goalId = required(goals.access.find(row => row.goal?.title === GOAL_TITLE)?.goal?.goalId, "Worker settings Goal");
+    const read = async () => (await collaboration.getCollaborationGoal({ goalId, viewerSessionId: sessionId })).tree?.workers;
+    const worker = required((await read())?.[0], "original Worker");
+    const workerSession = required(worker.sessionId, "original Worker Session");
+    expect(worker.route).toMatchObject({ targetId, permissionMode: PermissionMode.AUTO, effort: "low" });
+    await panel.getByRole("button", { name: "Change runtime", exact: true }).click();
+    const edit = panel.locator(".collaboration-panel__worker-runtime-edit");
+    await edit.getByLabel("Effort").selectOption("high");
+    await edit.getByRole("button", { name: "Save", exact: true }).click();
+    await panel.getByText("Worker runtime updated.", { exact: true }).waitFor();
+    expect(await read()).toMatchObject([{ workerId: worker.workerId, sessionId: workerSession,
+      route: { targetId, permissionMode: PermissionMode.AUTO, effort: "high" } }]);
+    // Runtime controls keep a separate effective profile. Changing effort
+    // on a live Pi worker must not rewrite the durable creation baseline.
+    expect(node.application.store.getSession(workerSession).descriptor).toMatchObject({ targetId, permissionMode: "auto", effort: "low" });
+    const message = "Apply the new effort to the same project.";
+    await panel.getByLabel("Message worker").fill(message);
+    await panel.getByRole("button", { name: "Send", exact: true }).click();
+    await waitFor(read, workers => workers?.[0]?.status === CollaborationWorkerStatus.COMPLETED
+      && node.providerRequests.some(request => JSON.stringify(request.body).includes(message)), "the same Worker's next dispatch", 60_000);
+    expect(node.application.sessionHost.getSessionRuntimeControl(workerSession).effective).toMatchObject({
+      backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effort: "high"
+    });
+    expect(node.application.store.getSession(workerSession).descriptor).toMatchObject({ targetId, permissionMode: "auto", effort: "low" });
+    expect(node.application.sessionHost.getSessionRuntimeControl(sessionId).effective?.effort).toBe("off");
+    expect(node.application.store.getSession(sessionId).descriptor.effort).toBe("off");
+    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    await open.click();
+    await add.click();
+    expect(await form.getByLabel("Role").inputValue()).toBe("Independent reviewer");
+    expect(await form.getByLabel("Effort").inputValue()).toBe("low");
+    expect(await permission.inputValue()).toBe("auto");
+    expect(await form.getByLabel("Label").inputValue()).toBe("");
+    expect(await form.getByLabel("Initial assignment").inputValue()).toBe("");
+  });
+
   mountedIt("drives Queue editing, responsive focus, locale, lifecycle confirmation, and restart recovery through production Web", { timeout: 180_000 }, async (context) => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
     const webDirectory = requiredEnvironment("JOKO_MOUNTED_WEB_DIR");
