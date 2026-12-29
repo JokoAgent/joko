@@ -112,6 +112,9 @@ async function observePdfTask(): Promise<void> {
     const docs = join(workspace, "docs");
     const manual = join(docs, "manual.pdf");
     const bytes = nativeWorkspacePdf("original");
+    const diagram = join(workspace, "zoom.mmd");
+    const mermaid = Buffer.from("flowchart LR\nA[Plan] --> B[Zoom] --> C[Plan]\nstyle B fill:#176bcc,stroke:#176bcc,color:#fff\n");
+    await writeFile(diagram, mermaid);
     const protectedName = "protected-reading.pdf";
     const encryptedPdf = await readFile(new URL(`../../mobile/fixtures/${protectedName}`, import.meta.url));
     await mkdir(docs);
@@ -198,11 +201,20 @@ async function observePdfTask(): Promise<void> {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "protected-pdf-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "before" && phase !== "after" && phase !== "revise" && phase !== "reopened") return;
+      if (phase !== "before" && phase !== "after" && phase !== "revise" && phase !== "reopened" && phase !== "diagram") return;
       const ids = application.store.listRuns({ sessionId }).map(run => run.descriptor.id).sort();
       if (phase === "before") runsBeforeProtectedPdf ??= ids;
       const verified = !!runsBeforeProtectedPdf?.length && ids.length === runsBeforeProtectedPdf.length
         && ids.every((id, index) => id === runsBeforeProtectedPdf?.[index]);
+      if (verified && phase === "diagram") {
+        void readFile(diagram).then(saved => {
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified: saved.equals(mermaid),
+            digest: createHash("sha256").update(saved).digest("hex") });
+        }, () => {
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified: false });
+        });
+        return;
+      }
       if (verified && phase === "revise") {
         const revise = async () => {
           if (!(await readFile(manual)).equals(bytes)) throw new Error("Missing the original task-linked PDF.");

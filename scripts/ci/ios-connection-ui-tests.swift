@@ -809,6 +809,7 @@ final class JokoConnectionUITests: XCTestCase {
         _ = activeTaskTimeline("Original workspace PDF task")
         let reopened = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/reopened", method: "POST"))
         XCTAssertEqual(reopened["verified"], "true", "Reading the changed PDF must leave the original Runs intact.")
+        try checkWorkspaceDiagram(returningTo: "Original workspace PDF task")
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
@@ -1598,8 +1599,8 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("wallpaper-thumbnail-tapped")
     }
 
-    private func sampledPixels(in image: CGImage) -> (Int, Int, [UInt8])? {
-        let width = 120
+    private func sampledPixels(in image: CGImage, width: Int = 120) -> (Int, Int, [UInt8])? {
+        guard image.width > 0, image.height > 0 else { return nil }
         let height = image.height * width / image.width
         let stride = width * 4
         var pixels = [UInt8](repeating: 0, count: stride * height)
@@ -1651,6 +1652,83 @@ final class JokoConnectionUITests: XCTestCase {
             return CGVector(dx: CGFloat(x) / CGFloat(width), dy: CGFloat(top + bottom) / CGFloat(2 * height))
         }
         return photos.count == 1 ? photos.first : nil
+    }
+
+    private struct DiagramNode {
+        let reader: XCUIElement
+        let width: Int
+        let height: Int
+        let pixels: Int
+    }
+
+    private func diagramNode(_ phase: String, matching: (DiagramNode) -> Bool) throws -> DiagramNode {
+        // The task composer is another WebView. Locate the viewer by the painted
+        // center node in the original file, never by its accessibility order.
+        let deadline = Date().addingTimeInterval(15)
+        var last: DiagramNode?
+        repeat {
+            for reader in app.webViews.allElementsBoundByIndex {
+                guard reader.exists, reader.frame.width > app.frame.width * 0.7,
+                      reader.frame.height > app.frame.height * 0.25, reader.isHittable,
+                      let image = reader.screenshot().image.cgImage,
+                      let (width, height, rgba) = sampledPixels(in: image, width: 390) else { continue }
+                var left = width, right = -1, top = height, bottom = -1, total = 0
+                for index in 0..<(width * height) {
+                    let offset = index * 4
+                    guard abs(Int(rgba[offset]) - 23) <= 15, abs(Int(rgba[offset + 1]) - 107) <= 15,
+                          abs(Int(rgba[offset + 2]) - 204) <= 15 else { continue }
+                    let x = index % width, y = index / width
+                    left = min(left, x)
+                    right = max(right, x)
+                    top = min(top, y)
+                    bottom = max(bottom, y)
+                    total += 1
+                }
+                let across = right - left + 1, down = bottom - top + 1
+                guard across >= 39, down >= 24, left < width / 2, right > width / 2,
+                      top < height / 2, bottom > height / 2, total * 10 >= across * down * 7 else { continue }
+                let node = DiagramNode(reader: reader, width: across, height: down, pixels: total)
+                last = node
+                guard matching(node) else { continue }
+                print("Workspace diagram \(phase): width=\(across) height=\(down) pixels=\(total)")
+                screenshot(phase)
+                return node
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        throw NSError(domain: "JokoCI", code: 14, userInfo: [NSLocalizedDescriptionKey:
+            "Missing painted Mermaid node for \(phase). Last size \(last?.width ?? 0) by \(last?.height ?? 0)."])
+    }
+
+    private func checkWorkspaceDiagram(returningTo title: String) throws {
+        tapModelControl(app.buttons["Files"].firstMatch, "Files in the original diagram task")
+        tapModelControl(app.buttons["Preview file zoom.mmd"].firstMatch, "the original Mermaid diagram")
+        let share = app.buttons["Share zoom.mmd"].firstMatch
+        waitForStableLayout(share, requireButton: true)
+        let initial = try diagramNode("diagram-original") { _ in true }
+        initial.reader.pinch(withScale: 2, velocity: 1.5)
+        _ = try diagramNode("diagram-zoomed") { node in
+            node.width * 10 > initial.width * 14 && node.height * 10 > initial.height * 14
+                && node.pixels * 10 > initial.pixels * 18
+        }
+        let source = app.buttons["Source"].firstMatch
+        tapPresentedButton(source)
+        wait(source, "selected == true")
+        let line = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR value == %@", "flowchart LR", "flowchart LR")).firstMatch
+        wait(line, "exists == true")
+        screenshot("diagram-source")
+        tapPresentedButton(app.buttons["Rendered"].firstMatch)
+        wait(line, "exists == false")
+        _ = try diagramNode("diagram-restored") { node in
+            abs(node.width - initial.width) <= 2 && abs(node.height - initial.height) <= 2
+        }
+        XCTAssertTrue(share.exists)
+        tapPresentedButton(app.buttons["Back to Files"].firstMatch)
+        tapPresentedButton(app.buttons["Back to Task"].firstMatch)
+        _ = activeTaskTimeline(title)
+        let receipt = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/diagram", method: "POST"))
+        XCTAssertEqual(receipt["verified"], "true", "The original diagram bytes and the task's Run set must be unchanged.")
     }
 
     private func checkProtectedWorkspacePdf(returningTo title: String) throws {
