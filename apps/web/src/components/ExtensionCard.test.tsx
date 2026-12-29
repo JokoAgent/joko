@@ -467,9 +467,9 @@ it.each(["send", "now"])("reads the original pending mail %s on refusal without 
   const button = () => doc.querySelector("[data-joko-action]")!;
   const fire = () => act(async () => bridge.call(doc, { isTrusted: true, target: button(), preventDefault() {} } as unknown as Event));
   api.dispatch.mockResolvedValueOnce({ accepted: false });
-  api.get.mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, { ...snapshot, pending: {
+  api.get.mockResolvedValueOnce(create(ExtensionCardServiceGetResponseSchema, { ...snapshot, pending: create(ExtensionCardPendingStateSchema, {
     clickId: "click_other_view", actionId, phase: ExtensionCardPendingPhase.PENDING, label: "Sending"
-  } }));
+  }) }));
   await fire();
   expect(button().getAttribute("data-host-busy")).toBe("Sending");
   expect(f.element.querySelector('article')?.getAttribute("aria-busy")).toBe("true");
