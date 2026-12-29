@@ -131,9 +131,18 @@ export class QuotaTrayHost {
     });
     void win.loadURL(this.options.entry).then(() => {
       if (this.#window !== win) return;
+      // Electron can resolve loadURL at did-finish-load while the main frame is
+      // still loading. Fence subsequent navigations now, but release no frame
+      // until the original document has finished and passed the owner check.
       this.#loaded = true;
-      if (!this.#trusted(win)) { this.#failed(win); return; }
-      this.#send();
+      const ready = () => {
+        if (this.#window !== win) return;
+        if (this.options.owner() !== this.#owner) { this.#reset(); return; }
+        if (!this.#trusted(win)) { this.#failed(win); return; }
+        this.#send();
+      };
+      if (contents.isLoadingMainFrame()) contents.once("did-stop-loading", ready);
+      else ready();
     }).catch(() => this.#failed(win));
   }
 

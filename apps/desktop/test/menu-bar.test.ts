@@ -71,10 +71,11 @@ function fixture(available = true) {
 
 function quotaPanelFixture(platform: "win32" | "linux") {
   let visible = false, destroyed = false;
+  const state = { cursor: { x: 1010, y: 9 }, owner: "document", loading: false };
   const entry = "joko://app/quota-tray.html";
   const send = vi.fn();
   const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), mainFrame: {}, send,
-    isDestroyed: () => destroyed, isLoadingMainFrame: () => false, getURL: () => entry });
+    isDestroyed: () => destroyed, isLoadingMainFrame: () => state.loading, getURL: () => entry });
   const window = Object.assign(new EventEmitter(), {
     webContents: contents, hide: vi.fn(() => { visible = false; }), show: vi.fn(() => { visible = true; }),
     showInactive: vi.fn(() => { visible = true; }), isVisible: () => visible, isDestroyed: () => destroyed,
@@ -82,7 +83,6 @@ function quotaPanelFixture(platform: "win32" | "linux") {
     setBounds: vi.fn(), getBounds: () => ({ x: 1110, y: 120, width: 400, height: 420 }),
     loadURL: vi.fn(async () => {})
   });
-  const state = { cursor: { x: 1010, y: 9 }, owner: "document" };
   const createWindow = vi.fn(() => window as unknown as import("electron").BrowserWindow);
   const { options, actions } = fixture();
   let panel!: QuotaTrayHost;
@@ -97,6 +97,56 @@ function quotaPanelFixture(platform: "win32" | "linux") {
   };
   return { panel, window, service, options, createWindow, actions, state, publish, act, revision, send };
 }
+
+it("waits for the initial quota document to stop loading before releasing the latest authorized frame", async () => {
+  const f = quotaPanelFixture("linux");
+  f.state.loading = true;
+  await f.service.initialize();
+  f.publish(1); await Promise.resolve();
+  f.panel.toggle();
+  f.publish(2);
+  expect(f.window.destroy).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.options.onOpenApp).not.toHaveBeenCalled();
+  f.state.loading = false;
+  f.window.webContents.emit("did-stop-loading");
+  expect(f.send).toHaveBeenCalledOnce();
+  f.act({ type: "painted", height: 300 });
+  expect(f.window.isVisible()).toBe(true);
+  await f.service.dispose();
+});
+
+it("retires a loading quota panel on lock and ignores the last load event from that document", async () => {
+  const f = quotaPanelFixture("win32");
+  f.state.loading = true;
+  await f.service.initialize();
+  f.publish(1); await Promise.resolve();
+  f.panel.toggle();
+  await f.service.suspend("lock");
+  f.state.loading = false;
+  f.window.webContents.emit("did-stop-loading");
+  expect(f.window.destroy).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.options.onError).not.toHaveBeenCalled();
+  expect(f.options.onOpenApp).not.toHaveBeenCalled();
+  await f.service.dispose();
+});
+
+it("cannot release the quota frame of a replaced owner after the original document finishes loading", async () => {
+  const f = quotaPanelFixture("linux");
+  f.state.loading = true;
+  await f.service.initialize();
+  f.publish(1); await Promise.resolve();
+  f.panel.toggle();
+  f.state.owner = "second";
+  f.state.loading = false;
+  f.window.webContents.emit("did-stop-loading");
+  expect(f.window.destroy).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.options.onError).not.toHaveBeenCalled();
+  expect(f.panel.enabled).toBe(false);
+  await f.service.dispose();
+});
 
 it("shows only a painted Windows quota panel, pins and retires the original hover without stealing activation", async () => {
   vi.useFakeTimers();

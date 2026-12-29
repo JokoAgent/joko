@@ -4414,11 +4414,13 @@ async function verifyPackagedSmokeSystemHandoff(
       )) { panel = candidate; break; }
       await waitForPackagedSmokePoll();
     }
-    if (!panel || owner.isVisible() || process.platform === "win32" && panel.isFocused()
-      || panel.webContents.session === owner.webContents.session || isTrustedApplicationContents(panel.webContents)
-      || documentOccurrence !== currentMainWindowDocumentOccurrence()) {
-      throw new Error("The packaged tray monitor lost its isolated presentation or activated the primary window.");
+    if (!panel) throw new Error("The packaged tray monitor did not show its four tabs on the isolated panel bridge.");
+    if (owner.isVisible()) throw new Error("Opening the packaged tray monitor revealed the primary window.");
+    if (process.platform === "win32" && panel.isFocused()) throw new Error("The packaged tray monitor stole focus on hover.");
+    if (panel.webContents.session === owner.webContents.session || isTrustedApplicationContents(panel.webContents)) {
+      throw new Error("The packaged tray monitor acquired primary session or application privileges.");
     }
+    if (documentOccurrence !== currentMainWindowDocumentOccurrence()) throw new Error("The packaged tray monitor changed document owner.");
     const presented = await panel.webContents.executeJavaScript(`
       (async () => {
         const plans = document.querySelectorAll('nav button')[3];
