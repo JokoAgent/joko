@@ -1346,7 +1346,7 @@ async function observeDiagramNode(name: "diagram-original" | "diagram-zoomed" | 
     const across = right - left + 1, down = bottom - top + 1;
     if (across < width * 0.1 || down < width * 0.06 || left >= width / 2 || right <= width / 2
       || total < across * down * 0.70 || !matches(across, down)) return;
-    return { across, down, total, sha256: frame.sha256 };
+    return { left, top, across, down, total, sha256: frame.sha256 };
   }, value => value !== undefined, "painted center of the original Mermaid diagram for " + name, 15_000);
   if (!observed) throw new Error("Missing the original diagram in the native WebView.");
   console.info(JSON.stringify({ phase: name, ...observed }));
@@ -1359,7 +1359,9 @@ async function verifyAndroidDiagramPinch() {
   await waitNode(node => node.enabled && node.clickable && shows(node, "Share zoom.mmd"), "the original Workspace diagram");
   const initial = await observeDiagramNode("diagram-original", () => true);
   await interaction("pinch", async () => {
-    const result = await adb("shell", "am", "instrument", "-w", "-r", readerPackage + "/.DiagramPinch");
+    const result = await adb("shell", "am", "instrument", "-w", "-r",
+      "-e", "left", String(initial.left), "-e", "top", String(initial.top),
+      "-e", "width", String(initial.across), "-e", "height", String(initial.down), readerPackage + "/.DiagramPinch");
     expect(result).toMatch(/^INSTRUMENTATION_RESULT: diagramPinch=true\r?$/mu);
     expect(result).toMatch(/^INSTRUMENTATION_CODE: -1\r?$/mu);
   });
