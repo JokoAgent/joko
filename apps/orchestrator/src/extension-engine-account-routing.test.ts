@@ -22,7 +22,7 @@ it("paces the selected model by long quota windows and shares short headroom acr
   const short = { label: "Short", remainingPercent: 28, windowMinutes: 300, resetsAt: now + 5 * hour };
   const other = { label: "Another model", remainingPercent: 0, models: ["other"] };
   const quotas = { updatedAt: now, windows: [weekly, short, other] };
-  expect(engineAccountQuota(quotas, "one", now, 0)).toEqual({ limited: false, fiveHourTight: false, urgency: 0.7, headroom: 70 });
+  expect(engineAccountQuota(quotas, "one", now, 0)).toEqual({ limited: false, fiveHourTight: false, urgency: 0.7, headroom: 70, minWindowLeft: 28 });
   expect(engineAccountQuota(quotas, "one", now, 1).fiveHourTight).toBe(true);
   expect(engineAccountQuota(quotas, "other", now, 0).limited).toBe(true);
   expect(engineAccountQuota({ ...quotas, windows: [weekly, { ...weekly, resetsAt: undefined }] }, "one", now, 0).urgency).toBeUndefined();

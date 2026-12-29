@@ -450,7 +450,7 @@ export class ExtensionEngineAccountPool {
       return eligibleEngineAccount(member) && scoped.headroom !== undefined ? [scoped] : [];
     }).sort((a, b) => (b.urgency ?? -1) - (a.urgency ?? -1))[0];
     return { usesAccounts, exhausted, fiveHourTight: ready?.fiveHourTight ?? false,
-      ...(ready && { headroom: ready.headroom, urgency: ready.urgency }) };
+      ...(ready && { headroom: ready.headroom, minWindowLeft: ready.minWindowLeft, urgency: ready.urgency }) };
   }
 
   async shareableQuotas(providerId: string, signal: AbortSignal): Promise<readonly (EngineQuota | undefined)[]> {

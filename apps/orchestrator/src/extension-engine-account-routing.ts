@@ -85,6 +85,7 @@ export function engineAccountQuota(
   const long = timed.filter(row => row.windowMinutes! > 300), paced = long.length ? long : timed;
   const urgency = paced.map(row => quotaUrgency({ usedPercent: 100 - row.remainingPercent, resetAt: row.resetsAt, windowMs: row.windowMinutes! * 60_000 }, now));
   return { limited: live.some(row => row.remainingPercent === 0),
+    minWindowLeft: live.length ? Math.min(...live.map(row => row.remainingPercent)) : undefined,
     headroom: paced.length ? Math.min(...paced.map(row => row.remainingPercent)) : undefined,
     urgency: urgency.length && urgency.every(value => value !== undefined) ? Math.min(...urgency) : undefined,
     fiveHourTight: timed.some(row => row.windowMinutes! <= 300 && (row.resetsAt === undefined || row.resetsAt - now > 60 * 60_000)

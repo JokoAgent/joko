@@ -21,6 +21,8 @@ const strategies = [
   [contract.TaskModelGroupStrategy.WEIGHTED, "settings.providerGroups.weighted"]
 ] as const;
 
+const percentages = Array.from({ length: 100 }, (_, percent) => <option key={percent} value={percent}>{percent}%</option>);
+
 export function TaskModelGroupSettings({ controller, t }: { readonly controller: AppController; readonly t: Translate }): JSX.Element | null {
   const profile = controller.state.activeProfile;
   const api = controller.providerGroups?.taskModels;
@@ -34,6 +36,7 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
   const [version, reload] = useState(0);
   const [catalog, setCatalog] = useState<contract.ListTaskModelGroupsResponse>();
   const [draft, setDraft] = useState<readonly contract.TaskModelGroup[]>([]);
+  const [reserves, setReserves] = useState<Readonly<Record<string, number>>>({});
   const [groupId, setGroupId] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -50,6 +53,7 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
       if (controller.signal.aborted) return;
       setCatalog(value);
       setDraft(value.config?.groups ?? []);
+      setReserves(value.config?.autoReservePercent ?? {});
       setGroupId(previous => value.config?.groups.some(group => group.groupId === previous)
         ? previous : value.config?.groups[0]?.groupId ?? "");
     }).catch(() => {
@@ -62,6 +66,8 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
 
   const group = draft.find(group => group.groupId === groupId);
   const sources = catalog?.sources ?? [];
+  const families = new Set([...Object.keys(catalog?.config?.autoReservePercent ?? {}), ...sources.flatMap(row =>
+    row.source?.providerRouteId ? [row.source.providerRouteId.slice("provider-family/".length)] : [])]);
   const otherGroups = draft.filter(other => other.groupId !== groupId);
   const labelSource = (source: contract.TaskModelGroupSource): string => {
     const backend = backends.find(backend => backend.id === source.source?.backendId);
@@ -90,10 +96,11 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
     setBusy(true);
     setFailed(false);
     try {
-      const config = await api.save(catalog.config.revision, draft, scope.signal);
+      const config = await api.save(catalog.config.revision, draft, reserves, scope.signal);
       if (scope.signal.aborted) return;
       setCatalog({ ...catalog, config });
       setDraft(config.groups);
+      setReserves(config.autoReservePercent);
       setSaved(true);
     } catch {
       if (!scope.signal.aborted) setFailed(true);
@@ -112,12 +119,26 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
     <div className="settings-section-heading"><div className="settings-section-heading__copy"><h3 id={heading}>{t("modelGroups.title")}</h3></div>
       {catalog && <Button disabled={busy || draft.length >= 32} onClick={add}>{t("modelGroups.add")}</Button>}
     </div>
+    {(families.size > 0 || group) && <p className="muted">{t("modelGroups.reserveHint")}</p>}
+    {families.size > 0 && <div className="settings-card">{[...families].map(family => <label key={family} className="setting-row">
+      <strong>{t("modelGroups.familyReserve", { family })} · {t("modelGroups.reserve")}</strong>
+      <select value={reserves[family] ?? 0} disabled={busy} onChange={event => {
+        const next = { ...reserves }, percent = Number(event.target.value);
+        if (percent) next[family] = percent; else delete next[family];
+        setReserves(next);
+        setSaved(false);
+      }}>{percentages}</select>
+    </label>)}</div>}
     {draft.length > 0 && <label className="setting-row"><strong>{t("modelGroups.title")}</strong><select value={groupId} disabled={busy} onChange={event => setGroupId(event.target.value)}>
       {draft.map(item => <option key={item.groupId} value={item.groupId}>{item.name || t("modelGroups.name")}</option>)}
     </select></label>}
     {group && <div className="settings-card">
       <label className="setting-row"><strong>{t("modelGroups.name")}</strong><input value={group.name} disabled={busy} maxLength={80}
         onChange={event => change({ name: event.target.value })} /></label>
+      <label className="setting-row"><strong>{t("modelGroups.reserve")}</strong>
+        <select value={group.reservePercent ?? 0} disabled={busy}
+          onChange={event => change({ reservePercent: Number(event.target.value) || undefined })}>{percentages}</select>
+      </label>
       <label className="setting-row"><strong>{t("settings.providerGroups.strategy")}</strong><select value={group.strategy} disabled={busy}
         onChange={event => change({ strategy: Number(event.target.value) })}>
         {strategies.map(([strategy, label]) => <option key={strategy} value={strategy}>{t(label)}</option>)}
@@ -150,6 +171,9 @@ function TaskModelGroupEditor({ api, backends, t }: { readonly api: TaskModelGro
             <strong>{label}</strong>{source?.paused ? <span className="muted">{source.pauseReason === "QUOTA_EXCEEDED" ? t("settings.providerGroups.pausedQuota") : source.pauseReason === "AUTH_INVALID" ? t("settings.providerGroups.pausedAuth") : source.pauseReason === "RATE_LIMITED" ? t("settings.providerGroups.pausedRate") : t("settings.providerGroups.paused")}</span> : !source?.available && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}
           </label>
           <div className="provider-group-settings__reorder">
+            <label>{t("modelGroups.reserve")}<select aria-label={label + " · " + t("modelGroups.reserve")} value={candidate.reservePercent ?? 0} disabled={busy}
+              onChange={event => change({ candidates: group.candidates.map((item, position) => position === index
+                ? { ...item, reservePercent: Number(event.target.value) || undefined } : item) })}>{percentages}</select></label>
             {group.strategy === contract.TaskModelGroupStrategy.WEIGHTED && <label>{t("settings.providerGroups.weight")}
               <input type="number" min="1" max="1000" value={candidate.weight ?? 1} disabled={busy} onChange={event => {
                 const weight = Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1));

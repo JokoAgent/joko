@@ -126,7 +126,7 @@ export class ProviderGroupDirectory {
       if (!state || state.exhausted || state.headroom === undefined || !Number.isFinite(state.headroom)
         || state.headroom <= 0 || state.headroom > 100 || state.urgency !== undefined && !Number.isFinite(state.urgency)) return unavailable("quota");
       return { member, available: true, reachable: true, model, running: this.options.running(source), assertCurrent,
-        quota: { limited: false, headroom: state.headroom, urgency: state.urgency, fiveHourTight: state.fiveHourTight } };
+        quota: { limited: false, headroom: state.headroom, minWindowLeft: state.minWindowLeft, urgency: state.urgency, fiveHourTight: state.fiveHourTight } };
     }
     const observed = await this.options.quotas.read(member, model.modelId, signal);
     assertCurrent();

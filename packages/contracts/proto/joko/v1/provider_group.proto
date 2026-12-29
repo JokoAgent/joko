@@ -49,6 +49,8 @@ message TaskModelGroupCandidate {
   TaskModelGroupSourceRef source = 1;
   bool disabled = 2;
   optional uint32 weight = 3;
+  // Keep the strictest reserve of the group, candidate and nested route.
+  optional uint32 reserve_percent = 4;
 }
 message TaskModelGroupSchedule {
   uint32 start_hour = 1;
@@ -63,10 +65,13 @@ message TaskModelGroup {
   string effort_id = 5;
   bool prefer_vision_with_images = 6;
   repeated TaskModelGroupSchedule schedules = 7;
+  optional uint32 reserve_percent = 8;
 }
 message TaskModelGroupConfig {
   uint64 revision = 1;
   repeated TaskModelGroup groups = 2;
+  // Percentages 1..99, keyed by the validated public Provider family.
+  map<string, uint32> auto_reserve_percent = 3;
 }
 message TaskModelGroupSource {
   TaskModelGroupSourceRef source = 1;
@@ -116,6 +121,7 @@ message ListTaskModelGroupsResponse {
 message SaveTaskModelGroupsRequest {
   uint64 expected_revision = 1;
   repeated TaskModelGroup groups = 2;
+  map<string, uint32> auto_reserve_percent = 3;
 }
 message SaveTaskModelGroupsResponse { TaskModelGroupConfig config = 1; }
 message PreviewTaskModelGroupRequest { TaskModelGroupSelection selection = 1; }
@@ -307,6 +313,7 @@ message ProviderPluginModelState {
   optional double headroom = 3;
   optional double urgency = 4;
   bool five_hour_tight = 5;
+  optional double min_window_left = 6;
 }
 message GetProviderSchedulingStateResponse {
   uint32 active_turns = 1;

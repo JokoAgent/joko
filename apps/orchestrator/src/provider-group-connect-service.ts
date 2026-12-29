@@ -103,7 +103,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
     listTaskModelGroups: (request, context) => invoke(context, true, async principal =>
       (await liveTaskModels(principal)).list(request.includeSubscriptionPools)),
     saveTaskModelGroups: (request, context) => invoke(context, true, async () =>
-      create(contract.SaveTaskModelGroupsResponseSchema, { config: taskModels().save(request.expectedRevision, request.groups) })),
+      create(contract.SaveTaskModelGroupsResponseSchema, { config: taskModels().save(request.expectedRevision, request.groups, request.autoReservePercent) })),
     previewTaskModelGroup: (request, context) => invoke(context, true, async principal => {
       if (!request.selection) throw new ConnectError("A model group selection is required.", Code.InvalidArgument);
       return (await liveTaskModels(principal)).preview(request.selection, context.signal);

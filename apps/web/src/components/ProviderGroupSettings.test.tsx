@@ -6,6 +6,8 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { ProviderGroupSettings, type ProviderGroupSettingsTranslator } from "./ProviderGroupSettings.js";
+import { TaskModelGroupSettings } from "./TaskModelGroupSettings.js";
+import type { AppController } from "../controller.js";
 import type { ProviderGroupSettingsApi } from "../provider-group-settings.js";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
@@ -30,6 +32,29 @@ function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true
 async function mount(f: ReturnType<typeof fixture>) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   await act(async () => root.render(<ProviderGroupSettings api={f.api} nodeName="Owner" providers={[{ ...f.key, displayName: "Native Provider" }]} t={t} />)); return { container, root }; }
 function button(container: HTMLElement, text: string) { const value = [...container.querySelectorAll("button")].find(button => button.textContent === text); if (!value) throw new Error("Missing " + text); return value; }
+it("saves a family, group and source reserve together and can clear the family independently", async () => {
+  const source = { providerRouteId: "provider-family/openai", sourceKey: "provider-family/openai", modelId: "text" };
+  const catalog = create(contract.ListTaskModelGroupsResponseSchema, { sources: [{ source, available: true, providerName: "OpenAI" }],
+    config: { revision: 3n, groups: [{ groupId: "manual", name: "Manual", candidates: [{ source }] }] } });
+  const save = vi.fn(async (revision: bigint, groups: contract.TaskModelGroup[], autoReservePercent: Record<string, number>) =>
+    create(contract.TaskModelGroupConfigSchema, { revision: revision + 1n, groups, autoReservePercent }));
+  const controller = { state: { activeProfile: { id: "p", serverId: "server" }, snapshot: { backends: [] } },
+    providerGroups: { taskModels: { list: async () => catalog, save } } } as unknown as AppController;
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  await act(async () => root.render(<TaskModelGroupSettings controller={controller} t={key => key.split(".").at(-1)!} />));
+  const fields = [...container.querySelectorAll("select")].filter(entry => entry.options.length === 100);
+  expect(fields).toHaveLength(3);
+  const choose = async (position: number, percent: string) => act(async () => {
+    fields[position]!.value = percent;
+    fields[position]!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await choose(0, "20"); await choose(1, "10"); await choose(2, "99");
+  await act(async () => button(container, "save").click());
+  expect(save).toHaveBeenCalledExactlyOnceWith(3n,
+    [expect.objectContaining({ reservePercent: 10, candidates: [expect.objectContaining({ reservePercent: 99 })] })], { openai: 20 }, expect.any(AbortSignal));
+  await choose(0, "0"); await act(async () => button(container, "save").click());
+  expect(save).toHaveBeenLastCalledWith(4n, [expect.objectContaining({ reservePercent: 10 })], {}, expect.any(AbortSignal));
+});
 it("persists only the selected local account against the displayed pool revision", async () => {
   const f = fixture(), source = create(contract.ProviderGroupKeySchema, { backendId: "native", providerId: "official" });
   const pool = (included: boolean, revision: bigint) => create(contract.GetLocalOpenAiPoolResponseSchema, { revision,

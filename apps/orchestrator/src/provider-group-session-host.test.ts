@@ -676,6 +676,42 @@ it("rotates across exact accounts and Backends after first input, and binds the 
   expect(f.store.getSession(exact).descriptor).toMatchObject({ backendId: f.first.id, providerId: "test", modelId: "text" });
 });
 
+it("selects a live brand route above the strictest quota reserve and rechecks the exact bound model", async () => {
+  const resetAt = Date.now() + 2_000_000;
+  let secondLeft = 32;
+  const f = await fixture(true, undefined, undefined, async (backendId, providerId) => ({ providerId, observedAt: Date.now(),
+    primaryWindow: { usedPercent: 100 - (backendId === "group-first" ? 20 : secondLeft), resetAt, windowMinutes: 300 },
+    secondaryWindow: { usedPercent: 1, resetAt: resetAt + 1_000_000, windowMinutes: 10_080 } }));
+  const directory = f.groups.sources.bind(f.groups);
+  vi.spyOn(f.groups, "sources").mockImplementation(() => directory().map(source => source.providerId === "test"
+    ? { ...source, brand: "openai", accessKind: "subscription" } : source));
+  const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management: true, trust: "owner", assertCurrent() {} }))))));
+  const list = await owner.listTaskModelGroups({});
+  const route = list.automaticGroups.find(group => group.candidates[0]?.source?.modelId === "text")!;
+  const group = { groupId: "manual", name: "Manual", strategy: contract.TaskModelGroupStrategy.ORDERED, reservePercent: 10,
+    candidates: [{ source: route.candidates[0]!.source, reservePercent: 30 }] };
+  await expect(owner.saveTaskModelGroups({ groups: [group], autoReservePercent: { unknown: 10 } })).rejects.toThrow();
+  await expect(owner.saveTaskModelGroups({ groups: [{ ...group, reservePercent: 100 }] })).rejects.toThrow();
+  await expect(owner.saveTaskModelGroups({ groups: [{ ...group, candidates: [{ ...group.candidates[0], reservePercent: 0 }] }] })).rejects.toThrow();
+  const saved = (await owner.saveTaskModelGroups({ groups: [group], autoReservePercent: { openai: 20 } })).config!;
+  expect((await owner.listTaskModelGroups({})).automaticGroups.find(item => item.groupId === route.groupId)?.reservePercent).toBe(20);
+  expect(saved).toMatchObject({ autoReservePercent: { openai: 20 }, groups: [{ reservePercent: 10, candidates: [{ reservePercent: 30 }] }] });
+  const selection = { groupId: group.groupId, expectedRevision: saved.revision };
+  expect((await owner.previewTaskModelGroup({ selection: { ...selection, groupId: route.groupId } })).selected?.source?.backendId).toBe(f.second.id);
+  const id = (await f.host.createSession({ operationId: "reserve-session", connection: f.connection, targetId: "target", title: "Grouped",
+    taskModelGroup: message(contract.TaskModelGroupSelectionSchema, selection), providerId: "test", modelId: "text", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+  const model = { backendId: f.second.id, providerId: "test", modelId: "text" };
+  expect(f.groups.taskModels.boundReserve(id, model)).toBe(30);
+  expect(f.groups.taskModels.boundReserve(id, { ...model, backendId: f.first.id })).toBeUndefined();
+  secondLeft = 30;
+  expect((await owner.previewTaskModelGroup({ selection })).selected).toBeUndefined();
+  expect(await f.groups.taskModels.boundQuota(id, new AbortController().signal)).toMatchObject({ limited: true, resetAt });
+  await expect(owner.saveTaskModelGroups({ groups: [] })).rejects.toThrow();
+  await owner.saveTaskModelGroups({ expectedRevision: saved.revision, groups: [group], autoReservePercent: { openai: 99 } });
+  expect(f.groups.taskModels.boundReserve(id, model)).toBe(99);
+});
+
 it("selects a live brand route directly or as one slot in a manual group and rechecks the original member at admission", async () => {
   const f = await fixture(true, undefined, "third-backend");
   const directory = f.groups.sources.bind(f.groups);

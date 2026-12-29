@@ -4,7 +4,7 @@ import { modelPricesWithOverride, modelTokenPricesAt, type ProviderModel, type S
 import { RevisionConflictError, StoreError, type OperationalStore } from "@joko/store";
 import { providerGroupDefaultMember, type ProviderGroupDirectory, type ProviderGroupDirectorySource, type ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { selectProviderGroupMember } from "./provider-group-scheduler.js";
-import type { ProviderGroupQuota } from "./provider-group-quota.js";
+import { belowQuotaReserve, type ProviderGroupQuota } from "./provider-group-quota.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
 import { retireDeletedGroupFavorites } from "./model-favorite-settings.js";
@@ -35,6 +35,7 @@ interface Candidate {
   readonly source: TaskModelGroupSource;
   readonly disabled: boolean;
   readonly weight?: number;
+  readonly reservePercent?: number;
 }
 
 interface Schedule {
@@ -51,11 +52,25 @@ interface Group {
   readonly effortId: string;
   readonly preferVisionWithImages: boolean;
   readonly schedules: readonly Schedule[];
+  readonly reservePercent?: number;
 }
 
 interface Configuration {
   readonly revision: bigint;
   readonly groups: readonly Group[];
+  readonly autoReservePercent: Readonly<Record<string, number>>;
+}
+
+function reserveValue(percent: number | undefined): number {
+  if (percent === undefined) return 0;
+  if (!Number.isInteger(percent) || percent < 1 || percent > 99) throw new StoreError("Invalid model group reserve.");
+  return percent;
+}
+
+function slotReserve(config: Configuration, group: Group | undefined, candidate: Candidate): number {
+  const family = candidate.source.providerRouteId?.slice("provider-family/".length);
+  return Math.max(reserveValue(group?.reservePercent), reserveValue(candidate.reservePercent),
+    family ? reserveValue(config.autoReservePercent[family]) : 0);
 }
 
 interface Choice {
@@ -150,8 +165,10 @@ export class TaskModelGroups {
   }) {}
 
   get config(): Configuration {
-    const saved = this.options.store.findSetting<readonly Group[]>("service", this.options.ownerId, CONFIG_KEY);
-    return { revision: saved?.revision ?? 0n, groups: saved?.value ?? [] };
+    const saved = this.options.store.findSetting<Omit<Configuration, "revision">>("service", this.options.ownerId, CONFIG_KEY);
+    if (!saved) return { revision: 0n, groups: [], autoReservePercent: {} };
+    if (!Array.isArray(saved.value.groups) || !saved.value.autoReservePercent) throw new StoreError("Invalid model group configuration.");
+    return { ...saved.value, revision: saved.revision };
   }
 
   list(includeSubscriptionPools = false): contract.ListTaskModelGroupsResponse {
@@ -189,7 +206,10 @@ export class TaskModelGroups {
       });
     });
     return create(contract.ListTaskModelGroupsResponseSchema, { config: wireConfig(config),
-      automaticGroups: routes.filter(route => route.listed && !config.groups.some(group => group.groupId === route.groupId)).map(route => wireGroup(routeGroup(route))),
+      automaticGroups: routes.filter(route => route.listed && !config.groups.some(group => group.groupId === route.groupId)).map(route => {
+        const group = routeGroup(route), reservePercent = slotReserve(config, group, group.candidates[0]!);
+        return wireGroup(reservePercent ? { ...group, reservePercent } : group);
+      }),
       sources: [...routeRows, ...physical], subscriptionPools: subscriptionPools(live) });
   }
 
@@ -274,11 +294,12 @@ export class TaskModelGroups {
           const { source, model, reference } = member;
           const ref = route(member);
           if (!this.modelEnabled(source, model) || !accepts(ref)) return [];
-          models.push(ref);
           const status: ProviderGroupMemberStatus = {
             member: providerGroupDefaultMember(source), reachable: true, available: true, model, running: 0,
             quota: cachedQuota?.(ref, now) ?? { limited: false }, assertCurrent: source.assertCurrent
           };
+          if (belowQuotaReserve(status.quota, slotReserve(config, group, candidate))) return [];
+          models.push(ref);
           return [{ source, reference, model, status, slot: candidate.source, weight: candidate.weight ?? 1,
             cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST ? this.cost(source, model, status, now) : Infinity }];
         });
@@ -318,16 +339,21 @@ export class TaskModelGroups {
     };
   }
 
-  save(expectedRevision: bigint, input: readonly contract.TaskModelGroup[]): contract.TaskModelGroupConfig {
+  save(expectedRevision: bigint, input: readonly contract.TaskModelGroup[], percentages: Readonly<Record<string, number>> = {}): contract.TaskModelGroupConfig {
     const groups = parseGroups(input);
+    const autoReservePercent = Object.fromEntries(Object.keys(percentages).sort().map(family => {
+      if (!isPublicProviderFamily(family) || percentages[family] === undefined) throw new StoreError("Invalid automatic provider family.");
+      return [family, reserveValue(percentages[family])];
+    }));
     return this.options.store.transaction(store => {
       const current = this.config;
       assertRevision(expectedRevision, current.revision);
       if (groups.some(group => group.groupId.startsWith(autoProviderPrefix) && !current.groups.some(prior => prior.groupId === group.groupId))) {
         throw new StoreError("Automatic provider routes cannot be saved as user groups.");
       }
-      if (JSON.stringify(current.groups) === JSON.stringify(groups)) return wireConfig(current);
-      const saved = store.setSetting("service", this.options.ownerId, CONFIG_KEY, groups);
+      if (JSON.stringify(current.groups) === JSON.stringify(groups)
+        && JSON.stringify(current.autoReservePercent) === JSON.stringify(autoReservePercent)) return wireConfig(current);
+      const saved = store.setSetting("service", this.options.ownerId, CONFIG_KEY, { groups, autoReservePercent });
       const retained = new Set(groups.map(group => group.groupId));
       retireDeletedGroupFavorites(store, new Set(current.groups.map(group => group.groupId).filter(id => !retained.has(id))));
       const weights = this.weights();
@@ -343,7 +369,7 @@ export class TaskModelGroups {
           return last !== undefined && group.candidates.some(candidate => candidateKey(candidate.source) === last)
             ? [[group.groupId, last]] : [];
         })));
-      return wireConfig({ revision: saved.revision, groups });
+      return wireConfig({ revision: saved.revision, groups, autoReservePercent });
     });
   }
 
@@ -365,20 +391,37 @@ export class TaskModelGroups {
     return boundTaskModelGroupId(this.options.store, sessionId, profile) !== undefined;
   }
 
+  boundReserve(sessionId: string, profile: Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId">): number | undefined {
+    const binding = this.binding(sessionId);
+    if (!binding || profile.backendId !== binding.source.backendId || profile.providerId !== binding.source.providerId
+      || profile.modelId !== binding.source.modelId) return undefined;
+    const config = this.config, slot = binding.selectedSlot ?? binding.source;
+    const group = config.groups.find(item => item.groupId === binding.effectiveGroupId);
+    const candidate = group?.candidates.find(item => candidateKey(item.source) === candidateKey(slot));
+    return slotReserve(config, group, candidate ?? { source: slot, disabled: false }) || undefined;
+  }
+
   async boundQuota(sessionId: string, signal: AbortSignal): Promise<ProviderGroupQuota | undefined> {
     const reference = this.binding(sessionId)?.source;
     const source = reference && this.options.directory.sources().find(source => source.key === reference.sourceKey
       && source.backendId === reference.backendId && source.providerId === reference.providerId);
     if (!reference || !source) return undefined;
+    let quota: ProviderGroupQuota;
     try {
       const status = await this.options.directory.read(providerGroupDefaultMember(source), {
         agentKind: source.agentKind, modelId: reference.modelId, ownTask: true
       }, signal);
-      return status.reachable && status.model !== undefined ? status.quota : undefined;
+      if (!status.reachable || !status.model) return undefined;
+      quota = status.quota;
     } catch {
       signal.throwIfAborted();
       return undefined;
     }
+    const percent = this.boundReserve(sessionId, reference);
+    if (!percent || !belowQuotaReserve(quota, percent)) return quota;
+    const resetAt = Math.max(0, ...quota.reserveWindows?.filter(window => window.left <= percent).map(window => window.resetAt ?? 0) ?? []);
+    if (!resetAt) throw new StoreError("The selected model has reached its quota reserve.");
+    return { ...quota, limited: true, resetAt };
   }
 
   commitBoundRotation(sessionId: string): void {
@@ -429,11 +472,17 @@ export class TaskModelGroups {
     const read = async ({ source, model, reference }: TaskProviderMember, candidate: Candidate): Promise<Choice | undefined> => {
       if (candidate.disabled) return undefined;
       if (!this.modelEnabled(source, model) || options.accepts?.(source, model) === false) return undefined;
+      const reserve = slotReserve(config, group, candidate);
       try {
         const status = await this.options.directory.read(providerGroupDefaultMember(source), {
           agentKind: source.agentKind, modelId: reference.modelId, ownTask: true, newAssignment: true
         }, options.signal);
         if (!status.reachable || !status.model || (!status.available && !status.quota.limited)) return undefined;
+        if (belowQuotaReserve(status.quota, reserve)) return undefined;
+        if (reserve && source.agentKind === ACP_ENGINE_KIND) {
+          const state = await this.options.directory.pluginModel(status.member, model.modelId, options.signal);
+          if (state && (state.exhausted || belowQuotaReserve(state, reserve))) return undefined;
+        }
         return { source, reference, slot: candidate.source, status, model, weight: candidate.weight ?? 1, cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST
           ? this.cost(source, model, status, now) : Infinity } satisfies Choice;
       } catch {
@@ -622,11 +671,13 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
     throw new StoreError("Model group identities must be unique and valid.");
   }
   return input.map(group => {
+    reserveValue(group.reservePercent);
     if (group.candidates.length > MAX_CANDIDATES || group.schedules.length > MAX_SCHEDULES
       || group.strategy < contract.TaskModelGroupStrategy.EXPIRING_QUOTA || group.strategy > contract.TaskModelGroupStrategy.WEIGHTED) {
       throw new StoreError("Invalid model group configuration.");
     }
     const candidates = group.candidates.map(candidate => {
+      reserveValue(candidate.reservePercent);
       const source = candidate.source;
       if (!source) throw new StoreError("A model group candidate requires an exact source.");
       if (candidate.weight !== undefined && (!Number.isInteger(candidate.weight) || candidate.weight < 1 || candidate.weight > 1000)) throw new StoreError("Invalid model group weight.");
@@ -635,6 +686,7 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
       const ref = source.providerRouteId ? { sourceKey: source.sourceKey, providerRouteId: source.providerRouteId, modelId: key(source.modelId), backendId: "", providerId: "" }
         : { sourceKey: key(source.sourceKey), backendId: key(source.backendId), providerId: key(source.providerId), modelId: key(source.modelId) };
       return { source: ref, disabled: candidate.disabled,
+        ...(candidate.reservePercent !== undefined ? { reservePercent: candidate.reservePercent } : {}),
         ...(candidate.weight !== undefined && candidate.weight !== 1 ? { weight: candidate.weight } : {}) };
     });
     if (new Set(candidates.map(candidate => candidateKey(candidate.source))).size !== candidates.length) {
@@ -646,6 +698,7 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
       return { startHour: schedule.startHour, endHour: schedule.endHour, useGroupId: schedule.useGroupId };
     });
     return { groupId: group.groupId, name: key(group.name.trim(), 80), strategy: group.strategy, candidates,
+      ...(group.reservePercent !== undefined ? { reservePercent: group.reservePercent } : {}),
       effortId: group.effortId ? key(group.effortId, 64) : "", preferVisionWithImages: group.preferVisionWithImages, schedules };
   });
 }
@@ -653,6 +706,7 @@ function parseGroups(input: readonly contract.TaskModelGroup[]): Group[] {
 function wireConfig(config: Configuration): contract.TaskModelGroupConfig {
   return create(contract.TaskModelGroupConfigSchema, {
     revision: config.revision,
+    autoReservePercent: { ...config.autoReservePercent },
     groups: config.groups.map(wireGroup)
   });
 }

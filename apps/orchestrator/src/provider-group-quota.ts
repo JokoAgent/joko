@@ -6,10 +6,16 @@ export interface ProviderGroupQuota {
   readonly weeklyResetAt?: number; readonly fiveHourResetAt?: number;
   readonly urgency?: number; readonly fiveHourTight?: boolean; readonly fiveHourLeft?: number;
   readonly headroom?: number;
+  /** Unlike pacing, a reserve protects every applicable live window, including its final hour. */
+  readonly minWindowLeft?: number;
+  readonly reserveWindows?: readonly { readonly left: number; readonly resetAt?: number }[];
   readonly pacingWindow?: { readonly usedPercent: number; readonly windowMs: number; readonly resetAt?: number };
 }
 export const PROVIDER_GROUP_QUOTA_MAX_AGE_MS = 10 * 60_000;
 export const PROVIDER_GROUP_REBALANCE_MIN_GAIN = 15;
+export function belowQuotaReserve(quota: Pick<ProviderGroupQuota, "headroom" | "minWindowLeft">, percent: number | undefined): boolean {
+  return percent !== undefined && percent > 0 && Math.min(quota.minWindowLeft ?? Infinity, quota.headroom ?? Infinity) <= percent;
+}
 /** Core windows are Unix milliseconds. Unknown and expired windows do not
  * become zero-percent windows, and exhaustion is checked before balancing. */
 export function providerGroupQuota(snapshot: ProviderAccountUsageSnapshot | undefined, providerId: string, modelId: string, now: number): ProviderGroupQuota {
@@ -54,6 +60,8 @@ export function providerGroupQuota(snapshot: ProviderAccountUsageSnapshot | unde
   const pace = paced.length && paced.every(value => value !== undefined)
     ? paced.reduce((slowest, candidate) => candidate!.urgency < slowest!.urgency ? candidate : slowest) : undefined;
   return { limited, ...(resetAt.length ? { resetAt: Math.max(...resetAt) } : {}),
+    ...(windows.length ? { minWindowLeft: Math.min(...windows.map(window => 100 - window.usedPercent)),
+      reserveWindows: windows.map(window => ({ left: 100 - window.usedPercent, resetAt: window.resetAt })) } : {}),
     ...(headroomWindows.length ? { headroom: Math.min(...headroomWindows.map(window => 100 - window.usedPercent)) } : {}),
     ...(pace ? { usagePercent: pace.pacingWindow.usedPercent, urgency: pace.urgency, pacingWindow: pace.pacingWindow } : {}),
     fiveHourTight: shortRemaining.some(value => value <= 15),
