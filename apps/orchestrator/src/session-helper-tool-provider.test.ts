@@ -60,12 +60,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(79);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(79);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(81);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(81);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(45);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(47);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -78,7 +78,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 45 },
+        { name: "control", tool_count: 47 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -111,6 +111,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       "reorder_task_tags",
       "delete_task_tag",
       "hibernate_task_worktree",
+      "silence_current_turn",
+      "notify_current_turn",
       "complete_sessions",
       "archive_sessions",
       "unarchive_sessions",
@@ -1546,6 +1548,42 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.createServiceSession).not.toHaveBeenCalled();
     expect(resultData(await send("local::session-b"))).toMatchObject({ target_session_id: "session-b" });
     expect(hostState.enqueueServiceInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows only the active task turn to silence completion and restore notifications", async () => {
+    const { store, provider } = fixture();
+    resultData(await callNested(provider, "send_to_session", { target_session_id: "session-b", message: "Review this" }));
+    const item = store.claimNextQueueItem({ sessionId: "session-b", backendInstanceGeneration: 0 })!;
+    const incoming = { ...context("session-b", "target-b"), assertCurrent() {}, localProductScope: true as const,
+      inputQueueItem: { id: item.id, attemptId: item.attemptId!, runId: item.runId } };
+    expect(errorData(await callNested(provider, "silence_current_turn", {}, incoming))).toMatchObject({ errorCode: "STALE_SCOPE" });
+    store.updateRunState({ runId: item.runId, state: "running", activeAttemptId: item.attemptId!, traceId: "running" });
+    expect(errorData(await callNested(provider, "silence_current_turn", { session_id: "session-a" }, incoming)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(resultData(await callNested(provider, "silence_current_turn", {}, incoming)))
+      .toMatchObject({ session_id: "session-b", mode: "silent", silenced: true });
+    expect(isSilentTaskRun(store, "session-b", item.runId)).toBe(true);
+    expect(errorData(await callNested(provider, "notify_current_turn", {}, { ...incoming,
+      inputQueueItem: { ...incoming.inputQueueItem, attemptId: "retired" } }))).toMatchObject({ errorCode: "STALE_SCOPE" });
+    expect(isSilentTaskRun(store, "session-b", item.runId)).toBe(true);
+    expect(resultData(await callNested(provider, "notify_current_turn", {}, incoming)))
+      .toMatchObject({ session_id: "session-b", mode: "notify", notified: true });
+    expect(isSilentTaskRun(store, "session-b", item.runId)).toBe(false);
+    store.updateRunState({ runId: item.runId, state: "completed", endedAt: NOW + 9_000, traceId: "done" });
+    expect(store.findSessionAttention("session-b")?.kind).toBe("done");
+  });
+
+  it.each(["completed", "failed", "waiting"] as const)("limits quiet delivery to successful completion (%s)", async state => {
+    const { store, provider } = fixture();
+    resultData(await callNested(provider, "send_to_session", { target_session_id: "session-b", message: "Review this", silent: true }));
+    const item = store.claimNextQueueItem({ sessionId: "session-b", backendInstanceGeneration: 0 })!;
+    store.updateRunState({ runId: item.runId, state: "running", activeAttemptId: item.attemptId!, traceId: "running" });
+    store.updateRunState({ runId: item.runId, state, traceId: state });
+    expect(isSilentTaskRun(store, "session-b", item.runId)).toBe(state === "completed");
+    const attention = store.findSessionAttention("session-b")?.kind;
+    if (state === "completed") expect(attention).not.toBe("done");
+    else expect(attention).toBe(state === "waiting" ? "awaiting" : "error");
+    expect(store.findSetting("session", "session-b", "turn.notification:" + item.runId)).toBeUndefined();
   });
 
   it.each([false, true])("returns a result only to the original local dispatcher and preserves newer activity (%s)", async changed => {

@@ -12095,6 +12095,27 @@ export class OperationalStore {
     });
   }
 
+  /** Queue admissions can overlap. An input may only suppress its own successful completion. */
+  setRunNotification(sessionId: string, runId: string, policy: "silent" | "notify"): void {
+    const run = this.getRun(runId).descriptor;
+    if (run.sessionId !== sessionId || run.source === "schedule" || isTerminalRunState(run.state)) {
+      throw new StoreError("The task turn is unavailable.");
+    }
+    this.setSetting("session", sessionId, "turn.notification:" + runId, policy);
+  }
+
+  private consumeRunNotification(sessionId: string, runId: string, completed: boolean) {
+    const key = "turn.notification:" + runId;
+    const policy = this.findSetting("session", sessionId, key)?.value;
+    if (policy !== "silent" && policy !== "notify") return false;
+    this.deleteSetting("session", sessionId, key);
+    if (!completed) {
+      const owner = this.findSetting<Record<string, unknown>>("session", sessionId, "task.activity")?.value;
+      if (owner?.["runId"] === runId) this.setSetting("session", sessionId, "task.activity", { ...owner, inboxPolicy: "default" });
+    }
+    return completed && policy === "silent";
+  }
+
   updateRunState(input: UpdateRunStateInput): StoredRun {
     return this.write(() => {
       const current = this.getRun(input.runId);
@@ -12121,6 +12142,10 @@ export class OperationalStore {
         if (attempt.descriptor.runId !== input.runId) {
           throw new StoreError("The active attempt does not belong to the run.");
         }
+      }
+      if (current.descriptor.source !== "schedule" && (isTerminalRunState(input.state) || input.state === "waiting")
+        && this.consumeRunNotification(current.descriptor.sessionId, input.runId, input.state === "completed")) {
+        input = { ...input, suppressTerminalAttention: true };
       }
       if (current.descriptor.source === "schedule" && isTerminalRunState(input.state) && this.scheduleRunAttentionPolicy) {
         const scheduleAttention = this.scheduleRunAttentionPolicy(input.runId, input.state);
@@ -18808,6 +18833,7 @@ export class OperationalStore {
         if (run.descriptor.sessionId !== input.sessionId) {
           throw new StoreError("Interaction run does not belong to its session.");
         }
+        this.consumeRunNotification(input.sessionId, input.runId, false);
       }
       if (input.attemptId !== undefined) {
         const attempt = this.getAttempt(input.attemptId);

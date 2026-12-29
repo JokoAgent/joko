@@ -58,6 +58,12 @@ const GROUPS: readonly Control[] = [
     terms: "收件箱 待处理 待办 卡住 报错 未读 需关注 正在跑 任务列表 完成任务 标记完成 pending needs attention working stuck"
   },
   {
+    key: "tasks.turn-notification", domain: "tasks", title: "Current turn notifications",
+    summary: "Silence or restore completion alerts for this turn. Failures and user decisions still need attention.",
+    names: ["silence_current_turn", "notify_current_turn"],
+    terms: "静默 免打扰 不通知 恢复提醒 当前轮 silence silent notify quiet turn"
+  },
+  {
     key: "tasks.organization", domain: "tasks", title: "Organize tasks",
     summary: "Archive, restore, pin, unpin or snooze up to 50 tasks on one computer. Check uncertain outcomes before retrying.",
     names: ["archive_sessions", "unarchive_sessions", "pin_sessions", "unpin_sessions", "snooze_sessions"],

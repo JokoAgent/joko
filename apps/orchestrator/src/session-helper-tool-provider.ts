@@ -60,7 +60,7 @@ import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } fr
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
 import { sendTaskHandoff, taskHandoffReceipt } from "./session-helper-task-message.js";
 import { prepareTaskHandoffFiles, taskFilePaths } from "./session-helper-task-files.js";
-import { admitSilentReturn, dispatchReceipt } from "./task-dispatch-receipt.js";
+import { admitSilentReturn, dispatchReceipt, setTurnNotification, supportsQuietTurn } from "./task-dispatch-receipt.js";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
 import { provisionPeerDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
@@ -550,6 +550,12 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     objectSchema({ session_id: ID_SCHEMA, require_clean: { type: "boolean" } }, ["session_id"]),
     false
   ),
+  nestedTool("silence_current_turn", "control",
+    "Silence only this turn when the entire result needs no attention. Failures and questions still notify. If the user needs a result, restore notifications before delivery with notify_current_turn.",
+    objectSchema({}, []), false),
+  nestedTool("notify_current_turn", "control",
+    "Restore notifications for this turn, cancel quiet archiving and wake the current snoozed task.",
+    objectSchema({}, []), false),
   nestedTool(
     "complete_sessions",
     "control",
@@ -1145,6 +1151,7 @@ export interface SessionHelperToolProviderOptions {
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly taskGroupReplies?: import("./task-group-reply.js").TaskGroupReplies;
+  readonly scheduleNotifications?: () => import("./schedule-run-notifications.js").ScheduleRunNotificationController;
   readonly captureAssistantHandoff?: (sessionId: string, runId: string) => {
     assertCurrent(): void;
     admitted(store: OperationalStore, taskId: string): void;
@@ -1231,6 +1238,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
   readonly #taskGroupReplies: SessionHelperToolProviderOptions["taskGroupReplies"];
+  readonly #scheduleNotifications: SessionHelperToolProviderOptions["scheduleNotifications"];
   readonly #captureAssistantHandoff: SessionHelperToolProviderOptions["captureAssistantHandoff"];
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
   readonly #isPartnerCanonicalTask: NonNullable<SessionHelperToolProviderOptions["isPartnerCanonicalTask"]>;
@@ -1266,6 +1274,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#taskGroupReplies = options.taskGroupReplies;
+    this.#scheduleNotifications = options.scheduleNotifications;
     this.#captureAssistantHandoff = options.captureAssistantHandoff;
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
@@ -1871,6 +1880,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "fork_session": return this.#forkSession(input, caller, context, signal);
       case "rewind_session": return this.#rewindSession(input, caller, context, signal);
       case "delete_session": return this.#deleteSession(input, caller, context, signal);
+      case "notify_current_turn":
+      case "silence_current_turn": {
+        assertKeys(input, []);
+        return setTurnNotification(this.#store, context, name === "notify_current_turn" ? "notify" : "silent",
+          this.#scheduleNotifications?.(), this.#now());
+      }
       case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
@@ -2595,6 +2610,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           && !!this.#host()?.captureOwnerInputConnection && !!this.#projectChanges?.();
         }
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
+        if (tool.name === "silence_current_turn" || tool.name === "notify_current_turn") {
+          return localOwner && !!context.inputQueueItem && supportsQuietTurn(this.#store, caller.id);
+        }
         return true;
       }
     };
@@ -4922,6 +4940,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         this.#assertLocalControlTarget(host, targetSessionId);
       }
       const original = this.#store.getSession(targetSessionId);
+      if (silent && !supportsQuietTurn(this.#store, targetSessionId)) {
+        throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "Silent delivery is unavailable for shared tasks.");
+      }
       const restore = !!receipt && original.descriptor.archived && host.isOwnerInboxToolTask?.(original) === true
         && !original.descriptor.worktree && !original.descriptor.pinned && !original.descriptor.snooze
         && !this.#taskHistory.partnerLink?.(targetSessionId) && !this.#isPartnerCanonicalTask(targetSessionId)
@@ -4951,7 +4972,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           this.#assertLocalControlTarget(host, targetSessionId);
         }
         if (host !== this.#host() || !this.#canSendTaskMessage(this.#requireCaller(context), targetSessionId)
-          || receipt && readReceipt() !== receipt) {
+          || silent && !supportsQuietTurn(this.#store, targetSessionId) || receipt && readReceipt() !== receipt) {
           throw new SessionHelperError("PERMISSION_DENIED", "The original handoff authority changed.");
         }
       };
@@ -5128,7 +5149,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       onAdmitted: (store, result) => {
         assertServiceScope?.();
         this.#taskGroupReplies?.admit(caller.id, result);
-        if (silent) admitSilentReturn(store, result, false);
+        if (silent) admitSilentReturn(store, result, true);
         if (assistant) assistant.admitted(store, session.id);
         else if (!destination.remoteWorkspace) recordSessionHandoff(store, caller.id, session.id, session.targetId, destination.workspaceRoot);
       },

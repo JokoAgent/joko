@@ -1600,6 +1600,7 @@ export async function createOrchestratorApplication(
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskGroupReplies,
+    scheduleNotifications: () => scheduleRunNotifications,
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
       plugins: extensionSettings.declared,

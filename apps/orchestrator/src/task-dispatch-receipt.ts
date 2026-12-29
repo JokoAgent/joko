@@ -1,5 +1,6 @@
 import type { TaskMessageOrigin } from "@joko/core";
-import { operationBodyHash, type OperationalStore, type StoredSession } from "@joko/store";
+import { operationBodyHash, TaskShareStore, type OperationalStore, type StoredSession } from "@joko/store";
+import type { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { taskServiceInputOrigin } from "./task-message-origin.js";
 import { SessionHelperError } from "./session-helper-error.js";
@@ -40,10 +41,56 @@ function binding(store: OperationalStore, row: StoredSession) {
     opaqueRef: native.opaqueRef, nativeSessionId: native.nativeSessionId ?? null });
 }
 
-export function admitSilentReturn(store: OperationalStore, result: EnqueueResult, restored: boolean) {
+export function supportsQuietTurn(store: OperationalStore, sessionId: string) {
+  const task = store.getSession(sessionId).descriptor;
+  return !task.remoteWorkspace && !store.getTarget(task.targetId).descriptor.remoteWorkspace
+    && !store.hasAdmittedTaskGuestInput(sessionId) && !store.findSessionRuntimePolicy(sessionId)
+    && !new TaskShareStore(store).list().some(row => row.sessionId === sessionId
+      && row.sessionCreatedAt === task.createdAt && row.status === "active");
+}
+
+export function setTurnNotification(store: OperationalStore, context: BridgeToolCallContext, mode: "notify" | "silent",
+  schedules: ScheduleRunNotificationController | undefined, now: number) {
+  return store.transaction(() => {
+    const { sessionId, inputQueueItem: input } = context;
+    if (!input || !context.assertCurrent || !context.localProductScope || !supportsQuietTurn(store, sessionId)) {
+      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "Only the current local task can change turn notifications.");
+    }
+    context.assertCurrent();
+    const run = store.findRun(input.runId)?.descriptor;
+    const item = store.findQueueItemByRunId(sessionId, input.runId, { includeCleared: true });
+    if (!item || input.id !== item.id || !input.attemptId || item.attemptId !== input.attemptId
+      || (item.state !== "dispatching" && item.state !== "backend_accepted")
+      || !run || run.sessionId !== sessionId || run.activeAttemptId !== input.attemptId || run.state !== "running"
+      || store.listInteractions({ sessionId, status: "open", limit: 1 }).length) {
+      throw new SessionHelperError("STALE_SCOPE", "The current task turn is no longer available.");
+    }
+    if (run.source === "schedule") {
+      if (!schedules) throw new SessionHelperError("HOST_NOT_READY", "The schedule owner is unavailable.");
+      const request = { sessionId, targetId: context.targetId, generation: context.generation, inputQueueItem: input };
+      if (mode === "silent") schedules.silence(request);
+      else schedules.notify(request);
+    } else {
+      store.setRunNotification(sessionId, run.id, mode);
+      if (store.findLatestTaskActivityRun(sessionId)?.descriptor.id === run.id) {
+        persistSessionTaskActivity(store, sessionId, { runId: run.id, inboxPolicy: mode });
+      }
+    }
+    if (mode === "notify") {
+      if (store.findSetting<QuietReturn>("service", scope, sessionId)?.value.runId === run.id) {
+        store.deleteSetting("service", scope, sessionId);
+      }
+      if (store.getSession(sessionId).descriptor.snooze) store.setSessionSnooze(sessionId, "wake", now);
+    }
+    return { session_id: sessionId, mode, ...(mode === "silent" ? { silenced: true } : { notified: true }) };
+  });
+}
+
+export function admitSilentReturn(store: OperationalStore, result: EnqueueResult, archive: boolean) {
   const { sessionId, runId } = result;
+  store.setRunNotification(sessionId, runId, "silent");
   persistSessionTaskActivity(store, sessionId, { runId, inboxPolicy: "silent", completionNotification: "none" });
-  if (restored) store.setSetting("service", scope, sessionId, { runId, since: store.readRevision().toString(),
+  if (archive) store.setSetting("service", scope, sessionId, { runId, since: store.readRevision().toString(),
     binding: binding(store, store.getSession(sessionId)) } satisfies QuietReturn);
 }
 
