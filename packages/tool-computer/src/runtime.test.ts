@@ -920,6 +920,17 @@ describe("ComputerRuntime idle updates", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each(["0.86.99", "0.87.0", "1.0.0"])("guards the idle driver series before inspecting assets for %s", async version => {
+    const runner = queuedRunner([result("0.12.2"), posixIdle]);
+    const fetchImpl = updateFetch(version, "linux", "x64");
+    const runtime = new ComputerRuntime({ ...arch, platform: "linux", runner, fetchImpl });
+    const shouldSkip = vi.fn(() => true);
+    await expect(runtime.updateWhileIdle({ shouldSkip })).resolves.toEqual({ kind: "skipped", version });
+    expect(shouldSkip).toHaveBeenCalledTimes(version === "0.86.99" ? 1 : 0);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps idle metadata out of the explicit update cache and skips failed versions before probing an asset", async () => {
     const runner = queuedRunner([result("0.12.2"), posixIdle]);
     const fetchImpl = updateFetch("0.13.0", "linux", "x64");

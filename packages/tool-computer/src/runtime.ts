@@ -41,6 +41,8 @@ const POST_INSTALL_STATUS_ATTEMPTS = 4;
 const POST_INSTALL_STATUS_INTERVAL_MS = 2_000;
 const WINDOWS_INSTALL_IDLE_TIMEOUT_MS = INSTALL_HARD_TIMEOUT_MS;
 const WINDOWS_INSTALL_DESCENDANT_LIMIT = 16;
+// User-requested checks and installs retain their separate release checks.
+const LAST_VERIFIED_IDLE_SERIES = 86;
 const BACKGROUND_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const PERMISSION_GRANT_SETTLE_MS = 750;
 const PERMISSION_GRANT_REUSE_MS = 15_000;
@@ -604,6 +606,10 @@ export class ComputerRuntime {
       const [version] = await fetchDriverVersions(this.#fetchImpl, signal, headers);
       if (!version) return { kind: "check_failed" };
       if (compareSemver(current, version) >= 0) return { kind: "current" };
+      const [major, minor] = version.split(".").map(Number);
+      if (major !== 0 || minor === undefined || !Number.isSafeInteger(minor) || minor > LAST_VERIFIED_IDLE_SERIES) {
+        return { kind: "skipped", version };
+      }
       if (options.shouldSkip?.(version)) return { kind: "skipped", version };
       const target = await fetchInstallableRelease(
         version, this.#platformSource, this.#architecture, this.#fetchImpl, signal, headers
