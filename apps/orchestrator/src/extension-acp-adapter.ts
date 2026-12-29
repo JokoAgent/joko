@@ -47,7 +47,6 @@ export const ACP_ENGINE_KIND = "plugin-acp";
 const DEFAULT_MODEL = "default";
 const MAXIMUM_REPLY_CHARS = 1_000_000;
 const MAXIMUM_TOOL_OUTPUT_CHARS = 8_192;
-const MAXIMUM_CLOSED_TOOL_IDS = 4_096;
 const MAXIMUM_IMAGE_BYTES = 8 * 1024 * 1024;
 const STOP_GRACE_MS = 5_000;
 const OPEN_TOOL_QUIET_MS = 30 * 60_000;
@@ -1344,6 +1343,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const update = record(params["update"]);
     if (update === undefined) return;
     try { session.owner.assertCurrent(); } catch { return; }
+    // A settled call belongs to this native session for its whole lifetime.
+    // Ignore its replays before touching background activity or reply state.
+    if (owner === session.binding.nativeSessionId && (update["sessionUpdate"] === "tool_call" || update["sessionUpdate"] === "tool_call_update")) {
+      const id = safeIdentifier(update["toolCallId"]);
+      if (id && session.closedTools.has(id)) return;
+    }
     if (!promptOwner && owner === session.binding.nativeSessionId
       && ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "subagent_update"].includes(String(update["sessionUpdate"]))) {
       session.lastBackgroundAt = Date.now();
@@ -1646,7 +1651,6 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (session.tools.get(id) !== tool) return;
     session.tools.delete(id);
     session.closedTools.add(id);
-    if (session.closedTools.size > MAXIMUM_CLOSED_TOOL_IDS) session.closedTools.delete(session.closedTools.values().next().value!);
     const output = tool.content || tool.rawOutput || (state === "interrupted" ? "Interrupted before the tool finished." : "");
     await this.emitTool(session, tool, { type: "tool_result", callId: id, name: tool.name, output, isError: state === "failed",
       ...(state === "interrupted" ? { aborted: true } : {}) });

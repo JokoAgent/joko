@@ -490,6 +490,31 @@ it("does not replace tools underneath an active child or inject local routes int
   } finally { await f.adapter.dispose(); }
 });
 
+it("keeps settled ACP tools closed across a long session and late background progress", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const tool = (id: string, status = "completed", sessionUpdate = "tool_call") => f.receive({
+    method: "session/update", params: { sessionId: "native", update: {
+      sessionUpdate, status, toolCallId: id, title: "Check", rawInput: { id }
+    } }
+  });
+  try {
+    await f.start();
+    await f.send();
+    for (let i = 0; i < 4097; i++) {
+      tool("call-" + i);
+      if (i % 64 === 63) await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0]).toEqual({ type: "done", outcome: "completed" }), { timeout: 10_000 });
+    expect(f.emit.mock.calls.filter(([event]) => event.type === "tool_result")).toHaveLength(4097);
+    tool("call-0", "in_progress", "tool_call_update");
+    tool("call-0");
+    tool("new");
+    await vi.waitFor(() => expect(f.emitBackground.mock.calls.at(-1)?.[2]).toMatchObject({ type: "tool_result", callId: "new" }));
+    expect(f.emitBackground.mock.calls.map(([, , event]) => event.type)).toEqual(["tool_start", "tool_result"]);
+  } finally { await f.adapter.dispose(); }
+}, 15_000);
+
 it("keeps announced ACP children, peer messages and same-ID tools on their original runs", async () => {
   const f = acpLifecycleFixture(undefined, "local");
   const frame = (sessionId: string, update: object) => f.receive({ method: "session/update", params: { sessionId, update } });
@@ -506,6 +531,7 @@ it("keeps announced ACP children, peer messages and same-ID tools on their origi
       { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
     chunk("foreign", "unowned");
     announce("foreign", "ghost");
+    frame("native", { sessionUpdate: "subagent_update", sessionId: "child", state: { state: "running" } });
     announce("native", "child");
     announce("child", "nested");
     announce("native", "sibling");
@@ -532,7 +558,9 @@ it("keeps announced ACP children, peer messages and same-ID tools on their origi
     const runs = events.flatMap(event => event.type === "subagent_run" ? [event.run] : []);
     const child = runs.find(run => run.title === "child")!;
     expect(child).toMatchObject({ state: "running", sessionId: f.context.sessionId });
-    expect(runs.filter(run => run.id === child.id).map(run => run.state)).toEqual(["running", "completed"]);
+    expect(runs.filter(run => run.id === child.id).map(run => run.state)).toEqual(["running", "running", "completed"]);
+    expect(events.flatMap(event => (event.type === "tool_start" || event.type === "tool_update")
+      && event.callId === child.id ? [event.input] : [])).toEqual(["{}", JSON.stringify({ name: "child" })]);
     expect(runs.find(run => run.id === child.id && run.state === "completed")?.summary).toBe("done");
     const nested = runs.find(run => run.title === "nested")!;
     expect(nested.parentSubagentRunId).toBe(child.id);

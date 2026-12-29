@@ -187,7 +187,7 @@ export class AcpChildRuns {
     const name = "acp:subagent";
     if (first || previous.title !== child.run.title || previous.description !== child.run.description) {
       const card = { callId, name, nativeHistory: {},
-        input: JSON.stringify({ name: child.run.title ?? "Subagent", description: child.run.description }) };
+        input: JSON.stringify({ name: child.run.title, description: child.run.description }) };
       await this.io.emit(first ? { type: "tool_start", ...card }
         : { type: "tool_update", ...card, output: "", outputMode: "replace" }, child.source);
     }
