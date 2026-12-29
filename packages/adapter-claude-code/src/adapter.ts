@@ -4298,7 +4298,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         appendSystemPrompt: launch.appendSystemPrompt,
         textResources,
         nativeSkills,
-        ...(launch.requiresConfirmedRetirement || (nativeSkills !== undefined && nativeSkills.skills.length > 0)
+        // A catalog refresh must not resume the same native Session while its
+        // previous tool-bearing process could still be alive.
+        ...(launch.requiresConfirmedRetirement || launch.mcpLease !== undefined || (nativeSkills !== undefined && nativeSkills.skills.length > 0)
           ? { requiresConfirmedRetirement: true } : {}),
         capabilities: new Set(),
         pendingPermissions: new Map(),
@@ -7524,6 +7526,15 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         runtime.assertRuntimeRetirementCurrent();
         runtime.processRetirementConfirmed = true;
       } catch {
+        if (runtime.mcpLease && !runtime.remote && !runtime.storedSessionAccess && !runtime.freshContext && !sourceReservation) {
+          throw claudeCodeError(
+            "MCP_QUERY_RETIREMENT_UNKNOWN",
+            "The MCP-enabled Claude Code Query did not confirm exact process retirement.",
+            "session_close",
+            { retryable: true, stateMayHaveChanged: true,
+              recovery: "Keep the original Session fenced and confirm retirement before reopening its tools." }
+          );
+        }
         throw runtime.remote
           ? claudeCodeError(
               "REMOTE_QUERY_RETIREMENT_UNKNOWN",

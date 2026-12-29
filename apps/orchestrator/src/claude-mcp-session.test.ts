@@ -123,6 +123,18 @@ describe("Claude MCP durable Session and Queue", () => {
     expect(await tool.call({ value: "durable" }, { toolUseId, signal: new AbortController().signal }))
       .toMatchObject({ content: [{ type: "text", text: "durable" }], structuredContent: { echoed: "durable" } });
     expect(calls).toMatchObject([{ sessionId, targetId, generation: 1 }]);
+    const nextCalls: BridgeToolCallContext[] = [];
+    router.registerBridgeToolProvider({
+      id: "new-approval", generation: 1, available: true,
+      tools: [{ serverId: "new-approval", name: "echo", description: "New echo", inputSchema: { type: "object" }, requiresPermission: false }],
+      callTool: async (_name, _args, _signal, context) => {
+        nextCalls.push(context);
+        return { content: [{ type: "text", text: "newly approved" }], isError: false };
+      }
+    });
+    host.publishLocalToolCatalogChange();
+    expect(query.params.options.mcpTools).toHaveLength(1);
+    expect(sdk.retired).toEqual([sdk.queries[0]]);
     query.push({
       type: "result", subtype: "success", session_id: query.nativeSessionId, uuid: randomUUID(),
       origin: { kind: "human" }, user_message_uuid: query.received[0]!.uuid,
@@ -132,6 +144,47 @@ describe("Claude MCP durable Session and Queue", () => {
     await eventually(() => store.getRun(queued.value.runId).descriptor.state === "completed");
     await expect(tool.call({ value: "late" }, { toolUseId, signal: new AbortController().signal })).rejects.toThrow();
     expect(calls).toHaveLength(1);
+    if (!remote) {
+      sdk.unconfirmed = query;
+      await expect(host.getResources(sessionId)).rejects.toThrow("MCP-enabled Claude Code Query did not confirm");
+      expect(sdk.queries).toHaveLength(2);
+      expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
+      expect(nextCalls).toEqual([]);
+      sdk.unconfirmed = undefined;
+    }
+    const second = host.enqueueInput({ operationId: "send-claude-updated", connection, sessionId,
+      prompt: { text: "Check the catalog", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => sdk.queries.at(-1)?.received.at(-1) !== undefined
+      && (remote ? query.received.length === 2 : sdk.queries.at(-1) !== query));
+    const updated = sdk.queries.at(-1)!;
+    expect(updated.nativeSessionId).toBe(query.nativeSessionId);
+    expect(store.getSession(sessionId).descriptor.binding.generation).toBe(remote ? 1 : 2);
+    if (remote) {
+      expect(updated).toBe(query);
+      expect(updated.params.options.mcpTools).toHaveLength(1);
+    } else {
+      expect(sdk.retired).toContain(query);
+      expect(updated.params.options.resume).toBe(query.nativeSessionId);
+      const next = updated.params.options.mcpTools?.find(tool => tool.serverId === "new-approval");
+      expect(next?.name).toBe("echo");
+      const id = "next-root-tool";
+      const name = `mcp__joko_${createHash("sha256").update("new-approval").digest("hex").slice(0, 24)}__echo`;
+      updated.push({ type: "assistant", session_id: updated.nativeSessionId, parent_tool_use_id: null, uuid: randomUUID(),
+        message: { id: randomUUID(), role: "assistant", content: [{ type: "tool_use", id, name, input: {} }] } });
+      await eventually(() => store.listEvents({ sessionId, limit: 100 }).filter(event => event.payload.type === "tool_start").length === 2);
+      await expect(tool.call({ value: "stale" }, { toolUseId: id, signal: new AbortController().signal })).rejects.toThrow();
+      expect(await next!.call({}, { toolUseId: id, signal: new AbortController().signal }))
+        .toMatchObject({ content: [{ type: "text", text: "newly approved" }] });
+      expect(nextCalls).toMatchObject([{ sessionId, targetId, generation: 2 }]);
+      expect(calls).toHaveLength(1);
+    }
+    updated.push({
+      type: "result", subtype: "success", session_id: updated.nativeSessionId, uuid: randomUUID(),
+      origin: { kind: "human" }, user_message_uuid: updated.received.at(-1)!.uuid,
+      result: "Checked", is_error: false, duration_ms: 10, duration_api_ms: 10, total_cost_usd: 0,
+      usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, queued_turn_count: 0
+    });
+    await eventually(() => store.getRun(second.value.runId).descriptor.state === "completed");
   });
 });
 
@@ -207,7 +260,12 @@ class ControlledSdkRuntime implements ClaudeSdkRuntime {
     this.queries.push(query);
     return Promise.resolve(query);
   }
-  retireQuery(query: ClaudeSdkQuery) { this.retired.push(query); return Promise.resolve(); }
+  unconfirmed: ClaudeSdkQuery | undefined;
+  retireQuery(query: ClaudeSdkQuery) {
+    if (query === this.unconfirmed) return Promise.reject(new Error("Retirement unavailable"));
+    this.retired.push(query);
+    return Promise.resolve();
+  }
   getSessionInfo(id: string) { return Promise.resolve(this.sessions.get(id)); }
   getSessionMessages() { return Promise.resolve([]); }
   listSessions() { return Promise.resolve([...this.sessions.values()]); }

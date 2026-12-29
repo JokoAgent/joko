@@ -16,6 +16,7 @@ import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { McpRouter, type BridgeToolCallContext, type BridgeToolProvider, type McpClientFactory } from "./mcp-router.js";
 import { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
+import { SessionHost } from "./session-host.js";
 import { mkdtemp } from "./test-paths.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -137,6 +138,75 @@ describe("CodexMcpBridgeManager", () => {
       name: "echo", arguments: { value: "late result" }, _meta: { threadId: binding.nativeSessionId! }
     })).rejects.toThrow();
     expect(calls).toHaveLength(1);
+  });
+
+  it("resumes the same local Codex thread with only the next turn's approved MCP route", async () => {
+    const { store, router, manager, artifacts, root } = await createFixture();
+    const fake = new FakeCodexAppServer();
+    const nativeHost = new AppServerHost({ transportFactory: () => fake.createTransport() });
+    let route: string | undefined;
+    const open = async (input: Parameters<typeof manager.openLocal>[0]) => {
+      const lease = await manager.openLocal(input);
+      route = lease.routes[0]?.url;
+      return lease;
+    };
+    const adapter = new CodexBackendAdapter({ id: "codex-catalog", instanceGeneration: 1, host: nativeHost, profileDirectory: root,
+      localMcpBridge: open, prepareLocalMcpBridge: open });
+    const host = new SessionHost(store, artifacts, [adapter], { backendDescriptors: [await adapter.describe()] });
+    const client = new Client({ name: "local-catalog", version: "1.0.0" }, { capabilities: {} });
+    try {
+      await host.initialize();
+      const targetId = "target-local-catalog";
+      await host.registerTarget({ id: targetId, backendId: adapter.id, displayName: "Catalog", workspaceRoot: root, managed: true, trusted: true });
+      const connection = store.createConnection({ id: "codex-catalog", name: "Local", authKeyDigest: "digest" });
+      const { sessionId } = (await host.createSession({ operationId: "create-local-catalog", connection, targetId, title: "Catalog",
+        providerId: "openai", modelId: "gpt-test", fastMode: false, permissionMode: "ask", planMode: false })).value;
+      const binding = () => store.getSession(sessionId).descriptor.binding;
+      const original = binding(), threadId = original.nativeSessionId!;
+      const send = async (operationId: string) => {
+        const { runId } = host.enqueueInput({ operationId, connection, sessionId,
+          prompt: { text: operationId, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+        await vi.waitFor(() => expect(store.getRun(runId).descriptor.state).toBe("running"), { timeout: 3000 });
+        return async () => {
+          await fake.completeTurn(threadId);
+          await vi.waitFor(() => expect(store.getRun(runId).descriptor.state).toBe("completed"), { timeout: 3000 });
+        };
+      };
+      const first = await send("original-turn");
+      const calls: BridgeToolCallContext[] = [];
+      const remove = router.registerBridgeToolProvider(provider(calls));
+      host.publishLocalToolCatalogChange();
+      expect(route).toBeUndefined();
+      expect(binding()).toEqual(original);
+      await first();
+      const second = await send("approved-turn");
+      expect(binding()).toMatchObject({ generation: original.generation + 1, nativeSessionId: threadId });
+      expect(route).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//u);
+      const resume = () => fake.transport!.requests.findLast(request => request.method === "thread/resume")?.params;
+      expect(resume()).toMatchObject({ threadId });
+      expect(JSON.stringify(resume())).toContain(route!);
+      await client.connect(new StreamableHTTPClientTransport(new URL(route!)));
+      expect((await client.listTools()).tools).toMatchObject([{ name: "echo" }]);
+      expect(await client.callTool({ name: "echo", arguments: { value: "approved" }, _meta: { threadId } }))
+        .toMatchObject({ structuredContent: { echoed: "approved" } });
+      expect(calls).toMatchObject([{ sessionId, targetId, generation: original.generation + 1 }]);
+      await second();
+      const retired = route!;
+      remove();
+      host.publishLocalToolCatalogChange();
+      const third = await send("removed-turn");
+      expect(binding()).toMatchObject({ generation: original.generation + 2, nativeSessionId: threadId });
+      expect(route).toBeUndefined();
+      expect(JSON.stringify(resume())).not.toContain(retired);
+      await expect(client.callTool({ name: "echo", arguments: { value: "late" }, _meta: { threadId } })).rejects.toThrow();
+      expect(calls).toHaveLength(1);
+      await third();
+    } finally {
+      await client.close();
+      await host.dispose();
+      await adapter.dispose();
+      await nativeHost.shutdown();
+    }
   });
 
   it("opens a private ACP catalog without root tools, reuses matching grants and retires old routes", async () => {
