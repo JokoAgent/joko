@@ -7,6 +7,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { FileDelivery } from "./file-delivery.js";
+import { SessionHost } from "./session-host.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { networkReplyBytes } from "./partner-network-reply-files.js";
 import type { RemoteWorkspaceAuthority } from "./remote-execution-router.js";
@@ -61,8 +63,76 @@ async function fixture(remoteHost?: "ssh" | "peer-posix" | "peer-win32") {
     provider.callTool("deliver_files", { files }, undefined, { ...context, requestIdentity: createHash("sha256").update(id).digest("hex"),
       requestBodyHash: operationBodyHash(files), ...permissions });
   const cards = () => store.listEvents({ sessionId }).flatMap(event => event.payload.type === "artifact" ? [event.payload.artifact] : []);
-  return { root, directory, artifacts, store, deliver, cards, remote, stat };
+  return { root, directory, artifacts, store, deliver, cards, remote, stat, context };
 }
+
+it("hands only immutable local task files to an existing recipient in the original queue transaction", async () => {
+  const { root, directory, artifacts, store, context } = await fixture();
+  const other = join(directory, "recipient");
+  await mkdir(other);
+  const backend = store.getBackend("backend").descriptor;
+  const capability = (key: string) => [key, { key, supported: true }] as const;
+  store.upsertBackend({ ...backend, capabilities: new Map([capability("input.file"), capability("input.text")]) });
+  store.upsertTarget({ id: "other", backendId: backend.id, displayName: "Recipient", workspaceRoot: other, managed: false, trusted: true });
+  store.createSession({ ...store.getSession("task").descriptor, id: "recipient", title: "Recipient", targetId: "other",
+    binding: { opaqueRef: "recipient", generation: 1 } });
+  store.setQueuePaused({ sessionId: "recipient", paused: true, traceId: "pause" });
+  const sessions = new SessionHost(store, artifacts, []);
+  vi.spyOn(sessions, "isSessionActive").mockReturnValue(true);
+  const helper = new SessionHelperToolBridgeProvider({ store, artifacts, host: () => sessions });
+  const handoff = (paths: string[], target?: string, caller = context) => helper.callTool("call_tool", { name: "send_to_session",
+    args: { message: "Check the report", file_paths: paths, ...(target !== undefined && { target_session_id: target }) }
+  }, undefined, caller);
+  const list = () => store.listQueueItems({ sessionId: "recipient" });
+  const report = join(root, "界".repeat(65) + ".txt");
+  const small = join(root, "other.txt");
+  const outside = join(directory, "outside.txt");
+  const linked = join(root, "linked.txt");
+  const oversize = join(root, "large.dat");
+  const empty = join(root, "empty.dat");
+  try {
+    await writeFile(report, "Original report");
+    await writeFile(small, "Original second file");
+    await writeFile(outside, "Not authorized");
+    await link(outside, linked);
+    await writeFile(oversize, "");
+    await truncate(oversize, 30 * 1024 * 1024);
+    await writeFile(empty, "");
+    for (const files of [[outside], [linked], [small, oversize], [empty], [small, small, small, small, small], ["other.txt"], []]) {
+      expect((await handoff(files, "recipient")).isError).toBe(true);
+    }
+    expect((await handoff([small])).isError).toBe(true);
+    expect((await handoff([small], "remote::recipient")).isError).toBe(true);
+    expect((await handoff([small], "recipient", { ...context, assertNativeRoot: undefined })).isError).toBe(true);
+    expect(list()).toEqual([]);
+    expect(store.listArtifacts({ sessionId: "recipient" })).toEqual([]);
+    const sent = await handoff([report, small], "local::recipient");
+    expect(sent.isError, JSON.stringify(sent.structuredContent)).toBe(false);
+    expect(list()).toHaveLength(1);
+    const item = list()[0]!;
+    expect(item.state).toBe("accepted");
+    expect(item.body.files).toHaveLength(2);
+    expect(JSON.stringify([item.body, sent.structuredContent])).not.toContain(root);
+    expect(item.body.files[0]?.blob.fileName).toBe("界".repeat(65) + ".txt");
+    expect(item.body.files[0]?.workspacePath).toBeUndefined();
+    expect(store.getArtifact(item.body.files[0]!.blob.id)).toMatchObject({ sessionId: "recipient", runId: item.runId, metadata: {} });
+    expect(store.listArtifacts({ sessionId: "task" })).toEqual([]);
+    await writeFile(report, "Replaced");
+    await rm(small);
+    const read = async (index: number) => Buffer.from((await artifacts.readBlob(item.body.files[index]!.blob)).data).toString();
+    await expect(read(0)).resolves.toBe("Original report");
+    await expect(read(1)).resolves.toBe("Original second file");
+    const ingest = artifacts.ingestFileHandle.bind(artifacts);
+    vi.spyOn(artifacts, "ingestFileHandle").mockImplementationOnce(async (...args) => {
+      const file = await ingest(...args);
+      store.revokeConnection("device");
+      return file;
+    });
+    expect((await handoff([report], "recipient")).isError).toBe(true);
+    expect(list()).toHaveLength(1);
+    expect(store.listArtifacts({ sessionId: "recipient" })).toHaveLength(2);
+  } finally { await sessions.dispose(); }
+});
 
 it("publishes 20 original deliver_files cards atomically, replays once and limits the model receipt", async () => {
   const f = await fixture();

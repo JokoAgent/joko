@@ -51,23 +51,25 @@ interface Source {
  * applies only to the same canonical external object seen before approval. */
 export async function stageLocalDelivery(input: Source & {
   readonly relativeName?: string;
+  readonly remainingBytes?: number;
   readonly authorize?: DocumentPathAuthorizer;
   readonly retain: (assertCurrent: Guard) => void;
 }) {
   const { root, path, artifacts, check, signal, expiresAt } = input;
+  const maximum = Math.min(input.remainingBytes ?? networkReplyBytes, networkReplyBytes, artifacts.maximumBlobBytes);
   check();
   if (!input.relativeName && !input.authorize) throw unavailable();
   if (await realpath(root) !== root || await realpath(path) !== path) throw unavailable();
   const expected = await lstat(path, { bigint: true });
   if (!expected.isFile() || expected.nlink !== 1n || !expected.dev || !expected.ino || expected.size < 1n ||
-    expected.size > BigInt(Math.min(networkReplyBytes, artifacts.maximumBlobBytes))) throw unavailable();
+    expected.size > BigInt(maximum)) throw unavailable();
   check();
   if (!input.relativeName) {
     input.retain(await input.authorize!({ operation: "read", path, signal }));
     check();
   }
   const file = await ingestNetworkReplyFile(input.relativeName ? root : dirname(path), input.relativeName ?? basename(path),
-    artifacts, networkReplyBytes, signal, check, { expiresAt, expected });
+    artifacts, maximum, signal, check, { expiresAt, expected });
   if (!file) throw unavailable();
   return file.artifact;
 }

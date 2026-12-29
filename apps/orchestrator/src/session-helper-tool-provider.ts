@@ -59,6 +59,7 @@ import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
 import { sendTaskHandoff, taskHandoffReceipt } from "./session-helper-task-message.js";
+import { prepareTaskHandoffFiles, taskFilePaths } from "./session-helper-task-files.js";
 import { admitSilentReturn, dispatchReceipt } from "./task-dispatch-receipt.js";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
@@ -949,6 +950,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
       target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
+      file_paths: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 4096 },
+        description: "Attach snapshots of ordinary files in this task's workspace to an existing local task. Use absolute paths, up to 30 MiB total. Do not combine with receipt_status." },
       delivery: { type: "string", enum: ["queue", "steer"],
         description: "Defaults to queue. For an existing task, steer tries the current turn first and otherwise delivers in order. A confirmed native steer returns steered=true." },
       receipt_status: { type: "string", enum: ["done", "failed", "blocked"],
@@ -1098,7 +1101,7 @@ type HelperHost = Pick<
 > & Partial<Pick<SessionHost, "validateTarget" | "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
-  | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
+  | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "captureToolWorkspace" | "ownsLocalTaskRuntime"
   | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerTaskMessage" | "steerQueuedTaskMessage"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
@@ -1110,7 +1113,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskArchive?: () => Pick<TaskArchiveManager, "archiveSafely"> | undefined;
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
-  readonly artifacts?: Pick<ArtifactStore, "readVerifiedChunk">;
+  readonly artifacts?: ArtifactStore;
   readonly sharingHost?: () => Pick<TaskSharingHost, "ownerTaskState" | "inviteOwnerTask"> | undefined;
   readonly sharedProgress?: Pick<TaskSharingHome, "progress">;
   readonly taskHistory?: TaskHistoryContext;
@@ -4797,7 +4800,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertKeys(input, [
       "target_session_id",
       "device", "provider_device_id", "provider_id", "model_group",
-      "message", "delivery", "silent", "receipt_status",
+      "message", "delivery", "silent", "receipt_status", "file_paths",
       "title",
       "use_worktree",
       "base_ref",
@@ -4811,6 +4814,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
     const targetAddress = input["target_session_id"] === undefined ? undefined : inboxBatchIds([input["target_session_id"]], true);
     const targetSessionId = targetAddress?.ids[0];
+    const paths = taskFilePaths(input["file_paths"], targetAddress?.device === "local");
     const silent = optionalBoolean(input["silent"], "silent") === true;
     const readReceipt = () => dispatchReceipt(this.#store, context, input,
       targetAddress?.device === "local" ? targetSessionId : undefined, id =>
@@ -4913,6 +4917,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     if (targetSessionId !== undefined) {
       if (providerId || modelGroup || location) throw new SessionHelperError("INVALID_ARGS", "Creation choices do not change an existing task.");
+      if (paths) {
+        this.#assertLocalControlTarget(host, caller.id);
+        this.#assertLocalControlTarget(host, targetSessionId);
+      }
       const original = this.#store.getSession(targetSessionId);
       const restore = !!receipt && original.descriptor.archived && host.isOwnerInboxToolTask?.(original) === true
         && !original.descriptor.worktree && !original.descriptor.pinned && !original.descriptor.snooze
@@ -4934,55 +4942,65 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         await host.wakeHibernatedWorktree(target.descriptor, check, signal);
         check();
       }
-      const turn = activeTurn(this.#store, targetSessionId);
-      const wasActive = host.isSessionActive(targetSessionId);
-      const lastUserSendAt = this.#store.findLatestVisibleUserMessageAt(targetSessionId);
-      const handoff: EnqueueServiceInput = {
-        operationId: randomUUID(),
-        sessionId: targetSessionId,
-        source: "system",
-        originSessionId: caller.id,
-        taskMessageOrigin: { ...this.#taskMessageOrigin(caller.id), ...(receipt && { dispatchReceipt: receipt }) },
-        onAdmitted: (store, result) => {
-          this.#taskGroupReplies?.admit(caller.id, result);
-          if (restore || silent) admitSilentReturn(store, result, restore);
-        },
-        prompt: prompt(message, "prompt")
-      };
       const check = () => {
         signal?.throwIfAborted();
         context.assertCurrent?.();
         this.#requireMutableTarget(targetSessionId);
+        if (paths) {
+          this.#assertLocalControlTarget(host, caller.id);
+          this.#assertLocalControlTarget(host, targetSessionId);
+        }
         if (host !== this.#host() || !this.#canSendTaskMessage(this.#requireCaller(context), targetSessionId)
           || receipt && readReceipt() !== receipt) {
           throw new SessionHelperError("PERMISSION_DENIED", "The original handoff authority changed.");
         }
       };
-      const { admission, steerResult } = restore ? this.#store.transaction(store => {
-        store.updateSession(targetSessionId, { archived: false, preserveActivityOnRestore: true }, original.revision, this.#now());
-        check();
-        return { admission: host.enqueueServiceInput(handoff).value, steerResult: undefined };
-      }) : await sendTaskHandoff(host, handoff, check, delivery, !!turn);
-      // The durable queue admission is authoritative. Only after it commits may
-      // a cold native runtime be resumed and observe the handoff.
-      if (!wasActive) await host.resume(targetSessionId);
-      return {
-        target_session_id: targetSessionId,
-        agent_kind: target.descriptor.backendId,
-        wake_kind: steerResult === TaskControlPeerQueueSteer.STEERED ? "already-active" : turn === undefined ? wasActive ? "already-active" : "resumed" : "queued",
-        ...taskHandoffReceipt(steerResult),
-        ...(receipt && receipt !== "received" && { receipt_status: receipt }),
-        ...((restore || silent) && { silent: true }),
-        ...(restore && { restored_from_archive: true }),
-        target_title: target.descriptor.title,
-        target_last_user_send_at: lastUserSendAt === undefined ? null : iso(lastUserSendAt),
-        queued_message_id: admission.queueItemId,
-        worktree_path: target.descriptor.worktree?.path ?? null,
-        ...(target.descriptor.modelId === undefined ? {} : { model: target.descriptor.modelId }),
-        ...(target.descriptor.effort === undefined ? {} : { effort: target.descriptor.effort }),
-        fast_mode: target.descriptor.fastMode,
-        provider_id: target.descriptor.providerId ?? null
-      };
+      const selectedTurn = activeTurn(this.#store, targetSessionId);
+      const prepared = paths ? await prepareTaskHandoffFiles(this.#store, this.#artifacts, host, context, targetSessionId, paths, check, signal) : undefined;
+      try {
+        const turn = activeTurn(this.#store, targetSessionId);
+        const wasActive = host.isSessionActive(targetSessionId);
+        const lastUserSendAt = this.#store.findLatestVisibleUserMessageAt(targetSessionId);
+        const handoff: EnqueueServiceInput = {
+          operationId: randomUUID(),
+          sessionId: targetSessionId,
+          source: "system",
+          originSessionId: caller.id,
+          taskMessageOrigin: { ...this.#taskMessageOrigin(caller.id), ...(receipt && { dispatchReceipt: receipt }) },
+          onAdmitted: (store, result) => {
+            prepared?.admit(store, result);
+            this.#taskGroupReplies?.admit(caller.id, result);
+            if (restore || silent) admitSilentReturn(store, result, restore);
+          },
+          prompt: { ...prompt(message, "prompt"), ...(prepared && { files: prepared.files }) }
+        };
+        const { admission, steerResult } = restore ? this.#store.transaction(store => {
+          store.updateSession(targetSessionId, { archived: false, preserveActivityOnRestore: true }, original.revision, this.#now());
+          check();
+          return { admission: host.enqueueServiceInput(handoff).value, steerResult: undefined };
+        }) : await sendTaskHandoff(host, handoff, prepared?.assertCurrent ?? check, delivery, !!turn,
+          turn?.descriptor.id !== selectedTurn?.descriptor.id);
+        // The durable queue admission is authoritative. Only after it commits may
+        // a cold native runtime be resumed and observe the handoff.
+        if (!wasActive) await host.resume(targetSessionId);
+        return {
+          target_session_id: targetSessionId,
+          agent_kind: target.descriptor.backendId,
+          wake_kind: steerResult === TaskControlPeerQueueSteer.STEERED ? "already-active" : turn === undefined ? wasActive ? "already-active" : "resumed" : "queued",
+          ...taskHandoffReceipt(steerResult),
+          ...(receipt && receipt !== "received" && { receipt_status: receipt }),
+          ...((restore || silent) && { silent: true }),
+          ...(restore && { restored_from_archive: true }),
+          target_title: target.descriptor.title,
+          target_last_user_send_at: lastUserSendAt === undefined ? null : iso(lastUserSendAt),
+          queued_message_id: admission.queueItemId,
+          worktree_path: target.descriptor.worktree?.path ?? null,
+          ...(target.descriptor.modelId === undefined ? {} : { model: target.descriptor.modelId }),
+          ...(target.descriptor.effort === undefined ? {} : { effort: target.descriptor.effort }),
+          fast_mode: target.descriptor.fastMode,
+          provider_id: target.descriptor.providerId ?? null
+        };
+      } finally { prepared?.release(); }
     }
 
     const selectedModel = optionalText(input["model"], "model", 256);
