@@ -8,7 +8,8 @@ import {
   type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
   type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt,
   type TaskControlPeerCreate, type TaskControlPeerCreated, type TaskControlPeerModelQuery, type TaskControlPeerModelPage,
-  type TaskControlPeerProjectAction, type TaskControlPeerProjectPage, type TaskControlPeerProjectQuery
+  type TaskControlPeerProjectAction, type TaskControlPeerProjectPage, type TaskControlPeerProjectQuery,
+  type TaskControlPeerQueueQuery, type TaskControlPeerQueuePage
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -19,10 +20,11 @@ import { validProjectAction, validProjectResult } from "./task-control-projects.
 import { validProjectPage, validProjectQuery } from "./session-helper-projects.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
+import { validQueuePage, validQueueQuery } from "./task-control-queue.js";
 
 const required = ["task_control"] as const;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" | "listQueue" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -43,6 +45,7 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
   };
   projects?(query: TaskControlPeerProjectQuery, signal?: AbortSignal): Promise<TaskControlPeerProjectPage>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
+  queue?(id: string, query: TaskControlPeerQueueQuery, signal?: AbortSignal): Promise<TaskControlPeerQueuePage>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
   message?: {
     assertCurrent(): void;
@@ -159,6 +162,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
         && (change.value.action.case === "preview" && change.value.action.value
           || change.value.action.case === "confirm" && uuid.test(change.value.action.value))
       || change.case === "readRuntime" && change.value
+      || change.case === "listQueue" && validQueueQuery(change.value)
       || change.case === "setRuntime" && validRuntimePatch(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
       || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
@@ -169,6 +173,7 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
   if (request.change.case === "listModels") return result.case === "models" && validModelPage(request.change.value, result.value);
   if (request.change.case === "projectAction") return validProjectResult(request.change.value, result);
   if (request.change.case === "listProjects") return result.case === "projects" && validProjectPage(request.change.value, result.value);
+  if (request.change.case === "listQueue") return result.case === "queue" && validQueuePage(request.sessionId, request.change.value, result.value);
   if (request.change.case === "createTask") {
     const delivery = request.change.value.delivery!, task = request.change.value.task!;
     if (delivery.action.case === "prepare") return (result.case === "messageToken" || result.case === "messageReplyToken"
@@ -303,6 +308,11 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       async runtime(id, change, signal) {
         const result = await send(id, change, signal);
         if (result.case !== "runtime") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
+      },
+      async queue(id, value, signal) {
+        const result = await send(id, { case: "listQueue", value }, signal);
+        if (result.case !== "queue") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
       },
       async fork(id, value, signal) {

@@ -81,6 +81,7 @@ message TaskControlPeerRequest {
     TaskControlPeerCreate create_task = 16;
     TaskControlPeerProjectQuery list_projects = 17;
     TaskControlPeerProjectAction project_action = 18;
+    TaskControlPeerQueueQuery list_queue = 19;
   }
 }
 
@@ -110,6 +111,7 @@ message TaskControlPeerReceipt {
     TaskControlPeerProjectSaved project_saved = 20;
     TaskControlPeerRegistrationReview registration_review = 21;
     TaskControlPeerRegisteredProject registered_project = 22;
+    TaskControlPeerQueuePage queue = 23;
   }
 }
 
@@ -506,6 +508,38 @@ message TaskControlPeerRuntimeState {
   string graceful_stop_state = 9;
   optional string handoff_state = 10;
   bool fallback_enabled = 11;
+  bool queue_paused = 12;
+  TaskControlPeerQueueBlock queue_block = 13;
+}
+
+// Later pages must still refer to the same visible queue and task runtime.
+message TaskControlPeerQueueQuery {
+  uint32 offset = 1;
+  string snapshot = 2;
+}
+
+message TaskControlPeerQueueBlock {
+  string queue_item_id = 1;
+  string code = 2;
+}
+
+message TaskControlPeerQueueEntry {
+  string queue_item_id = 1;
+  string source = 2;
+  optional string source_label = 3;
+  uint64 enqueued_at_ms = 4;
+  string content_summary = 5;
+  bool truncated = 6;
+  bool consuming = 7;
+}
+
+message TaskControlPeerQueuePage {
+  string snapshot = 1;
+  uint32 total = 2;
+  repeated TaskControlPeerQueueEntry entries = 3;
+  // Only the initial page carries state and the exact idle head it describes.
+  TaskControlPeerRuntime runtime = 4;
+  optional string stalled_head = 5;
 }
 
 enum TaskControlPeerFailure {

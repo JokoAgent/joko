@@ -12381,6 +12381,17 @@ export class OperationalStore {
     return numberValue(row["count"]);
   }
 
+  /** A long-waiting item only became the head when its predecessors left the queue. */
+  queueHeadChangedAt(head: QueueItemRecord): number {
+    this.assertOpen();
+    const filter = queueItemSqlFilter({ sessionId: head.sessionId });
+    const row = this.database.prepare(`
+      SELECT MAX(item.updated_at) AS changed_at FROM queue_items AS item
+      ${filter.where} AND item.position <= ?
+    `).get(...filter.params, head.position) as Row;
+    return numberValue(row["changed_at"]);
+  }
+
   hasAdmittedTaskGuestInput(sessionId: string): boolean {
     this.assertOpen();
     const filter = queueItemSqlFilter({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"] });

@@ -832,6 +832,58 @@ it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and cr
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("reads the original paused queue through the paired Pi service without disclosing a late page on revocation", { timeout: 120_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  let destination = "";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return tool("send_to_session", { target_session_id: destination, message: "Check my new draft." });
+      if (replies.length < 4) return tool("list_session_queue", { session_id: destination });
+      return { kind: "text", text: "The original queue was checked." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      const caller = await createTask(owner, "Queue inspector"), untouched = await createTask(owner, sameTitle);
+      const id = await createTask(writer, sameTitle);
+      destination = peer.deviceId + "::" + id;
+      const store = target.application.store;
+      store.setQueuePaused({ sessionId: id, paused: true, traceId: "owner-pause" });
+      const peers = local.application.devicePeers!;
+      const dispatch = peers.dispatch.bind(peers);
+      const issued: string[] = [];
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "task_control") {
+          issued.push(input.requestId!);
+          if (issued.length === 4) await setPeerAccess(owner, create(OperationMutationSchema, {
+            payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
+          }));
+        }
+        return reply;
+      });
+      await runHistoryPrompt(owner, caller, "Send the draft to my other computer and check its pending queue.");
+      const items = store.listQueueItems({ sessionId: id });
+      expect(items).toHaveLength(1);
+      expect(items[0]!.state).toBe("accepted");
+      expect(replies).toMatchObject([
+        { ok: true, data: { target_session_id: destination, queued_message_id: items[0]!.id } },
+        { ok: true, data: { session_id: destination, queue_paused: true, active: false, queued_count: 1,
+          queue: [{ queued_message_id: items[0]!.id, source: "session", content_summary: "Check my new draft.", consuming: false }] } },
+        { ok: false, errorCode: "REMOTE_RESULT_UNKNOWN" },
+        { ok: false, errorCode: "REMOTE_DISABLED" }
+      ]);
+      expect(JSON.stringify(replies.slice(2))).not.toContain("Check my new draft.");
+      expect(issued).toHaveLength(4);
+      expect(new Set(issued).size).toBe(4);
+      expect(local.application.store.listQueueItems({ sessionId: untouched })).toEqual([]);
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
+
 it("sends a bounded ordinary Pi handoff to another computer with its original source and no return grant", { timeout: 150_000 }, async () => {
   const replies: HistoryResult[] = [];
   const targets: string[] = [];

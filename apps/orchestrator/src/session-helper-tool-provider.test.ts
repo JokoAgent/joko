@@ -1583,6 +1583,90 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.getQueueItem(queueItemId).state).toBe("cancelled");
   });
 
+  it("reads a paired task queue only through the issuing owner and discards a late page after access changes", async () => {
+    const here = fixture(), there = fixture();
+    const connection = here.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    let active = true;
+    const host = { ...here.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: () => {
+      if (!active) throw new Error("owner retired");
+    } }) };
+    const sent = resultData(await callNested(there.provider, "send_to_session", {
+      target_session_id: "session-b", message: "Only visible on the task computer."
+    })) as Record<string, string>;
+    let retire = false;
+    const queue = vi.fn(async (id: string, value: import("@joko/contracts").TaskControlPeerQueueQuery) => {
+      const result = await there.provider.executeRemoteTaskChange(id, { case: "listQueue", value }, vi.fn(), origin);
+      if (result.case !== "queue") throw new Error("Expected the original remote queue.");
+      if (retire) active = false;
+      return result.value;
+    });
+    const taskControl = vi.fn(() => ({ apply: vi.fn(), queue }));
+    const reader = new SessionHelperToolBridgeProvider({ store: here.store, host: () => host as unknown as SessionHost, taskControl });
+    const args = { session_id: "away::session-b" };
+    expect(errorData(await callNested(reader, "list_session_queue", args))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(errorData(await callNested(reader, "list_session_queue", { ...args, queued_message_id: sent["queued_message_id"] }, input)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(queue).not.toHaveBeenCalled();
+    expect(resultData(await callNested(reader, "list_session_queue", args, input))).toMatchObject({
+      session_id: args.session_id, queued_count: 1, queue: [{ queued_message_id: sent["queued_message_id"], source: "session",
+        content_summary: "Only visible on the task computer." }]
+    });
+    expect(taskControl).toHaveBeenCalledWith(connection, "away");
+    retire = true;
+    const denied = await callNested(reader, "list_session_queue", args, input);
+    expect(errorData(denied)).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(JSON.stringify(denied)).not.toContain("Only visible");
+    expect(here.store.listQueueItems({ sessionId: "session-b" })).toEqual([]);
+  });
+
+  it("reports only a still-idle visible queue head and retires its recovery hint on pause or replacement", async () => {
+    const { store, hostState, provider } = fixture();
+    const send = async (message: string) => {
+      const sent = resultData(await callNested(provider, "send_to_session", { target_session_id: "session-b", message })) as Record<string, string>;
+      return store.getQueueItem(sent["queued_message_id"]!);
+    };
+    const first = await send("First message");
+    const next = await send("Second message");
+    const last = store.listEvents({ sessionId: "session-b", order: "desc", limit: 1 })[0]!;
+    let now = Math.max(last.emittedAt, store.getQueueControl("session-b").updatedAt, first.updatedAt, next.updatedAt);
+    const reader = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost, now: () => now });
+    const read = async (args = {}) => resultData(await callNested(reader, "list_session_queue", { session_id: "local::session-b", ...args }));
+    expect(await read()).toMatchObject({ queued_count: 2, active: false, phase: "queued", queue_paused: false });
+    now += 59_999;
+    expect(await read()).not.toHaveProperty("queue_stall");
+    now++;
+    expect(await read()).toMatchObject({ queue_stall: { queued_message_id: first.id, reason: "dispatch_blocked", next_action: "resume" } });
+    const selected = await read({ queued_message_id: next.id });
+    expect(selected).toMatchObject({ queued_count: 2, queue: [{ queued_message_id: next.id, position: 2 }] });
+    expect(selected).not.toHaveProperty("queue_stall");
+    store.setQueuePaused({ sessionId: "session-b", paused: true, traceId: "pause", at: now });
+    expect(await read()).not.toHaveProperty("queue_stall");
+    expect(resultData(await callNested(reader, "get_session_runtime", { session_id: "session-b" }))).toMatchObject({ queue_paused: true });
+    store.setQueuePaused({ sessionId: "session-b", paused: false, traceId: "unpause", at: now });
+    expect(await read()).not.toHaveProperty("queue_stall");
+    now += 60_000;
+    store.cancelQueueItem({ queueItemId: first.id, traceId: "cancel", at: now });
+    expect(await read()).not.toHaveProperty("queue_stall");
+    now += 60_000;
+    expect(await read()).toMatchObject({ queue_stall: { queued_message_id: next.id } });
+  });
+
+  it("keeps a hidden task out of the helper queue and binds an original queue item lookup to its sender", async () => {
+    const { store, provider } = fixture();
+    const sent = resultData(await callNested(provider, "send_to_session", { target_session_id: "session-b", message: "private handoff" })) as Record<string, string>;
+    const args = { session_id: "session-b", queued_message_id: sent["queued_message_id"] };
+    expect(errorData(await callNested(provider, "list_session_queue", args, context("session-c", "target-b"))))
+      .toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    store.updateSession("session-b", { hidden: true }, store.getSession("session-b").revision);
+    const denied = await callNested(provider, "list_session_queue", { session_id: "session-b" });
+    expect(errorData(denied)).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(JSON.stringify(denied)).not.toContain("private handoff");
+  });
+
   it("pages the complete task queue and uses the exact durable queue count", async () => {
     const { store, provider, roots } = fixture();
     const sent = resultData(await callNested(provider, "send_to_session", {

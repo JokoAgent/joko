@@ -3,6 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
+  TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema,
   TaskControlPeerProjectActionSchema, TaskControlPeerProjectDraftSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
@@ -306,6 +307,35 @@ it.each(["request", "task", "effect", "intent", "revoke", "lost", "trailing", "r
     });
     expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
   });
+
+it("binds queue inspection to the original task, stable page and non-consuming head", async () => {
+  const peer = route();
+  const read = peer.open().queue!;
+  const page = create(TaskControlPeerQueuePageSchema, {
+    snapshot: "a".repeat(64), total: 1, stalledHead: "input",
+    entries: [{ queueItemId: "input", enqueuedAtMs: 1n, source: "user", contentSummary: "Hello" }],
+    runtime: { sessionId: "task", generation: 1n,
+      result: { case: "state", value: { turnGeneration: 1n, lastActivityAtMs: 1n, phase: "queued", source: "user", gracefulStopState: "idle" } } }
+  });
+  const encode = (original: TaskControlPeerRequest, value = page) => toBinary(TaskControlPeerReceiptSchema,
+    create(TaskControlPeerReceiptSchema, { original, result: { case: "queue", value } }));
+  const query = create(TaskControlPeerQueueQuerySchema);
+  peer.response.mockImplementation(original => encode(original));
+  await expect(read("task", query)).resolves.toEqual(page);
+  for (const change of [
+    { stalledHead: "different" }, { total: 2 }, { snapshot: "" },
+    { entries: [{ ...page.entries[0]!, consuming: true }] },
+    { runtime: { ...page.runtime!, sessionId: "different" } }
+  ]) {
+    peer.response.mockImplementationOnce(original => encode(original, { ...page, ...change }));
+    await expect(read("task", query)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  await expect(read("task", create(TaskControlPeerQueueQuerySchema, { offset: 48, snapshot: "b".repeat(64) })))
+    .rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  await expect(read("task", create(TaskControlPeerQueueQuerySchema, { offset: 1 }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  peer.revoke();
+  await expect(read("task", query)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+});
 
 it("binds runtime receipts to the requested task, generation, selection and delivery boundary", async () => {
   const peer = route(), send = peer.open().runtime!;

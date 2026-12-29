@@ -1,15 +1,33 @@
 import { create } from "@bufbuild/protobuf";
 import {
   decodeModelSpeed, encodeModelSpeed, MODEL_REASONING_EFFORTS,
-  TaskControlPeerRuntimePatchSchema, TaskControlPeerRuntimeSchema,
+  TaskControlPeerQueueBlockSchema, TaskControlPeerRuntimePatchSchema, TaskControlPeerRuntimeSchema,
+  type TaskControlPeerQueueBlock,
   type TaskControlPeerRequest, type TaskControlPeerRuntime, type TaskControlPeerRuntimePatch,
   type TaskControlPeerRuntimeProfile
 } from "@joko/contracts";
-import type { OperationalStore } from "@joko/store";
+import type { OperationalStore, QueueItemRecord } from "@joko/store";
 
 import type { SessionHost, SessionRuntimeMutationResult } from "./session-host.js";
 import type { SessionRuntimePatch, SessionRuntimeProfile } from "./session-runtime-control.js";
 import { activeTurn } from "./task-history-list.js";
+import { isSharedQueueItemVisible } from "./task-sharing-visibility.js";
+
+export const helperQueueStates = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
+const blockCodes = ["PROVIDER_GROUP_UNAVAILABLE", "NOT_FOUND", "STARTUP_FAILED", "DISPATCH_UNKNOWN"];
+
+/** Recovery refers to the current durable head, never to a previous failed run. */
+export function queueHeadBlock(store: OperationalStore, head: QueueItemRecord | undefined) {
+  if (!head || !isSharedQueueItemVisible(store, head)) return;
+  const code = head.state === "dispatch_unknown" ? "DISPATCH_UNKNOWN" : head.state === "accepted" ? head.error?.code : undefined;
+  if (!code || !blockCodes.includes(code) || code === "PROVIDER_GROUP_UNAVAILABLE" && head.error?.retryAt === undefined) return;
+  return create(TaskControlPeerQueueBlockSchema, { queueItemId: head.id, code });
+}
+
+export function queueBlockPayload(block: TaskControlPeerQueueBlock) {
+  return { code: block.code, queued_message_id: block.queueItemId,
+    next_action: block.code === "DISPATCH_UNKNOWN" ? "get_chat_history" : "list_session_queue" };
+}
 
 export type RuntimeCommand = Extract<TaskControlPeerRequest["change"], { case: "readRuntime" | "setRuntime" }>;
 const safe = BigInt(Number.MAX_SAFE_INTEGER);
@@ -63,10 +81,13 @@ export function readRuntime(store: OperationalStore, host: Pick<SessionHost, "ge
   sessionId: string): TaskControlPeerRuntime {
   const task = store.getSession(sessionId).descriptor;
   const active = activeTurn(store, sessionId)?.descriptor;
-  const latest = active ?? store.listRuns({ sessionId, limit: 1 })[0]?.descriptor;
+  const head = store.listQueueItems({ sessionId, states: helperQueueStates, limit: 1 })[0];
+  const latest = active ?? (head ? store.getRun(head.runId) : store.listRuns({ sessionId, limit: 1 })[0])?.descriptor;
   const backend = store.getBackend(task.backendId).descriptor;
   const last = store.listEvents({ sessionId, order: "desc", limit: 1 })[0];
   const runtime = host.getSessionRuntimeControl(sessionId);
+  const control = store.getQueueControl(sessionId);
+  const queueBlock = queueHeadBlock(store, head);
   const phase = task.deletedAt !== undefined ? "deleted" : task.archived ? "archived"
     : active ? active.state === "waiting" ? "needs-interaction" : "running"
     : latest?.state === "failed" ? "failed" : latest?.state === "completed" || latest?.state === "aborted" ? "completed"
@@ -76,7 +97,8 @@ export function readRuntime(store: OperationalStore, host: Pick<SessionHost, "ge
     turnGeneration: BigInt(task.binding.generation), startedAtMs: latest?.startedAt === undefined ? undefined : BigInt(latest.startedAt),
     lastActivityAtMs: BigInt(last?.emittedAt ?? task.updatedAt), activeState: active?.state,
     gracefulStopState: !active ? "idle" : backend.capabilities.get("turn.abort")?.supported ? "available" : "unsupported",
-    handoffState: runtime.handoffState, fallbackEnabled: host.sessionRuntimeFallbackEnabled()
+    handoffState: runtime.handoffState, fallbackEnabled: host.sessionRuntimeFallbackEnabled(),
+    queuePaused: control.paused, queueBlock
   } } });
 }
 
@@ -101,6 +123,8 @@ export function validRuntimeReceipt(sessionId: string, change: RuntimeCommand, v
     if (result.case !== "state") return false;
     const state = result.value;
     return !state.$unknown?.length && (!state.baseline || validProfile(state.baseline))
+      && (!state.queueBlock || !state.queueBlock.$unknown?.length && blockCodes.includes(state.queueBlock.code)
+        && /^[^\s\u0000-\u001f\u007f]{1,256}$/u.test(state.queueBlock.queueItemId))
       && ["user", "system", "schedule"].includes(state.source) && state.turnGeneration > 0n && state.turnGeneration <= safe
       && (state.attention === undefined || ["awaiting", "done", "error"].includes(state.attention))
       && (state.startedAtMs === undefined || stamp(state.startedAtMs)) && stamp(state.lastActivityAtMs)
@@ -138,6 +162,7 @@ export function runtimePayload(sessionId: string, value: TaskControlPeerRuntime)
   if (value.result.case !== "state") throw new Error("Missing runtime state.");
   const state = value.result.value;
   return { ...common, phase: state.phase, active: state.activeState !== undefined,
+    queue_paused: state.queuePaused, ...(state.queueBlock && { queue_block: queueBlockPayload(state.queueBlock) }),
     record_status: state.phase === "archived" || state.phase === "deleted" ? state.phase : "active",
     source: state.source, attention: state.attention ?? null, workflow: "task", turn_generation: Number(state.turnGeneration),
     started_at: state.startedAtMs === undefined ? null : new Date(Number(state.startedAtMs)).toISOString(),

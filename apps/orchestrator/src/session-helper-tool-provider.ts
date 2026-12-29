@@ -4,7 +4,8 @@ import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as reso
 
 import { create } from "@bufbuild/protobuf";
 import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, TaskControlPeerModelQuerySchema,
-  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, type TaskControlPeerChange } from "@joko/contracts";
+  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, TaskControlPeerQueueQuerySchema,
+  type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -41,7 +42,7 @@ import { activeTurn, boundTaskPage, historySource, historyVisibility, listHistor
   type TaskHistoryContext } from "./task-history-list.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import type { SessionRuntimePatch } from "./session-runtime-control.js";
-import { appliedRuntime, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
+import { appliedRuntime, helperQueueStates as QUEUE_STATES, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
   type RuntimeCommand } from "./task-control-runtime.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -86,6 +87,8 @@ import {
 import {
   appliedTaskChange, TaskControlError, type CaptureTaskControl, type OrganizerChange, type PeerTaskCommand, type PeerTaskOrigin, type SnoozeChange, type TaskChange, type TaskChangeResult
 } from "./task-control-peer.js";
+import { queuePayload, readTaskQueue, validQueuePage } from "./task-control-queue.js";
+import { taskServiceInputOrigin } from "./task-message-origin.js";
 
 export { SESSION_HELPER_TOOL_PROVIDER_ID };
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
@@ -108,8 +111,6 @@ const MAXIMUM_MESSAGE_LENGTH = 262_144;
 const MAXIMUM_HISTORY_SESSION_IDS = 50;
 const DEFAULT_WORKDIR_WINDOW_MS = 180 * 24 * 60 * 60_000;
 const HISTORY_SCAN_PAGE_SIZE = 1_000;
-const QUEUE_SCAN_PAGE_SIZE = 1_000;
-const QUEUE_STATES = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
 const SEARCH_HISTORY_ROLES = [
   "user",
   "assistant",
@@ -862,8 +863,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "list_session_queue",
     "history",
-    "Read one task's unconsumed input queue with source, position, timestamp, bounded text summary, and consuming state.",
-    objectSchema({ session_id: ID_SCHEMA }, ["session_id"]),
+    "Read one local or authorized deviceId::sessionId queue and its current runtime. To inspect your own local delivery, include queued_message_id. Check queue_stall or queue_block on the exact head. For unknown delivery check history before sending anything again.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA }, ["session_id"]),
     true
   ),
   nestedTool(
@@ -1877,7 +1878,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_history_devices": return this.#listHistoryDevices(input, caller, context);
       case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
-      case "list_session_queue": return this.#listSessionQueue(input);
+      case "list_session_queue": return this.#listSessionQueue(input, caller, context, signal);
       case "read_group_messages": {
         assertKeys(input, ["message_ids"]);
         const ids = requiredIdArray(input["message_ids"], "message_ids", 4);
@@ -3183,6 +3184,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
       if (!host.isOwnerInboxToolTask(this.#store.getSession(id), change.case === "complete")
         || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return reject(PeerFailure.PERMISSION_DENIED);
+      if (change.case === "listQueue") {
+        if (!origin?.route || origin.route.aborted || !origin.controllerDeviceId || !origin.serverId) return reject(PeerFailure.PERMISSION_DENIED);
+        origin.signal.throwIfAborted();
+        this.#assertLocalControlTarget(host, id);
+        const value = readTaskQueue(this.#store, id, readRuntime(this.#store, host, id), this.#now(), change.value);
+        check();
+        this.#assertLocalControlTarget(host, id);
+        return { case: "queue", value };
+      }
       if (change.case === "readRuntime" || change.case === "setRuntime") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
         if (change.case === "readRuntime") {
@@ -4256,38 +4266,52 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
-  #listSessionQueue(input: Readonly<Record<string, unknown>>): unknown {
-    assertKeys(input, ["session_id"]);
-    const sessionId = requiredId(input, "session_id");
-    this.#store.getSession(sessionId);
-    const items = listSessionQueueItems(this.#store, sessionId);
-    const sessionTitles = new Map(this.#store.listSessions({ includeArchived: true, includeDeleted: true })
-      .map((session) => [session.descriptor.id, session.descriptor.title] as const));
-    return {
-      session_id: sessionId,
-      queued_count: items.length,
-      queue: items.map((item, index) => {
-        const operation = this.#store.findOperation(item.operationId);
-        const origin = helperQueueOrigin(this.#store, item);
-        const source = operation?.kind === "schedule_dispatch" || this.#store.getRun(item.runId).descriptor.source === "schedule"
-          ? "scheduler"
-          : origin === undefined
-            ? "user"
-            : "session";
-        const sourceLabel = origin === undefined ? undefined : sessionTitles.get(origin);
-        const summary = summarizeText(item.body.text, 500);
-        return {
-          queued_message_id: item.id,
-          position: index + 1,
-          source,
-          ...(sourceLabel === undefined ? {} : { source_label: sourceLabel }),
-          enqueued_at: iso(item.createdAt),
-          content_summary: summary.text,
-          truncated: summary.truncated,
-          consuming: item.state !== "accepted"
-        };
-      })
+  async #listSessionQueue(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal) {
+    assertKeys(input, ["session_id", "queued_message_id"]);
+    const { device, ids } = inboxBatchIds([input["session_id"]], true);
+    const id = ids[0]!;
+    const selected = optionalId(input["queued_message_id"], "queued_message_id");
+    if (device === "local") {
+      const task = this.#store.getSession(id).descriptor;
+      const owner = this.#historyOwner(caller);
+      if (task.hidden || task.deletedAt !== undefined || isActiveIncomingPairedWorker(this.#store, id)
+        || this.#store.hasAdmittedTaskGuestInput(caller.id) || !historyVisibility(this.#store, this.#taskHistory, false, owner)(id)) {
+        throw new SessionHelperError("HISTORY_SCOPE_DENIED", "The queue is outside the current task's history scope.");
+      }
+      if (selected) {
+        const item = this.#store.getQueueItem(selected);
+        const sender = taskServiceInputOrigin(this.#store, id, item.operationId);
+        if (item.sessionId !== id || sender?.senderSessionId !== caller.id || sender.senderDeviceId) {
+          throw new SessionHelperError("NOT_AUTHORIZED", "Only the sending task may inspect this delivery receipt.");
+        }
+      }
+      const queue = readTaskQueue(this.#store, id, readRuntime(this.#store, this.#requireHost(), id), this.#now());
+      return queuePayload(id, queue, queue.entries, selected);
+    }
+    if (selected) throw new SessionHelperError("INVALID_ARGS", "Individual delivery receipts are local to the sending task.");
+    const owner = this.#taskControlOwner(caller, context, signal, true);
+    owner.assertCurrent();
+    const read = this.#taskControl?.(owner.connection, device)?.queue;
+    if (!read) throw new TaskControlError("REMOTE_UNSUPPORTED");
+    const page = async (offset = 0, snapshot = "") => {
+      owner.assertCurrent();
+      const query = create(TaskControlPeerQueueQuerySchema, { offset, snapshot });
+      const result = await read(id, query, signal);
+      try { owner.assertCurrent(); }
+      catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
+      if (!validQueuePage(id, query, result)) throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+      return result;
     };
+    const first = await page();
+    const entries = [...first.entries];
+    while (entries.length < first.total) {
+      const next = await page(entries.length, first.snapshot);
+      if (next.total !== first.total) throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+      entries.push(...next.entries);
+    }
+    if (new Set(entries.map(row => row.queueItemId)).size !== entries.length) throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    return queuePayload(device + "::" + id, first, entries);
   }
 
   async #getChatHistory(
@@ -5369,21 +5393,6 @@ function helperQueueOrigin(store: OperationalStore, item: QueueItemRecord): stri
   return typeof origin === "string" && origin.trim() !== "" ? origin : undefined;
 }
 
-function listSessionQueueItems(store: OperationalStore, sessionId: string): QueueItemRecord[] {
-  const items: QueueItemRecord[] = [];
-  for (;;) {
-    const page = store.listQueueItems({
-      sessionId,
-      states: QUEUE_STATES,
-      limit: QUEUE_SCAN_PAGE_SIZE,
-      offset: items.length
-    });
-    items.push(...page);
-    if (page.length < QUEUE_SCAN_PAGE_SIZE) return items;
-  }
-}
-
-
 function countConversationMessages(store: OperationalStore, sessionId: string): number {
   let after: bigint | undefined;
   let count = 0;
@@ -5571,13 +5580,6 @@ function compareNumberThenText(
   const numberOrder = leftNumber - rightNumber;
   const stable = numberOrder === 0 ? leftText.localeCompare(rightText) : numberOrder;
   return order === "asc" ? stable : -stable;
-}
-
-function summarizeText(value: string, maximumCharacters: number): { readonly text: string; readonly truncated: boolean } {
-  const normalized = value.replace(/\s+/gu, " ").trim();
-  const characters = Array.from(normalized);
-  if (characters.length <= maximumCharacters) return { text: normalized, truncated: false };
-  return { text: `${characters.slice(0, maximumCharacters).join("")}…`, truncated: true };
 }
 
 function publicRenamePreview(preview: RenamePreview): Readonly<Record<string, unknown>> {

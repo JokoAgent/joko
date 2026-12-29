@@ -5,11 +5,11 @@ import { readSessionCodeHostReferences } from "./session-code-host-context.js";
 import type { SessionRuntimeControlSnapshot, SessionRuntimeProfile } from "./session-runtime-control.js";
 import { lastAppliedRoute } from "./session-route-change.js";
 import { activeTurn, dispatchedBy, historyVisibility, taskUrl, type TaskHistoryContext } from "./task-history-list.js";
+import { helperQueueStates as queueStates, queueBlockPayload, queueHeadBlock } from "./task-control-runtime.js";
 
 type Row = Record<string, unknown>;
 const byteLength = (data: unknown) => Buffer.byteLength(JSON.stringify(data));
 const age = (now: number, at: number) => Math.max(0, Math.floor((now - at) / 60000));
-const queueStates = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
 
 function clip(text: string, maximum: number): string {
   const chars = Array.from(redactSecrets(text).replace(/\s+/gu, " ").trim());
@@ -83,7 +83,7 @@ function taskFacts(store: OperationalStore, session: SessionDescriptor, shared: 
     head?.createdAt ?? 0, run ? store.listEvents({ sessionId, runId: run.id, order: "desc", limit: 1 })[0]?.emittedAt ?? 0 : 0);
   const pr = readSessionCodeHostReferences(store, sessionId).find(item => item.projection);
   const prStatus = pr?.projection ? clip(pr.reference.webUrl + " (" + pr.projection.state + ")", 160) : null;
-  return { phase, exchange, at, since, prStatus, tool, prompt, error: run?.error ?? head?.error, quota };
+  return { phase, exchange, at, since, prStatus, tool, prompt, error: run?.error ?? head?.error, head };
 }
 
 function routeSource(store: OperationalStore, context: TaskHistoryContext, backendId: string) {
@@ -122,6 +122,7 @@ export function readTaskDigest(store: OperationalStore, context: TaskHistoryCont
   const pending = !shared && runtime?.pending?.profile;
   const paused = store.getQueueControl(sessionId).paused;
   const queueCount = store.countQueueItems({ sessionId, states: queueStates });
+  const block = !shared && queueHeadBlock(store, facts.head);
   return {
     session_id: sessionId, title: clip(session.title, 300), pinned: session.pinned,
     phase: facts.phase, elapsed_minutes: age(now, facts.since), idle_minutes: age(now, facts.at),
@@ -140,7 +141,7 @@ export function readTaskDigest(store: OperationalStore, context: TaskHistoryCont
     creator_bot_id: link?.parentSessionId ? context.partnerLink?.(link.parentSessionId)?.partnerId ?? null : null,
     ...(shared ? { shared_task: true } : {
       tool_in_flight: !!facts.tool, ...(facts.tool ? { current_action_summary: facts.tool.name } : {}),
-      queue_paused: paused, ...(facts.quota && !paused && queueCount > 0 ? { queue_block: { code: "PROVIDER_GROUP_UNAVAILABLE" } } : {})
+      queue_paused: paused, ...(block && { queue_block: queueBlockPayload(block) })
     })
   };
 }
