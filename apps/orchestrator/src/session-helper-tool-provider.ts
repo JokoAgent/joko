@@ -42,6 +42,7 @@ import { activeTurn, boundTaskPage, historySource, historyVisibility, listHistor
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import { applyHelperRuntime, helperQueueStates as QUEUE_STATES, queueBlockPayload, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
   type HelperRuntimePatch, type RuntimeCommand } from "./task-control-runtime.js";
+import { permissionModeFromWire, raisesPermission, runtimePermissionModes, type RuntimePermissionApproval } from "./session-helper-runtime-permission.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
@@ -803,6 +804,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       backend_id: ID_SCHEMA,
       provider_device_id: MODEL_LOCATION.provider_device_id,
       model_group: { type: ["string", "null"], minLength: 1, maxLength: 256 },
+      permission_mode: { type: "string", enum: runtimePermissionModes,
+        description: "Change this task's permission mode. Each increase requires a new decision on the issuing owner's device." },
       provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
       model: { type: "string", minLength: 1, maxLength: 256 },
       effort: { type: "string", enum: MODEL_REASONING_EFFORTS },
@@ -1122,6 +1125,7 @@ type HelperHost = Pick<
 > & Partial<Pick<SessionHost, "validateTarget" | "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "isOwnerModelLead" | "taskModelComputers" | "selectRuntimeModelGroup" | "detachRuntimeModelGroup"
+  | "hasLocalAgentVisibleRuntime" | "applyApprovedRuntimePermission"
   | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "captureToolWorkspace" | "ownsLocalTaskRuntime"
   | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerTaskMessage" | "steerQueuedTaskMessage"
@@ -1129,6 +1133,7 @@ type HelperHost = Pick<
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
 export interface SessionHelperToolProviderOptions {
+  readonly approveRuntimePermission?: RuntimePermissionApproval;
   readonly providerAccess?: () => Pick<SessionHelperProviderAccess, "call"> | undefined;
   readonly appSettings?: SessionHelperSettings;
   readonly store: OperationalStore;
@@ -1263,8 +1268,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #maxDelegationDepth: () => number;
   readonly #isPartnerCanonicalTask: NonNullable<SessionHelperToolProviderOptions["isPartnerCanonicalTask"]>;
   readonly #confirmationSecret = randomBytes(32);
+  readonly #approveRuntimePermission?: RuntimePermissionApproval;
 
   constructor(options: SessionHelperToolProviderOptions) {
+    this.#approveRuntimePermission = options.approveRuntimePermission;
     this.#providerAccess = options.providerAccess;
     this.#appSettings = options.appSettings;
     this.#store = options.store;
@@ -3365,7 +3372,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           }
         };
         assertTarget();
-        const result = await applyHelperRuntime(this.#store, host, id, Number(change.value.expectedGeneration), patch, assertTarget, origin.signal);
+        const review = change.value.permissionReview;
+        const result = await applyHelperRuntime(this.#store, host, id, Number(change.value.expectedGeneration), patch, assertTarget,
+          origin.signal, undefined, { peer: origin, token: review.case === "confirmPermission" ? review.value : undefined });
         try { assertTarget(); }
         catch { return reject(PeerFailure.RESULT_UNKNOWN); }
         return { case: "runtime", value: result };
@@ -3945,6 +3954,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return { session_id: sessionId, queued_message_id: admission.queueItemId, steered: true };
   }
 
+  #runtimePermissionReview(context: BridgeToolCallContext, sessionId: string, connectionId: string, signal?: AbortSignal) {
+    return { approve: async (before: SessionDescriptor["permissionMode"], after: SessionDescriptor["permissionMode"], check: () => void) => {
+      check();
+      const allowed = context.inputQueueItem && await this.#approveRuntimePermission?.({ sessionId, connectionId,
+        before, after, assertCurrent: check, queueId: context.inputQueueItem.id, generation: context.generation }, signal);
+      check();
+      if (!allowed) throw new SessionHelperError("PERMISSION_DENIED", "The owner did not approve this task permission change.");
+    } };
+  }
+
   async #remoteRuntime(device: string, id: string, change: RuntimeCommand, caller: SessionDescriptor,
     context: BridgeToolCallContext, signal?: AbortSignal) {
     const owner = this.#taskControlOwner(caller, context, signal);
@@ -3952,7 +3971,20 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const remote = this.#taskControl?.(owner.connection, device);
     if (!remote?.runtime) throw new TaskControlError("REMOTE_UNSUPPORTED");
     owner.assertCurrent();
-    const receipt = await remote.runtime(id, change, signal);
+    let receipt = await remote.runtime(id, change, signal);
+    if (change.case === "setRuntime" && change.value.permissionReview.case === "previewPermission") {
+      const patch = runtimePatch(change.value), before = permissionModeFromWire(receipt.permissionMode);
+      if (!patch.permissionMode || !before || receipt.result.case !== "permissionReviewToken" || !remote.assertRuntimeCurrent) {
+        throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+      }
+      const check = () => { owner.assertCurrent(); remote.assertRuntimeCurrent!(); };
+      check();
+      if (raisesPermission(before, patch.permissionMode)) {
+        await this.#runtimePermissionReview(context, device + "::" + id, owner.connection.id, signal).approve(before, patch.permissionMode, check);
+      }
+      check();
+      receipt = await remote.runtime(id, runtimeCommand(Number(change.value.expectedGeneration), patch, receipt.result.value), signal);
+    }
     try { owner.assertCurrent(); }
     catch {
       signal?.throwIfAborted();
@@ -3973,7 +4005,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   async #setSessionRuntime(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
     context: BridgeToolCallContext, signal?: AbortSignal): Promise<unknown> {
-    assertKeys(input, ["session_id", "backend_id", "provider_id", "provider_device_id", "model_group", "model", "effort", "fast", "expected_generation"]);
+    assertKeys(input, ["session_id", "backend_id", "provider_id", "provider_device_id", "model_group", "model", "effort", "fast", "permission_mode", "expected_generation"]);
     const { device, ids } = input["session_id"] === undefined ? { device: "local", ids: [caller.id] }
       : inboxBatchIds([input["session_id"]], true);
     const sessionId = ids[0]!;
@@ -3996,18 +4028,23 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const effort = optionalEffort(input["effort"]);
     const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast");
     const modelGroup = input["model_group"] === null ? null : optionalId(input["model_group"], "model_group");
+    const permissionMode = runtimePermissionModes.find(value => value === input["permission_mode"]);
+    if (input["permission_mode"] !== undefined && (!permissionMode || !this.#approveRuntimePermission)) {
+      throw new SessionHelperError("INVALID_ARGS", "Choose a supported permission mode on a host with permission controls.");
+    }
     const providerDeviceId = optionalText(input["provider_device_id"], "provider_device_id", 128)?.trim();
     const direct = backendId !== undefined || providerId !== undefined || modelId !== undefined || providerDeviceId !== undefined;
     if (providerDeviceId && (!/^[A-Za-z0-9_.:-]+$/u.test(providerDeviceId) || device !== "local" && providerDeviceId !== "local")) {
       throw new SessionHelperError("INVALID_ARGS", "Use a listed provider computer relative to this task.");
     }
-    if (modelGroup !== undefined && (direct || modelGroup === null && (effort !== undefined || fastMode !== undefined))) {
+    if (modelGroup !== undefined && (direct || modelGroup === null && (effort !== undefined || fastMode !== undefined || permissionMode))) {
       throw new SessionHelperError("INVALID_ARGS", "Select a model group without a direct source. Leave automatic routing separately.");
     }
-    if (!direct && modelGroup === undefined && effort === undefined && fastMode === undefined) {
+    if (!direct && modelGroup === undefined && effort === undefined && fastMode === undefined && permissionMode === undefined) {
       throw new SessionHelperError("INVALID_ARGS", "At least one runtime selection axis is required.");
     }
     const patch: HelperRuntimePatch = {
+      ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(providerDeviceId === undefined ? {} : { providerDeviceId }),
       ...(modelGroup === undefined ? {} : { modelGroup }),
       ...(backendId === undefined ? {} : { backendId }),
@@ -4020,7 +4057,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const host = this.#requireHost(), task = this.#store.getSession(sessionId).descriptor;
     const target = this.#store.getTarget(task.targetId);
     const pending = host.getSessionRuntimeControl(sessionId).pending;
-    const needsOwner = modelGroup !== undefined || providerDeviceId !== undefined || sessionId !== caller.id
+    const needsOwner = permissionMode !== undefined || modelGroup !== undefined || providerDeviceId !== undefined || sessionId !== caller.id
       || [backendId, task.backendId, pending?.profile.backendId].some(id => id && this.#store.getBackend(id).descriptor.adapterKind === "hosted");
     const owner = needsOwner ? this.#taskControlOwner(caller, context, signal) : undefined;
     const check = () => {
@@ -4033,7 +4070,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         throw new SessionHelperError("PERMISSION_DENIED", "The original runtime owner, task or project changed.");
       }
     };
-    const result = await applyHelperRuntime(this.#store, host, sessionId, expectedGeneration, patch, check, signal, owner?.connection.deviceId);
+    const result = await applyHelperRuntime(this.#store, host, sessionId, expectedGeneration, patch, check, signal, owner?.connection.deviceId,
+      owner && this.#runtimePermissionReview(context, sessionId, owner.connection.id, signal));
     return runtimePayload(sessionId, result);
   }
 

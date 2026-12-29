@@ -23412,8 +23412,31 @@ export class SessionHost {
   /** Holds dispatch until the approved policy is committed or the original native policy is safe to use. */
   async applyApprovedExtensionTaskWrite(sessionId: string, mode: PermissionMode, assertCurrent: (binding?: NativeSessionBinding) => void,
     commit: (store: OperationalStore, binding: NativeSessionBinding) => void): Promise<void> {
+    return this.#applyApprovedPermission(sessionId, mode, assertCurrent, commit, "extension");
+  }
+
+  async applyApprovedRuntimePermission(sessionId: string, mode: PermissionMode, generation: number, check: () => void) {
+    const assertCurrent = () => {
+      check();
+      const current = this.#store.getSession(sessionId);
+      if (!this.isOwnerInboxToolTask(current) || this.hasLocalAgentVisibleRuntime(sessionId)
+        || current.descriptor.planMode || current.descriptor.archived || current.descriptor.deletedAt !== undefined
+        || this.getSessionRuntimeControl(sessionId).generation !== generation) {
+        throw new AuthorizationError("The reviewed runtime permission no longer belongs to this task.");
+      }
+    };
+    return this.#applyApprovedPermission(sessionId, mode, assertCurrent, store => {
+      assertCurrent();
+      store.updateSession(sessionId, { permissionMode: mode });
+      this.#publishSessionRuntimeControlChanged(store.getSession(sessionId));
+    }, "owner");
+  }
+
+  async #applyApprovedPermission(sessionId: string, mode: PermissionMode, assertCurrent: (binding?: NativeSessionBinding) => void,
+    commit: (store: OperationalStore, binding: NativeSessionBinding) => void, owner: "extension" | "owner"): Promise<void> {
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
-      assertCurrent(); this.assertSessionLifecycleIdle(sessionId);
+      assertCurrent();
+      if (owner === "extension") this.assertSessionLifecycleIdle(sessionId);
       const source = this.#store.getSession(sessionId).descriptor.binding;
       this.#extensionPermissionUpdates.add(sessionId);
       try {
@@ -23421,9 +23444,10 @@ export class SessionHost {
         const resumed = this.#store.getSession(sessionId).descriptor.binding;
         if (!samePolicyBinding(source, resumed) && (active.resumption?.sourceGeneration !== source.generation
           || resumed.opaqueRef !== source.opaqueRef || resumed.nativeSessionId !== source.nativeSessionId)) {
-          throw new StoreError("The original plugin task's native Session changed before applying its approved permission.");
+          throw new StoreError("The original task's native Session changed before applying its approved permission.");
         }
-        assertCurrent(resumed); this.assertSessionLifecycleIdle(sessionId);
+        assertCurrent(resumed);
+        if (owner === "extension") this.assertSessionLifecycleIdle(sessionId);
         const backend = this.#store.getBackend(active.adapter.id).descriptor;
         const modes = backend.capabilities.get("permission.modes");
         if (backend.capabilities.get("permission.change")?.supported !== true || modes?.supported !== true || !modes.options?.includes(mode)) {
@@ -23442,7 +23466,7 @@ export class SessionHost {
           const observed = await this.refreshNativeStateObservation(sessionId, active);
           currentBinding(); assertCurrent(binding);
           if (observed.permissionMode !== mode) throw new StoreError("The Backend did not confirm the approved permission mode.");
-          if (!this.canEnterSessionArchive(sessionId, false, 1)) throw new StoreError("Wait for the task to be idle before changing write access.");
+          if (owner === "extension" && !this.canEnterSessionArchive(sessionId, false, 1)) throw new StoreError("Wait for the task to be idle before changing write access.");
           this.persistRuntimeUsage(sessionId, observed.binding.generation, observed.usage, false, observed.providerId, observed.modelId);
           this.#store.transaction(store => commit(store, binding));
         } catch (error) {
@@ -23456,9 +23480,9 @@ export class SessionHost {
               throw new StoreError("The Backend did not confirm the durable permission mode.");
             }
           } catch (restoreError) {
-            this.recordFailure("extension_permission_restore", restoreError);
+            this.recordFailure(owner + "_permission_restore", restoreError);
             try { currentBinding(); await active.adapter.closeSession(binding, lease.context); }
-            catch (closeError) { this.recordFailure("extension_permission_runtime_close", closeError); }
+            catch (closeError) { this.recordFailure(owner + "_permission_runtime_close", closeError); }
             finally { this.deleteActiveSession(sessionId, active); }
           }
           throw error;

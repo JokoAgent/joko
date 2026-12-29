@@ -7,6 +7,9 @@ import {
   type TaskControlPeerRuntimeProfile
 } from "@joko/contracts";
 import type { OperationalStore, QueueItemRecord } from "@joko/store";
+import type { PermissionMode } from "@joko/core";
+import { permissionModeFromWire, permissionModeWire, prepareRuntimePermission, raisesPermission, reviewPeerRuntimePermission } from "./session-helper-runtime-permission.js";
+import type { PeerTaskOrigin } from "./task-control-peer.js";
 
 import type { SessionHost, SessionRuntimeMutationResult } from "./session-host.js";
 import type { SessionRuntimePatch, SessionRuntimeProfile } from "./session-runtime-control.js";
@@ -39,19 +42,25 @@ export function queueBlockPayload(block: TaskControlPeerQueueBlock) {
 
 export type RuntimeCommand = Extract<TaskControlPeerRequest["change"], { case: "readRuntime" | "setRuntime" }>;
 export interface HelperRuntimePatch extends SessionRuntimePatch {
+  readonly permissionMode?: PermissionMode;
   readonly providerDeviceId?: string;
   readonly modelGroup?: string | null;
 }
 type RuntimeHost = Pick<SessionHost, "getSessionRuntimeControl" | "setSessionRuntimeControl" | "sessionRuntimeFallbackEnabled">
-  & Partial<Pick<SessionHost, "taskModelComputers" | "selectRuntimeModelGroup" | "detachRuntimeModelGroup">>;
+  & Partial<Pick<SessionHost, "taskModelComputers" | "selectRuntimeModelGroup" | "detachRuntimeModelGroup"
+    | "isOwnerInboxToolTask" | "hasLocalAgentVisibleRuntime" | "applyApprovedRuntimePermission">>;
 const safe = BigInt(Number.MAX_SAFE_INTEGER);
 const stamp = (value: bigint) => value > 0n && value <= 8_640_000_000_000_000n;
 const id = (value: string) => value.length > 0 && value.length <= 256 && value.trim() === value && !/[\0-\x1f\x7f]/u.test(value);
 
-export function runtimeCommand(generation: number, patch: HelperRuntimePatch): RuntimeCommand {
+const token = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+export function runtimeCommand(generation: number, patch: HelperRuntimePatch, permissionToken?: string): RuntimeCommand {
   return { case: "setRuntime", value: create(TaskControlPeerRuntimePatchSchema, {
     expectedGeneration: BigInt(generation), backendId: patch.backendId, modelId: patch.modelId, effort: patch.effort,
     providerDeviceId: patch.providerDeviceId,
+    permissionMode: patch.permissionMode && permissionModeWire(patch.permissionMode),
+    permissionReview: patch.permissionMode === undefined ? undefined : permissionToken === undefined
+      ? { case: "previewPermission", value: true } : { case: "confirmPermission", value: permissionToken },
     groupAction: patch.modelGroup === undefined ? undefined : patch.modelGroup === null
       ? { case: "detachModelGroup", value: true } : { case: "modelGroupId", value: patch.modelGroup },
     provider: patch.providerId === undefined ? undefined : patch.providerId === null
@@ -63,12 +72,14 @@ export function runtimeCommand(generation: number, patch: HelperRuntimePatch): R
 
 export function validRuntimePatch(input: TaskControlPeerRuntimePatch): boolean {
   const direct = input.backendId !== undefined || input.provider.case !== undefined || input.modelId !== undefined || input.providerDeviceId !== undefined;
-  const group = input.groupAction;
+  const group = input.groupAction, review = input.permissionReview;
   return !input.$unknown?.length && input.expectedGeneration !== undefined && input.expectedGeneration >= 0n && input.expectedGeneration < safe
-    && (direct || group.case !== undefined || input.effort !== undefined || input.speed.case !== undefined)
+    && (direct || group.case !== undefined || input.effort !== undefined || input.speed.case !== undefined || input.permissionMode !== undefined)
+    && (input.permissionMode === undefined ? !review.case : !!permissionModeFromWire(input.permissionMode)
+      && (review.case === "previewPermission" && review.value || review.case === "confirmPermission" && token.test(review.value)))
     && (input.providerDeviceId === undefined || input.providerDeviceId === "local")
     && (!group.case || !direct && (group.case === "modelGroupId" ? id(group.value) && !group.value.includes("::")
-      : group.value && input.effort === undefined && !input.speed.case))
+      : group.value && input.effort === undefined && !input.speed.case && input.permissionMode === undefined))
     && (input.backendId === undefined || id(input.backendId) && !input.backendId.includes("::"))
     && (input.provider.case === undefined || (input.provider.case === "providerId" ? id(input.provider.value) : input.provider.value))
     && (input.modelId === undefined || id(input.modelId))
@@ -78,6 +89,7 @@ export function validRuntimePatch(input: TaskControlPeerRuntimePatch): boolean {
 
 export function runtimePatch(input: TaskControlPeerRuntimePatch): HelperRuntimePatch {
   return {
+    ...(input.permissionMode !== undefined && { permissionMode: permissionModeFromWire(input.permissionMode) }),
     ...(input.providerDeviceId !== undefined && { providerDeviceId: input.providerDeviceId }),
     ...(input.groupAction.case && { modelGroup: input.groupAction.case === "modelGroupId" ? input.groupAction.value : null }),
     ...(input.backendId !== undefined && { backendId: input.backendId }),
@@ -117,7 +129,8 @@ export function readRuntime(store: OperationalStore, host: Pick<RuntimeHost, "ge
     : latest?.state === "failed" ? "failed" : latest?.state === "completed" || latest?.state === "aborted" ? "completed"
     : latest?.state === "queued" ? "queued" : "idle";
   const modelGroupId = boundTaskModelGroupId(store, sessionId, runtime.pending?.profile ?? runtime.effective);
-  return create(TaskControlPeerRuntimeSchema, { sessionId, modelGroupId, ...selection(runtime, host), result: { case: "state", value: {
+  return create(TaskControlPeerRuntimeSchema, { sessionId, modelGroupId, permissionMode: permissionModeWire(task.permissionMode),
+    ...selection(runtime, host), result: { case: "state", value: {
     baseline: profile(runtime.baseline, host), phase, source: latest?.source ?? "user", attention: task.attention?.kind,
     turnGeneration: BigInt(task.binding.generation), startedAtMs: latest?.startedAt === undefined ? undefined : BigInt(latest.startedAt),
     lastActivityAtMs: BigInt(last?.emittedAt ?? task.updatedAt), activeState: active?.state,
@@ -137,7 +150,44 @@ export function appliedRuntime(sessionId: string, result: SessionRuntimeMutation
 /** A receiving task service can select only its own models. A local owner
  * may separately name a live computer or accepted share from its directory. */
 export async function applyHelperRuntime(store: OperationalStore, host: RuntimeHost, sessionId: string, expectedGeneration: number,
-  input: HelperRuntimePatch, check: () => void, signal?: AbortSignal, controller?: string) {
+  input: HelperRuntimePatch, check: () => void, signal?: AbortSignal, controller?: string, review?: {
+    peer: PeerTaskOrigin; token?: string;
+  } | { approve: (before: PermissionMode, mode: PermissionMode, check: () => void) => Promise<void> }) {
+  const { permissionMode, ...other } = input;
+  if (permissionMode === undefined) return applySelection(store, host, sessionId, expectedGeneration, other, check, signal, controller);
+  if (!review) throw new SessionHelperError("PERMISSION_DENIED", "The owner must review the permission change.");
+  const plan = prepareRuntimePermission(store, host, sessionId, expectedGeneration, permissionMode, check);
+  if ("peer" in review) {
+    const token = reviewPeerRuntimePermission(review.peer, sessionId, expectedGeneration, input, plan.proof, review.token);
+    if (token) return create(TaskControlPeerRuntimeSchema, { sessionId, generation: BigInt(expectedGeneration),
+      permissionMode: permissionModeWire(plan.before), result: { case: "permissionReviewToken", value: token } });
+  } else if (raisesPermission(plan.before, permissionMode)) {
+    await review.approve(plan.before, permissionMode, plan.assertCurrent);
+  }
+  plan.assertCurrent();
+  const snapshot = host.getSessionRuntimeControl(sessionId);
+  if (snapshot.generation !== expectedGeneration) throw new SessionHelperError("CONFLICT", "The reviewed runtime generation changed.");
+  const mixed = !!Object.keys(other).length;
+  const result = mixed
+    ? await applySelection(store, host, sessionId, expectedGeneration, other, plan.assertCurrent, signal, controller)
+    : appliedRuntime(sessionId, { ...snapshot, status: "applied" }, host,
+      boundTaskModelGroupId(store, sessionId, snapshot.pending?.profile ?? snapshot.effective));
+  if (permissionMode !== plan.before) {
+    try {
+      await host.applyApprovedRuntimePermission!(sessionId, permissionMode, Number(result.generation), plan.assertCurrent);
+    } catch (error) {
+      if (!mixed) throw error;
+      check();
+      result.permissionFailed = true;
+      return result;
+    }
+  }
+  result.permissionMode = permissionModeWire(permissionMode);
+  return result;
+}
+
+async function applySelection(store: OperationalStore, host: RuntimeHost, sessionId: string, expectedGeneration: number,
+  input: Omit<HelperRuntimePatch, "permissionMode">, check: () => void, signal?: AbortSignal, controller?: string) {
   const { modelGroup, providerDeviceId, ...patch } = input;
   const unavailable = () => new SessionHelperError("ROUTE_UNAVAILABLE", "Choose one available model on the authorized computer.");
   check();
@@ -193,6 +243,8 @@ function validProfile(value: TaskControlPeerRuntimeProfile) {
 export function validRuntimeReceipt(sessionId: string, change: RuntimeCommand, value: TaskControlPeerRuntime): boolean {
   const { effective, pending, result, generation } = value;
   if (value.$unknown?.length || value.sessionId !== sessionId || generation === undefined || generation > safe
+    || value.permissionMode !== undefined && !permissionModeFromWire(value.permissionMode)
+    || value.permissionFailed && (change.case !== "setRuntime" || change.value.permissionReview.case !== "confirmPermission")
     || value.modelGroupId !== undefined && !id(value.modelGroupId)
     || value.detached !== undefined && (change.case !== "setRuntime" || change.value.groupAction.case !== "detachModelGroup")
     || effective && !validProfile(effective) || pending && (!validProfile(pending) || value.pendingGeneration !== generation
@@ -214,8 +266,16 @@ export function validRuntimeReceipt(sessionId: string, change: RuntimeCommand, v
           && ["running", "waiting", "retrying", "dispatch_unknown"].includes(state.activeState)
           && state.phase === (state.activeState === "waiting" ? "needs-interaction" : "running"));
   }
+  if (change.value.permissionReview.case === "previewPermission") return result.case === "permissionReviewToken"
+    && token.test(result.value) && generation === change.value.expectedGeneration && value.permissionMode !== undefined
+    && !effective && !pending && !value.modelGroupId;
   if (result.case !== "effectiveBoundary" || !["immediate", "next_turn", "next_send"].includes(result.value)
     || change.value.expectedGeneration === undefined) return false;
+  if (change.value.permissionMode !== undefined) {
+    if (!value.permissionFailed && value.permissionMode !== change.value.permissionMode) return false;
+    const { permissionMode: _mode, ...rest } = runtimePatch(change.value);
+    if (!Object.keys(rest).length) return !value.permissionFailed && result.value === "immediate" && generation === change.value.expectedGeneration;
+  }
   if (change.value.groupAction.case === "detachModelGroup") return value.detached !== undefined && !value.modelGroupId
     && result.value === "immediate" && generation === change.value.expectedGeneration;
   if (generation <= change.value.expectedGeneration) return false;
@@ -239,7 +299,14 @@ function modelPayload(value?: TaskControlPeerRuntimeProfile) {
 }
 
 export function runtimePayload(sessionId: string, value: TaskControlPeerRuntime) {
+  if (value.permissionFailed) {
+    throw new SessionHelperError("INTERNAL", "The model settings were accepted but the permission change failed. Read get_session_runtime before retrying.", {
+      runtime: { generation: Number(value.generation), effective_boundary: value.result.value,
+        status: value.result.value === "immediate" ? "applied" : "deferred" }, failed: "permission_mode"
+    });
+  }
   const common = { session_id: sessionId, generation: Number(value.generation), model_group: value.modelGroupId ?? null,
+    ...(value.permissionMode !== undefined && { permission_mode: permissionModeFromWire(value.permissionMode) }),
     ...(value.detached !== undefined && { detached: value.detached }), effective: modelPayload(value.effective),
     pending: value.pending ? { generation: Number(value.pendingGeneration), source: value.pendingSource, profile: modelPayload(value.pending) } : null };
   if (value.result.case === "effectiveBoundary") return { ...common, status: value.result.value === "immediate" ? "applied" : "deferred",

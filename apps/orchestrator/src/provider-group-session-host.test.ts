@@ -49,7 +49,7 @@ import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
-async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" | "taskFast" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
+async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" | "taskFast" | "permission" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
   extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
   sessionRuntimeRecoveryDelayMs?: (attempt: number) => number, readPluginModel?: ProviderGroupRuntimeOptions["readPluginModel"]) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
@@ -58,6 +58,7 @@ async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" 
   const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] }
     : fast && capability.key === "model.fast_mode" ? { key: capability.key, supported: true } : capability),
     models: fast ? PI_LIKE_PROFILE.models.map(model => ({ ...model, supportsFastMode: true, supportsUltrafastMode: true })) : PI_LIKE_PROFILE.models };
+  if (taskModels === "permission") profile.capabilities.push({ key: "permission.change", supported: true });
   const first = new FakeBackendAdapter({ ...profile, id: "group-first" }), second = new FakeBackendAdapter({ ...profile, id: "group-second" });
   const adapters = [first, second];
   if (extraBackendId !== undefined) adapters.push(new FakeBackendAdapter({ ...profile, id: extraBackendId }));
@@ -796,6 +797,48 @@ it("binds an explicit handoff group on an ordinary runtime and detaches without 
   expect(taskModelGroupDetached(store, parent)).toBe(false);
   expect((await change({ model_group: group.groupId })).structuredContent).toMatchObject({ ok: true, data: { model_group: "work" } });
   expect(taskModelGroupDetached(store, task)).toBe(false);
+});
+
+it("binds an explicit handoff permission change to the original input and reports a partial runtime write", async () => {
+  const { store, host, connection, first, create } = await fixture("permission");
+  const parent = (await create(randomUUID())).value.sessionId, task = (await create(randomUUID())).value.sessionId;
+  const owner = vi.fn();
+  vi.spyOn(host, "captureOwnerInputConnection").mockReturnValue({ connection, assertCurrent: owner });
+  const approve = vi.fn(async () => true);
+  const helper = new SessionHelperToolBridgeProvider({ store, host: () => host, approveRuntimePermission: approve });
+  const current = () => host.getSessionRuntimeControl(task);
+  const initial = current().generation;
+  const change = (args: object) => helper.callTool("call_tool", { name: "set_session_runtime", args: { session_id: task,
+    expected_generation: current().generation, permission_mode: "auto", ...args } }, undefined, {
+    sessionId: parent, targetId: "target", generation: store.getSession(parent).descriptor.binding.generation,
+    assertCurrent: () => {}, localProductScope: true, assertNativeRoot: () => {},
+    inputQueueItem: { id: "original", runId: "run", attemptId: "attempt" }
+  });
+  const write = vi.spyOn(first, "setPermissionMode");
+  expect((await change({ permission_mode: "acceptEdits", effort: "medium" })).structuredContent)
+    .toMatchObject({ ok: false, errorCode: "UNSUPPORTED_CAPABILITY" });
+  const policy = vi.spyOn(host, "hasLocalAgentVisibleRuntime").mockReturnValue(true);
+  expect((await change({})).structuredContent).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_CAPABILITY" });
+  policy.mockRestore();
+  expect((await change({ model_group: null })).isError).toBe(true);
+  expect((await change({ expected_generation: 987 })).isError).toBe(true);
+  expect(approve).not.toHaveBeenCalled();
+  expect(current().generation).toBe(initial);
+  approve.mockImplementationOnce(async () => { owner.mockImplementation(() => { throw new Error("owner retired"); }); return true; });
+  expect((await change({})).isError).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+  owner.mockReset();
+  write.mockRejectedValueOnce(new Error("Permission failed"));
+  const failed = await change({ effort: "medium" });
+  expect(failed.structuredContent, JSON.stringify(failed.structuredContent)).toMatchObject({ ok: false, errorCode: "INTERNAL" });
+  expect(JSON.stringify(failed.structuredContent)).toContain("permission_mode");
+  expect(write.mock.calls.map(([mode]) => mode)).toEqual(["auto", "ask"]);
+  expect(current().generation).toBe(initial + 1);
+  expect(store.getSession(task).descriptor.permissionMode).toBe("ask");
+  expect((await change({})).structuredContent).toMatchObject({ ok: true, data: { permission_mode: "auto", generation: initial + 1 } });
+  expect((await change({ permission_mode: "ask" })).structuredContent).toMatchObject({ ok: true, data: { permission_mode: "ask" } });
+  expect(approve).toHaveBeenCalledTimes(3);
+  expect(store.getSession(task).descriptor.permissionMode).toBe("ask");
 });
 
 it("binds the selected Worker route before its first assignment through RPC and the Lead tool", async () => {

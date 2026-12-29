@@ -1024,6 +1024,58 @@ it("moves only the model supply of an existing task at the next real Pi send", {
   } finally { await remote?.close(); await local.close(); }
 });
 
+it.each(["local", "paired"])("binds task permission increases to the original Pi input even in bypass mode (%s)", { timeout: 150_000 }, async mode => {
+  const { local, replies, calls } = await providerToolCaller(false);
+  let remote: RealPiSystemFixture | undefined;
+  const investigate = async (owner: PairedClient, writer: PairedClient, target: RealPiSystemFixture, prefix: string) => {
+    const caller = await createTask(owner, "Task permission controller");
+    const other = await local.pair("Other device", DeviceKind.MOBILE);
+    const sessionId = sessionIdFrom(await submit(writer.clients.operation, writer.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Original task", providerId: REAL_PI_PROVIDER_ID,
+      modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.ASK })));
+    const address = { session_id: prefix + sessionId };
+    const current = () => target.application.store.getSession(sessionId).descriptor;
+    const generation = target.application.sessionHost.getSessionRuntimeControl(sessionId).generation;
+    const request = { ...address, expected_generation: generation, permission_mode: "bypassPermissions" };
+    calls.push(tool("set_session_runtime", request), tool("set_session_runtime", request), tool("get_session_runtime", address));
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(caller, BigInt(local.application.store.getSession(caller).descriptor.binding.generation),
+        "Review this permission increase twice. I will reject the first and accept the second.")));
+    const answered = new Set<string>();
+    for (const decision of [PermissionDecisionKind.DENY_ONCE, PermissionDecisionKind.ALLOW_ONCE]) {
+      const state = await waitFor(async () => ({ open: local.application.store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        count: replies.length }), result => !!result.open && !answered.has(result.open.id) || result.count > answered.size,
+      "the original permission review", 45_000);
+      expect(state.open, JSON.stringify(replies)).toBeDefined();
+      const open = state.open!;
+      expect(open.payload).toMatchObject({ kind: "permission", toolName: "set_session_runtime", risk: "high",
+        summary: expect.stringContaining(address.session_id), choices: ["allow_once", "deny_once"] });
+      expect(open.payload).toMatchObject({ summary: expect.stringContaining("ask → bypassPermissions") });
+      expect(target.application.store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
+      answered.add(open.id);
+      const answer = (device: PairedClient, value: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
+        resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open.generation), interactionId: open.id, decision: value }));
+      await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(current().permissionMode).toBe("ask");
+      expect((await answer(owner, decision)).state).toBe(OperationState.SUCCEEDED);
+    }
+    await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the permission receipt", 45_000);
+    expect(replies, JSON.stringify(replies)).toMatchObject([{ ok: false, errorCode: "PERMISSION_DENIED" },
+      { ok: true, data: { ...address, permission_mode: "bypassPermissions", generation, status: "applied" } },
+      { ok: true, data: { ...address, permission_mode: "bypassPermissions", generation } }]);
+    expect(current().permissionMode).toBe("bypassPermissions");
+  };
+  try {
+    if (mode === "local") {
+      const owner = authorizeDesktop(local, "Original permission owner");
+      await investigate(owner, owner, local, "");
+    } else {
+      const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true });
+      await withPairedHistory(local, target, (owner, writer, peer) => investigate(owner, writer, target, peer.deviceId + "::"));
+    }
+  } finally { await remote?.close(); await local.close(); }
+});
+
 it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
   const { local, replies, calls } = await providerToolCaller(false);
   let remote: RealPiSystemFixture | undefined;

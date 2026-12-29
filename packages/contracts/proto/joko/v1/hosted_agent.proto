@@ -545,6 +545,13 @@ message TaskControlPeerRuntimePatch {
     string model_group_id = 10;
     bool detach_model_group = 11;
   }
+  // A review is bound on the task computer to its live port, native
+  // owner, generation and complete patch. Never accept a caller's grant bit.
+  optional PermissionMode permission_mode = 12;
+  oneof permission_review {
+    bool preview_permission = 13;
+    string confirm_permission = 14;
+  }
 }
 
 message TaskControlPeerRuntimeProfile {
@@ -563,9 +570,13 @@ message TaskControlPeerRuntime {
   oneof result {
     TaskControlPeerRuntimeState state = 7;
     string effective_boundary = 8;
+    string permission_review_token = 12;
   }
   optional string model_group_id = 9;
   optional bool detached = 10;
+  optional PermissionMode permission_mode = 11;
+  // A runtime patch may have committed before a native permission failure.
+  bool permission_failed = 13;
 }
 
 // Content-free lifecycle information. No prompt, history, file, credential

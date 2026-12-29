@@ -1714,6 +1714,25 @@ export async function createOrchestratorApplication(
         } finally { unlisten(); }
       }
     }),
+    approveRuntimePermission: async (request, signal) => {
+      const host = sessionHostForHelperTools;
+      if (!host) return false;
+      const revoked = new AbortController();
+      const unlisten = connections.onRevoked(request.connectionId, () => revoked.abort());
+      try {
+        const zh = persistedLocale(store) === "zh-CN";
+        const warning = request.after === "bypassPermissions"
+          ? zh ? "此任务的操作将跳过常规权限确认。" : "This task will skip normal permission prompts."
+          : request.after === "acceptEdits"
+            ? zh ? "此任务可直接批准文件编辑。" : "This task can accept file edits without asking."
+            : zh ? "此任务可自动批准符合策略的操作。" : "This task can approve actions automatically under its policy.";
+        return await host.requestOwnerToolApproval({ id: "helper-runtime-permission-" + randomUUID(), queueId: request.queueId,
+          connectionId: request.connectionId, generation: request.generation, tool: "set_session_runtime", risk: "high",
+          assertCurrent: request.assertCurrent, title: zh ? "提高这个任务的权限？" : "Increase this task's permissions?",
+          summary: [warning, request.sessionId, request.before + " → " + request.after].join("\n")
+        }, signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal);
+      } finally { unlisten(); }
+    },
     historyRewind: () => historyChangesForHelper && workspaceServiceForExternalImport && ({
       changes: historyChangesForHelper, workspaces: workspaceServiceForExternalImport,
       approve: async (request, signal) => {

@@ -45,6 +45,7 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
     invoke(input: TaskControlPeerProjectAction, signal?: AbortSignal): Promise<TaskChangeResult>;
   };
   projects?(query: TaskControlPeerProjectQuery, signal?: AbortSignal): Promise<TaskControlPeerProjectPage>;
+  assertRuntimeCurrent?(): void;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   queue?(id: string, query: TaskControlPeerQueueQuery, signal?: AbortSignal): Promise<TaskControlPeerQueuePage>;
   queueAction?(id: string, change: TaskControlPeerQueueAction, signal?: AbortSignal): Promise<TaskControlPeerQueueResult>;
@@ -368,6 +369,7 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         if (result.case !== "changed") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
       },
+      assertRuntimeCurrent: assertCurrent,
       async runtime(id, change, signal) {
         const result = await send(id, change, signal);
         if (result.case !== "runtime") throw failure(Failure.RESULT_UNKNOWN);
