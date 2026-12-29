@@ -13,6 +13,9 @@
   --red: #b33a32;
   --blue: #2f668f;
   --green: #197451;
+  --radius: 4px;
+  --radius-sm: 2px;
+  --radius-pip: 1px;
   font: 13px/1.45 system-ui, sans-serif;
   color: var(--text);
   background: var(--surface-raised);
@@ -36,10 +39,10 @@
 * { box-sizing: border-box; }
 body, h2, p { margin: 0; }
 body { overflow: hidden; }
-main { display: flex; flex-direction: column; max-height: 100vh; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+main { display: flex; flex-direction: column; max-height: 100vh; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 header, footer, nav { flex: none; background: var(--surface); }
 header { display: flex; align-items: center; gap: 3px; height: 44px; padding: 6px 8px; }
-button, select { font: inherit; color: inherit; border: 0; border-radius: 2px; padding: 6px 9px; background: transparent; min-height: 32px; }
+button, select { font: inherit; color: inherit; border: 0; border-radius: var(--radius-sm); padding: 6px 9px; background: transparent; min-height: 32px; }
 button { cursor: pointer; display: inline-flex; gap: 7px; align-items: center; text-align: start; }
 select { border: 1px solid var(--line); background: var(--surface-raised); min-height: 36px; }
 button:disabled { cursor: default; }
@@ -54,7 +57,7 @@ button svg { flex: none; width: 16px; height: 16px; stroke-width: 1.8; }
 .tool:disabled { opacity: .4; }
 .brand { font-size: 15px; font-weight: 680; margin-inline-end: auto; }
 .brand span, nav b, [aria-checked=true] .check { background: var(--accent); color: var(--accent-ink); }
-.brand span { width: 10px; height: 10px; border-radius: 1px; }
+.brand span { width: 10px; height: 10px; border-radius: var(--radius-pip); }
 time, small, .note { color: var(--text-soft); font-size: 12px; }
 small { display: block; overflow-wrap: anywhere; }
 nav { display: flex; align-items: stretch; padding: 0 8px; border-bottom: 1px solid var(--line); }
@@ -83,7 +86,7 @@ h2 { font-size: 15px; letter-spacing: -.02em; font-weight: 620; overflow-wrap: a
 .primary { margin-top: 14px; background: var(--accent); color: var(--accent-ink); font-weight: 620; }
 .link { font-weight: 560; }
 footer { border-top: 1px solid var(--line); }
-.segments { display: flex; background: var(--surface-sunken); padding: 3px; border-radius: 2px; }
+.segments { display: flex; background: var(--surface-sunken); padding: 3px; border-radius: var(--radius-sm); }
 .segments button { padding: 4px 9px; font-size: 12px; border-radius: 0; }
 .segments button[aria-pressed=true] { background: var(--surface-raised); }
 .chart { display: block; width: 100%; margin-top: 14px; fill: var(--accent); border-bottom: 1px solid var(--line); }
