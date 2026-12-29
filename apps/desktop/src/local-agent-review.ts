@@ -1,20 +1,30 @@
 import { randomUUID } from "node:crypto";
 import type { Client } from "@connectrpc/connect";
-import type { DesktopLocalAgentAccessRequest, DesktopLocalAgentService } from "@joko/contracts";
+import { LocalAgentAccessDecision, type DecideDesktopLocalAgentAccessRequest, type DesktopLocalAgentAccessRequest,
+  type DesktopLocalAgentService } from "@joko/contracts";
 
 type ReviewClient = Pick<Client<typeof DesktopLocalAgentService>, "listDesktopLocalAgents" | "decideDesktopLocalAgentAccess">;
-type Decision = boolean | undefined;
+type Decision = Pick<DecideDesktopLocalAgentAccessRequest, "decision" | "createVisibleSessions"> | undefined;
+
+function readDecision(value: unknown): Decision {
+  if (!value || typeof value !== "object" || !("decision" in value) || !("createVisibleSessions" in value)) return undefined;
+  const { decision, createVisibleSessions } = value;
+  if (typeof createVisibleSessions !== "boolean" || (decision !== LocalAgentAccessDecision.ONCE
+    && decision !== LocalAgentAccessDecision.ALWAYS && !(decision === LocalAgentAccessDecision.DENY && !createVisibleSessions))) return undefined;
+  return { decision, createVisibleSessions };
+}
 
 /** Main owns the review. The page can answer only its current prompt and
  * cannot supply the application identity, destination or expiry. */
 export class LocalAgentReviewOwner {
   #pending: { document: string; nonce: string; finish(choice: Decision): void } | undefined;
 
-  answer(document: string, nonce: string, choice: Decision): boolean {
+  answer(document: string, nonce: string, choice: unknown): boolean {
     const pending = this.#pending;
     if (!pending || pending.document !== document || pending.nonce !== nonce) return false;
-    pending.finish(choice);
-    return true;
+    const decision = readDecision(choice);
+    pending.finish(decision);
+    return choice === undefined || decision !== undefined;
   }
 
   async review(document: string, requestId: string, rpc: ReviewClient, signal: AbortSignal,
@@ -52,7 +62,7 @@ export class LocalAgentReviewOwner {
       || current.requestModelRoutes !== original.requestModelRoutes
       || current.application?.displayName !== original.application?.displayName
       || current.application?.version !== original.application?.version) throw new Error("The local application request changed.");
-    await rpc.decideDesktopLocalAgentAccess({ requestId, allow: choice,
-      ...(choice && original.requestModelRoutes ? { allowModelRoutes: true } : {}) }, { signal });
+    await rpc.decideDesktopLocalAgentAccess({ requestId, ...choice,
+      ...(choice.decision !== LocalAgentAccessDecision.DENY && original.requestModelRoutes ? { allowModelRoutes: true } : {}) }, { signal });
   }
 }

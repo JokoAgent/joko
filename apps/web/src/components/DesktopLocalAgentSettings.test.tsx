@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { create } from "@bufbuild/protobuf";
-import { ListDesktopLocalAgentsResponseSchema } from "@joko/contracts";
+import { ListDesktopLocalAgentsResponseSchema, LocalAgentAccessDecision } from "@joko/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,7 +39,8 @@ async function fixture() {
   return { origin, applications, answer, click, unmount: () => act(async () => root.unmount()) };
 }
 
-it.each([["Cancel", undefined], ["Deny access", false], ["Allow access", true]] as const)(
+it.each([["Cancel", undefined], ["Deny access", LocalAgentAccessDecision.DENY], ["Allow once", LocalAgentAccessDecision.ONCE],
+  ["Always allow", LocalAgentAccessDecision.ALWAYS]] as const)(
   "presents the second same-name application's identity, authority and quota before %s", async (label, decision) => {
     const f = await fixture();
     try {
@@ -52,10 +53,18 @@ it.each([["Cancel", undefined], ["Deny access", false], ["Allow access", true]] 
       expect(dialog.textContent).toContain("model groups, paired computers and shared models");
       expect(dialog.textContent).toContain("tool results may be sent to another computer");
       expect(dialog.textContent).toContain("supplied its name and ID");
+      expect(dialog.textContent).toContain("10 minutes");
+      expect(dialog.textContent).toContain("Create visible tasks");
       expect(f.answer).not.toHaveBeenCalled();
+      const checkbox = dialog.querySelector<HTMLButtonElement>('[role="checkbox"]')!;
+      expect(checkbox.getAttribute("aria-checked")).toBe("true");
+      if (decision === LocalAgentAccessDecision.ALWAYS) await act(async () => checkbox.click());
       await f.click(label);
-      expect(f.answer).toHaveBeenCalledExactlyOnceWith("second", decision);
+      expect(f.answer).toHaveBeenCalledExactlyOnceWith("second", decision === undefined ? undefined
+        : { decision, createVisibleSessions: decision === LocalAgentAccessDecision.ONCE });
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      await f.click("Review request");
+      expect(document.querySelector('[role="alertdialog"] [role="checkbox"]')!.getAttribute("aria-checked")).toBe("true");
     } finally { await f.unmount(); }
   });
 

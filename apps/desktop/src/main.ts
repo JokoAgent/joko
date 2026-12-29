@@ -9642,7 +9642,7 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.localAgentsAnswer, (event, occurrence: unknown, nonce: unknown, choice: unknown) => {
     const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
-    if (typeof nonce !== "string" || (choice !== undefined && typeof choice !== "boolean")) throw new TypeError("Invalid local application decision.");
+    if (typeof nonce !== "string") throw new TypeError("Invalid local application decision.");
     if (choice !== undefined && (!mainWindow?.isFocused() || powerMonitor.getSystemIdleState(1) === "locked")) {
       localAgentReview.answer(document, nonce, undefined);
       return false;

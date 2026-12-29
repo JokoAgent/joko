@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl, Modal } from "./ui.js";
-import type { DesktopLocalAgentAccessRequest } from "@joko/contracts";
+import { LocalAgentAccessDecision, type DecideDesktopLocalAgentAccessRequest, type DesktopLocalAgentAccessRequest } from "@joko/contracts";
 
 type LocalAgentApi = NonNullable<JokoDesktopApi["localAgents"]>;
-type Review = { request: DesktopLocalAgentAccessRequest; origin: string; decide: (choice?: boolean) => void };
+type Review = { request: DesktopLocalAgentAccessRequest; origin: string;
+  decide: (choice?: Pick<DecideDesktopLocalAgentAccessRequest, "decision" | "createVisibleSessions">) => void };
 
 function sameRequest(original: DesktopLocalAgentAccessRequest, request: DesktopLocalAgentAccessRequest): boolean {
   return original.requestId === request.requestId && original.expiresAtUnixMs === request.expiresAtUnixMs
@@ -24,6 +25,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
   const [actionFailed, setActionFailed] = useState(false);
   const [pending, setPending] = useState(false);
   const [review, setReview] = useState<Review>();
+  const [createVisibleSessions, setCreateVisibleSessions] = useState(true);
   const currentReview = useRef<Review | undefined>(undefined);
   const mounted = useRef(false);
   const readId = useRef(0);
@@ -74,6 +76,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
           resolve(choice);
         } };
         currentReview.current = prompt;
+        setCreateVisibleSessions(true);
         setReview(prompt);
       }));
     } finally { currentReview.current?.decide(); }
@@ -113,7 +116,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       </>}
       {actionFailed && <p role="alert">{t("settings.localAgents.actionFailed")}</p>}
     </section>
-    {review && <Modal open size="small" dialogRole="alertdialog" title={t("settings.localAgents.reviewTitle")}
+    {review && <Modal open dialogRole="alertdialog" title={t("settings.localAgents.reviewTitle")}
       description={t("settings.localAgents.reviewBody")} onClose={() => review.decide()}>
       <div className="settings-card settings-list">
         <article><div><span><strong><bdi>{review.request.application?.displayName}</bdi></strong>
@@ -123,10 +126,18 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       </div>
       {review.request.requestModelRoutes && <p>{t("settings.localAgents.reviewModelRoutes")}</p>}
       <p>{t("settings.localAgents.reviewTrust")}</p>
-      <div className="modal__actions">
+      <label className="settings-checkbox-row" style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+        <CheckboxControl checked={createVisibleSessions} onChange={event => setCreateVisibleSessions(event.target.checked)} />
+        <span>{t("settings.localAgents.createVisibleSessions")}
+          <small style={{ display: "block" }}>{t("settings.localAgents.createVisibleSessionsHint")}</small>
+        </span>
+      </label>
+      <p>{t("settings.localAgents.reviewLifetime")}</p>
+      <div className="modal__actions" style={{ flexWrap: "wrap" }}>
         <Button onClick={() => review.decide()}>{t("common.cancel")}</Button>
-        <Button onClick={() => review.decide(false)}>{t("settings.localAgents.deny")}</Button>
-        <Button tone="primary" onClick={() => review.decide(true)}>{t("settings.localAgents.allow")}</Button>
+        <Button onClick={() => review.decide({ decision: LocalAgentAccessDecision.DENY, createVisibleSessions: false })}>{t("settings.localAgents.deny")}</Button>
+        <Button onClick={() => review.decide({ decision: LocalAgentAccessDecision.ALWAYS, createVisibleSessions })}>{t("settings.localAgents.allowAlways")}</Button>
+        <Button tone="primary" onClick={() => review.decide({ decision: LocalAgentAccessDecision.ONCE, createVisibleSessions })}>{t("settings.localAgents.allowOnce")}</Button>
       </div>
     </Modal>}
   </>;

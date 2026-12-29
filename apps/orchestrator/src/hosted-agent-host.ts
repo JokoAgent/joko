@@ -382,8 +382,13 @@ export class HostedAgentHost {
     })().finally(() => { entry.closing = undefined; });
   }
   async #closeRun(entry: Entry, run: HostedAgentRun): Promise<void> {
-    if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge();
-    else { await run.close(); if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge(); }
+    // A revoked local application can be taken over before the native
+    // binding exists. Only this process owner can confirm startup cleanup
+    // and purge the exact lease in that state.
+    const purge = () => entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()
+      || (entry.principal.localApplication && entry.principal.localApplicationRetired?.());
+    if (purge()) await run.purge();
+    else { await run.close(); if (purge()) await run.purge(); }
     entry.nativeCloseConfirmed = true;
     this.#deleteRunEpochMarker(entry.principal.id, entry.runId);
   }

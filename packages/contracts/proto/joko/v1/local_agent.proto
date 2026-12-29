@@ -52,6 +52,7 @@ message GetLocalAgentCapabilitiesResponse {
   // input.blob poll/reply exchange. Serve only the named call's declared
   // bytes. The node verifies length and digest and assigns new task Blob IDs.
   bool visible_input_blobs = 10;
+  bool single_run_access = 11;
 }
 
 enum LocalAgentAccessState {
@@ -78,6 +79,8 @@ message ReadLocalAgentAccessResponse {
   LocalAgentAccessState state = 1;
   string grant_id = 2;
   string token = 3;
+  bool single_run = 4;
+  bool create_visible_sessions = 5;
 }
 message CancelLocalAgentAccessRequest {
   string request_id = 1;
@@ -107,12 +110,18 @@ message ListDesktopLocalAgentsResponse {
   repeated DesktopLocalAgentAccessRequest requests = 1;
   repeated DesktopLocalAgentGrant grants = 2;
 }
+enum LocalAgentAccessDecision {
+  LOCAL_AGENT_ACCESS_DECISION_UNSPECIFIED = 0;
+  LOCAL_AGENT_ACCESS_DECISION_DENY = 1;
+  LOCAL_AGENT_ACCESS_DECISION_ONCE = 2;
+  LOCAL_AGENT_ACCESS_DECISION_ALWAYS = 3;
+}
 message DecideDesktopLocalAgentAccessRequest {
   string request_id = 1;
-  bool allow = 2;
-  // Explicit acknowledgement by the reviewing Main. Old clients cannot
-  // accidentally authorize an expanded request.
+  LocalAgentAccessDecision decision = 2;
+  // Main acknowledges exactly the scope shown in its original review.
   bool allow_model_routes = 3;
+  bool create_visible_sessions = 4;
 }
 message DecideDesktopLocalAgentAccessResponse {}
 message SetDesktopLocalAgentVisibleSessionsRequest {

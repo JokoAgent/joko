@@ -10,7 +10,7 @@ import {
   isDesktopSessionWindowOpenRequest,
   type DesktopSessionWindowContext
 } from "../src/channels.js";
-import { buildTaskShareInvitation, type DesktopRemoteDesktopApi } from "@joko/contracts";
+import { buildTaskShareInvitation, LocalAgentAccessDecision, type DesktopRemoteDesktopApi } from "@joko/contracts";
 import { compiledPreloadSource } from "./support/preload-source.js";
 import { parseDesktopCodeHostLoginScope } from "../src/desktop-code-host-login.js";
 import { parseDesktopNativeTaskStatusSnapshot, parseDesktopNativeTaskStatusVisibleSessionIds } from "../src/native-task-status.js";
@@ -690,8 +690,9 @@ describe("main application preload deep-link occurrence fence", () => {
 
   it("shows a local application review only in the captured document and keeps the answer nonce private", async () => {
     const loaded = loadPreload("document-current");
-    const api = loaded.exposed["localAgents"] as { review(id: string, present: () => Promise<boolean>): Promise<void> };
-    const present = vi.fn(async () => true);
+    const approval = { decision: LocalAgentAccessDecision.ONCE, createVisibleSessions: true };
+    const api = loaded.exposed["localAgents"] as { review(id: string, present: () => Promise<typeof approval>): Promise<void> };
+    const present = vi.fn(async () => ({ ...approval, requestId: "forged", allowModelRoutes: true }));
     let finish!: () => void;
     loaded.invoke.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     const review = api.review("original", present);
@@ -700,7 +701,7 @@ describe("main application preload deep-link occurrence fence", () => {
     listener({}, "document-current", "nonce", { requestId: "wrong" }, "origin");
     listener({}, "document-current", "private", { requestId: "original" }, "origin");
     listener({}, "document-current", "replay", { requestId: "original" }, "origin");
-    await vi.waitFor(() => expect(loaded.invoke).toHaveBeenCalledWith(DESKTOP_CHANNELS.localAgentsAnswer, "document-current", "private", true));
+    await vi.waitFor(() => expect(loaded.invoke).toHaveBeenCalledWith(DESKTOP_CHANNELS.localAgentsAnswer, "document-current", "private", approval));
     expect(present).toHaveBeenCalledExactlyOnceWith({ requestId: "original" }, "origin");
     expect(loaded.invoke).toHaveBeenCalledTimes(2);
     finish();

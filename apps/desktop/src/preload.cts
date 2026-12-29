@@ -570,7 +570,8 @@ const desktopApi = Object.freeze({
     list: (): Promise<{ readonly origin: string; readonly applications: ListDesktopLocalAgentsResponse }> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsList, mainDocumentOccurrence),
     review: async (requestId: string, present: (request: import("@joko/contracts").DesktopLocalAgentAccessRequest,
-      origin: string) => Promise<boolean | undefined>): Promise<void> => {
+      origin: string) => Promise<Pick<import("@joko/contracts").DecideDesktopLocalAgentAccessRequest,
+        "decision" | "createVisibleSessions"> | undefined>): Promise<void> => {
       let answered = false;
       const listen = (_event: IpcRendererEvent, document: string, nonce: string,
         request: import("@joko/contracts").DesktopLocalAgentAccessRequest, origin: string) => {
@@ -578,7 +579,7 @@ const desktopApi = Object.freeze({
         answered = true;
         void Promise.resolve().then(() => present(request, origin)).catch(() => undefined).then(choice =>
           ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsAnswer, mainDocumentOccurrence, nonce,
-            typeof choice === "boolean" ? choice : undefined)).catch(() => undefined);
+            choice && { decision: choice.decision, createVisibleSessions: choice.createVisibleSessions })).catch(() => undefined);
       };
       ipcRenderer.on(DESKTOP_CHANNELS.localAgentsPrompt, listen);
       try { await ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsReview, mainDocumentOccurrence, requestId); }

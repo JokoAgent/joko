@@ -22,8 +22,13 @@ import { readStandaloneCliIdentity } from "./standalone-installation.js";
 
 const scope = "local-agent-applications";
 const requestLifetimeMs = 120_000;
+const denialLifetimeMs = 10_000;
 const maximumRequests = 8;
+const maximumTrackedRequests = 64;
 const maximumGrants = 32;
+const maximumSingleRunGrants = 16;
+const unusedGrantLifetimeMs = 10 * 60_000;
+const singleRunIdleMs = 3 * 60_000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/u;
 
 interface ApplicationIdentity { readonly clientId: string; readonly displayName: string; readonly version?: string }
@@ -70,12 +75,16 @@ interface VisibleRunBinding {
   readonly unregister: () => void;
   assistantMessages: number;
 }
+interface SingleRunGrant {
+  grant: Grant;
+  run?: { readonly id: string; lastActive: number };
+}
 interface AccessRequest {
   readonly requestModelRoutes: boolean;
   readonly id: string;
   readonly application: ApplicationIdentity;
   readonly digest: string;
-  readonly expiresAt: number;
+  expiresAt: number;
   decision?: { readonly kind: "denied" } | { readonly kind: "approved"; readonly grantId: string; readonly token: string };
 }
 interface Options {
@@ -90,6 +99,7 @@ interface Options {
 /** Owns one managed node's application requests, grants and native cleanup. */
 export class LocalAgentApplications {
   readonly #requests = new Map<string, AccessRequest>();
+  readonly #singleRuns = new Map<string, SingleRunGrant>();
   readonly #principals = new Map<string, HostedAgentPrincipal>();
   readonly #retirements = new Map<string, Promise<void>>();
   readonly #visibleRuns = new Map<string, VisibleRunBinding>();
@@ -113,7 +123,7 @@ export class LocalAgentApplications {
         return create(contract.GetLocalAgentCapabilitiesResponseSchema, {
           protocol: 1, version, instance: this.#instance ?? "", isolatedSessions: true,
           individualRevocation: true, modelRoutes: !!options.host.localApplicationRoutes, sessionInstructions: true,
-          visibleInputBlobs: this.options.sessionHost !== undefined,
+          visibleInputBlobs: this.options.sessionHost !== undefined, singleRunAccess: true,
           toolPolicies: [contract.LocalAppToolPolicy.CLIENT_ONLY, contract.LocalAppToolPolicy.NATIVE], nativeReadOnly: false
         });
       },
@@ -121,7 +131,14 @@ export class LocalAgentApplications {
         this.#assertOpen(context);
         this.#pruneRequests();
         const application = applicationIdentity(request.application);
-        if (this.#requests.size >= maximumRequests) throw new ConnectError("Too many local application requests.", Code.ResourceExhausted);
+        const tracked = [...this.#requests.values()];
+        if (tracked.filter(row => !row.decision).length >= maximumRequests) {
+          throw new ConnectError("Too many local application requests.", Code.ResourceExhausted);
+        }
+        if (tracked.length >= maximumTrackedRequests) {
+          const evicted = tracked.find(row => row.decision?.kind === "denied") ?? tracked.find(row => row.decision);
+          if (evicted) this.#requests.delete(evicted.id);
+        }
         const id = secret(), claim = secret(), expiresAt = this.#now() + requestLifetimeMs;
         this.#requests.set(id, { id, application, digest: hash(claim), expiresAt, requestModelRoutes: request.requestModelRoutes });
         return create(contract.RequestLocalAgentAccessResponseSchema, { requestId: id, claim, expiresAtUnixMs: BigInt(expiresAt) });
@@ -129,10 +146,12 @@ export class LocalAgentApplications {
       readLocalAgentAccess: (request, context) => {
         const pending = this.#claim(request.requestId, request.claim, context);
         if (pending.decision?.kind === "approved") {
-          this.#assertGrant(pending.decision.grantId);
+          const grant = this.#assertGrant(pending.decision.grantId);
           return create(contract.ReadLocalAgentAccessResponseSchema, { state: contract.LocalAgentAccessState.APPROVED,
+            singleRun: this.#singleRuns.has(grant.id), createVisibleSessions: grant.createVisibleSessions === true,
             grantId: pending.decision.grantId, token: pending.decision.token });
         }
+        if (pending.decision?.kind === "denied") this.#requests.delete(pending.id);
         return create(contract.ReadLocalAgentAccessResponseSchema, { state: pending.decision?.kind === "denied"
           ? contract.LocalAgentAccessState.DENIED : contract.LocalAgentAccessState.PENDING });
       },
@@ -151,8 +170,11 @@ export class LocalAgentApplications {
         return create(contract.RevokeLocalAgentAccessResponseSchema);
       },
       listLocalAgentModels: async (_request, context) => {
-        const catalog = await native.getHostedAgentCatalog(create(contract.GetHostedAgentCatalogRequestSchema, { format: HOSTED_AGENT_WIRE_FORMAT }), context);
         const principal = this.#authenticate(context);
+        const single = this.#singleRuns.get(principal.id.slice("local-application:".length));
+        if (single?.run) throw singleRunUsed();
+        const catalog = await native.getHostedAgentCatalog(create(contract.GetHostedAgentCatalogRequestSchema, { format: HOSTED_AGENT_WIRE_FORMAT }), context);
+        if (single?.run) throw singleRunUsed();
         const routes = principal.localApplicationController && options.host.localApplicationRoutes
           ? options.host.localApplicationRoutes(principal) : [];
         principal.assertCurrent();
@@ -162,13 +184,29 @@ export class LocalAgentApplications {
         const principal = this.#authenticate(context);
         const grantId = principal.id.slice("local-application:".length);
         const grant = this.#assertGrant(grantId);
+        const single = this.#singleRuns.get(grantId);
+        if (single?.run) throw singleRunUsed();
         if (request.open === undefined) throw invalid();
         const { encoded: input, parsed, tools } = decodeLocalOpen(request.open.openJson, request.clientTools);
+        if (single && parsed.start !== "create") throw invalid();
         if (request.routeId !== undefined && (!tools || !principal.localApplicationController
           || !options.host.localApplicationRoutes || !/^[a-f0-9]{64}$/u.test(request.routeId))) throw invalid();
         const service = tools ? createHostedAgentConnectService({ ...options, localApplicationTools: tools,
           ...(request.routeId === undefined ? {} : { localApplicationRoute: request.routeId }) }) : native;
-        const result = await service.openHostedAgent(create(contract.OpenHostedAgentRequestSchema, { ...request.open, openJson: input }), context);
+        // Reserve before the native await. Only a declined open may yield the
+        // grant back to its caller. An interrupted handoff can own a live run.
+        if (single) single.run = { id: parsed.runId, lastActive: this.#now() };
+        let result;
+        try {
+          result = await service.openHostedAgent(create(contract.OpenHostedAgentRequestSchema, { ...request.open, openJson: input }), context);
+          if (single && result.capacityRejection) delete single.run;
+        } catch (error) {
+          if (single) {
+            if (context.signal.aborted) await this.#revoke(single.grant);
+            else delete single.run;
+          }
+          throw error;
+        }
         const runKey = `${grant.id}:${parsed.runId}`;
         if (!result.capacityRejection && this.#assertGrant(grant.id).createVisibleSessions === true && this.options.sessionHost !== undefined && !this.#visibleRuns.has(runKey)) {
           const visible = this.options.sessionHost.openLocalAgentVisibleSession({
@@ -186,8 +224,11 @@ export class LocalAgentApplications {
               visibleSessionId,
               toolPolicy,
               async () => {
-                await this.options.runtime.localApplicationOptions(() => principal).host.close(principal, parsed.runId);
-                this.#releaseVisibleRun(runKey);
+                if (single) await this.#revoke(single.grant);
+                else {
+                  await options.host.close(principal, parsed.runId);
+                  this.#releaseVisibleRun(runKey);
+                }
               }
             );
             this.#visibleRuns.set(runKey, { grantId: grant.id, runId: parsed.runId, visibleSessionId, unregister,
@@ -197,7 +238,7 @@ export class LocalAgentApplications {
         return create(contract.OpenLocalAgentResponseSchema, { result });
       },
       setLocalAgentInstructions: async (request, context) => {
-        this.#authenticate(context);
+        this.#authorizeRuns(context, [request.runId]);
         const result = await native.callHostedAgent(create(contract.CallHostedAgentRequestSchema, {
           format: HOSTED_AGENT_WIRE_FORMAT, runId: request.runId, callId: request.callId,
           commandJson: encodeHostedAgentValue({ kind: "application_instructions", instructions: request.instructions })
@@ -206,37 +247,43 @@ export class LocalAgentApplications {
         return create(contract.SetLocalAgentInstructionsResponseSchema);
       },
       callLocalAgent: async (request, context) => {
-        this.#authenticate(context);
         if (request.call === undefined) throw invalid();
+        this.#authorizeRuns(context, [request.call.runId]);
         const command = decodeLocalCall(request.call.commandJson);
         const result = await native.callHostedAgent(create(contract.CallHostedAgentRequestSchema, { ...request.call, commandJson: command }), context);
         return create(contract.CallLocalAgentResponseSchema, { result });
       },
       pollLocalAgents: async (request, context) => {
         if (request.poll === undefined) throw invalid();
+        this.#authorizeRuns(context, request.poll.cursors.map(cursor => cursor.runId));
         const result = await native.pollHostedAgents(request.poll, context);
         return create(contract.PollLocalAgentsResponseSchema, { result });
       },
       replyLocalAgent: async (request, context) => {
         if (request.reply === undefined) throw invalid();
+        this.#authorizeRuns(context, [request.reply.runId]);
         const result = await native.replyHostedAgent(request.reply, context);
         return create(contract.ReplyLocalAgentResponseSchema, { result });
       },
       readLocalAgentArtifact: async (request, context) => {
         if (request.read === undefined) throw invalid();
+        this.#authorizeRuns(context, [request.read.runId]);
         const result = await native.readHostedAgentArtifact(request.read, context);
         return create(contract.ReadLocalAgentArtifactResponseSchema, { result });
       },
       closeLocalAgent: async (request, context) => {
-        const principal = this.#authenticate(context);
-        const grantId = principal.id.slice("local-application:".length);
-        if (request.close === undefined) throw invalid();
-        try {
-          const result = await native.closeHostedAgent(request.close, context);
-          return create(contract.CloseLocalAgentResponseSchema, { result });
-        } finally {
-          this.#releaseVisibleRun(`${grantId}:${request.close.runId}`);
+        if (request.close === undefined || request.close.format !== HOSTED_AGENT_WIRE_FORMAT) throw invalid();
+        const grantId = this.#authorizeRuns(context, [request.close.runId]);
+        const single = this.#singleRuns.get(grantId);
+        if (single) {
+          // Retire before native cleanup. Even a failed close must consume
+          // this grant, and only its exact principal can retry the cleanup.
+          await this.#revoke(single.grant);
+          return create(contract.CloseLocalAgentResponseSchema, { result: { format: HOSTED_AGENT_WIRE_FORMAT } });
         }
+        const result = await native.closeHostedAgent(request.close, context);
+        this.#releaseVisibleRun(`${grantId}:${request.close.runId}`);
+        return create(contract.CloseLocalAgentResponseSchema, { result });
       }
     };
   }
@@ -259,23 +306,33 @@ export class LocalAgentApplications {
         this.#pruneRequests();
         const pending = this.#requests.get(request.requestId);
         if (pending === undefined || pending.decision !== undefined) throw new ConnectError("The local application request has ended.", Code.NotFound);
-        if (request.allowModelRoutes !== (request.allow && pending.requestModelRoutes)) throw invalid();
-        if (request.allow) {
-          if (this.#grants().length >= maximumGrants) throw new ConnectError("Too many local application grants.", Code.ResourceExhausted);
+        const single = request.decision === contract.LocalAgentAccessDecision.ONCE;
+        const allow = single || request.decision === contract.LocalAgentAccessDecision.ALWAYS;
+        if ((!allow && (request.decision !== contract.LocalAgentAccessDecision.DENY || request.createVisibleSessions))
+          || request.allowModelRoutes !== (allow && pending.requestModelRoutes)) throw invalid();
+        if (allow) {
+          if (single ? this.#singleRuns.size >= maximumSingleRunGrants : this.#grants().length >= maximumGrants) {
+            throw new ConnectError("Too many local application grants.", Code.ResourceExhausted);
+          }
           const id = secret(), token = secret();
           const grant: Grant = { version: 1, id, application: pending.application, owner: {
             id: owner.id, deviceId: owner.deviceId, authKeyDigest: owner.authKeyDigest
           }, digest: hash(token), grantedAt: this.#now(), retired: false,
+          ...(request.createVisibleSessions ? { createVisibleSessions: true } : {}),
           ...(pending.requestModelRoutes ? { allowModelRoutes: true } : {}) };
-          this.options.store.setSetting("service", scope, id, grant);
+          if (single) this.#singleRuns.set(id, { grant });
+          else this.options.store.setSetting("service", scope, id, grant);
           pending.decision = { kind: "approved", grantId: id, token };
-        } else pending.decision = { kind: "denied" };
+        } else {
+          pending.decision = { kind: "denied" };
+          pending.expiresAt = Math.min(pending.expiresAt, this.#now() + denialLifetimeMs);
+        }
         return create(contract.DecideDesktopLocalAgentAccessResponseSchema);
       },
       setDesktopLocalAgentVisibleSessions: (request, context) => {
         const owner = this.#desktop(context);
         const grant = this.#getGrant(request.grantId);
-        if (grant === undefined || grant.retired || !sameOwner(grant, owner)) {
+        if (grant === undefined || grant.retired || this.#singleRuns.has(grant.id) || !sameOwner(grant, owner)) {
           throw new ConnectError("The local application grant is unavailable.", Code.NotFound);
         }
         const { createVisibleSessions: _previous, ...original } = grant;
@@ -302,6 +359,7 @@ export class LocalAgentApplications {
     clearInterval(this.#maintenance);
     this.#requests.clear();
     for (const key of [...this.#visibleRuns.keys()]) this.#releaseVisibleRun(key);
+    this.#retireSingleRuns();
     await Promise.allSettled(this.#retirements.values());
   }
 
@@ -320,7 +378,17 @@ export class LocalAgentApplications {
 
   #getGrant(id: string): Grant | undefined {
     if (!tokenPattern.test(id)) return undefined;
-    return readGrant(id, this.options.store.findSetting<unknown>("service", scope, id)?.value);
+    return this.#singleRuns.get(id)?.grant ?? readGrant(id, this.options.store.findSetting<unknown>("service", scope, id)?.value);
+  }
+
+  #singleRunExpired(id: string): boolean {
+    const single = this.#singleRuns.get(id);
+    if (!single) return false;
+    return this.#now() >= (single.run ? single.run.lastActive + singleRunIdleMs : single.grant.grantedAt + unusedGrantLifetimeMs);
+  }
+
+  #retireSingleRuns(): void {
+    for (const { grant } of this.#singleRuns.values()) void this.#revoke(grant).catch(() => {});
   }
 
   #grants(): Grant[] {
@@ -333,7 +401,8 @@ export class LocalAgentApplications {
   #assertGrant(id: string): Grant {
     this.#assertHost();
     const grant = this.#getGrant(id);
-    if (this.#closed || grant === undefined || grant.retired || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) {
+    if (this.#closed || grant === undefined || grant.retired || this.#singleRunExpired(id)
+      || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) {
       throw new ConnectError("The local application grant is unavailable.", Code.Unauthenticated);
     }
     return grant;
@@ -347,7 +416,8 @@ export class LocalAgentApplications {
     const controller = grant?.allowModelRoutes ? grant.owner.deviceId : undefined;
     const principal: HostedAgentPrincipal = {
       id: identity, deviceId: identity, trust: "guest", localApplication: true,
-      ...(controller ? { localApplicationController: controller, localApplicationRetired: () => this.#getGrant(id)?.retired === true } : {}),
+      ...(controller ? { localApplicationController: controller } : {}),
+      localApplicationRetired: () => this.#getGrant(id)?.retired === true,
       localApplicationInput: async (runId, operationId, input, read, assertDispatch) => {
         const key = `${id}:${runId}`, binding = this.#visibleRuns.get(key);
         if (!binding || !this.options.sessionHost) return;
@@ -386,6 +456,17 @@ export class LocalAgentApplications {
     return this.#principal(grant.id);
   }
 
+  #authorizeRuns(context: HandlerContext, runIds: readonly string[]): string {
+    const id = this.#authenticate(context).id.slice("local-application:".length);
+    const single = this.#singleRuns.get(id);
+    if (single) {
+      const { run } = single;
+      if (!run || !runIds.length || runIds.some(runId => runId !== run.id)) throw singleRunUsed();
+      run.lastActive = this.#now();
+    }
+    return id;
+  }
+
   #desktop(context: HandlerContext): ConnectionRecord {
     this.#assertOpen(context);
     try {
@@ -414,12 +495,18 @@ export class LocalAgentApplications {
   #revoke(grant: Grant): Promise<void> {
     const running = this.#retirements.get(grant.id);
     if (running !== undefined) return running;
-    // Fence the token durably before waiting for its exact native cleanup.
-    if (!grant.retired) this.options.store.setSetting("service", scope, grant.id, { ...grant, retired: true });
+    // Fence in the original registry before waiting for native cleanup. A
+    // late close after retirement cannot recreate a grant on disk.
+    const current = this.#getGrant(grant.id);
+    if (!current) return Promise.resolve();
+    const single = this.#singleRuns.get(grant.id);
+    if (single) single.grant = { ...current, retired: true };
+    else if (!current.retired) this.options.store.setSetting("service", scope, grant.id, { ...current, retired: true });
     this.#releaseVisibleRunsForGrant(grant.id);
     for (const [id, request] of this.#requests) if (request.decision?.kind === "approved" && request.decision.grantId === grant.id) this.#requests.delete(id);
     const retirement = this.options.runtime.retireLocalApplication(this.#principal(grant.id)).then(() => {
-      this.options.store.deleteSetting("service", scope, grant.id);
+      if (single) this.#singleRuns.delete(grant.id);
+      else this.options.store.deleteSetting("service", scope, grant.id);
       this.#principals.delete(grant.id);
     }).catch(() => {
       throw new ConnectError("The local application has retired. Native cleanup is still pending.", Code.Unavailable);
@@ -430,10 +517,12 @@ export class LocalAgentApplications {
 
   #sweep(): void {
     if (this.#closed) return;
-    if (this.options.discovery && !this.options.discovery.instance) { this.#requests.clear(); return; }
+    if (this.options.discovery && !this.options.discovery.instance) { this.#requests.clear(); this.#retireSingleRuns(); return; }
     this.#pruneRequests();
-    for (const grant of this.#grants()) {
-      if (grant.retired || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) void this.#revoke(grant).catch(() => {});
+    for (const grant of [...this.#grants(), ...Array.from(this.#singleRuns.values(), single => single.grant)]) {
+      if (grant.retired || this.#singleRunExpired(grant.id) || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) {
+        void this.#revoke(grant).catch(() => {});
+      }
     }
   }
 
@@ -441,6 +530,7 @@ export class LocalAgentApplications {
     const instance = this.options.discovery?.instance;
     if (instance !== this.#instance) {
       this.#requests.clear();
+      this.#retireSingleRuns();
       this.#instance = instance;
     }
     if (this.#closed || this.options.discovery && !instance) throw new ConnectError("Local application access is unavailable.", Code.Unavailable);
@@ -476,6 +566,10 @@ export async function registerLocalAgentServices(server: FastifyInstance, applic
 }
 
 function socketHost(address: string | undefined): string { return address?.replace(/^::ffff:/iu, "") ?? ""; }
+
+function singleRunUsed(): ConnectError {
+  return new ConnectError("Single-run access requires a new application approval.", Code.PermissionDenied);
+}
 
 function toProtoDesktopLocalAgentGrant(grant: Grant): contract.DesktopLocalAgentGrant {
   return create(contract.DesktopLocalAgentGrantSchema, {

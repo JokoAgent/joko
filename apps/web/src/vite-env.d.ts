@@ -570,7 +570,8 @@ interface JokoDesktopApi {
   readonly localAgents?: {
     list(): Promise<{ readonly origin: string; readonly applications: import("@joko/contracts").ListDesktopLocalAgentsResponse }>;
     review(requestId: string, present: (request: import("@joko/contracts").DesktopLocalAgentAccessRequest,
-      origin: string) => Promise<boolean | undefined>): Promise<void>;
+      origin: string) => Promise<Pick<import("@joko/contracts").DecideDesktopLocalAgentAccessRequest,
+        "decision" | "createVisibleSessions"> | undefined>): Promise<void>;
     setVisibleSessions(grantId: string, enabled: boolean): Promise<void>;
     revoke(grantId: string): Promise<void>;
   };

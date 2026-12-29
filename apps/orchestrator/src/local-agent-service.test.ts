@@ -13,7 +13,7 @@ import Fastify from "fastify";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { AdapterContext, BackendAdapter, NativeSessionBinding, ProviderModel } from "@joko/core";
-import { OperationalStore } from "@joko/store";
+import { HostedAgentStore, OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
@@ -84,7 +84,7 @@ it("never publishes a public endpoint or follows a redirected discovery director
   } finally { unsafe.close(); redirected.close(); vi.useRealTimers(); await rm(root, { recursive: true, force: true }); }
 });
 
-it("keeps independently approved same-name applications isolated through a native host restart and revocation", async () => {
+async function localApplicationFixture() {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, "joko-local-agent-"));
   const database = join(root, "node.db");
@@ -140,10 +140,10 @@ it("keeps independently approved same-name applications isolated through a nativ
     expect(discovery.instance).toBeTruthy();
     expect(await local.getLocalAgentCapabilities({})).toMatchObject({
       version: expect.stringMatching(/^\d+\./u), protocol: 1, instance: discovery.instance, isolatedSessions: true,
-      sessionInstructions: true, individualRevocation: true, nativeReadOnly: false,
+      sessionInstructions: true, individualRevocation: true, nativeReadOnly: false, singleRunAccess: true,
       toolPolicies: [contract.LocalAppToolPolicy.CLIENT_ONLY, contract.LocalAppToolPolicy.NATIVE]
     });
-    return { connections, runtime, application: createClient(contract.LocalAgentService, transport),
+    return { store, connections, runtime, application: createClient(contract.LocalAgentService, transport),
       desktop: createClient(contract.DesktopLocalAgentService, transport), hosted: createClient(contract.HostedAgentService, transport),
       close: async () => {
         await server.close(); await runtime.close(); store.close();
@@ -152,6 +152,11 @@ it("keeps independently approved same-name applications isolated through a nativ
       } };
   };
   let host: Awaited<ReturnType<typeof start>> | undefined;
+  const dispose = async () => {
+    await host?.close();
+    if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
+    await rm(root, { recursive: true, force: true });
+  };
   try {
     host = await start();
     const owner = host.connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(),
@@ -160,39 +165,79 @@ it("keeps independently approved same-name applications isolated through a nativ
     host.connections.confirmTrustedDesktopConnection(owner.connection.id, owner.authKey);
     const request = (clientId: string) => host!.application.requestLocalAgentAccess({ application: { clientId, displayName: "Local reports", version: "3.2" } });
     const read = (value: contract.RequestLocalAgentAccessResponse) => host!.application.readLocalAgentAccess({ requestId: value.requestId, claim: value.claim });
-    const decide = (value: contract.RequestLocalAgentAccessResponse, allow: boolean) =>
-      host!.desktop.decideDesktopLocalAgentAccess({ requestId: value.requestId, allow }, { headers });
+    const { ONCE } = contract.LocalAgentAccessDecision;
+    const decide = (value: contract.RequestLocalAgentAccessResponse, decision: contract.LocalAgentAccessDecision) =>
+      host!.desktop.decideDesktopLocalAgentAccess({ requestId: value.requestId, decision }, { headers });
+    const credentials = (grant: contract.ReadLocalAgentAccessResponse) =>
+      ({ headers: { authorization: `LocalAgent ${grant.grantId}.${grant.token}` } });
+    const open = (runId: string, start: "create" | "resume") => ({
+      open: { format: 1, openJson: encodeHostedAgentValue({ runId, nativeSessionId: "local-task", start, sessionId: "task", targetId: "workspace",
+        generation: 1, backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
+        workspace: { platform: process.platform, shell: "sh", isGitRepository: false } }) }
+    });
+    const state = (runId: string) => ({ call: { format: 1, runId, callId: "read", commandJson: encodeHostedAgentValue({ kind: "state" }) } });
+    const single = async () => {
+      const pending = await request("reports.once");
+      await decide(pending, ONCE);
+      return read(pending);
+    };
+    return { host, headers, request, read, decide, single, credentials, open, state, homes, resumes, sends, nativeTools, dispose,
+      setTime: (value: number) => { now = value; }, advance: (delta: number) => { now += delta; },
+      restart: async () => {
+        await host!.close();
+        host = undefined;
+        host = await start();
+        return host;
+      } };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}
+
+it("keeps independently approved same-name applications isolated through a native host restart and revocation", async () => {
+  const { headers, request, read, decide, single, credentials, open, state, homes, resumes, sends, nativeTools, dispose,
+    restart, setTime, host: originalHost } = await localApplicationFixture();
+  const { ALWAYS, DENY, ONCE } = contract.LocalAgentAccessDecision;
+  let host = originalHost;
+  try {
     const [first, second, rejected, cancelled, expired] = await Promise.all([
       request("reports.first"), request("reports.second"), request("reports.denied"), request("reports.cancelled"), request("reports.expired")
     ]);
     expect((await read(first)).state).toBe(contract.LocalAgentAccessState.PENDING);
-    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, allow: true },
+    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, decision: ALWAYS },
       { headers: { authorization: headers.authorization } })).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(host.application.readLocalAgentAccess({ requestId: first.requestId, claim: second.claim })).rejects.toMatchObject({ code: Code.NotFound });
-    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, allow: true, allowModelRoutes: true },
+    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, decision: ALWAYS, allowModelRoutes: true },
+      { headers })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId },
+      { headers })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, decision: DENY, createVisibleSessions: true },
       { headers })).rejects.toMatchObject({ code: Code.InvalidArgument });
     const expanded = await host.application.requestLocalAgentAccess({ application: { clientId: "reports.expanded", displayName: "Local reports" },
       requestModelRoutes: true });
     expect((await host.desktop.listDesktopLocalAgents({}, { headers })).requests.find(value => value.requestId === expanded.requestId)?.requestModelRoutes).toBe(true);
-    await expect(decide(expanded, true)).rejects.toMatchObject({ code: Code.InvalidArgument });
-    await host.desktop.decideDesktopLocalAgentAccess({ requestId: expanded.requestId, allow: true, allowModelRoutes: true }, { headers });
+    await expect(decide(expanded, ALWAYS)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(decide(expanded, ONCE)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await host.desktop.decideDesktopLocalAgentAccess({ requestId: expanded.requestId, decision: ALWAYS, allowModelRoutes: true,
+      createVisibleSessions: true }, { headers });
     const expandedGrant = await read(expanded);
+    expect(expandedGrant).toMatchObject({ createVisibleSessions: true, singleRun: false });
     for (const createVisibleSessions of [true, false]) {
       expect((await host.desktop.setDesktopLocalAgentVisibleSessions({ grantId: expandedGrant.grantId, createVisibleSessions }, { headers })).grant)
         .toMatchObject({ createVisibleSessions, allowModelRoutes: true });
     }
     await host.desktop.revokeDesktopLocalAgentAccess({ grantId: expandedGrant.grantId }, { headers });
-    await decide(first, true);
-    await decide(second, true);
-    await decide(rejected, false);
+    await decide(first, ALWAYS);
+    await decide(second, ALWAYS);
+    await decide(rejected, DENY);
     expect(await read(rejected)).toMatchObject({ state: contract.LocalAgentAccessState.DENIED, token: "" });
+    await expect(read(rejected)).rejects.toMatchObject({ code: Code.NotFound });
     await host.application.cancelLocalAgentAccess({ requestId: cancelled.requestId, claim: cancelled.claim });
-    await expect(decide(cancelled, true)).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(decide(cancelled, ALWAYS)).rejects.toMatchObject({ code: Code.NotFound });
     const [a, b] = await Promise.all([read(first), read(second)]);
-    now = Number(expired.expiresAtUnixMs);
-    await expect(decide(expired, true)).rejects.toMatchObject({ code: Code.NotFound });
-    const credentials = (grant: contract.ReadLocalAgentAccessResponse) =>
-      ({ headers: { authorization: `LocalAgent ${grant.grantId}.${grant.token}` } });
+    setTime(Number(expired.expiresAtUnixMs));
+    await expect(decide(expired, ALWAYS)).rejects.toMatchObject({ code: Code.NotFound });
     expect(a.grantId).not.toBe(b.grantId);
     const directory = await host.desktop.listDesktopLocalAgents({}, { headers });
     expect(directory.requests).toHaveLength(0);
@@ -203,12 +248,6 @@ it("keeps independently approved same-name applications isolated through a nativ
     await expect(host.desktop.listDesktopLocalAgents({}, credentials(a))).rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(await host.application.listLocalAgentModels({}, credentials(a))).toMatchObject({ backends: [{ backendId: "native" }] });
 
-    const open = (runId: string, start: "create" | "resume") => ({
-      open: { format: 1, openJson: encodeHostedAgentValue({ runId, nativeSessionId: "local-task", start, sessionId: "task", targetId: "workspace",
-        generation: 1, backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
-        workspace: { platform: process.platform, shell: "sh", isGitRepository: false } }) }
-    });
-    const state = (runId: string) => ({ call: { format: 1, runId, callId: "read", commandJson: encodeHostedAgentValue({ kind: "state" }) } });
     const declaration = { name: "lookup", description: "Read a report", inputSchemaJson: encodeHostedAgentValue({
       type: "object", properties: { report: { type: "string" } }, required: ["report"]
     }) };
@@ -278,10 +317,11 @@ it("keeps independently approved same-name applications isolated through a nativ
     expect(sends).toHaveBeenCalledTimes(1);
     expect(sends.mock.calls[0]?.[0]).toMatchObject({ text: " /status" });
 
-    await host.close();
+    const unused = await single();
+    expect(unused).toMatchObject({ singleRun: true, createVisibleSessions: false });
+    host = await restart();
     expect(() => bridge.pi()).toThrow();
-    host = undefined;
-    host = await start();
+    await expect(host.application.listLocalAgentModels({}, credentials(unused))).rejects.toMatchObject({ code: Code.Unauthenticated });
     await host.application.openLocalAgent(open("original-after-restart", "resume"), credentials(a));
     await host.application.callLocalAgent(state("original-after-restart"), credentials(a));
     await host.application.openLocalAgent(open("original-after-restart", "resume"), credentials(b));
@@ -297,11 +337,74 @@ it("keeps independently approved same-name applications isolated through a nativ
     await expect(host.application.listLocalAgentModels({}, credentials(b))).rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(host.runtime.slots.summary().total).toBe(0);
     expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants).toEqual([]);
-  } finally {
-    await host?.close();
-    if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
-    await rm(root, { recursive: true, force: true });
-  }
+  } finally { await dispose(); }
+});
+
+it("reserves one run across competing opens, refuses resume and removes its grant and native execution on close", async () => {
+  const { host, headers, single, credentials, open, state, dispose } = await localApplicationFixture();
+  try {
+    const temporary = await single(), access = credentials(temporary);
+    await expect(host.desktop.setDesktopLocalAgentVisibleSessions({ grantId: temporary.grantId, createVisibleSessions: true }, { headers }))
+      .rejects.toMatchObject({ code: Code.NotFound });
+    expect(host.store.listSettings("service", "local-agent-applications")).toEqual([]);
+    await expect(host.application.openLocalAgent(open("original-after-restart", "resume"), access)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(host.application.openLocalAgent({ open: { ...open("bad", "create").open, format: 90 } }, access))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(await host.application.listLocalAgentModels({}, access)).toMatchObject({ backends: [{ backendId: "native" }] });
+    const opened = await Promise.allSettled(["first", "second"].map(runId => host!.application.openLocalAgent(open(runId, "create"), access)));
+    const accepted = opened.find(row => row.status === "fulfilled");
+    const runId = accepted!.value.result!.runId;
+    expect(opened.filter(row => row.status === "rejected")).toMatchObject([{ reason: { code: Code.PermissionDenied } }]);
+    await host.application.callLocalAgent(state(runId), access);
+    await expect(host.application.listLocalAgentModels({}, access)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(host.application.openLocalAgent(open(runId, "create"), access)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(host.application.closeLocalAgent({ close: { runId: "other", format: 1 } }, access))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await host.application.closeLocalAgent({ close: { runId, format: 1 } }, access);
+    await expect(host.application.callLocalAgent(state(runId), access)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(host.runtime.slots.summary().total).toBe(0);
+    expect(host.store.listSettings("service", "local-agent-applications")).toEqual([]);
+  } finally { await dispose(); }
+});
+
+it("fences a failed single-run close before retrying cleanup with the original desktop authority", async () => {
+  const { host, headers, single, credentials, open, state, dispose } = await localApplicationFixture();
+  try {
+    const grant = await single(), access = credentials(grant);
+    await host.application.openLocalAgent(open("retry-close", "create"), access);
+    await host.application.callLocalAgent(state("retry-close"), access);
+    const retirement = vi.spyOn(host.runtime, "retireLocalApplication").mockRejectedValueOnce(new Error("Native close pending"));
+    await expect(host.application.closeLocalAgent({ close: { runId: "retry-close", format: 1 } }, access))
+      .rejects.toMatchObject({ code: Code.Unavailable });
+    await expect(host.application.openLocalAgent(open("retry-open", "create"), access)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await host.desktop.revokeDesktopLocalAgentAccess({ grantId: grant.grantId }, { headers });
+    expect(retirement.mock.calls[0]![0]).toBe(retirement.mock.calls[1]![0]);
+    expect(host.runtime.slots.summary().total).toBe(0);
+    expect(host.store.listSettings("service", "local-agent-applications")).toEqual([]);
+  } finally { await dispose(); }
+});
+
+it("bounds waiting and single-run grants separately and expires each unused grant and denied receipt", async () => {
+  const { host, headers, request, read, decide, single, credentials, dispose, advance } = await localApplicationFixture();
+  const { DENY } = contract.LocalAgentAccessDecision;
+  try {
+    // Completed decisions have their own bounded pool and never occupy the eight waiting slots.
+    const timedOut = await request("reports.denied");
+    await decide(timedOut, DENY);
+    const pool = await Promise.all(Array.from({ length: 8 }, () => request("reports.pending")));
+    await expect(request("reports.ninth")).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    await Promise.all(pool.map(row => decide(row, DENY)));
+    advance(10_000);
+    await expect(read(timedOut)).rejects.toMatchObject({ code: Code.NotFound });
+    const grants = [];
+    for (let batch = 0; batch < 2; ++batch) grants.push(...await Promise.all(Array.from({ length: 8 }, single)));
+    await expect(single()).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants).toEqual([]);
+    await host.application.revokeLocalAgentAccess({}, credentials(grants[0]!));
+    const expiring = credentials(await single());
+    advance(10 * 60_000);
+    await expect(host.application.listLocalAgentModels({}, expiring)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  } finally { await dispose(); }
 });
 
 it("creates visible sessions when enabled, keeps accepted original attachments once, locks permissions and cancels in-flight input on takeover", async () => {
@@ -319,6 +422,7 @@ it("creates visible sessions when enabled, keeps accepted original attachments o
   let permissionApplied = "ask";
   const closeHostedRun = vi.fn(async () => {});
   const setEffort = vi.fn(async () => {});
+  let holdNativeStartup = false;
   const start = async () => {
     const store = new OperationalStore(database);
     try {
@@ -362,9 +466,15 @@ it("creates visible sessions when enabled, keeps accepted original attachments o
         store, root, connections, artifactCapacityBytes: 1_024,
         factories: [{
           backendId: "native", isolatedGuests: () => true, models: () => [model], providerIds: () => ["provider"],
-          create: ({ readBlob }) => ({
+          create: ({ readBlob, signal }) => ({
             id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
-            createSession: async () => ({ opaqueRef: `hosted-${++runs}`, nativeSessionId: `hosted-${runs}`, generation: 1 }),
+            createSession: async () => {
+              if (holdNativeStartup && !signal.aborted) await new Promise<void>(resolve => {
+                signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              signal.throwIfAborted();
+              return { opaqueRef: `hosted-${++runs}`, nativeSessionId: `hosted-${runs}`, generation: 1 };
+            },
             resumeSession: async (binding: NativeSessionBinding) => ({
               binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: "ask"
             }),
@@ -408,7 +518,7 @@ it("creates visible sessions when enabled, keeps accepted original attachments o
     host.connections.confirmTrustedDesktopConnection(owner.connection.id, owner.authKey);
     expect((await host.application.getLocalAgentCapabilities({})).visibleInputBlobs).toBe(true);
     const req = await host.application.requestLocalAgentAccess({ application: { clientId: "visible.app", displayName: "Visible App" } });
-    await host.desktop.decideDesktopLocalAgentAccess({ requestId: req.requestId, allow: true }, { headers });
+    await host.desktop.decideDesktopLocalAgentAccess({ requestId: req.requestId, decision: contract.LocalAgentAccessDecision.ALWAYS }, { headers });
     const approved = await host.application.readLocalAgentAccess({ requestId: req.requestId, claim: req.claim });
     const appHeaders = { headers: { authorization: `LocalAgent ${approved.grantId}.${approved.token}` } };
 
@@ -562,6 +672,37 @@ it("creates visible sessions when enabled, keeps accepted original attachments o
     expect(mapSession(deps, second).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.NATIVE);
     await host.application.closeLocalAgent({ close: { format: 1, runId: "vis-run-2" } }, appHeaders);
     expect(mapSession(deps, host.store.getSession(second.descriptor.id)).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.UNSPECIFIED);
+
+    for (const decision of [contract.LocalAgentAccessDecision.ONCE, contract.LocalAgentAccessDecision.ALWAYS]) {
+      const displayName = "From review " + decision;
+      const access = await host.application.requestLocalAgentAccess({ application: { clientId: "visible.app", displayName } });
+      await host.desktop.decideDesktopLocalAgentAccess({ requestId: access.requestId, decision, createVisibleSessions: true }, { headers });
+      const grant = await host.application.readLocalAgentAccess({ requestId: access.requestId, claim: access.claim });
+      const credentials = { headers: { authorization: `LocalAgent ${grant.grantId}.${grant.token}` } };
+      expect(grant).toMatchObject({ singleRun: decision === contract.LocalAgentAccessDecision.ONCE, createVisibleSessions: true });
+      holdNativeStartup = grant.singleRun;
+      await host.application.openLocalAgent({ open: { format: 1, openJson: encodeHostedAgentValue({
+        runId: "from-review", nativeSessionId: "review", start: "create", sessionId: "task", targetId: "workspace",
+        generation: 1, backendId: "native", providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false,
+        workspace: { platform: process.platform, shell: "sh", isGitRepository: false }
+      }) } }, credentials);
+      const visible = host.store.listSessions().find(item => item.descriptor.title === displayName)!;
+      expect(mapSession(deps, visible).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.CLIENT_ONLY);
+      const nativeSessions = () => new HostedAgentStore(host!.store).list().filter(record =>
+        record.owner.authorityId === "local-application:" + grant.grantId);
+      if (grant.singleRun) {
+        expect(nativeSessions()).toHaveLength(1);
+        expect(nativeSessions()[0]!.binding).toBeUndefined();
+      }
+      await host.sessionHost.takeOverLocalAgentVisibleSession(visible.descriptor.id);
+      expect(host.sessionHost.hasLocalAgentVisibleRuntime(visible.descriptor.id)).toBe(false);
+      const list = host.application.listLocalAgentModels({}, credentials);
+      if (grant.singleRun) {
+        expect(nativeSessions()).toEqual([]);
+        await expect(list).rejects.toMatchObject({ code: Code.Unauthenticated });
+      }
+      else await expect(list).resolves.toMatchObject({ backends: [{ backendId: "native" }] });
+    }
   } finally {
     await host?.close();
     if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-visible-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
