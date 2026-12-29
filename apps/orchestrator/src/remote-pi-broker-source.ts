@@ -8,7 +8,7 @@ export const REMOTE_PI_MANAGED_SCAN_LIMIT_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PI_BROKER_SOURCE = String.raw`
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, writeSync } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -4809,13 +4809,15 @@ async function probeManager(root) {
   }
 }
 
-async function retireManager(root, sourceHash) {
+async function retireManager(root, sourceHash, startup) {
+  startup.stage = "verify-record";
   const lock = await readProcessLock(join(root, "daemon.lock"));
   const content = await privateRegularFile(join(root, "broker.json"), 4096);
   const metadata = JSON.parse(content.toString("utf8"));
   if (lock.sourceHash !== sourceHash || metadata?.version !== VERSION || metadata.sourceHash !== sourceHash
     || metadata.pid !== lock.pid || metadata.socket !== unixSocketPath(root, "broker.sock")
     || positiveInteger(metadata.startedAt) < lock.startedAt) fail();
+  startup.stage = "verify-process";
   const fingerprint = await processFingerprint(lock.pid);
   if (fingerprint === undefined) {
     if (!(await processMatches(lock, "daemon", root))) return;
@@ -4825,23 +4827,28 @@ async function retireManager(root, sourceHash) {
   if (!sameFingerprintOwner(fingerprint) || !sameNativePath(fingerprint.executable, process.execPath)
     || !exactProcessArguments(fingerprint.args, expected)) fail();
   // Owners and their janitors have independent sockets and lifetimes.
+  startup.stage = "stop-previous";
   if (!(await stopExactProcess(fingerprint))) fail();
 }
 
-async function connectManager(root, recoveryAttempt = 0) {
+async function connectManager(root, startup, recoveryAttempt = 0) {
+  startup.stage = "probe";
   const existing = await probeManager(root);
   if (existing?.socket !== undefined) return existing.socket;
+  startup.stage = "acquire-lock";
   const lockPath = join(root, "start.lock");
   const startOwner = { version: VERSION, sourceHash: SOURCE_HASH, pid: process.pid, startedAt: Date.now() };
   const ownsLock = await acquireProcessLock(lockPath, startOwner);
   try {
     if (!ownsLock && recoveryAttempt < 1 && await reclaimStaleLock(lockPath, "bridge", root)) {
-      return connectManager(root, recoveryAttempt + 1);
+      return connectManager(root, startup, recoveryAttempt + 1);
     }
     if (ownsLock) {
+      startup.stage = "locked-probe";
       const current = await probeManager(root);
       if (current?.socket !== undefined) return current.socket;
-      if (current !== undefined) await retireManager(root, current.sourceHash);
+      if (current !== undefined) await retireManager(root, current.sourceHash, startup);
+      startup.stage = "launch";
       const child = spawn(process.execPath, [process.argv[1], "daemon", root], {
         detached: true,
         stdio: "ignore",
@@ -4849,6 +4856,7 @@ async function connectManager(root, recoveryAttempt = 0) {
       });
       child.unref();
     }
+    startup.stage = "await-ready";
     const deadline = Date.now() + START_TIMEOUT_MS;
     while (Date.now() < deadline) {
       const current = await probeManager(root);
@@ -4862,7 +4870,12 @@ async function connectManager(root, recoveryAttempt = 0) {
 }
 
 async function requestManager(root, request) {
-  const socket = await connectManager(root);
+  const startup = {};
+  const socket = await connectManager(root, startup).catch(error => {
+    // The bridge exits immediately on failure. Only emit a fixed stage, never the request, path or native error.
+    try { writeSync(2, "Remote Pi manager failed at " + startup.stage + ".\n"); } catch {}
+    throw error;
+  });
   try {
     writeControl(socket, request);
     const response = await readControlLine(socket);

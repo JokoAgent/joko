@@ -1599,7 +1599,50 @@ try {
   );
 
   it.runIf(process.platform === "linux" || process.platform === "win32")(
+    "rejects a conflicting manager record before retirement and reports only the startup stage",
+    async () => {
+      const fixture = await brokerFixture();
+      const source = REMOTE_PI_BROKER_SOURCE + "\n// Running manager artifact.\n";
+      const hash = digest(source);
+      const path = join(fixture.managedRoot, `broker-${hash}.mjs`);
+      await writeFile(path, source, { mode: 0o600 });
+      const manager = spawn(process.execPath, [path, "daemon", fixture.managedRoot], {
+        env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: hash }, stdio: "ignore"
+      });
+      const target = await upstream();
+      try {
+        await waitUntil(async () => await managerPid(fixture).catch(() => undefined) === manager.pid);
+        const record = await managerMetadata(fixture);
+        await writeFile(join(fixture.managedRoot, "broker.json"), JSON.stringify({ ...record, pid: 0 }));
+        const request = bootstrap(fixture, 1, "private-manager-rejection-bearer-0000", target.port);
+        const child = spawn(process.execPath, [fixture.sourcePath, "bridge", fixture.managedRoot, fixture.identity,
+          request.launchHash, randomUUID()], {
+          env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 },
+          stdio: ["pipe", "pipe", "pipe"]
+        });
+        const stdout: Buffer[] = [], stderr: Buffer[] = [];
+        child.stdout.on("data", chunk => stdout.push(chunk));
+        child.stderr.on("data", chunk => stderr.push(chunk));
+        const closed = once(child, "close");
+        child.stdin.end(JSON.stringify(request) + "\n");
+        expect((await closed)[0]).toBe(1);
+        expect(Buffer.concat(stdout)).toHaveLength(0);
+        expect(Buffer.concat(stderr).toString()).toBe("Remote Pi manager failed at verify-record.\n");
+        expect(manager.exitCode).toBeNull();
+        expect(manager.signalCode).toBeNull();
+        expect(await managerPid(fixture)).toBe(0);
+      } finally {
+        if (manager.exitCode === null && manager.signalCode === null) manager.kill("SIGKILL");
+        await processExit(manager);
+        await closeServer(target.server);
+        await rm(fixture.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      }
+    }, 30_000
+  );
+
+  it.runIf(process.platform === "linux" || process.platform === "win32")(
     "uses the staged broker for new sessions and reconnects the original owner after a source change",
+    { timeout: process.platform === "win32" ? 120_000 : 30_000, repeats: process.platform === "linux" ? 3 : 0 },
     async () => {
       const fixture = await brokerFixture();
       const previousSource = `${REMOTE_PI_BROKER_SOURCE}\n// Previous staged artifact.\n`;
@@ -1679,8 +1722,7 @@ try {
         if (manager !== undefined) await exactKill(manager.pid, "daemon", controller.sourcePath).catch(() => undefined);
         await rm(fixture.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
       }
-    },
-    process.platform === "win32" ? 120_000 : 30_000
+    }
   );
 
   it.runIf(process.platform === "linux")(
