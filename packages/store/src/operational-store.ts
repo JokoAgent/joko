@@ -6702,6 +6702,11 @@ export class OperationalStore {
       ));
       const nextGeneration = current.generation + 1;
       this.retireMessagingGeneration(current.id, current.generation, at);
+      if ((current.channel === "feishu" || current.channel === "lark") && input.ownerProviderUserId === null) {
+        // Changing the app revokes every conversation, even if the new
+        // owner and a private root happen to have identical provider IDs.
+        this.retireMessagingConversationsForConnection(current.id, at);
+      }
       const result = this.database.prepare(`
         UPDATE messaging_channels
         SET generation = ?, configuration_json = ?, owner_provider_user_id = ?,
@@ -7883,7 +7888,7 @@ export class OperationalStore {
         const existingId = existingRequestIds.values().next().value;
         if (existingId === undefined) throw new StoreError("Messaging request identity is invalid.");
         const existing = this.getMessagingInboundRequest(existingId);
-        if (existing.bodyHash !== bodyHash) {
+        if (existing.bodyHash !== bodyHash || existing.replyConversationId !== input.replyConversationId) {
           throw new StoreError("Messaging request body hash conflicts with durable history.");
         }
         return { created: false, request: existing };
@@ -7898,6 +7903,17 @@ export class OperationalStore {
       )) {
         throw new StoreError("Messaging request conversation authority is stale.");
       }
+      if (input.replyConversationId !== undefined) {
+        const reply = this.getMessagingConversation(input.replyConversationId);
+        if ((connection.channel !== "feishu" && connection.channel !== "lark")
+          || conversation?.conversationKind !== "direct" || conversation.providerThreadId !== "" || conversation.status !== "active"
+          || conversation.providerConversationId !== connection.ownerProviderUserId
+          || reply.connectionId !== connection.id || reply.channelGeneration !== connection.generation
+          || reply.status === "retired" || reply.conversationKind !== "direct" || !reply.providerThreadId
+          || reply.providerConversationId !== connection.ownerProviderUserId) {
+          throw new StoreError("Messaging reply topic authority is stale.");
+        }
+      }
       const id = messagingIdentity(input.id ?? this.idFactory(), "request ID");
       const providerMessageId = input.providerMessageId === undefined
         ? null
@@ -7906,15 +7922,16 @@ export class OperationalStore {
       const occurredAt = messagingTimestamp(input.occurredAt, "request occurrence time");
       this.database.prepare(`
         INSERT INTO messaging_inbound_requests(
-          id, connection_id, channel_generation, conversation_id, provider_message_id,
+          id, connection_id, channel_generation, conversation_id, reply_conversation_id, provider_message_id,
           body_hash, protected_content, status, operation_id, run_id, attempt_id, queue_item_id,
           error_code, occurred_at, received_at, updated_at, revision
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'preparing', NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'preparing', NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)
       `).run(
         id,
         connection.id,
         connection.generation,
         conversation?.id ?? null,
+        input.replyConversationId ?? null,
         providerMessageId,
         bodyHash,
         input.protectedContent ? 1 : 0,
@@ -25491,6 +25508,7 @@ function messagingInboundRequestFromRow(
     connectionId: stringValue(row["connection_id"]),
     channelGeneration: numberValue(row["channel_generation"]),
     ...optionalString("conversationId", row["conversation_id"]),
+    ...optionalString("replyConversationId", row["reply_conversation_id"]),
     ...optionalString("providerMessageId", row["provider_message_id"]),
     providerRequestIds,
     bodyHash: stringValue(row["body_hash"]),

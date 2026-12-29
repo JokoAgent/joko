@@ -1347,7 +1347,8 @@ describe("OperationalStore messaging", () => {
         replyQuoteGroup: "all",
         groupActivation: {},
         groupPermissionMode: "ask",
-        sessionNotifications: true
+        sessionNotifications: true,
+        directTopics: false
       },
       createdAt: 10
     });

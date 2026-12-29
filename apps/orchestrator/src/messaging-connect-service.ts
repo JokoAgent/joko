@@ -907,7 +907,8 @@ function fromProtoFeishuConfiguration(
     replyQuoteGroup,
     groupActivation,
     groupPermissionMode,
-    sessionNotifications: value.sessionNotifications === true
+    sessionNotifications: value.sessionNotifications === true,
+    directTopics: value.directTopics
   });
 }
 
@@ -939,7 +940,8 @@ function toProtoFeishuConfiguration(
     groupPermissionMode: value.groupPermissionMode === "ask"
       ? contract.PermissionMode.ASK
       : contract.PermissionMode.BYPASS_PERMISSIONS,
-    sessionNotifications: value.sessionNotifications
+    sessionNotifications: value.sessionNotifications,
+    directTopics: value.directTopics
   });
 }
 

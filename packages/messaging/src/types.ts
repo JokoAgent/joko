@@ -79,6 +79,8 @@ export interface MessagingInboundMessage {
   /** Unresolved direct parent of an explicit mention in a Feishu/Lark topic.
    * Requires the original group's opt-in and live lane before any lookup. */
   readonly feishuTopicParentId?: string;
+  /** Candidate owner DM root. Only the original connection can activate it. */
+  readonly feishuDirectRoot?: string;
   /** Telegram's same-lane explicit reply media, separate from the sender's own attachments. */
   readonly telegramReplyParts?: {
     readonly attachments: readonly MessagingInboundAttachment[];

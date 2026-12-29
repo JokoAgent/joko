@@ -18,7 +18,7 @@ import {
   type FeishuOutboundAttachment
 } from "./api.js";
 import { buildFeishuClosedCard, buildFeishuInteractionCard, buildFeishuMarkdownCard } from "./cards.js";
-import { feishuAddress, feishuAttachmentCoordinate, requiredFeishuIdentifier } from "./codec.js";
+import { FEISHU_DIRECT_ROOT_PREFIX, feishuAddress, feishuAttachmentCoordinate, feishuDirectRoot, requiredFeishuIdentifier } from "./codec.js";
 import { parseFeishuContent } from "./content.js";
 import type { FeishuCallbackUpdate, FeishuService } from "./model.js";
 import {
@@ -409,6 +409,9 @@ export class FeishuTransport {
       throw invalidInput("Feishu address does not belong to this connection.");
     }
     if (address.conversationKind === "channel") throw invalidInput("Feishu address has an unsupported conversation shape.");
+    if (address.providerThreadId?.startsWith(FEISHU_DIRECT_ROOT_PREFIX)
+      && (address.conversationKind !== "direct" || address.providerConversationId !== this.#ownerUserId
+        || !feishuDirectRoot(address.providerThreadId))) throw invalidInput("This private topic does not belong to the current Feishu owner.");
     requiredFeishuIdentifier(address.providerConversationId, "conversation");
     if (address.providerThreadId !== null) requiredFeishuIdentifier(address.providerThreadId, "thread");
   }

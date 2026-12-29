@@ -4176,6 +4176,52 @@ describe("MessagingManager", () => {
     expect(current.ownerProviderUserId).toBe("ding-owner");
   });
 
+  it("isolates Feishu private roots and continues only known topics after disabling and reconnecting", async () => {
+    const direct = (id: string, root?: string, threadId: string | null = null) => ({
+      ...feishuMessage({ messageId: id, text: id, conversationId: "ou_owner", conversationKind: "direct", threadId }),
+      feishuDirectRoot: "dm-root:" + (root ?? id) + ":oc_private"
+    });
+    const initial = new FakeFeishuTransport({ ...feishuInitialBatch(), groupObservations: [],
+      events: [direct("om_one"), direct("om_two"), direct("om_three", "om_one", "omt_new")] });
+    class Reopened extends FakeFeishuTransport {
+      override poll(input: { readonly cursor: string | null; readonly signal?: AbortSignal }) {
+        return super.poll({ ...input, cursor: null });
+      }
+    }
+    const reopened = new Reopened({ ...feishuInitialBatch(), ownerClaimProviderUserId: null, groupObservations: [],
+      events: [direct("om_four", "om_one", "omt_new"), direct("om_five"), direct("om_six", "om_native", "omt_native")] });
+    const fixture = await createFixture(undefined, () => new AttachmentFakeAdapter(true), undefined, undefined,
+      options => options.generation === 2 ? initial : reopened);
+    const { manager, store } = fixture;
+    manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = manager.createFeishuConnection({ channel: "feishu", configuration: feishuConfiguration({ directTopics: true }) });
+    await replaceCredential(fixture, created, "feishu", true);
+    const owner = () => store.getMessagingConnection(created.id);
+    const lane = (thread: string) => store.findMessagingConversationByAddress({ connectionId: created.id,
+      channelGeneration: owner().generation, providerConversationId: "ou_owner", providerThreadId: thread });
+    const first = "dm-root:om_one:oc_private", second = "dm-root:om_two:oc_private";
+    await vi.waitFor(() => expect(initial.richReplies).toHaveLength(3), { timeout: 5000 });
+    expect(initial.richReplies.map(r => r.address.providerThreadId).sort()).toEqual([first, first, second]);
+    const sessionId = lane(first)?.sessionId;
+    expect(sessionId).toBeDefined();
+    expect(lane(second)?.sessionId).toBeDefined();
+    expect(lane(second)?.sessionId).not.toBe(sessionId);
+    expect(lane("")).toBeUndefined();
+    const update = (configuration: FeishuMessagingConfiguration) => manager.replaceFeishuConfiguration({
+      connectionId: created.id, expectedGeneration: owner().generation, expectedRevision: owner().revision, configuration });
+    await update(feishuConfiguration());
+    await vi.waitFor(() => expect(reopened.richReplies).toHaveLength(3), { timeout: 5000 });
+    expect(reopened.richReplies.map(r => r.address.providerThreadId)).toEqual(expect.arrayContaining([first, "omt_native", null]));
+    expect(lane(first)?.sessionId).toBe(sessionId);
+    expect(lane("")?.sessionId).not.toBe(sessionId);
+    expect(lane("omt_native")?.sessionId).not.toBe(sessionId);
+    const priorId = lane(first)!.id;
+    await update(feishuConfiguration({ directTopics: true, appId: "cli_replacement" }));
+    expect(owner().ownerProviderUserId).toBeUndefined();
+    expect(store.getMessagingConversation(priorId).status).toBe("retired");
+    expect(lane(first)).toBeUndefined();
+  });
+
   it.each(["off", "protected", "ambient", "enabled", "spoofed", "oversize", "revoked"])(
     "admits only original opted-in Feishu topic video bytes with the current task (%s)", async mode => {
     const batch = feishuInitialBatch();
@@ -5236,7 +5282,7 @@ describe("MessagingManager", () => {
     fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
     const created = fixture.manager.createFeishuConnection({
       channel: "feishu",
-      configuration: feishuConfiguration({ groupActivation: { oc_group: "always" } })
+      configuration: feishuConfiguration({ groupActivation: { oc_group: "always" }, directTopics: true })
     });
 
     // Step 1: Initial DM message activates the owner's main DM session.
@@ -5283,6 +5329,18 @@ describe("MessagingManager", () => {
     expect(ctrNotice.address.providerThreadId).toBeNull();
     const attachedDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
     expect(attachedDm.sessionId).toBe(localSessionId);
+
+    const root = "dm-root:om_attached:oc_private";
+    transport.enqueue({ events: [{ ...makeFeishuMsg("om_attached", mainDmAddress, "Review the attached task", 14),
+      feishuDirectRoot: root }], ignored: [], groupObservations: [], interactionReplyCandidates: [], ownerClaimProviderUserId: null });
+    await vi.waitFor(() => expect(transport.richReplies.filter(row => row.address.providerThreadId === root)).toHaveLength(1),
+      { timeout: 5_000 });
+    const attachedRequest = fixture.store.listMessagingInboundRequests().find(request => request.providerMessageId === "om_attached")!;
+    expect(attachedRequest.conversationId).toBe(attachedDm.id);
+    expect(fixture.store.getRun(attachedRequest.runId!).descriptor.sessionId).toBe(localSessionId);
+    expect(fixture.store.getMessagingConversation(attachedRequest.replyConversationId!)).toMatchObject({
+      status: "observed", providerThreadId: root, providerConversationId: "ou_owner"
+    });
 
     if (interrupt) {
       // Step 3: preserve the old DM and its exact handled receipt when adoption

@@ -423,6 +423,24 @@ describe("FeishuApi", () => {
     });
   });
 
+  it.each(["feishu", "lark"] as const)("replies to the original %s private root without treating it as a provider thread", async service => {
+    const list = vi.fn(), create = vi.fn();
+    const reply = vi.fn().mockResolvedValueOnce({ code: 0, data: { message_id: "om_first", thread_id: "omt_new", chat_id: "oc_original" } })
+      .mockResolvedValueOnce({ code: 0, data: { message_id: "om_wrong", thread_id: "omt_new", chat_id: "oc_other" } });
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service,
+      client: { im: { v1: { message: { reply, list, create } } } } as unknown as Lark.Client });
+    const address: MessagingAddress = { channel: service, connectionId: "conn", providerConversationId: "ou_owner",
+      providerThreadId: "dm-root:om_root:oc_original", conversationKind: "direct" };
+    await expect(api.sendText(address, "first", "om_quote")).resolves.toBe("om_first");
+    expect(reply).toHaveBeenCalledWith({ path: { message_id: "om_root" }, data: expect.objectContaining({ reply_in_thread: true }) });
+    await expect(api.sendText(address, "second")).rejects.toMatchObject({ options: { effect: "unknown" } });
+    await expect(api.sendText({ ...address, conversationKind: "group" }, "group")).rejects.toThrow();
+    await expect(api.sendText({ ...address, providerThreadId: "dm-root:om_bad/other:oc_original" }, "bad")).rejects.toThrow();
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(list).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("rejects topic replies whose returned thread_id mismatches the requested topic", async () => {
     const api = new FeishuApi({
       appId: "cli_app",

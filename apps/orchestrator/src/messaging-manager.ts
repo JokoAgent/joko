@@ -12,6 +12,7 @@ import {
   DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES,
   DINGTALK_MAXIMUM_ATTACHMENT_BYTES,
   FEISHU_MAXIMUM_IMAGE_BYTES,
+  feishuDirectRoot,
   TELEGRAM_MAXIMUM_INBOUND_FILE_BYTES,
   TELEGRAM_MEDIA_GROUP_MAXIMUM_BYTES,
   TELEGRAM_PHOTO_MAXIMUM_BYTES,
@@ -202,6 +203,7 @@ export interface FeishuMessagingConfiguration {
   readonly groupPermissionMode: "ask" | "bypassPermissions";
   /** Send private DM notifications for ordinary local tasks while desktop is unfocused. */
   readonly sessionNotifications: boolean;
+  readonly directTopics: boolean;
 }
 
 export const DEFAULT_FEISHU_MESSAGING_CONFIGURATION = Object.freeze({
@@ -212,7 +214,8 @@ export const DEFAULT_FEISHU_MESSAGING_CONFIGURATION = Object.freeze({
   replyQuoteGroup: "all",
   groupActivation: Object.freeze({}),
   groupPermissionMode: "ask",
-  sessionNotifications: false
+  sessionNotifications: false,
+  directTopics: false
 } as const satisfies Omit<FeishuMessagingConfiguration, "appId">);
 
 export interface WeComMessagingConfiguration {
@@ -1944,7 +1947,7 @@ export class MessagingManager {
     }
     const address = connection.channel === "dingtalk"
       ? dingTalkInteractionAddress(connection, origin, interaction)
-      : addressFor(connection, conversation);
+      : this.#replyAddress(connection, conversation, interaction.runId ? this.#store.findMessagingInboundRequestByRunId(interaction.runId) : undefined);
     if (!address) return;
     const ownerApproval = connection.channel === "dingtalk" && conversation.conversationKind === "group"
       && address.conversationKind === "direct";
@@ -2194,12 +2197,13 @@ export class MessagingManager {
     const config = decodeFeishuConnection(live);
     const ownerUserId = live.ownerProviderUserId;
     const lookupOrigin = () => {
-      if (event.replyContext !== null) {
+      const sourceId = event.replyContext?.providerMessageId ?? feishuDirectRoot(event.feishuDirectRoot ?? null)?.messageId;
+      if (sourceId) {
         const direct = this.#store.findMessagingNotificationOrigin({
           connectionId: live.id,
           channelGeneration: live.generation,
           ownerUserId,
-          providerMessageId: event.replyContext.providerMessageId,
+          providerMessageId: sourceId,
           botContextId: config.appId
         });
         if (direct !== undefined) return direct;
@@ -2247,6 +2251,13 @@ export class MessagingManager {
       }
     }
     if (origin === undefined) return false;
+
+    if (!event.attachments.length && !event.unsupported.length && event.text.trimStart().startsWith("/")) {
+      await transport.sendTextPart({ address: event.address, replyToMessageId: event.messageId,
+        text: "Send commands in your main direct chat. / 请在主私聊中发送命令。", signal });
+      await acknowledge?.();
+      return true;
+    }
 
     const providerRequestId = event.providerRequestIds[0] ?? event.messageId;
     const existingReply = this.#store.findMessagingNotificationReplyByProviderRequest({
@@ -2581,6 +2592,7 @@ export class MessagingManager {
     this.#store.transaction((store) => {
       let current = store.getMessagingInboundRequest(request.id);
       if (current.status !== "queued") return;
+      const replyAddress = this.#replyAddress(connection, conversation, current);
       if (input.outcome === "completed") {
         const output = this.#completedRunOutput(input.sessionId, input.runId);
         const text = boundedOutboundText(output.text, channel);
@@ -2613,7 +2625,7 @@ export class MessagingManager {
               kind: "text",
               payload: {
                 format: 1,
-                address: addressFor(connection, conversation),
+                address: replyAddress,
                 text: part,
                 ...((channel === "discord" || channel === "dingtalk") && partIndex === 0 ? { streamFinalRequestId: current.id } : {}),
                 ...(channel === "wecom" && partIndex === 0 && current.providerMessageId !== undefined
@@ -2638,7 +2650,7 @@ export class MessagingManager {
             kind: "file",
             payload: {
               format: 1,
-              address: addressFor(connection, conversation),
+              address: replyAddress,
               files: images.slice(index, index + imageBatchSize),
               ...shouldQuote(configuration, conversation, partIndex)
                 ? { replyToMessageId: current.providerMessageId }
@@ -2651,7 +2663,7 @@ export class MessagingManager {
             kind: "text",
             payload: {
               format: 1,
-              address: addressFor(connection, conversation),
+              address: replyAddress,
               text,
               files: images,
               dingtalkAnswer: true,
@@ -2668,7 +2680,7 @@ export class MessagingManager {
             kind: "file",
             payload: {
               format: 1,
-              address: addressFor(connection, conversation),
+              address: replyAddress,
               files: [file],
               ...shouldQuote(configuration, conversation, partIndex)
                 ? { replyToMessageId: current.providerMessageId }
@@ -2677,7 +2689,7 @@ export class MessagingManager {
           });
         }
         if (feishu && (text.trim() !== '' && text.trim() !== 'NO_REPLY' || images.length > 0 || files.length > 0)) {
-          deliveries.push({ kind: 'text', payload: { format: 1, address: addressFor(connection, conversation),
+          deliveries.push({ kind: 'text', payload: { format: 1, address: replyAddress,
             text: text.trim() === 'NO_REPLY' ? '' : text || (images.length ? '' : 'Files delivered.'), files: images,
             feishuAnswer: true, requestId: current.id,
             ...(shouldQuote(configuration, conversation, 0) && current.providerMessageId ? { replyToMessageId: current.providerMessageId } : {}) } });
@@ -2741,7 +2753,7 @@ export class MessagingManager {
           if (notice !== undefined) {
             const payload = {
               format: 1,
-              address: addressFor(connection, conversation),
+              address: replyAddress,
               text: notice,
               ...(channel === "wecom" && current.providerMessageId !== undefined ? { callbackMessageId: current.providerMessageId } : {}),
               ...shouldQuote(configuration, conversation, 0) ? { replyToMessageId: current.providerMessageId } : {}
@@ -3233,15 +3245,21 @@ export class MessagingManager {
     if (activeConnection.channel === "telegram" && "groupMedia" in batch && batch.groupMedia !== undefined) {
       this.#rememberTelegramGroupMedia(activeConnection, batch.groupMedia, interactionReplyMessageIds);
     }
-    for (const event of events) {
+    for (const original of events) {
       signal.throwIfAborted();
-      if (event.kind === "message") {
-        const command = taskCommands.get(messagingMessageKey(event.address, event.messageId));
+      if (original.kind === "message") {
+        const feishu = activeConnection.channel === "feishu" || activeConnection.channel === "lark";
+        if (feishu && await this.#tryHandleFeishuNotificationReply(activeConnection, transport as FeishuTransportPort, original, signal, acknowledge)) {
+          continue;
+        }
+        const event = feishu ? this.#scopeFeishuDirectMessage(activeConnection, original) : original;
+        const key = messagingMessageKey(original.address, original.messageId);
+        const command = taskCommands.get(key);
         if (command !== undefined) {
           await this.#processTaskCommand(activeConnection, event, command, signal);
           continue;
         }
-        const sharedCommand = sharedCommands.get(messagingMessageKey(event.address, event.messageId));
+        const sharedCommand = sharedCommands.get(key);
         if (sharedCommand !== undefined) {
           await this.#processSharedImCommand(activeConnection, event, sharedCommand, signal, acknowledge);
           continue;
@@ -3257,15 +3275,11 @@ export class MessagingManager {
           && await this.#processSlackCommand(activeConnection, event, acknowledge)) {
           continue;
         }
-        if ((activeConnection.channel === "feishu" || activeConnection.channel === "lark")
-          && await this.#tryHandleFeishuNotificationReply(activeConnection, transport as FeishuTransportPort, event, signal, acknowledge)) {
-          continue;
-        }
         if (!await this.#settleTextInteraction(activeConnection, event, undefined, contextToken, acknowledge)) {
           await this.#admitMessage(activeConnection, transport, event, signal, contextToken, acknowledge);
         }
       }
-      else await this.#settleInteraction(activeConnection, transport, event, signal, acknowledge);
+      else await this.#settleInteraction(activeConnection, transport, original, signal, acknowledge);
     }
     for (const event of replyCandidates) {
       signal.throwIfAborted();
@@ -3274,6 +3288,40 @@ export class MessagingManager {
       if (delivery !== undefined) await this.#settleTextInteraction(activeConnection, event, delivery, undefined, acknowledge);
     }
     await acknowledge?.();
+  }
+
+  #scopeFeishuDirectMessage(connection: MessagingConnectionRecord, event: MessagingInboundMessage): MessagingInboundMessage {
+    const root = event.feishuDirectRoot;
+    if (!root || event.address.conversationKind !== "direct") return event;
+    const identity = feishuDirectRoot(root);
+    if (!identity || !event.speaker.isOwner || event.speaker.isBot || event.speaker.providerUserId !== connection.ownerProviderUserId
+      || event.address.providerConversationId !== connection.ownerProviderUserId) throw invalid("Invalid Feishu private topic owner.");
+    const original = this.#store.findMessagingConversationByAddress({ connectionId: connection.id, channelGeneration: connection.generation,
+      providerConversationId: connection.ownerProviderUserId, providerThreadId: root });
+    const initial = event.address.providerThreadId === null && identity.messageId === event.messageId;
+    if (!original && (!initial || !decodeFeishuConnection(connection).directTopics)) return event;
+    const address = { ...event.address, providerThreadId: root };
+    // Reserve the root before handling a command. Later replies can arrive in
+    // the same batch or after disabling the option and restarting the worker.
+    this.#ensureConversation(connection, address, event.occurredAt);
+    return { ...event, address };
+  }
+
+  #attachedFeishuDm(connection: MessagingConnectionRecord, address: MessagingAddress): MessagingConversationRecord | undefined {
+    if ((connection.channel !== "feishu" && connection.channel !== "lark") || address.conversationKind !== "direct"
+      || address.providerConversationId !== connection.ownerProviderUserId || !feishuDirectRoot(address.providerThreadId)) return;
+    const main = this.#store.findMessagingConversationByAddress({ connectionId: connection.id, channelGeneration: connection.generation,
+      providerConversationId: address.providerConversationId });
+    if (main?.status === "active" && main.sessionId && this.#readSharedImTakeover(main.id)?.attachedSessionId === main.sessionId) return main;
+  }
+
+  #replyAddress(connection: MessagingConnectionRecord, conversation: MessagingConversationRecord, request?: MessagingInboundRequestRecord) {
+    if (!request?.replyConversationId) return addressFor(connection, conversation);
+    const topic = this.#store.getMessagingConversation(request.replyConversationId);
+    if (request.conversationId !== conversation.id || topic.connectionId !== connection.id || topic.channelGeneration !== connection.generation
+      || topic.status === "retired" || topic.providerConversationId !== connection.ownerProviderUserId
+      || topic.conversationKind !== "direct" || !feishuDirectRoot(topic.providerThreadId)) throw invalid("The original private topic retired.");
+    return addressFor(connection, topic);
   }
 
   #slackMessageMayEnter(connection: MessagingConnectionRecord, event: MessagingInboundMessage): boolean {
@@ -3334,7 +3382,7 @@ export class MessagingManager {
     if (imessage && this.#store.findMessagingInboundRequestByProviderId({
       connectionId: connection.id, channelGeneration: connection.generation, providerRequestId: event.providerRequestIds[0]!
     })) return undefined;
-    const conversation = this.#store.findMessagingConversationByAddress({
+    const conversation = this.#attachedFeishuDm(connection, event.address) ?? this.#store.findMessagingConversationByAddress({
       connectionId: connection.id,
       channelGeneration: connection.generation,
       providerConversationId: event.address.providerConversationId,
@@ -3357,6 +3405,8 @@ export class MessagingManager {
         conversationId: conversation.id,
         providerMessageId: event.replyContext.providerMessageId
       });
+      if (exact && (connection.channel === "feishu" || connection.channel === "lark")
+        && !sameMessagingAddress(interactionDeliveryPayload(exact.payload).address, event.address)) return undefined;
       if (exact !== undefined && (!imessage || acceptsIMessageReply(exact, true))) return exact;
       if (imessage) return undefined;
     }
@@ -3727,7 +3777,7 @@ export class MessagingManager {
     };
     const channel: SharedImCommandChannel = connection.channel;
     const localAccess = isLocalTaskAccessCommand(command.kind);
-    const mergedFromDmThread = localAccess && (channel === "feishu" || channel === "lark")
+    const mergedFromDmThread = (localAccess || !!this.#attachedFeishuDm(connection, event.address)) && (channel === "feishu" || channel === "lark")
       && event.address.conversationKind === "direct" && event.address.providerThreadId !== null;
     const effectiveAddress: MessagingAddress = mergedFromDmThread
       ? { ...event.address, providerThreadId: null }
@@ -4991,8 +5041,9 @@ export class MessagingManager {
     acknowledge?: () => Promise<void>,
     card?: ReturnType<ScheduleResultDelivery["taskSubmission"]>
   ): Promise<void> {
-    const conversation = card ? this.#store.getMessagingConversation(card.conversationId)
+    const source = card ? this.#store.getMessagingConversation(card.conversationId)
       : this.#ensureConversation(connection, event.address, event.occurredAt);
+    const conversation = card ? source : this.#attachedFeishuDm(connection, event.address) ?? source;
     const personalGroup = !card && chatSettingsChannel(connection.channel) && conversation.conversationKind !== "direct"
       && !conversation.partnerId && !this.#partnerRuntime?.binding(connection.id).partnerId;
     const owner = event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId;
@@ -5033,6 +5084,7 @@ export class MessagingManager {
       connectionId: connection.id,
       expectedChannelGeneration: connection.generation,
       conversationId: conversation.id,
+      ...(source.id !== conversation.id && { replyConversationId: source.id }),
       providerRequestIds: event.providerRequestIds,
       providerMessageId: event.messageId,
       bodyHash: operationBodyHash(card ? { ...event, occurredAt: 0 } : event),
@@ -5228,7 +5280,7 @@ export class MessagingManager {
           groupHistory.messageIds, store.getQueueItem(admitted.queueItemId).bodyHash);
       }
       if ((connection.channel === 'feishu' || connection.channel === 'lark') && transport.openReplyProgress) {
-        const payload = { format: 1, address: addressFor(connection, activeConversation), text: 'Working on this task…',
+        const payload = { format: 1, address: this.#replyAddress(connection, activeConversation, admittedRequest), text: 'Working on this task…',
           feishuProgress: 'open', requestId: admittedRequest.id, sourceMessageId: event.messageId };
         store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
           conversationId: activeConversation.id, dedupeKey: `request:${request.id}:progress:start`, kind: 'notice', partIndex: 0, partCount: 1,
@@ -5368,7 +5420,8 @@ export class MessagingManager {
     acknowledge?: () => Promise<void>
   ): Promise<void> {
     const conversation = connection.channel === "slack" || connection.channel === "dingtalk"
-      ? this.#store.findMessagingConversationByAddress({
+      || connection.channel === "feishu" || connection.channel === "lark"
+      ? this.#attachedFeishuDm(connection, event.address) ?? this.#store.findMessagingConversationByAddress({
         connectionId: connection.id,
         channelGeneration: connection.generation,
         providerConversationId: event.address.providerConversationId,
@@ -5426,6 +5479,8 @@ export class MessagingManager {
           const pending = this.#store.getInteraction(card.interactionId);
           if (
             card.action === "open" && button !== undefined
+            && (connection.channel !== "feishu" && connection.channel !== "lark" || event.speaker.isOwner
+              && event.speaker.providerUserId === connection.ownerProviderUserId && sameMessagingAddress(card.address, event.address))
             && (connection.channel !== "dingtalk" || !event.speaker.isBot
               && this.#dingTalkCardSource(connection, delivery, event.speaker.providerUserId) !== undefined)
             && pending.sessionId === conversation.sessionId && pending.status === "open" &&
@@ -6439,7 +6494,7 @@ export class MessagingManager {
     state.inFlight = true;
     try {
       const signal = AbortSignal.any([state.controller.signal, worker.controller.signal]); signal.throwIfAborted();
-      await worker.transport.updateReplyProgress({ address: addressFor(connection, conversation), messageId: progress.providerMessageId, text, signal });
+      await worker.transport.updateReplyProgress({ address: this.#replyAddress(connection, conversation, request), messageId: progress.providerMessageId, text, signal });
       signal.throwIfAborted(); state.flushed = text;
     } catch (error) { if (!state.controller.signal.aborted) this.#recordFailure('FEISHU_PROGRESS_PATCH_FAILED', connection.id, error); }
     finally {
@@ -6467,7 +6522,7 @@ export class MessagingManager {
     if (answer && answer.status !== 'sent') return;
     const conversation = this.#store.getMessagingConversation(request.conversationId);
     if (conversation.status !== 'active') return;
-    const payload = { format: 1, address: addressFor(connection, conversation), text: 'Done.', feishuProgress: 'close',
+    const payload = { format: 1, address: this.#replyAddress(connection, conversation, request), text: 'Done.', feishuProgress: 'close',
       requestId, messageId: start.providerMessageId };
     this.#store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation, conversationId: conversation.id,
       dedupeKey: `request:${requestId}:progress:close`, kind: 'notice', partIndex: 0, partCount: 1,
@@ -8306,20 +8361,19 @@ function decodeFeishuConnection(connection: MessagingConnectionRecord): FeishuMe
 function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration {
   if (!isRecord(value) || value["format"] !== 1) throw invalid("Feishu configuration is invalid.");
   const keys = Object.keys(value).filter(key => key !== "topicVideoChats").sort();
-  const baseExpected = [
+  const expected = [
     "appId",
+    "directTopics",
     "emojiReactions",
     "format",
     "groupActivation",
     "groupPermissionMode",
     "lifecycleAnnouncements",
     "replyQuoteDm",
-    "replyQuoteGroup"
+    "replyQuoteGroup",
+    "sessionNotifications"
   ].sort();
-  const extendedExpected = [...baseExpected, "sessionNotifications"].sort();
-  const matchesBase = keys.length === baseExpected.length && keys.every((key, index) => key === baseExpected[index]);
-  const matchesExtended = keys.length === extendedExpected.length && keys.every((key, index) => key === extendedExpected[index]);
-  if (!matchesBase && !matchesExtended) {
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
     throw invalid("Feishu configuration shape is invalid.");
   }
   const appId = feishuProviderId(value["appId"], "app ID", 256);
@@ -8328,9 +8382,11 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
   const replyQuoteDm = value["replyQuoteDm"];
   const replyQuoteGroup = value["replyQuoteGroup"];
   const groupPermissionMode = value["groupPermissionMode"];
-  const sessionNotifications = value["sessionNotifications"] === undefined ? false : value["sessionNotifications"];
+  const sessionNotifications = value["sessionNotifications"];
+  const directTopics = value["directTopics"];
   if (typeof lifecycleAnnouncements !== "boolean") throw invalid("Feishu lifecycle announcement mode is invalid.");
   if (typeof sessionNotifications !== "boolean") throw invalid("Feishu session notification mode is invalid.");
+  if (typeof directTopics !== "boolean") throw invalid("Feishu direct topic mode is invalid.");
   if (!isOneOf(emojiReactions, ["off", "minimal", "expressive"] as const)) {
     throw invalid("Feishu reaction mode is invalid.");
   }
@@ -8369,7 +8425,8 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
     groupActivation,
     ...(topicVideoChats.length ? { topicVideoChats: [...topicVideoChats].sort() } : {}),
     groupPermissionMode,
-    sessionNotifications
+    sessionNotifications,
+    directTopics
   };
 }
 

@@ -184,6 +184,9 @@ message FeishuMessagingConfiguration {
   // Notification-only tasks stay isolated in messaging_notification_origins and
   // are never bound as Feishu-routed conversations.
   optional bool session_notifications = 8;
+  // Start one topic per new owner DM. Replies keep the original topic after
+  // this setting is turned off.
+  bool direct_topics = 9;
 }
 
 message FeishuGroupActivationRule {

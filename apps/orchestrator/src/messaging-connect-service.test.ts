@@ -484,7 +484,8 @@ describe("MessagingService", () => {
             activation: contract.FeishuGroupActivation.MENTION
           }],
           groupPermissionMode: contract.PermissionMode.BYPASS_PERMISSIONS,
-          sessionNotifications: false
+          sessionNotifications: false,
+          directTopics: false
         }
       });
       expect(created.connection?.ownerProviderUserId).toBeUndefined();
@@ -553,7 +554,8 @@ describe("MessagingService", () => {
             activation: contract.FeishuGroupActivation.ALWAYS
           })],
           groupPermissionMode: contract.PermissionMode.ASK,
-          sessionNotifications: true
+          sessionNotifications: true,
+          directTopics: true
         })
       }
     ), context);
@@ -571,7 +573,8 @@ describe("MessagingService", () => {
           activation: contract.FeishuGroupActivation.ALWAYS
         }],
         groupPermissionMode: contract.PermissionMode.ASK,
-        sessionNotifications: true
+        sessionNotifications: true,
+        directTopics: true
       }
     });
 

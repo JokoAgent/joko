@@ -4,6 +4,15 @@ import type { MessagingAddress } from "../types.js";
 import type { FeishuService } from "./model.js";
 
 const ATTACHMENT_PREFIX = "feishu-attachment:";
+export const FEISHU_DIRECT_ROOT_PREFIX = "dm-root:";
+
+/** Before the first reply there is no provider thread ID. Keep the immutable
+ * root and chat together for the entire lifetime of the direct conversation. */
+export function feishuDirectRoot(value: string | null): { messageId: string; chatId: string } | undefined {
+  if (!value || value.length > 512) return;
+  const match = /^dm-root:(om_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/u.exec(value);
+  return match ? { messageId: match[1]!, chatId: match[2]! } : undefined;
+}
 
 export function feishuAddress(input: {
   readonly service: FeishuService;

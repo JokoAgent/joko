@@ -81,7 +81,8 @@ const DEFAULT_FEISHU_CONFIGURATION = Object.freeze({
   replyQuoteGroup: "all",
   groupActivation: Object.freeze({}),
   groupPermissionMode: "ask",
-  sessionNotifications: false
+  sessionNotifications: false,
+  directTopics: false
 } as const satisfies Omit<FeishuMessagingConfigurationView, "appId">);
 
 type MessagingCreateChannel = "telegram" | "discord" | "dingtalk" | "feishu" | "lark" | "wecom" | "slack";
@@ -1499,6 +1500,7 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
   const [groupQuote, setGroupQuote] = useState(initial.replyQuoteGroup);
   const [groupPermissionMode, setGroupPermissionMode] = useState(initial.groupPermissionMode);
   const [sessionNotifications, setSessionNotifications] = useState(initial.sessionNotifications === true);
+  const [directTopics, setDirectTopics] = useState(initial.directTopics);
   const [videos, setVideos] = useState<readonly string[]>(initial.topicVideoChats ?? []);
   const [groups, setGroups] = useState(groupActivationText(initial.groupActivation));
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1512,6 +1514,7 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
     setGroupQuote(current.replyQuoteGroup);
     setGroupPermissionMode(current.groupPermissionMode);
     setSessionNotifications(current.sessionNotifications === true);
+    setDirectTopics(current.directTopics);
     setVideos(current.topicVideoChats ?? []);
     setGroups(groupActivationText(current.groupActivation));
   }, [connection, open]);
@@ -1532,7 +1535,8 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
         groupActivation: parsedGroups,
         ...(topicVideoChats.length ? { topicVideoChats } : {}),
         groupPermissionMode,
-        sessionNotifications
+        sessionNotifications,
+        directTopics
       });
     }}>
       <label className="messaging-form__wide"><span>{t("messaging.feishuAppId")}</span><input ref={inputRef} value={appId} onChange={(event) => {
@@ -1548,6 +1552,8 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
       <p className="messaging-form__hint">{t("messaging.lifecycleAnnouncementsBody")}</p>
       <label className="messaging-choice-row"><CheckboxControl checked={sessionNotifications} onChange={(event) => setSessionNotifications(event.target.checked)} aria-label={t("messaging.feishuSessionNotifications")} /><span>{t("messaging.feishuSessionNotifications")}</span></label>
       <p className="messaging-form__hint">{t("messaging.feishuSessionNotificationsBody")}</p>
+      <label className="messaging-choice-row"><CheckboxControl checked={directTopics} onChange={(event) => setDirectTopics(event.target.checked)} aria-label={t("messaging.feishuDirectTopics")} /><span>{t("messaging.feishuDirectTopics")}</span></label>
+      <p className="messaging-form__hint">{t("messaging.feishuDirectTopicsBody")}</p>
       <label className="messaging-form__wide"><span>{t("messaging.feishuGroupActivation")}</span><textarea value={groups} onChange={(event) => {
         setGroups(event.target.value);
         const active = parseFeishuGroupActivation(event.target.value);
@@ -2117,6 +2123,7 @@ function feishuConfigurationEqual(
     && left.replyQuoteGroup === right.replyQuoteGroup
     && left.groupPermissionMode === right.groupPermissionMode
     && Boolean(left.sessionNotifications) === Boolean(right.sessionNotifications)
+    && left.directTopics === right.directTopics
     && JSON.stringify([...(left.topicVideoChats ?? [])].sort()) === JSON.stringify([...(right.topicVideoChats ?? [])].sort())
     && activationRulesEqual(left.groupActivation, right.groupActivation);
 }

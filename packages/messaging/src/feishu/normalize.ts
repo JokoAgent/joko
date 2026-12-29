@@ -5,7 +5,7 @@ import type {
   MessagingInboundMessage,
   MessagingSpeaker
 } from "../types.js";
-import { feishuAddress, feishuAttachmentCoordinate } from "./codec.js";
+import { FEISHU_DIRECT_ROOT_PREFIX, feishuAddress, feishuAttachmentCoordinate, feishuDirectRoot } from "./codec.js";
 import { parseFeishuContent } from "./content.js";
 import type { FeishuCallbackUpdate, FeishuHistoryMessage, FeishuService } from "./model.js";
 import type { FeishuTaskSubmission } from "./task-card.js";
@@ -97,6 +97,10 @@ export function normalizeFeishuUpdates(
       continue;
     }
     const group = message.chatType === "group";
+    if (message.threadId?.trim().startsWith(FEISHU_DIRECT_ROOT_PREFIX)) {
+      ignored.push(ignoredUpdate(update.callbackId, "unsupported_update"));
+      continue;
+    }
     const activation = group ? options.groupActivation[message.chatId] ?? "disabled" : undefined;
     if (activation === "disabled") {
       ignored.push({ providerRequestId: update.callbackId, reason: "unauthorized",
@@ -204,11 +208,15 @@ export function normalizeFeishuUpdates(
       });
       continue;
     }
+    const rootId = !message.rootId && !message.parentId && !message.threadId
+      ? message.messageId : message.threadId && /^omt_[a-zA-Z0-9_-]+$/u.test(message.threadId) ? message.rootId : undefined;
+    const root = rootId ? FEISHU_DIRECT_ROOT_PREFIX + rootId + ":" + message.chatId : null;
     events.push({
       kind: "message",
       providerRequestIds: [update.callbackId],
       messageId: message.messageId,
       address,
+      ...(root && feishuDirectRoot(root) ? { feishuDirectRoot: root } : {}),
       speaker: speaker(message.senderOpenId, displayName, true, message.senderIsBot),
       occurredAt: message.occurredAt,
       text,

@@ -6,6 +6,26 @@ import { normalizeFeishuUpdates } from "./normalize.js";
 const NOW = Date.UTC(2026, 8, 22, 12, 0, 0);
 
 describe("FeishuStreamClient", () => {
+  it("accepts private root callbacks only from their original owner and chat", async () => {
+    let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
+    const client = new FeishuStreamClient({ appId: "cli_app", appSecret: "private-app-secret", service: "feishu",
+      connectionId: "one", createDispatcher(value) { handlers = value; return value; },
+      createClient: callbacks => ({ start: async () => { callbacks.onReady(); }, close: vi.fn() }) });
+    await client.connect();
+    const send = (actor: string, chat: string, id: string) => handlers["card.action.trigger"]!({
+      operator: { open_id: actor }, context: { open_message_id: id, open_chat_id: chat },
+      action: { value: { id: "allow", joko_address: { channel: "feishu", connection_id: "one",
+        conversation_kind: "direct", conversation_id: "ou_owner", thread_id: "dm-root:om_root:oc_original" } } }
+    });
+    send("ou_guest", "oc_original", "om_foreign");
+    send("ou_owner", "oc_other", "om_other");
+    send("ou_owner", "oc_original", "om_card");
+    const poll = await client.poll({ cursor: null, timeoutSeconds: 0 });
+    expect(poll.updates).toMatchObject([{ kind: "card_action", action: { messageId: "om_card",
+      address: { providerThreadId: "dm-root:om_root:oc_original" } } }]);
+    await client.close();
+  });
+
   it("keeps app form callbacks separate from approvals and requires a previously bound owner", async () => {
     let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
     const client = new FeishuStreamClient({ appId: "cli_app", appSecret: "private-app-secret", service: "lark",

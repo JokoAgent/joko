@@ -1180,6 +1180,8 @@ export interface MessagingInboundRequestRecord {
   readonly connectionId: string;
   readonly channelGeneration: number;
   readonly conversationId?: string;
+  /** An attached task runs under its main DM binding but replies to this owner topic. */
+  readonly replyConversationId?: string;
   readonly providerMessageId?: string;
   readonly providerRequestIds: readonly string[];
   readonly bodyHash: string;
@@ -1202,6 +1204,7 @@ export interface CreateMessagingInboundRequestInput {
   readonly connectionId: string;
   readonly expectedChannelGeneration: number;
   readonly conversationId?: string;
+  readonly replyConversationId?: string;
   readonly providerRequestIds: readonly string[];
   readonly providerMessageId?: string;
   readonly bodyHash: string;

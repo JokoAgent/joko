@@ -10,6 +10,24 @@ import type { FeishuCallbackUpdate, FeishuMessageEnvelope } from "./model.js";
 const NOW = Date.UTC(2026, 8, 22, 12, 0, 0);
 
 describe("normalizeFeishuUpdates", () => {
+  it("uses only the owner's original chat and message to identify private roots, without accepting synthetic provider threads", () => {
+    const root = message({ messageId: "om_start", chatId: "oc_private", senderOpenId: "ou_owner", text: "start" });
+    const result = normalizeFeishuUpdates([
+      update(root),
+      update({ ...root, messageId: "om_next", rootId: root.messageId, parentId: "om_reply", threadId: "omt_thread" }),
+      update({ ...root, messageId: "om_quote", parentId: "om_other" }),
+      update({ ...root, messageId: "om_forged", threadId: "dm-root:om_start:oc_private" }),
+      update({ ...root, messageId: "om_guest", senderOpenId: "ou_guest" })
+    ], options());
+    expect(result.ownerClaimProviderUserId).toBe("ou_owner");
+    expect(result.events).toMatchObject([
+      { messageId: "om_start", feishuDirectRoot: "dm-root:om_start:oc_private", address: { providerThreadId: null } },
+      { messageId: "om_next", feishuDirectRoot: "dm-root:om_start:oc_private", address: { providerThreadId: "omt_thread" } },
+      { messageId: "om_quote", address: { providerThreadId: null } }
+    ]);
+    expect(result.events[2]).not.toHaveProperty("feishuDirectRoot");
+  });
+
   it("lets the first direct sender claim ownership and rejects later strangers without retaining their text", () => {
     const result = normalizeFeishuUpdates([
       update(message({ messageId: "m-owner", senderOpenId: "ou_owner", text: "hello" })),

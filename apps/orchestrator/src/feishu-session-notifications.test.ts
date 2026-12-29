@@ -285,6 +285,7 @@ function directOwnerReplyEvent(input: {
 
 async function createNotificationFixture(options: {
   readonly sessionNotifications?: boolean;
+  readonly directTopics?: boolean;
   readonly initiallyFocused?: boolean;
 } = {}) {
   let focused = options.initiallyFocused ?? false;
@@ -339,6 +340,7 @@ async function createNotificationFixture(options: {
   const config: FeishuMessagingConfiguration = {
     ...DEFAULT_FEISHU_MESSAGING_CONFIGURATION,
     appId: "cli_notify_app",
+    directTopics: options.directTopics ?? false,
     lifecycleAnnouncements: false,
     sessionNotifications: options.sessionNotifications ?? true
   };
@@ -397,6 +399,21 @@ async function createNotificationFixture(options: {
 }
 
 describe("D3-D2 Feishu unfocused DM notifications and isolated notification origins", () => {
+  it("keeps Feishu notification topics out of command takeover and private topic creation", async () => {
+    const fx = await createNotificationFixture({ sessionNotifications: true, directTopics: true, initiallyFocused: false });
+    fx.host.enqueueInput({ operationId: "private-origin", connection: fx.clientConnection, sessionId: fx.sessionId,
+      prompt: { text: "Summarize", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await vi.waitFor(() => expect(fx.transport.sentText).toHaveLength(1), { timeout: 5000 });
+    const notification = fx.transport.sentText[0]!;
+    fx.transport.pushInbound({ events: [directOwnerReplyEvent({ requestId: "feishu:command", messageId: "om_command",
+      text: "/ctr " + fx.sessionId, replyToMessageId: notification.messageId, threadId: "omt_notice" })],
+      ignored: [], groupObservations: [], interactionReplyCandidates: [], ownerClaimProviderUserId: null });
+    await vi.waitFor(() => expect(fx.transport.sentText[1]?.text).toContain("main direct chat"), { timeout: 5000 });
+    expect(fx.transport.sentText[1]?.address.providerThreadId).toBe("omt_notice");
+    expect(fx.adapter.received).toHaveLength(1);
+    expect(fx.store.listMessagingConversations()).toEqual([]);
+  });
+
   it("notifies unfocused local task completion in isolated origins, routes a single reply turn back without binding messaging_conversations, and keeps later local turns local", async () => {
     const fx = await createNotificationFixture({ sessionNotifications: true, initiallyFocused: false });
     fx.adapter.nextReplyText = "Build artifacts verified.";

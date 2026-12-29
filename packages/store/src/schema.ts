@@ -1738,6 +1738,7 @@ CREATE TABLE messaging_inbound_requests (
         connection_id TEXT NOT NULL REFERENCES messaging_channels(id) ON DELETE RESTRICT,
         channel_generation INTEGER NOT NULL CHECK (channel_generation >= 1),
         conversation_id TEXT REFERENCES messaging_conversations(id) ON DELETE RESTRICT,
+        reply_conversation_id TEXT REFERENCES messaging_conversations(id) ON DELETE RESTRICT,
         provider_message_id TEXT CHECK (
           provider_message_id IS NULL OR (
             length(provider_message_id) BETWEEN 1 AND 512 AND instr(provider_message_id, char(0)) = 0

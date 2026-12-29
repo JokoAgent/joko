@@ -28006,7 +28006,8 @@ function mapFeishuMessagingConfiguration(
     replyQuoteGroup,
     groupActivation,
     groupPermissionMode,
-    sessionNotifications: value.sessionNotifications === true
+    sessionNotifications: value.sessionNotifications === true,
+    directTopics: value.directTopics
   };
 }
 
@@ -28042,7 +28043,8 @@ function protoFeishuMessagingConfiguration(
     groupPermissionMode: value.groupPermissionMode === "ask"
       ? ProtoPermissionMode.ASK
       : ProtoPermissionMode.BYPASS_PERMISSIONS,
-    sessionNotifications: value.sessionNotifications === true
+    sessionNotifications: value.sessionNotifications === true,
+    directTopics: value.directTopics
   };
 }
 

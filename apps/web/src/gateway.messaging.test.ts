@@ -140,7 +140,8 @@ describe("Messaging gateway", () => {
             groupActivation: { oc_primary: "mention", oc_muted: "disabled" },
             topicVideoChats: ["oc_primary"],
             groupPermissionMode: "bypassPermissions",
-            sessionNotifications: false
+            sessionNotifications: false,
+            directTopics: true
           },
           lastConnectedAt: 7_250
         }),
@@ -209,7 +210,8 @@ describe("Messaging gateway", () => {
       groupActivation: { oc_new: "always" as const },
       topicVideoChats: ["oc_new"],
       groupPermissionMode: "ask" as const,
-      sessionNotifications: true
+      sessionNotifications: true,
+      directTopics: true
     };
     await fixture.gateway.createFeishuMessagingConnection("lark", feishuConfiguration, signal);
     await fixture.gateway.createWeComMessagingConnection({ botId: " bot_new " }, signal);
@@ -329,6 +331,7 @@ describe("Messaging gateway", () => {
       channel: MessagingChannel.LARK,
       feishuConfiguration: {
         appId: "cli_new",
+        directTopics: true,
         lifecycleAnnouncements: false,
         emojiReactions: FeishuEmojiReactions.EXPRESSIVE,
         replyQuoteDm: FeishuReplyQuoteMode.FIRST,
@@ -406,6 +409,7 @@ describe("Messaging gateway", () => {
       expectedGeneration: 6n,
       configuration: {
         appId: "cli_new",
+        directTopics: true,
         lifecycleAnnouncements: false,
         emojiReactions: FeishuEmojiReactions.EXPRESSIVE,
         replyQuoteDm: FeishuReplyQuoteMode.FIRST,
@@ -819,6 +823,7 @@ function feishuConnection(channel = MessagingChannel.FEISHU) {
     providerUsername: lark ? "Lark bot" : "Feishu bot",
     feishuConfiguration: {
       appId: lark ? "cli_lark" : "cli_feishu",
+      directTopics: !lark,
       lifecycleAnnouncements: true,
       emojiReactions: FeishuEmojiReactions.MINIMAL,
       replyQuoteDm: FeishuReplyQuoteMode.OFF,

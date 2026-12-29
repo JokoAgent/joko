@@ -520,7 +520,8 @@ describe("Messaging settings", () => {
       replyQuoteGroup: "all",
       groupActivation: {},
       groupPermissionMode: "ask",
-      sessionNotifications: false
+      sessionNotifications: false,
+      directTopics: false
     });
 
     const credentialDialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
@@ -822,6 +823,7 @@ describe("Messaging settings", () => {
       ownerProviderUserId: `ou_${channel}_owner`,
       feishuConfiguration: {
         appId: `cli_${channel}`,
+        directTopics: false,
         lifecycleAnnouncements: true,
         emojiReactions: "minimal",
         replyQuoteDm: "off",
@@ -858,6 +860,10 @@ describe("Messaging settings", () => {
     const checkboxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
     const lifecycle = required(checkboxes[0]);
     const sessionNotifications = required(checkboxes[1]);
+    const topics = required(dialog.querySelector<HTMLButtonElement>('[aria-label="Separate topics for direct messages"]'));
+    expect(topics.getAttribute("aria-checked")).toBe("false");
+    await act(async () => topics.click());
+    expect(topics.getAttribute("aria-checked")).toBe("true");
     await act(async () => lifecycle.click());
     await act(async () => sessionNotifications.click());
     const selects = [...dialog.querySelectorAll<HTMLSelectElement>("select")];
@@ -883,7 +889,8 @@ describe("Messaging settings", () => {
       groupActivation: { oc_primary: "always", oc_muted: "disabled" },
       topicVideoChats: ["oc_primary"],
       groupPermissionMode: "bypassPermissions",
-      sessionNotifications: true
+      sessionNotifications: true,
+      directTopics: true
     });
     expect(update).toHaveBeenNthCalledWith(2, `${channel}-one`, 11n, 6n, update.mock.calls[0]![3]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -1192,6 +1199,7 @@ function feishuConnection(overrides: Partial<MessagingConnectionView> = {}): Mes
     providerUsername: "Feishu bot",
     feishuConfiguration: {
       appId: "cli_feishu",
+      directTopics: false,
       lifecycleAnnouncements: true,
       emojiReactions: "minimal",
       replyQuoteDm: "off",

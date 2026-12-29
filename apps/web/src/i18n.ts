@@ -8140,6 +8140,8 @@ const en = {
   ,"messaging.discordLifecycleBody": "DM the owner when you manually enable, reconnect or disable Discord. Automatic restarts stay silent. Linking and unlinking send separate confirmations."
   ,"messaging.lifecycleAnnouncementsBody": "Post online, offline, and recovery notices to the owner conversation when a route is available."
   ,"messaging.feishuSessionNotifications": "Unfocused task notifications"
+  ,"messaging.feishuDirectTopics": "Separate topics for direct messages"
+  ,"messaging.feishuDirectTopicsBody": "Start a new topic for each new direct message. Reply in a topic to continue its task, even after turning this off."
   ,"messaging.feishuSessionNotificationsBody": "Send a private DM when a local task finishes, fails, or needs input while Joko is unfocused. Replying routes one turn back to that task without binding it."
   ,"messaging.emojiReactions": "Acknowledgement reactions"
   ,"messaging.reactionsMinimal": "Minimal"
@@ -14186,6 +14188,8 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.discordLifecycleBody": "手动启用、重连或停用 Discord 时私信所有者。自动重启保持静默。绑定和解绑会单独发送确认。",
     "messaging.lifecycleAnnouncementsBody": "存在可用路由时，在所有者会话中发布上线、离线和恢复通知。",
     "messaging.feishuSessionNotifications": "非聚焦任务通知",
+    "messaging.feishuDirectTopics": "私聊消息单独开话题",
+    "messaging.feishuDirectTopicsBody": "每条新私聊消息都会开启独立话题。在话题内回复可继续原任务，关闭后已有话题仍可继续。",
     "messaging.feishuSessionNotificationsBody": "Joko 未处于前台时，在本地任务完成、失败或等待输入时发送私聊通知；回复该通知仅将单轮消息路由回原任务，不会长期绑定会话。",
     "messaging.emojiReactions": "确认反应",
     "messaging.reactionsMinimal": "精简",

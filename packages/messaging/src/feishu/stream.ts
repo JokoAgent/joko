@@ -1,7 +1,7 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 
 import { MessagingTransportError } from "../types.js";
-import { requiredFeishuIdentifier } from "./codec.js";
+import { FEISHU_DIRECT_ROOT_PREFIX, feishuDirectRoot, requiredFeishuIdentifier } from "./codec.js";
 import { feishuContentProtected } from "./content.js";
 import { readTaskSubmission } from "./task-card.js";
 import type {
@@ -302,6 +302,8 @@ function parseCardAction(
   if (providerConversationId === undefined || (rawThread !== null && parsedThreadId === undefined)
     || (conversationKind !== "direct" && conversationKind !== "group")) return null;
   const providerThreadId = parsedThreadId ?? null;
+  if (providerThreadId?.startsWith(FEISHU_DIRECT_ROOT_PREFIX)
+    && (conversationKind !== "direct" || providerConversationId !== operatorOpenId || feishuDirectRoot(providerThreadId)?.chatId !== chatId)) return null;
   return {
     callbackId: `card:${messageId}:${operatorOpenId}:${actionId}`,
     messageId,

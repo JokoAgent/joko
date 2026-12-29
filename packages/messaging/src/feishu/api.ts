@@ -13,7 +13,7 @@ import {
 } from "../types.js";
 import { feishuContentProtected, parseFeishuContent } from "./content.js";
 import { taskCardElements, type FeishuTaskControls } from "./task-card.js";
-import { feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
+import { FEISHU_DIRECT_ROOT_PREFIX, feishuDirectRoot, feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
 import type { FeishuHistoryMessage, FeishuService } from "./model.js";
 import { buildFeishuMarkdownCard, FEISHU_CARD_REQUEST_MAXIMUM_BYTES } from './cards.js';
 
@@ -504,8 +504,12 @@ export class FeishuApi implements FeishuApiPort {
     observeChat?: (chatId: string) => void
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
+    const root = feishuDirectRoot(address.providerThreadId);
+    if (address.providerThreadId?.startsWith(FEISHU_DIRECT_ROOT_PREFIX) && (!root || address.conversationKind !== "direct")) {
+      throw providerRejected("Invalid Feishu private topic.");
+    }
     if (assertCurrent && address.conversationKind === "group") await this.#verifyMembership(address, signal, assertCurrent);
-    const replyTarget = replyToMessageId ?? (address.providerThreadId === null
+    const replyTarget = root?.messageId ?? replyToMessageId ?? (address.providerThreadId === null
       ? undefined
       : await this.#read(() => this.#resolveThreadAnchor(address, signal, assertCurrent !== undefined)));
     assertCurrent?.();
@@ -524,12 +528,12 @@ export class FeishuApi implements FeishuApiPort {
       const messageId = response.data?.message_id;
       if (typeof messageId !== "string" || !messageId.trim()) throw unconfirmedDelivery("Feishu delivery returned no message identity.");
       const returnedThreadId = response.data?.thread_id?.trim();
-      if (address.providerThreadId !== null && returnedThreadId && returnedThreadId !== address.providerThreadId) {
+      if (!root && address.providerThreadId !== null && returnedThreadId && returnedThreadId !== address.providerThreadId) {
         throw unconfirmedDelivery("Feishu topic delivery landed in a different topic.");
       }
       const returnedChatId = response.data?.chat_id?.trim();
       if (returnedChatId) observeChat?.(returnedChatId);
-      if (address.conversationKind === "group" && returnedChatId && returnedChatId !== address.providerConversationId) {
+      if (returnedChatId && (root ? returnedChatId !== root.chatId : address.conversationKind === "group" && returnedChatId !== address.providerConversationId)) {
         throw unconfirmedDelivery("Feishu delivery landed in a different conversation.");
       }
       return requiredFeishuIdentifier(messageId, "message");

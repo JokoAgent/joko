@@ -5602,6 +5602,7 @@ export interface FeishuMessagingConfigurationView {
   readonly topicVideoChats?: readonly string[];
   readonly groupPermissionMode: "ask" | "bypassPermissions";
   readonly sessionNotifications?: boolean;
+  readonly directTopics: boolean;
 }
 
 export interface WeComMessagingConfigurationView {
