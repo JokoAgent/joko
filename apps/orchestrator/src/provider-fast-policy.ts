@@ -7,6 +7,7 @@ import type { OperationalStore, ProviderGroupStore } from "@joko/store";
 type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
 type ReadStore = Pick<OperationalStore, "findSetting">;
 type GroupPolicies = Pick<ProviderGroupStore, "snapshot" | "binding">;
+type Speed = boolean | "ultrafast";
 const key = "settings.provider_fast_policy";
 export function providerFastPolicyRevision(store: ReadStore) {
   return store.findSetting("service", "orchestrator", key)?.revision ?? 0n;
@@ -56,6 +57,36 @@ export function subscriptionSpeedCatalog(store: ReadStore, backend: BackendDescr
     .filter(providerId => !subscriptionFastAllowed(store, backend, providerId, groups, sessionId)));
   return !restricted.size ? models : models.map(model => restricted.has(model.providerId)
     ? { ...model, supportsFastMode: false, supportsUltrafastMode: false } : model);
+}
+
+/** Keep the caller's choice separate from the speed confirmed by this native session or relay. */
+export class HostedFastMode {
+  #applied?: Speed;
+  #writing = false;
+  constructor(private requested: Speed) {}
+
+  open(allowed: () => boolean): Speed {
+    return this.#applied = this.requested && allowed() ? this.requested : false;
+  }
+  async sync(allowed: () => boolean, write: (speed: Speed) => Promise<unknown>, request?: Speed): Promise<void> {
+    if (this.#writing) throw new Error("A Fast Mode change is still pending.");
+    const choice = request ?? this.requested;
+    const next = choice && allowed() ? choice : false;
+    // Explicit user actions keep their own native call receipt, even when clamped.
+    if (request === undefined && this.#applied === next) return;
+    this.#writing = true;
+    this.#applied = undefined;
+    try {
+      await write(next);
+      this.#applied = next;
+      this.requested = choice;
+    } finally { this.#writing = false; }
+  }
+  assertCurrent(allowed: () => boolean): void {
+    if (this.#writing || this.#applied === undefined || this.#applied && !allowed()) {
+      throw new Error("The subscription Fast Mode policy changed before dispatch.");
+    }
+  }
 }
 
 export function portableProviderFastPolicies(store: ReadStore, backends: readonly BackendDescriptor[]) {

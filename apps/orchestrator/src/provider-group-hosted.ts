@@ -4,6 +4,7 @@ import { JokoError, type NativeSessionState, type UsageSnapshot } from "@joko/co
 import type { ProviderGroupHostedBinding, ProviderGroupMember } from "@joko/store";
 import type { HostedAgentEndpointPort, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
 import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
+import { HostedFastMode, subscriptionFastAllowed } from "./provider-fast-policy.js";
 import { belowQuotaReserve } from "./provider-group-quota.js";
 import { HostedTurnUsage } from "./hosted-turn-usage.js";
 import { HostedAgentHostError, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
@@ -46,6 +47,7 @@ interface InferenceEntry {
   assertCurrent(): void; member?: ProviderGroupMember; ended?: number;
 }
 interface Entry {
+  readonly speed: HostedFastMode;
   readonly application?: ReturnType<typeof captureLocalApplicationRoute>;
   privatePoller?: HostedAgentPoller;
   readonly principal: HostedAgentPrincipal; readonly input: HostedAgentOpen; readonly digest: string; readonly scope: string;
@@ -185,6 +187,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     let entry!: Entry;
     const exchange = new HostedAgentExchange({ assertCurrent: () => { this.#assert(principal); if (entry) this.#assertEntry(entry); }, onOverflow: () => { if (entry) void this.#close(entry).catch(() => {}); } });
     entry = { principal, input: structuredClone(input), scope, digest, lifetime, virtualRoot, exchange, startupComplete: false, calls: new Map(), touched: this.#now(),
+      speed: new HostedFastMode(input.fastMode),
       ...(application ? { application } : {}),
       opening: Promise.resolve().then(() => this.#open(entry, retained)).catch(error => { exchange.finish(); throw error; }) };
     this.#entries.set(key, entry); exchange.onOutput(() => this.#notify()); void entry.opening.catch(() => {});
@@ -212,6 +215,16 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       const reserve = () => this.options.effectiveReserve?.(entry.principal, entry.input, controller);
       const reservePercent = command.kind === "send" ? reserve() : undefined;
       if (usesHostedModel(command)) this.#assertBudget(entry.principal, entry.input, command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
+      const allowFast = () => this.#fastAllowed(entry);
+      const setFast = (enabled: boolean | "ultrafast") => entry.capture!.client.call(runId,
+        command.kind === "set_fast" ? callId : randomUUID(), { kind: "set_fast", enabled }, entry.lifetime.signal);
+      if (command.kind === "set_fast") {
+        if (entry.turn || entry.modelChanging) throw new HostedAgentHostError("CONFLICT");
+        this.#liveMember(entry); entry.capture!.assertCurrent();
+        await entry.speed.sync(allowFast, setFast, command.enabled);
+        this.#assertEntry(entry, principal); this.#liveMember(entry);
+        return null;
+      }
       if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
         if (!entry.turn || entry.acceptedTurn !== entry.turn) throw new HostedAgentHostError("CONFLICT");
         this.#liveMember(entry);
@@ -224,8 +237,12 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); this.#liveMember(entry);
+        if (entry.turn || entry.modelChanging) throw new HostedAgentHostError("CONFLICT");
+        await entry.speed.sync(allowFast, setFast);
+        this.#assertEntry(entry, principal); this.#liveMember(entry); entry.capture!.assertCurrent();
+        entry.speed.assertCurrent(allowFast);
         if (reserve() !== reservePercent) throw closedFailure("The selected Provider group member is unavailable.");
-        if (entry.turn) throw new HostedAgentHostError("CONFLICT");
+        if (entry.turn || entry.modelChanging) throw new HostedAgentHostError("CONFLICT");
         entry.lastUsage = undefined;
         this.#assertBudget(entry.principal, entry.input, entry.binding!.outerModelId);
         dispatchedTurn = entry.turn = entry.input.localApplicationTools ? hash([principal.id, entry.input.runId, callId]) : hash([entry.input.runId, callId]);
@@ -446,6 +463,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     await allClosed([...this.#entries.values()].map(entry => this.#close(entry)));
     await Promise.all([...this.#pools.values()].map(pool => pool.close())); this.#pools.clear(); for (const entry of this.#entries.values()) entry.exchange.close(); this.#entries.clear(); this.#offers.clear();
   }
+  #fastAllowed(entry: Entry): boolean {
+    const groups = this.options.runtime.store, { backendId, providerId } = entry.input;
+    return subscriptionFastAllowed(groups.store, groups.store.getBackend(backendId).descriptor, providerId, groups);
+  }
   async #open(entry: Entry, retained: ProviderGroupHostedBinding | undefined): Promise<void> {
     const runtime = this.options.runtime, sessionId = this.#session(entry), group = { backendId: entry.input.backendId, providerId: entry.input.providerId };
     if (retained && !["ready", "closed"].includes(retained.phase)) throw unknown();
@@ -478,7 +499,8 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           const reservePercent = this.options.effectiveReserve?.(entry.principal, group, entry.input.controllerReservePercent);
           const prepared = entry.principal.trust === "owner" ? runtime.router.takeRemoteSelection(entry.principal.deviceId, entry.input.sessionId, entry.input, entry.lifetime.signal, reservePercent) : undefined;
           assignment = prepared
-            ?? await runtime.router.pick({ sessionId, group, profile: { backendId: group.backendId, providerId: group.providerId, modelId: entry.input.modelId, fastMode: entry.input.fastMode,
+            ?? await runtime.router.pick({ sessionId, group, profile: { backendId: group.backendId, providerId: group.providerId, modelId: entry.input.modelId,
+            fastMode: entry.input.fastMode && this.#fastAllowed(entry) ? entry.input.fastMode : false,
             ...(entry.input.effort === undefined ? {} : { effort: entry.input.effort }) }, agentKind: source.agentKind, modelId: entry.input.modelId, logicalModelId: entry.input.modelId,
             ownTask: false, reservePercent, ...(entry.principal.providerGrant?.recipient ? { recipient: entry.principal.providerGrant.recipient } : {}), exclude: failures, fresh: failures.size > 0 }, entry.lifetime.signal);
         } catch (error) {
@@ -515,6 +537,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const reservePercent = entry.principal.trust === "owner" ? this.options.effectiveReserve?.(entry.principal, group, controller) : undefined;
         const nativeSessionId = entry.application ? hash([entry.scope, member.key]) : hash([entry.input.nativeSessionId, member.key]);
         const opened = await entry.capture.client.open({ ...original, backendId: member.nativeBackendId, providerId: member.providerId, modelId: binding.modelId,
+          fastMode: entry.speed.open(() => this.#fastAllowed(entry)),
           ...(reservePercent ? { controllerReservePercent: reservePercent } : {}),
           nativeSessionId, start: retained ? "resume" : "create", groupSwitch: undefined }, entry.lifetime.signal);
         entry.actualRoot = opened.virtualRoot; this.#pump(entry);

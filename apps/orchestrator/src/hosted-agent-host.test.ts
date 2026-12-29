@@ -109,6 +109,47 @@ it("keeps the recipient's shared context bound to the granted route through refr
   }
 });
 
+it("rechecks the executing subscription's Fast permission before every hosted prompt and after a delayed setter", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-hosted-speed-")), database = new OperationalStore(":memory:");
+  let allowed = false, speed: boolean | "ultrafast" = false, failDuringChange = false;
+  const delivered: (boolean | "ultrafast")[] = [];
+  const adapter = { id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
+    createSession: async input => { speed = input.fastMode; return { opaqueRef: "speed", nativeSessionId: "speed", generation: 1 }; },
+    setFastMode: async value => { speed = value; if (failDuringChange) { await Promise.resolve(); allowed = false; } },
+    send: async (_input, context) => { delivered.push(speed); await context.emit({ type: "done", outcome: "completed" }); },
+    dispose: async () => {} } satisfies Partial<BackendAdapter>;
+  let run: NativeRun | undefined;
+  try {
+    run = await NativeRun.create({ root, runId: "speed-host", nativeSessionId: "speed-alias", start: "create",
+      store: new HostedAgentStore(database), slots: new HostedAgentSessionSlots(),
+      source: { authorityId: "owner", deviceId: "source", sessionId: "task", targetId: "workspace", generation: 1 },
+      trust: "owner", backendId: "native", providerId: "provider", modelId: "model", modelIds: ["model"], permissionMode: "ask", fastMode: "ultrafast",
+      workspace: { platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false }, artifactCapacityBytes: 1024,
+      allowFast: (providerId: string) => providerId === "provider" && allowed,
+      assertCurrent: () => {}, assertModelAllowed: () => {}, createAdapter: () => adapter as unknown as BackendAdapter });
+    const prompt = (id: string) => run!.call(id, { kind: "send", durableFence: false, input: { text: id, images: [], files: [], mentions: [], disposition: "prompt" } });
+    expect(speed).toBe(false);
+    await prompt("disabled");
+    allowed = true;
+    await prompt("restored");
+    allowed = false;
+    await run.call("explicit", { kind: "set_fast", enabled: true });
+    expect(speed).toBe(false);
+    await prompt("disabled-again");
+    allowed = true; failDuringChange = true;
+    await expect(prompt("raced")).rejects.toThrow(/Fast/);
+    failDuringChange = false;
+    await expect(prompt("raced")).rejects.toThrow(/Fast/);
+    await prompt("retry");
+    allowed = true;
+    await prompt("explicit-restored");
+    expect(delivered).toEqual([false, "ultrafast", false, false, true]);
+  } finally {
+    await run?.close(); run?.disposeExchange(); database.close();
+    if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("preserves the original sharing usage turn through steer and queued follow-up without inventing missing usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-hosted-usage-turn-")), database = new OperationalStore(":memory:");
   const store = new HostedAgentStore(database), contexts = new Map<string, AdapterContext>();

@@ -142,6 +142,41 @@ const receipt = (operationId: string, inputTokens: number): HostedAgentFrame["pa
       nativeEntryId: "", parentEntryId: "", contentIndex: 0 } } } }
 });
 
+it("clamps the original group's Fast choice at guest open, explicit changes and relay dispatch", async () => {
+  const f = fixture();
+  const remote = f.sources[1]!, model = { ...remote.models[0]!, supportsFastMode: true, supportsUltrafastMode: true };
+  f.sources[1] = { ...remote, models: [model] };
+  const key = { backendId: "anchor", providerId: "provider" };
+  f.groups.store.upsertBackend({ id: "anchor", adapterKind: "pi", instanceGeneration: 1, displayName: "Anchor", version: "test",
+    health: "healthy", installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [model], tools: [], diagnostics: [],
+    providers: [{ providerId: "provider", displayName: "Primary", api: model.api, authenticationState: "authenticated", accessKind: "subscription",
+      accessProduct: "ChatGPT", loginMethods: [], supportsLogin: false, supportsLogout: false, supportsModelRefresh: false, supportsRefresh: false }] });
+  const configure = (allowFast: boolean) => {
+    const snapshot = f.groups.snapshot(key);
+    f.groups.update(key, { ...snapshot.config!, allowFast }, snapshot.revision);
+  };
+  const invoke = f.called.getMockImplementation()!;
+  f.called.mockImplementation(async (runId, id, command, signal) =>
+    command.kind === "set_fast" ? null : invoke(runId, id, command, signal));
+  configure(false);
+  await f.endpoint.begin(f.principal, { ...f.input, fastMode: "ultrafast" });
+  const call = (id: string, command: HostedAgentCall) => f.endpoint.call(f.principal, f.input.runId, id, command);
+  await call("ready", { kind: "state" });
+  expect(f.opened.mock.calls[0]?.[0]).toMatchObject({ backendId: "native-remote", fastMode: false });
+  await call("explicit", { kind: "set_fast", enabled: true });
+  expect(f.called.mock.calls.at(-1)?.[2]).toEqual({ kind: "set_fast", enabled: false });
+  configure(true);
+  const prompt = { kind: "send", durableFence: false, input: { text: "Group message", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+  await call("allowed", prompt);
+  await call("allowed", prompt);
+  expect(f.called.mock.calls.map(row => row[2]).filter(command => command.kind !== "state")).toEqual([
+    { kind: "set_fast", enabled: false }, { kind: "set_fast", enabled: true }, prompt
+  ]);
+  f.revoke();
+  await expect(call("revoked", { kind: "set_fast", enabled: "ultrafast" })).rejects.toThrow();
+  expect(f.called.mock.calls.filter(row => row[2].kind === "set_fast")).toHaveLength(2);
+});
+
 it("settles the shared selection and the actual group model against one native turn", async () => {
   const f = fixture();
   const remote = f.sources[1]!;

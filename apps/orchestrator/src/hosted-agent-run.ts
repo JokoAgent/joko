@@ -8,6 +8,7 @@ import { assertManagedSubagentHostedToolScope, managedSubagentRunRoot, type PiHo
 import type { HostedAgentStore, HostedNativeSessionOwner, HostedNativeProviderGrantOwner } from "@joko/store";
 import { HostedAgentArtifacts } from "./hosted-agent-artifacts.js";
 import { HostedTurnUsage } from "./hosted-turn-usage.js";
+import { HostedFastMode } from "./provider-fast-policy.js";
 import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentSessionSlots, type HostedAgentSlot } from "./hosted-agent-limits.js";
 import { createHostedAgentToolChannel, type HostedAgentToolChannel } from "./hosted-agent-tool-channel.js";
@@ -52,6 +53,7 @@ export interface HostedAgentRunOptions {
   readonly modelIds: readonly string[];
   readonly permissionMode: PermissionMode;
   readonly fastMode: boolean | "ultrafast";
+  readonly allowFast?: (providerId: string) => boolean;
   readonly effort?: string;
   readonly workspace: Omit<HostedExecution["workspace"], "root" | "additionalRoots">;
   readonly artifactCapacityBytes: number;
@@ -106,6 +108,7 @@ export class HostedAgentRun {
   readonly id: string;
   readonly exchange: HostedAgentExchange;
   readonly #options: HostedAgentRunOptions;
+  readonly #speed: HostedFastMode;
   readonly #lifetime = new AbortController();
   readonly #slot: HostedAgentSlot;
   readonly #owner: HostedNativeSessionOwner;
@@ -170,6 +173,7 @@ export class HostedAgentRun {
     options.assertCurrent(); options.assertModelAllowed(options.providerId, options.modelId);
     if (options.trust === "guest" && !options.modelIds.includes(options.modelId)) throw new Error("Shared Agent model is unavailable.");
     this.#options = options;
+    this.#speed = new HostedFastMode(options.fastMode);
     this.#owner = { authorityId: options.source.authorityId, deviceId: options.source.deviceId, sessionId: options.source.sessionId,
       targetId: options.source.targetId, nativeSessionId: options.nativeSessionId, backendId: options.backendId, trust: options.trust,
       ...(options.providerCleanup ? { providerGrant: options.providerCleanup } : {}) };
@@ -312,7 +316,8 @@ export class HostedAgentRun {
         storeArtifact: (path, options) => this.#artifacts!.store(path, this.#lifetime.signal, options, this.#options.runId) };
       const creation: CreateNativeSessionInput = { target, providerId: this.#options.providerId, modelId: this.#options.modelId,
         ...(this.#options.name === undefined ? {} : { name: this.#options.name }),
-        permissionMode: this.#options.permissionMode, fastMode: this.#options.fastMode, ...(this.#options.effort ? { effort: this.#options.effort } : {}) };
+        permissionMode: this.#options.permissionMode, fastMode: this.#speed.open(() => this.#fastAllowed(this.#options.providerId)),
+        ...(this.#options.effort ? { effort: this.#options.effort } : {}) };
       if (pendingNavigation) {
         const lifecycle = this.#navigation.lifecycle(this.#context.sessionId, target);
         const owned = await this.#adapter.ownsNativeSessionDerivationLifecycle?.(lifecycle) === true;
@@ -342,7 +347,8 @@ export class HostedAgentRun {
         }
         if (!this.#persistentReadOnly) {
           if (this.#options.effort !== undefined && resumed.effort !== this.#options.effort) await this.#adapter.setEffort(this.#options.effort, this.#context);
-          if (resumed.fastMode !== this.#options.fastMode) await this.#adapter.setFastMode(this.#options.fastMode, this.#context);
+          const speed = this.#speed.open(() => this.#fastAllowed(this.#options.providerId));
+          if (resumed.fastMode !== speed) await this.#adapter.setFastMode(speed, this.#context);
           if (resumed.permissionMode !== this.#options.permissionMode) await this.#adapter.setPermissionMode(this.#options.permissionMode, this.#context);
         } else if (resumed.permissionMode !== "ask" || resumed.fastMode !== false) throw new Error("The native Side Chat did not confirm its immutable read-only launch profile.");
       } else this.#binding = await this.#adapter.createSession(creation, this.#context);
@@ -688,7 +694,12 @@ export class HostedAgentRun {
         await adapter.setEffort(command.effort, context);
         return null;
       }
-      case "set_fast": await adapter.setFastMode(command.enabled, context); return null;
+      case "set_fast": {
+        if (this.#activeProvider || this.#inputOperationId) throw new Error("Cannot change Fast Mode during a native turn.");
+        await this.#speed.sync(() => this.#fastAllowed(context.modelSelection!.providerId), value => adapter.setFastMode(value, context), command.enabled);
+        this.#assertCurrent();
+        return null;
+      }
       case "set_permission": await adapter.setPermissionMode(command.mode, context); return null;
       case "set_plan": await adapter.setPlanMode(command.enabled, context); return null;
       case "set_name": await adapter.setName(command.name, context); return null;
@@ -856,7 +867,8 @@ export class HostedAgentRun {
         || resumed.binding.generation !== binding.generation || resumed.streaming || resumed.providerId !== selection.providerId
         || resumed.modelId !== selection.modelId || resumed.permissionMode !== "ask") throw new Error("The original application context was not confirmed.");
       if (state.effort && state.effort !== resumed.effort) await adapter.setEffort(state.effort, next);
-      if (state.fastMode !== undefined && state.fastMode !== resumed.fastMode) await adapter.setFastMode(state.fastMode, next);
+      const speed = this.#speed.open(() => this.#fastAllowed(selection.providerId));
+      if (speed !== resumed.fastMode) await adapter.setFastMode(speed, next);
       this.#assertCurrent();
       this.#context = next;
       this.#pendingInstructions = undefined;
@@ -864,6 +876,9 @@ export class HostedAgentRun {
       if (closing) this.#ready = false;
       throw error;
     } finally { this.#navigating = false; }
+  }
+  #fastAllowed(providerId: string): boolean {
+    return this.#options.allowFast?.(providerId) !== false;
   }
   async #send(id: string, command: Extract<HostedAgentCall, { kind: "send" }>, context: AdapterContext): Promise<null> {
     const adapter = this.#adapter!, selection = context.modelSelection!;
@@ -891,6 +906,12 @@ export class HostedAgentRun {
     assertDispatchCurrent();
     const checkReserve = await this.#options.readReserve?.(selection, controller, context.signal);
     assertDispatchCurrent(); checkReserve?.();
+    const allowFast = () => this.#fastAllowed(selection.providerId);
+    if (disposition === "prompt") {
+      await this.#speed.sync(allowFast, speed => adapter.setFastMode(speed, context));
+      assertDispatchCurrent(); checkReserve?.();
+    }
+    if (disposition !== "steer") this.#speed.assertCurrent(allowFast);
     if (this.#options.usage && !this.#usageTurn && !this.#activeProvider && disposition === "prompt") {
       const state = await adapter.inspectSession(this.#binding!, context);
       assertDispatchCurrent(); checkReserve?.();
@@ -945,6 +966,7 @@ export class HostedAgentRun {
         }
       }
       checkReserve?.();
+      if (disposition !== "steer") this.#speed.assertCurrent(allowFast);
       await this.#inputBlobs.run(blobs, async () => {
         if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(prompt, context,
           preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));

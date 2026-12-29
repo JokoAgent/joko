@@ -9,6 +9,7 @@ import type { ConnectionManager } from "./connection-manager.js";
 import { HostedAgentHost, HostedAgentHostError, type HostedAgentHostOptions, type HostedAgentPrincipal, type HostedAgentOpen } from "./hosted-agent-host.js";
 import { HostedAgentSessionSlots } from "./hosted-agent-limits.js";
 import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
+import { subscriptionFastAllowed, subscriptionSpeedCatalog } from "./provider-fast-policy.js";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { HostedGuestRetention } from "./hosted-agent-guest-retention.js";
 import type { HostedAgentConnectOptions, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
@@ -204,7 +205,7 @@ export class HostedAgentRuntime {
       const catalog = create(contract.GetHostedAgentCatalogResponseSchema, { format: HOSTED_AGENT_WIRE_FORMAT,
         remoteControlEnabled: snapshot.value.remoteControlEnabled,
         backends: [...this.#factories.values()].map(factory => {
-          const models = factory.models();
+          const models = this.#speedCatalog(factory.backendId, factory.models());
           const subscriptions = new Set(factory.subscriptionProviderIds?.());
           return { backendId: factory.backendId, instanceGeneration: BigInt(this.#options.store.getBackend(factory.backendId).descriptor.instanceGeneration), displayName: factory.displayName ?? factory.backendId, nativeAdapterKind: factory.describe?.().adapterKind ?? "", nodeId: this.#options.nodeId ?? "", maxRuns: this.settings.limits().perDevice,
             capabilities: [...(factory.capabilities?.().values() ?? [])].map(toProtoCapability), version: factory.version?.() ?? "",
@@ -246,7 +247,7 @@ export class HostedAgentRuntime {
         if (!principal.localApplication || principal.trust !== "guest") throw new HostedAgentHostError("ACCESS_DENIED");
         const backends = [...this.#factories.values()].flatMap(factory => {
           if ((factory.ordinaryTasksOnly && factory.hostToolsOnly?.() !== true) || factory.isolatedGuests?.() !== true) return [];
-          const models = factory.models();
+          const models = this.#speedCatalog(factory.backendId, factory.models());
           const providers = factory.providerIds().flatMap(providerId => {
             const matching = models.filter(model => model.providerId === providerId);
             if (!matching.length) return [];
@@ -348,7 +349,7 @@ export class HostedAgentRuntime {
     assertCurrent(); const available = factory.models().filter(model => model.providerId === providerId);
     if (!available.length) throw new HostedAgentHostError("UNAVAILABLE");
     const allowed = modelFilter(this.settings.modelIds(backendId, providerId));
-    const models = available.filter(model => allowed(model.modelId));
+    const models = this.#speedCatalog(backendId, available.filter(model => allowed(model.modelId)));
     const descriptor = factory.describe?.(), provider = descriptor?.providers?.find(item => item.providerId === providerId);
     const catalog = create(contract.HostedAgentBackendCatalogSchema, { backendId, instanceGeneration: BigInt(this.#options.store.getBackend(backendId).descriptor.instanceGeneration), displayName: factory.displayName ?? backendId, nativeAdapterKind: descriptor?.adapterKind ?? "", nodeId: this.#options.nodeId ?? "",
       version: factory.version?.() ?? "", capabilities: [...(factory.capabilities?.().values() ?? [])].map(toProtoCapability), maxRuns: this.settings.limits().perDevice,
@@ -356,6 +357,10 @@ export class HostedAgentRuntime {
         remoteInvocationEnabled: true, connected: true, models: models.map(model => toProtoModelDescriptor(backendId, model)) }] });
     assertCurrent();
     return { models, catalog, assertCurrent };
+  }
+  #speedCatalog(backendId: string, models: readonly ProviderModel[]) {
+    const store = this.#options.store;
+    return subscriptionSpeedCatalog(store, store.getBackend(backendId).descriptor, models, this.#options.providerGroups?.()?.store);
   }
   assertOwnerAccount(account: contract.ProviderSharingOwnerAccount): void {
     const { backendId, providerId, backendInstanceGeneration } = account;
@@ -374,7 +379,7 @@ export class HostedAgentRuntime {
     // restrictions apply. An empty group must not expose the anchor's models.
     const group = this.#sharedGroup(backendId, providerId);
     const factory = this.#factories.get(backendId);
-    const models = group?.models ?? factory?.models().filter(model => model.providerId === providerId) ?? [];
+    const models = group?.models ?? (factory ? this.#speedCatalog(backendId, factory.models().filter(model => model.providerId === providerId)) : []);
     // Isolated plugin tasks can be shared without supporting a metered
     // account. Never infer budget support from the presence of a model.
     return { models: models.map(model => toProtoModelDescriptor(backendId, model)),
@@ -539,6 +544,9 @@ export class HostedAgentRuntime {
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),
       modelIds, applicationEfforts, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
+      allowFast: providerId => subscriptionFastAllowed(this.#options.store, this.#options.store.getBackend(input.backendId).descriptor,
+        providerId, principal.meteredByGroup || principal.providerGrant?.groupMember || principal.trust === "owner" && input.groupMember
+          ? undefined : this.#options.providerGroups?.()?.store),
       resolveReserve: (providerId, controller) => this.effectiveReserve(principal, { backendId: input.backendId, providerId }, controller),
       readReserve: (selection, controller, signal) =>
         this.#readReserve(principal, { backendId: input.backendId, ...selection }, controller, signal),
