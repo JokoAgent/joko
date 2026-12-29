@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <poll.h>
+#include <unistd.h>
 #include <xcb/xcb.h>
 #include <xcb/shape.h>
 
@@ -45,7 +46,16 @@ int main(void) {
   puts("ready");
   fflush(stdout);
   struct pollfd watch[] = {{0, POLLIN, 0}, {xcb_get_file_descriptor(connection), POLLIN, 0}};
-  while (poll(watch, 2, 75000) > 0 && !watch[0].revents && !xcb_connection_has_error(connection)) {
+  while (poll(watch, 2, 75000) > 0 && !xcb_connection_has_error(connection)) {
+    if (watch[0].revents) {
+      char command;
+      if (read(0, &command, 1) != 1 || command != 'm') break;
+      // The recording test moves only this native window while paused.
+      uint32_t x = 320;
+      check(connection, xcb_configure_window_checked(connection, top, XCB_CONFIG_WINDOW_X, &x));
+      puts("moved");
+      fflush(stdout);
+    }
     xcb_generic_event_t* event;
     while ((event = xcb_poll_for_event(connection))) {
       if ((event->response_type & 0x7f) == XCB_BUTTON_PRESS) {

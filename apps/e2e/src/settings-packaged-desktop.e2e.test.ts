@@ -454,6 +454,30 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   expect(fixture.adapter().sendCalls).toHaveLength(0);
 });
 
+async function openX11Capture(application: ElectronApplication, except?: Page) {
+  const opened = await waitFor(async () => application.windows().find(page => page !== except && !page.isClosed()
+    && URL.canParse(page.url()) && new URL(page.url()).pathname === "/region-capture.html"),
+  page => page !== undefined, "private X11 screenshot window", 20_000);
+  if (!opened) throw new Error("Missing packaged capture window");
+  return opened;
+}
+
+async function launchShapedX11Window(profilePath: string) {
+  const sample = join(profilePath, "x11-shaped-window");
+  await promisify(execFile)("cc", [fileURLToPath(new URL("./x11-shaped-window.c", import.meta.url)), "-lxcb", "-lxcb-shape", "-o", sample],
+    { timeout: 15_000 });
+  const shaped = execFile(sample, { timeout: 75_000 });
+  const ready = createInterface({ input: shaped.stdout! });
+  const messages = ready[Symbol.asyncIterator]();
+  try {
+    expect((await messages.next()).value).toBe("ready");
+    return { shaped, ready, messages };
+  } catch (error) {
+    shaped.stdin?.end();
+    throw error;
+  }
+}
+
 x11PackagedIt("moves a real pinned region, zooms under the pointer and copies the original pixels on X11", { timeout: 150_000 }, async () => {
   expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
   expect(process.env.XDG_SESSION_TYPE).toBe("x11");
@@ -464,13 +488,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await pairSettingsDesktop(main, fixture);
   await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
   const button = main.locator('[data-shortcut-id="capture-region"]').getByRole("button", { name: /^(Capture now|开始截图)$/u });
-  const getCapture = async (except?: Page) => {
-    const opened = await waitFor(async () => application.windows().find(page => page !== except && !page.isClosed()
-      && URL.canParse(page.url()) && new URL(page.url()).pathname === "/region-capture.html"),
-    page => page !== undefined, "private X11 screenshot window", 20_000);
-    if (!opened) throw new Error("Missing packaged capture window");
-    return opened;
-  };
+  const getCapture = (except?: Page) => openX11Capture(application, except);
   await button.click();
   const selection = await getCapture();
   await selection.locator('[data-mode="screen"] #capture').waitFor();
@@ -544,15 +562,8 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     .toEqual([target.width, target.height]);
   await closeX11Capture(snap);
 
-  const sample = join(profilePath, "x11-shaped-window");
-  await promisify(execFile)("cc", [fileURLToPath(new URL("./x11-shaped-window.c", import.meta.url)), "-lxcb", "-lxcb-shape", "-o", sample],
-    { timeout: 15_000 });
-  const shaped = execFile(sample, { timeout: 75_000 });
+  const { shaped, ready } = await launchShapedX11Window(profilePath);
   try {
-    const ready = createInterface({ input: shaped.stdout! });
-    const messages = ready[Symbol.asyncIterator]();
-    const line = await messages.next();
-    expect(line.value).toBe("ready");
     const events: string[] = [];
     ready.on("line", value => events.push(value));
     // Both holes must reach the second window. The accepted area still snaps
@@ -598,6 +609,90 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     const detached = await application.browserWindow(scroll);
     expect(await detached.evaluate(window => [window.isResizable(), window.isAlwaysOnTop()])).toEqual([true, false]);
     await closeX11Capture(scroll);
+  } finally { shaped.stdin?.end(); }
+});
+
+x11PackagedIt("records the selected X11 pixels across a pause and copies the detached WebM preview", { timeout: 150_000 }, async () => {
+  expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
+  expect(process.env.XDG_SESSION_TYPE).toBe("x11");
+  fixture = await OrchestratorE2eFixture.start();
+  const { application, profilePath } = await launchSettingsDesktop();
+  const closeX11Capture = await prepareX11CaptureClose(application, profilePath);
+  const main = await application.firstWindow();
+  expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+  await pairSettingsDesktop(main, fixture);
+  await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
+  const { shaped, messages } = await launchShapedX11Window(profilePath);
+  try {
+    await main.locator('[data-shortcut-id="capture-region"]').getByRole("button", { name: /^(Capture now|开始截图)$/u }).click();
+    const capture = await openX11Capture(application);
+    await capture.locator('[data-mode="screen"] #capture').waitFor();
+    await capture.mouse.move(200, 280);
+    await capture.mouse.down();
+    await capture.mouse.move(520, 520, { steps: 4 });
+    await capture.mouse.up();
+    await capture.locator("#edit-actions").waitFor();
+    expect(await capture.locator("#microphone").isChecked()).toBe(false);
+    expect(await capture.locator("#system-audio").isChecked()).toBe(false);
+    await capture.locator("#video-format").selectOption("video");
+    await capture.locator("#video").click();
+    const status = capture.locator("#live-status"), pause = capture.locator("#pause");
+    await status.filter({ hasText: /^(Starting in|即将录制) [1-3]$/u }).waitFor();
+    expect(await pause.isDisabled()).toBe(true);
+    expect(await capture.locator("#finish").isDisabled()).toBe(true);
+    const original = await application.browserWindow(capture);
+    const panel = await original.evaluate(window => window.getBounds());
+    expect(panel.x >= 520 || panel.x + panel.width <= 200 || panel.y >= 520 || panel.y + panel.height <= 280).toBe(true);
+    await status.filter({ hasText: / · [1-9]\d*s$/u }).waitFor();
+    await capture.bringToFront();
+    await pause.click();
+    await pause.filter({ hasText: /^(Resume|继续)$/u }).waitFor();
+    const frozen = await status.textContent();
+    expect(frozen).toMatch(/ · [1-9]\d*s$/u);
+    const elapsed = Number(frozen!.match(/(\d+)s$/u)![1]);
+    shaped.stdin!.write("m");
+    expect((await messages.next()).value).toBe("moved");
+    // The elapsed label updates every second. It must remain frozen for
+    // longer than a full tick, even as the underlying display changes.
+    await capture.waitForFunction(start => performance.now() - start > 1000, await capture.evaluate(() => performance.now()));
+    expect(await status.textContent()).toBe(frozen);
+    await pause.click();
+    await pause.filter({ hasText: /^(Pause|暂停)$/u }).waitFor();
+    await capture.waitForFunction(before =>
+      Number(document.getElementById("live-status")!.textContent?.match(/(\d+)s$/u)?.[1]) >= before + 2, elapsed);
+    await capture.locator("#finish").click();
+
+    const video = capture.locator("#playback");
+    await video.waitFor({ state: "visible" });
+    expect(await original.evaluate(window => [window.isResizable(), window.isAlwaysOnTop()])).toEqual([true, false]);
+    await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => clip.readyState >= 2 && Number.isFinite(clip.duration)
+      && clip.duration >= 3 && clip.videoWidth === 320 && clip.videoHeight === 240)).toBe(true);
+    // Sample the original black foreground and white background well inside
+    // the X11 boundaries. Moving the foreground swaps these same two pixels.
+    const tones = () => video.evaluate((clip: HTMLVideoElement) => {
+      const context = new OffscreenCanvas(320, 240).getContext("2d")!;
+      context.drawImage(clip, 0, 0);
+      return [50, 280].map(x => {
+        const [r, g, b] = context.getImageData(x, 40, 1, 1).data;
+        return Math.max(r!, g!, b!) < 24 ? "black" : Math.min(r!, g!, b!) > 231 ? "white" : "other";
+      });
+    });
+    expect(await tones()).toEqual(["black", "white"]);
+    await video.evaluate(async (clip: HTMLVideoElement) => { clip.muted = true; await clip.play(); });
+    await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => clip.ended), { timeout: 20_000 }).toBe(true);
+    expect(await tones()).toEqual(["white", "black"]);
+    await application.evaluate(({ clipboard }) => clipboard.clear());
+    await capture.locator("#copy-recording").click();
+    await capture.locator("#status").filter({ hasText: /^(Copied|已复制)$/u }).waitFor();
+    const uri = await application.evaluate(({ clipboard }) => clipboard.readBuffer("text/uri-list").toString("utf8").trim());
+    const path = fileURLToPath(uri);
+    expect(relative(join(await realpath(profilePath), "clipboard-files"), path)).toMatch(/^[a-f0-9-]{36}\/Screen recording \d+\.webm$/u);
+    expect(await realpath(path)).toBe(path);
+    const bytes = await readFile(path);
+    expect(bytes.readUInt32BE(0)).toBe(0x1a45dfa3);
+    expect(await capture.locator("#clip-info").textContent()).toBe("WebM · 320 × 240 · " + (bytes.length / 1024 / 1024).toFixed(2) + " MiB");
+    await closeX11Capture(capture);
+    expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
   } finally { shaped.stdin?.end(); }
 });
 
