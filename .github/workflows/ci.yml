@@ -537,10 +537,10 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts src/task-sharing-home.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/file-delivery.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx src/gateway.task-sharing.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx -t 'the Host participant|queued task letter'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant|queued task letter'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx -t 'the Host participant|queued task letter|a missing work directory'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant|queued task letter|a missing work directory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts src/session-host.test.ts -t 'typed task senders|paired task and group reply|trusted task sender'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'cross-computer reply'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'cross-computer reply|a missing work directory'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts -t 'paired group sender|typed task senders'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'guest memory approval label|fails closed on old Interaction JSON|keeps the cleared draft revision|expires an old composer draft'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable|uses both memory scopes on ordinary turns|rejects a late guest memory approval|retires the original private index'

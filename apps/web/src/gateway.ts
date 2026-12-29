@@ -367,6 +367,7 @@ import {
   QueueInputDispatchOutcome,
   QueueItemState,
   queueQuotaRetryAt,
+  queueWorkdirMissing,
   QueueSourceKind,
   QueueTextEditSpliceSchema,
   ResourceAcquisitionSourceSchema,
@@ -19576,6 +19577,7 @@ function mapQueueItem(item: QueueItem): QueueItemView {
     ...(mentionRanges.length === 0 ? {} : { mentionRanges }),
     ...(attachments.length === 0 ? {} : { attachments }),
     state: queueState(item.state),
+    ...(queueWorkdirMissing(item) && { workdirMissing: true as const }),
     ...(quotaRetryAt === undefined ? {} : { quotaRetryAt }),
     ...(item.retryBeforeDispatch && item.state === QueueItemState.FAILED && item.runId ? { retryRunId: item.runId } : {}),
     ...(failedDispatch && item.state === QueueItemState.FAILED && item.runId && item.sourceId ? {

@@ -2349,6 +2349,7 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .queue-strip__edit-attachments .icon-button { flex: 0 0 auto; width: 24px; height: 24px; }
 .queue-input-preview__content { overflow: hidden; }
 .queue-strip__letter { display: grid; min-width: 0; flex: 1 1 auto; gap: 2px; }
+.queue-strip__workdir { margin-top: 4px; color: var(--amber); overflow-wrap: anywhere; }
 .queue-strip__letter > button { display: flex; align-items: center; justify-self: start; max-width: 100%; gap: 4px; background: transparent; padding: 2px 0; border: 0; color: var(--accent); font: inherit; cursor: pointer; }
 .queue-strip__letter > button > svg { width: 14px; height: 14px; flex: none; }
 .queue-strip__letter bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

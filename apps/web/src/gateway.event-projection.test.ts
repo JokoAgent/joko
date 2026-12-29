@@ -37,6 +37,7 @@ import {
   ProviderLoginMethod,
   QueueDeliveryMode,
   QueueDispatchState,
+  QueueInputDispatchOutcome,
   QueueItemState,
   QueueSourceKind,
   RetryState,
@@ -1039,6 +1040,22 @@ describe("incremental event projection", () => {
         replayScheduled: true
       }
     }]);
+  });
+
+  it("identifies a missing work directory only on the original failed input before dispatch", () => {
+    const original = { sessionId: "task", sourceKind: QueueSourceKind.UI, sourceId: "original-op", runId: "original-run",
+      version: { generation: 1n, revision: { value: 3n } }, state: QueueItemState.FAILED, deliveryMode: QueueDeliveryMode.PROMPT,
+      dispatchOutcome: QueueInputDispatchOutcome.NOT_DISPATCHED, retryBeforeDispatch: true,
+      error: { code: "WORKDIR_MISSING", message: "private diagnostic" } };
+    const { queue } = mapSnapshot(create(SnapshotSchema, { generation: 1n, queueItems: [
+      { ...original, queueItemId: "missing" },
+      { ...original, queueItemId: "attachment", error: { code: "PI_WORKSPACE_DIRECTORY_UNAVAILABLE", message: "WORKDIR_MISSING" } },
+      { ...original, queueItemId: "retired", retryBeforeDispatch: false },
+      { ...original, queueItemId: "accepted", dispatchOutcome: QueueInputDispatchOutcome.BACKEND_ACCEPTED }
+    ] }));
+    expect(queue.filter(item => item.workdirMissing).map(item => item.id)).toEqual(["missing"]);
+    expect(queue[0]).toMatchObject({ retryRunId: "original-run", failedDispatch: { operationId: "original-op", outcome: "notDispatched" } });
+    expect(queue[0]).not.toHaveProperty("error");
   });
 
   it("shows cross-computer reply limits only for accepted paired inputs and preserves the exact user body", () => {

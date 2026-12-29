@@ -1,5 +1,5 @@
 import { ErrorSeverity, RecoveryActionKind } from "./gen/joko/v1/common_pb.js";
-import { QueueItemState, type QueueItem } from "./gen/joko/v1/runtime_pb.js";
+import { QueueInputDispatchOutcome, QueueItemState, type QueueItem } from "./gen/joko/v1/runtime_pb.js";
 
 /** Standard capability identifiers shared by public contracts and capability-driven clients. */
 export const capabilityNames = {
@@ -141,6 +141,12 @@ export function reviewImageMimeType(path: string): string | undefined {
 /** These failures require an explicit text-only continuation on the original task. */
 export function isAcpMediaFailure(code: string | undefined): code is "ACP_INLINE_MEDIA_LIMIT" | "ACP_UNREADABLE_MEDIA" {
   return code === "ACP_INLINE_MEDIA_LIMIT" || code === "ACP_UNREADABLE_MEDIA";
+}
+
+/** Only the host's current, undispatched input can be resumed after restoring its working directory. */
+export function queueWorkdirMissing(item: QueueItem): boolean {
+  return item.state === QueueItemState.FAILED && item.retryBeforeDispatch && item.runId !== ""
+    && item.dispatchOutcome === QueueInputDispatchOutcome.NOT_DISPATCHED && item.error?.code === "WORKDIR_MISSING";
 }
 
 /** Queue wait durations are measured from the version timestamp of the same item. */

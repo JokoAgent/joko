@@ -2344,6 +2344,7 @@ export interface QueueItemView {
   readonly retryRunId?: string;
   readonly failedDispatch?: { readonly runId: string; readonly operationId: string; readonly outcome: "notDispatched" | "backendAccepted" };
   readonly recoverableFailedInput?: boolean;
+  readonly workdirMissing?: true;
   readonly quotaRetryAt?: number;
   readonly editLocked: boolean;
   readonly ordinal: number;

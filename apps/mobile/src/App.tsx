@@ -36,7 +36,7 @@ import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import { create } from "@bufbuild/protobuf";
 import {
-  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, isDrawioFilePath, parseConversationSearchQuery, partnerResumeMessages, queueQuotaRetryAt,
+  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, isDrawioFilePath, parseConversationSearchQuery, partnerResumeMessages, queueQuotaRetryAt, queueWorkdirMissing,
   partnerSessionTaskMessages, partnerSessionTaskReceiptLabel,
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
@@ -9542,7 +9542,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         </View>;
       })}
       {retryableQueueItems.map(item => <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Text style={[styles.caption, { color: colors.negative }]}>{queueState(item.state, locale)}</Text>
+        <Text style={[styles.caption, { color: colors.negative }]}>{queueWorkdirMissing(item)
+          ? (locale === "zh-CN" ? "找不到工作目录，恢复后重试" : "Working directory missing. Restore it and retry.")
+          : queueState(item.state, locale)}</Text>
         {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
           {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
         </Text>}

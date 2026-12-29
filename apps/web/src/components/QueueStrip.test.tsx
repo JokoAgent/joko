@@ -120,6 +120,21 @@ it("shows a real failed queue state even without retry authority, never creating
   await act(async () => f.button("common.retry").click());
   expect(f.controller.retry).toHaveBeenCalledExactlyOnceWith("original-run", retryable);
 });
+it("leaves a missing work directory retry with its owner and the exact failed run", async () => {
+  const f = await fixture();
+  const failed = { ...initial[0]!, state: "failed" as const, workdirMissing: true as const, retryRunId: "original-run" };
+  await f.render([failed, initial[1]!]);
+  expect(f.row().textContent).toContain("Working directory missing");
+  expect(f.row("second").textContent).not.toContain("Working directory missing");
+  await act(async () => f.button("common.retry").click());
+  expect(f.controller.retry).toHaveBeenCalledExactlyOnceWith("original-run", failed);
+  const guest = { ...f.controller, state: { sessionAccess: {
+    role: "guest", memberId: "other", editableQueueItemIds: new Set<string>()
+  } } } as typeof f.controller;
+  await f.render([failed], guest);
+  expect(f.row().textContent).not.toContain("Working directory missing");
+  expect(f.button("common.retry")).toBeUndefined();
+});
 it("reopens an accepted prompt for editing while immediate steer is unavailable", async () => {
   const f = await fixture();
   const item = { ...initial[0]!, mode: "prompt" as const };

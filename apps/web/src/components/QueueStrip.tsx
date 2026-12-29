@@ -604,6 +604,9 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
               }}><X aria-hidden="true" /></IconButton></div>}
               {mutable && editingId !== item.id && <div className="queue-strip__actions">{userEditable && <IconButton data-queue-edit label={t("queue.edit")} disabled={blocked || itemDeliveryUnavailable} disabledReason={lockReason ?? (itemDeliveryUnavailable ? t("queue.deliveryUnavailable") : undefined)} onClick={() => beginEdit(item)}><Pencil aria-hidden="true" /></IconButton>}{userEditable && steerSupported && <IconButton label={t("queue.steerNow")} disabled={blocked} disabledReason={lockReason} onClick={() => steerItem(item)}><Zap aria-hidden="true" /></IconButton>}<IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => { const promise = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id)); void promise?.catch(() => undefined); }}><X aria-hidden="true" /></IconButton></div>}
             </div>
+            {item.workdirMissing && retryRunId !== undefined && <div role="status" className="queue-strip__workdir">
+              {controller.state.effectiveLocale === "zh-CN" ? "找不到工作目录，恢复后重试" : "Working directory missing. Restore it and retry."}
+            </div>}
             {editingId === item.id && <form className="queue-strip__editor" aria-busy={pending || undefined} onSubmit={(event) => {
               event.preventDefault();
               if (editUnavailable || !hasContent) return;

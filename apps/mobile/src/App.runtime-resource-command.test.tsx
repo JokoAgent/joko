@@ -3,7 +3,7 @@ import { act, cloneElement, createElement, forwardRef, isValidElement, useImpera
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, CapabilitySupport, CodeHostPullRequestProjectionSchema, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
-  MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, NativeMessageIdentitySchema, NativeSessionBindingSchema, PartnerSessionTaskStatus, PiMessageLifecycleKind, PlanReviewDecisionKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState, QueueSourceKind,
+  MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, NativeMessageIdentitySchema, NativeSessionBindingSchema, PartnerSessionTaskStatus, PiMessageLifecycleKind, PlanReviewDecisionKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueInputDispatchOutcome, QueueItemSchema, QueueItemState, QueueSourceKind,
   QueueDeliveryMode, RetryState, RunState, RuntimeCommandInputMode, RuntimeCommandSource, ResourceKind, SessionSchema, SessionState, SnapshotSchema, WorkspaceEntrySchema, capabilityNames } from "@joko/contracts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileComposerDraftStore } from "./composer-draft-store";
@@ -126,6 +126,7 @@ const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
 let outboxOwnerCurrent = true;
 let sharedQueue: readonly import("@joko/contracts").QueueItem[] = [];
+const retryQueueItem = vi.fn(async (_item: import("@joko/contracts").QueueItem) => true);
 let retainedDraftEditable = false;
 const returnToLatest = vi.fn(() => {
   renderedState = { ...renderedState, window: undefined, windowHasNewer: false, before: undefined, historyEnd: false };
@@ -161,6 +162,7 @@ const client = new Proxy({
   resolveTaskRuntimeCommandResource: resolveResource,
   taskQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.ACCEPTED),
   taskRetryableQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.FAILED),
+  retryQueueItem,
   taskQueueImagePages: () => empty, taskQueueCapabilities: () => ({}),
   taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox, cancelTaskOutbox: cancelOutbox,
   taskOutboxOwnerCurrent: () => outboxOwnerCurrent,
@@ -331,7 +333,7 @@ beforeEach(async () => {
   returnToLatest.mockClear();
   loadEarlier.mockReset().mockResolvedValue(undefined);
   loadNewer.mockReset().mockResolvedValue(undefined);
-  sharedQueue = []; retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
+  sharedQueue = []; retryQueueItem.mockClear(); retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
   outboxOwnerCurrent = true;
   retainedDraftEditable = false;
   shareFilesItem.mockReset().mockResolvedValue(undefined);
@@ -564,6 +566,23 @@ it("folds a queued task letter for a Partner and retires its expanded body on re
   expect(host.textContent).toContain("Revised");
   expect(host.textContent).not.toContain("New details");
   expect(send).not.toHaveBeenCalled();
+});
+it("distinguishes a missing work directory from an unavailable attachment and retries only the original input", async () => {
+  const original = create(QueueItemSchema, { queueItemId: "failed", sessionId: session.sessionId, runId: "original-run",
+    state: QueueItemState.FAILED, retryBeforeDispatch: true, dispatchOutcome: QueueInputDispatchOutcome.NOT_DISPATCHED,
+    error: { code: "WORKDIR_MISSING", message: "private diagnostic" },
+    input: { parts: [{ content: { case: "text", value: "Original retained input" } }] } });
+  sharedQueue = [original];
+  await render(false);
+  expect(host.textContent).toContain("Working directory missing");
+  expect(host.textContent).toContain("Original retained input");
+  expect(host.textContent).not.toContain("private diagnostic");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click());
+  expect(retryQueueItem).toHaveBeenCalledExactlyOnceWith(original);
+  expect(send).not.toHaveBeenCalled();
+  sharedQueue = [{ ...original, error: { ...original.error!, code: "PI_WORKSPACE_DIRECTORY_UNAVAILABLE", message: "WORKDIR_MISSING" } }];
+  await render(false);
+  expect(host.textContent).not.toContain("Working directory missing");
 });
 it("renders the Host participant on pending and retryable inputs without exposing private identifiers", async () => {
   const author = { sessionId: session.sessionId, memberId: "private-member", shareId: "private-share",
