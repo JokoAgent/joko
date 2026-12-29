@@ -107,6 +107,8 @@ export interface FixtureOptions {
   readonly createAdapter?: (profile: FakeAdapterProfile) => InstrumentedFakeAdapter;
   readonly backendFactories?: readonly BackendInstanceFactory[];
   readonly distinctBackendWorkspaceIds?: boolean;
+  /** Existing user project or service-managed dialogue at the fixture root. */
+  readonly initialWorkspaceKind?: "project" | "managed";
   readonly keepRoot?: boolean;
   readonly dictionaryPeerNodeId?: string;
   readonly dictionaryPeerMulticastPort?: number;
@@ -443,7 +445,7 @@ export class OrchestratorE2eFixture {
         backendId: factory.instanceId,
         displayName: `${factory.displayName} target`,
         workspaceRoot: workspaceDirectory,
-        managed: true,
+        managed: options.initialWorkspaceKind !== "project",
         trusted: true
       }, { workspaceId });
     }

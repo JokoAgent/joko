@@ -70,7 +70,9 @@ export function nativeMobileImportFixture() {
   };
 
   return {
-    fixtureOptions: { rootParent: homedir(), createAuxiliaryServices },
+    // The Pi history refers to the original task's existing project. It
+    // must not point into a private service-managed dialogue directory.
+    fixtureOptions: { rootParent: homedir(), createAuxiliaryServices, initialWorkspaceKind: "project" as const },
     release: () => release.abort(),
     async verify(fixture: OrchestratorE2eFixture, manager: PairedClient, originalId: string): Promise<void> {
       const { sessions } = await manager.clients.session.listSessions({});
@@ -81,8 +83,14 @@ export function nativeMobileImportFixture() {
         const session = sessions.find(item => item.displayName === source.title);
         const descriptor = session ? fixture.application.store.getSession(session.sessionId).descriptor : undefined;
         if (!descriptor) throw new Error(`The imported task ${source.title} did not retain its title.`);
-        const workspace = fixture.application.store.getTarget(descriptor.targetId).descriptor.workspaceRoot;
-        if (await realpath(workspace) !== await realpath(source.workspace)) throw new Error(`The imported ${source.title} moved projects.`);
+        const target = fixture.application.store.getTarget(descriptor.targetId).descriptor;
+        if (target.managed || await realpath(target.workspaceRoot) !== await realpath(source.workspace)) {
+          throw new Error(`The imported ${source.title} moved projects.`);
+        }
+        const original = fixture.application.store.getSession(originalId).descriptor;
+        if (source.title === mobileImportPiTitle ? target.id !== original.targetId : target.id === original.targetId || target.trusted) {
+          throw new Error(`The imported ${source.title} changed the original project or its trust.`);
+        }
         if (fixture.application.store.listRuns({ sessionId: descriptor.id }).length !== 0) throw new Error(`The imported ${source.title} started a Run.`);
         if (await readFile(source.path, "utf8") !== source.bytes) throw new Error(`The source bytes for ${source.title} changed.`);
       }
