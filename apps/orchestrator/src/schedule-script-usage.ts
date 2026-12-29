@@ -1,5 +1,5 @@
 import { redactSecrets, type ProviderAccountUsageSnapshot, type ProviderAccountUsageWindow } from "@joko/core";
-import type { ProviderGroupSnapshot } from "@joko/store";
+import type { ProviderGroupCooling, ProviderGroupMember, ProviderGroupSnapshot } from "@joko/store";
 
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { providerUsageHistory, safeUsageId, type ProviderHistorySources } from "./provider-usage-history.js";
@@ -22,6 +22,9 @@ export interface ScheduleUsagePorts {
   ownerGeneration(): string;
   sources(): readonly Source[];
   group(backendId: string, providerId: string): ProviderGroupSnapshot;
+  groupState(group: ProviderGroupSnapshot, member: ProviderGroupMember): {
+    running: number; cooling: readonly ProviderGroupCooling[]; quota?: ProviderAccountUsageSnapshot;
+  };
   history(group: ProviderGroupSnapshot, allowed: (providerId: string) => boolean): ProviderHistorySources;
   readAccountUsage(backendId: string, providerId: string, signal: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined>;
 }
@@ -32,7 +35,7 @@ export const usageMethods = [
   { method: "usage.get_provider_usage_history", capability: "usage.read", params: "{providerId,device?}",
     description: "Read daily owner, relay and current share member usage. Identities require settings.read. When trimmed, coverageStart may be partial." },
   { method: "usage.get_provider_group", capability: "usage.read", params: "{providerId,device?}",
-    description: "Read local group policy and local members' known quotas without contacting other devices." }
+    description: "Read group settings, running counts, cooldowns and known account windows without refreshing. Missing quota is unknown." }
 ] as const;
 
 export function isLocalScriptDevice(device: unknown, nodeId: string): boolean {
@@ -84,10 +87,11 @@ export class ScheduleScriptUsage {
     const observed: Source[] = [];
     const verify = () => {
       guard();
-      const currentSources = local();
+      const currentSources = this.ports.sources();
       for (const source of observed) {
         source.assertCurrent();
-        const current = currentSources.find(candidate => candidate.key === source.key && candidate.providerId === source.providerId);
+        const current = currentSources.find(candidate => candidate.key === source.key && candidate.providerId === source.providerId &&
+          candidate.kind === source.kind && candidate.nodeId === source.nodeId && candidate.backendId === source.backendId);
         if (!current?.available || current.subscriptionSourceKey !== source.subscriptionSourceKey ||
           current.accessKind !== source.accessKind) throw new Error("Usage source changed.");
       }
@@ -118,13 +122,25 @@ export class ScheduleScriptUsage {
       !group.config && !sources.some(source => source.providerId === providerId)) throw new Error("Local Provider unavailable.");
     if (method === "usage.get_provider_group") {
       const members = [];
+      const directory = this.ports.sources();
       for (const member of group.config?.members ?? []) {
-        if (member.kind !== "local" || member.nodeId !== this.ports.nodeId || member.backendId !== backendId ||
-          !safeUsageId(member.providerId) || !allowed(member.providerId)) continue;
-        const source = sources.find(item => item.key === member.key && item.providerId === member.providerId);
-        const account = source ? await read(source) : { providerId: member.providerId, unavailable: true };
-        members.push({ ...account, paused: member.paused, capacity: member.capacity, weight: member.weight,
-          unlimitedCapacity: member.unlimitedCapacity === true });
+        const local = member.kind === "local";
+        // A paired read terminates at the selected computer; it cannot gain
+        // visibility of a third computer's Provider or a received share.
+        if (context.providers && !local || local && (member.nodeId !== this.ports.nodeId || member.backendId !== backendId ||
+          !safeUsageId(member.providerId) || !allowed(member.providerId))) continue;
+        const source = directory.find(item => item.key === member.key && item.providerId === member.providerId &&
+          item.kind === member.kind && item.nodeId === member.nodeId && item.backendId === member.backendId);
+        if (source?.available) { source.assertCurrent(); observed.push(source); }
+        const state = this.ports.groupState(group, member);
+        const snapshot = source?.available && local ? state.quota : undefined;
+        const quota = snapshot?.providerId === member.providerId
+          ? { providerId: member.providerId, unavailable: false, ...accountUsage(snapshot) } : undefined;
+        const cooling = state.cooling.filter(row => row.memberKey === member.key).map(({ cause, until, modelId }) =>
+          ({ cause, until, ...(local && modelId && safeUsageId(modelId) ? { modelId } : {}) }));
+        members.push({ kind: member.kind, ...(local ? { providerId: member.providerId } : {}), unavailable: !source?.available,
+          paused: member.paused, capacity: member.capacity, weight: member.weight, unlimitedCapacity: member.unlimitedCapacity === true,
+          running: state.running, cooling, ...(quota ? { quota } : {}) });
       }
       verify();
       if (this.ports.group(backendId, providerId).revision !== group.revision) throw new Error("Provider group changed.");

@@ -678,16 +678,26 @@ message ProviderScriptAccount {
   ProviderScriptWindow primary_window = 6;
   ProviderScriptWindow secondary_window = 7;
   repeated ProviderScriptModelWindow model_windows = 8;
-  optional bool paused = 9;
-  optional double capacity = 10;
-  optional double weight = 11;
-  optional bool unlimited_capacity = 12;
 }
 message ProviderScriptAccounts { repeated ProviderScriptAccount accounts = 1; }
 message ProviderScriptGroupConfig { string strategy = 1; bool auto_switch = 2; uint32 member_count = 3; }
+message ProviderScriptCooling { string cause = 1; double until = 2; optional string model_id = 3; }
+message ProviderScriptGroupMember {
+  string kind = 1;
+  optional string provider_id = 2;
+  bool unavailable = 3;
+  bool paused = 4;
+  double capacity = 5;
+  double weight = 6;
+  bool unlimited_capacity = 7;
+  uint32 running = 8;
+  repeated ProviderScriptCooling cooling = 9;
+  // Only an already known, current owner account can contribute windows.
+  ProviderScriptAccount quota = 10;
+}
 message ProviderScriptGroup {
   string provider_id = 1;
-  repeated ProviderScriptAccount members = 2;
+  repeated ProviderScriptGroupMember members = 2;
   ProviderScriptGroupConfig config = 3;
 }
 message ProviderScriptUsageRow {

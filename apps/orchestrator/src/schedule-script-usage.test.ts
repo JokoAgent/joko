@@ -41,6 +41,10 @@ function fixture() {
       { ...source, kind: "device", providerId: "remote" }, { ...source, kind: "share", providerId: "guest" }],
     history: ({ backendId, providerId, config }) => ({ self: config ? [] : store.listUsageLedger({ backendId, providerId, ownerId: "node" }),
       direct: [], grouped: [], relays: [], recipients: [] }),
+    groupState: () => ({ running: 2, cooling: [
+      { memberKey: "key", until: 300, modelId: "model", cause: "usage-limit" },
+      { memberKey: "different", until: 400, modelId: "private-other", cause: "auth" }
+    ], quota: snapshot }),
     group: (backendId, providerId): ProviderGroupSnapshot => ({ backendId, providerId, revision: 1n, cleanup: [],
       ...(providerId === "group" ? { config: { strategy: "ordered", autoSwitch: false, members: [
         member, { ...member, kind: "device", providerId: "remote" }, { ...member, kind: "share", providerId: "guest" }
@@ -196,7 +200,8 @@ describe("paired Provider script reads", () => {
     expect(views).toMatchObject([
       { scope: "device", deviceId: device, accounts: [{ providerId, planType: "pro", primaryWindow: { usedPercent: 33 } }] },
       { providerId, coverageStart: null, self: { days: [{ totalTokens: 9, cacheReadTokens: 0, costComplete: false }] } },
-      { config: { memberCount: 1, autoSwitch: false }, members: [{ providerId, paused: true, capacity: 2 }] },
+      { config: { memberCount: 1, autoSwitch: false }, members: [{ providerId, paused: true, capacity: 2, running: 2,
+        quota: { primaryWindow: { usedPercent: 33 } }, cooling: [{ cause: "usage-limit", until: 300, modelId: "model" }] }] },
       { members: [{ memberId: "owner", name: "One", status: "active" }] },
       { memberId: "owner", models: ["model"], providerModels: null, availableModels: ["model"] }
     ]);
@@ -277,16 +282,16 @@ describe("local Schedule usage reads", () => {
     capabilities.push("usage.read");
     readAccountUsage.mockImplementationOnce(async () => { ports.sources = () => [{ ...source, subscriptionSourceKey: "next" }]; return snapshot; });
     await expect(call("usage.get_subscription_usage")).rejects.toMatchObject({ code: "USAGE_UNAVAILABLE" });
-    const previous = ports.group;
-    readAccountUsage.mockImplementationOnce(async () => {
+    const previous = ports.group, previousState = ports.groupState;
+    ports.groupState = (...args) => {
       ports.group = (backendId, providerId) => ({ ...previous(backendId, providerId), revision: 2n });
-      return snapshot;
-    });
+      return previousState(...args);
+    };
     await expect(call("usage.get_provider_group", { providerId: "group" })).rejects.toMatchObject({ code: "USAGE_UNAVAILABLE" });
   });
 
   it("keeps historical coverage unknown, omits task identifiers and never queries remote members", async () => {
-    const { call, store, readAccountUsage } = fixture();
+    const { call, store, readAccountUsage, ports } = fixture();
     await expect(call("usage.get_provider_usage_history")).rejects.toMatchObject({ code: "INVALID_ARGS" });
     const result = await call("usage.get_provider_usage_history", { providerId: "sub" });
     expect(store.listUsageLedger).toHaveBeenCalledWith({ ownerId: "node", backendId: "pi", providerId: "sub" });
@@ -294,8 +299,18 @@ describe("local Schedule usage reads", () => {
     expect(JSON.stringify(result)).not.toContain("private-task");
     expect(await call("usage.get_provider_usage_history", { providerId: "group" })).toMatchObject({ coverageStart: null, self: { days: [] } });
     const group = await call("usage.get_provider_group", { providerId: "group" });
-    expect(group).toMatchObject({ config: { memberCount: 3, strategy: "ordered" }, members: [{ providerId: "sub", paused: true, capacity: 2 }] });
+    expect(group).toMatchObject({ config: { memberCount: 3, strategy: "ordered" }, members: [
+      { kind: "local", providerId: "sub", paused: true, capacity: 2, running: 2, quota: { updatedAt: 42, planType: "pro" } },
+      { kind: "device", running: 2 }, { kind: "share", running: 2 }
+    ] });
     expect(JSON.stringify(group)).not.toContain("private");
-    expect(readAccountUsage).toHaveBeenCalledTimes(1);
+    const members = (group as { members: object[] }).members;
+    for (const member of members.slice(1)) {
+      expect(member).not.toHaveProperty("quota");
+      expect(member).not.toHaveProperty("providerId");
+    }
+    ports.groupState = () => ({ running: 0, cooling: [] });
+    expect(JSON.stringify(await call("usage.get_provider_group", { providerId: "group" }))).not.toContain("quota");
+    expect(readAccountUsage).not.toHaveBeenCalled();
   });
 });

@@ -38,6 +38,7 @@ export interface ProviderGroupRuntimeOptions {
   readonly taskModelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly openAiAccount?: (backendId: string, providerId: string, modelId: string) => LocalOpenAiAccountIdentity | undefined;
   readonly readAccountUsage: (backendId: string, providerId: string, signal: AbortSignal) => Promise<ProviderAccountUsageSnapshot | undefined>;
+  readonly peekAccountUsage?: (backendId: string, providerId: string) => ProviderAccountUsageSnapshot | undefined;
   readonly readPluginModel?: (backendId: string, providerId: string, modelId: string, signal: AbortSignal) =>
     Promise<import("./provider-group-directory.js").PluginModelState | undefined>;
   /** Count active turns on the native execution node, including direct and
@@ -131,6 +132,12 @@ export class ProviderGroupRuntime {
       readAccountUsage: (backendId, providerId, signal) => options.readAccountUsage(backendId, providerId, signal),
       sources: () => this.sources(),
       group: (backendId, providerId) => this.store.snapshot({ backendId, providerId }),
+      groupState: (group, member) => ({
+        running: this.leases.count(member.key, member.kind === "local" ? options.activeTurns(member.backendId, member.providerId) :
+          this.#remoteRunning.get(member.key)),
+        cooling: this.store.cooling(group, now()),
+        quota: member.kind === "local" ? options.peekAccountUsage?.(member.backendId, member.providerId) : undefined
+      }),
       history: ownerUsageHistorySources(options.store, options.nodeId, this.usage.usage, options.ownedRecipients)
     });
     const quotas = new ProviderGroupQuotaReader({ now,

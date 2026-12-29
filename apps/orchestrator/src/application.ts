@@ -2965,6 +2965,9 @@ export async function createOrchestratorApplication(
   const scriptSettings = new ScheduleScriptSettings({ nodeId: serverId, listOwnedShares: () => providerSharing!.host.list() });
   providerGroups = new ProviderGroupRuntime({ store, registry: backendInstances, sources: hostedAgentSources, nodeId: serverId,
     scriptSettings,
+    peekAccountUsage: (backendId, providerId) => providers.list(backendId).some(provider =>
+      provider.provider.id === providerId && provider.capabilities?.has("provider.account_usage"))
+      ? providerAccountUsage.peek(providerId) : undefined,
     nodeName: () => hostname().trim() || "This computer", sessions: sessionHost.providerGroupSessionPort(),
     ownerGeneration: () => { if (closed) throw new Error("Provider groups have closed."); return providerGroupOwnerGeneration; },
     publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),

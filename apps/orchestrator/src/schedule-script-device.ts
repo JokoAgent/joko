@@ -147,7 +147,9 @@ function resultView(request: contract.ProviderScriptReadRequest, response: contr
       return { coverageStart: null, ...toJson(contract.ProviderScriptHistorySchema, result.value, output) as object };
     }
     case "group":
-      if (result.value.providerId !== request.query.value || !result.value.members.every(valid)) unavailable();
+      if (result.value.providerId !== request.query.value || result.value.members.some(member => member.kind !== "local" ||
+        !member.providerId || !request.providerIds.includes(member.providerId) ||
+        member.quota && member.quota.providerId !== member.providerId)) unavailable();
       return { config: null, ...toJson(contract.ProviderScriptGroupSchema, result.value, output) as object };
     case "members":
       if (!result.value.members.every(valid)) unavailable();
