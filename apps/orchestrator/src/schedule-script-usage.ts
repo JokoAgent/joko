@@ -140,7 +140,7 @@ export class ScheduleScriptUsage {
         const cooling = state.cooling.filter(row => row.memberKey === member.key).map(({ cause, until, modelId }) =>
           ({ cause, until, ...(local && modelId && safeUsageId(modelId) ? { modelId } : {}) }));
         members.push({ kind: member.kind, ...(local ? { providerId: member.providerId } : {}), unavailable: !source?.available,
-          paused: member.paused, capacity: member.capacity, weight: member.weight, unlimitedCapacity: member.unlimitedCapacity === true,
+          paused: member.paused, ...(member.capacity === null ? {} : { capacity: member.capacity }), weight: member.weight,
           running: state.running, cooling, ...(quota ? { quota } : {}) });
       }
       verify();

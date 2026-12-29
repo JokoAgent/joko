@@ -25,7 +25,7 @@ export interface ProviderGroupDirectorySource extends ProviderGroupKey {
 
 export function providerGroupDefaultMember(source: ProviderGroupDirectorySource): ProviderGroupMember {
   return { key: source.key, kind: source.kind, backendId: source.backendId, nativeBackendId: source.nativeBackendId,
-    providerId: source.providerId, nodeId: source.nodeId, displayName: source.displayName, capacity: 4, unlimitedCapacity: true, weight: 1,
+    providerId: source.providerId, nodeId: source.nodeId, displayName: source.displayName, capacity: null, weight: 1,
     paused: false, ...(source.received === undefined ? {} : { received: source.received }) };
 }
 

@@ -94,7 +94,9 @@ function assertSnapshot(value: contract.ProviderGroupSnapshot | undefined, key: 
   if (value.config) assertConfig(value.config); return value;
 }
 function assertConfig(value: contract.ProviderGroupConfig): void {
-  if (![contract.ProviderGroupStrategy.LEAST_BUSY, contract.ProviderGroupStrategy.ROUND_ROBIN, contract.ProviderGroupStrategy.ORDERED, contract.ProviderGroupStrategy.WEIGHTED].includes(value.strategy)
+  if (![contract.ProviderGroupStrategy.LEAST_BUSY, contract.ProviderGroupStrategy.ROUND_ROBIN, contract.ProviderGroupStrategy.ORDERED,
+    contract.ProviderGroupStrategy.WEIGHTED, contract.ProviderGroupStrategy.DRAIN, contract.ProviderGroupStrategy.MOST_HEADROOM,
+    contract.ProviderGroupStrategy.LOWEST_COST].includes(value.strategy)
     || value.allowFast !== undefined && typeof value.allowFast !== "boolean"
     || value.members.length > 512 || new Set(value.members.map(member => member.key)).size !== value.members.length) throw new Error("Invalid Provider group config.");
   value.members.forEach(assertMember);
@@ -102,7 +104,8 @@ function assertConfig(value: contract.ProviderGroupConfig): void {
 function assertMember(value: contract.ProviderGroupMember): void {
   if (![value.key, value.backendId, value.nativeBackendId, value.providerId, value.nodeId, value.displayName].every(identity)
     || ![contract.ProviderGroupMemberKind.LOCAL, contract.ProviderGroupMemberKind.DEVICE, contract.ProviderGroupMemberKind.SHARE].includes(value.kind)
-    || !Number.isSafeInteger(value.capacity) || value.capacity < 1 || value.capacity > 16 || !Number.isSafeInteger(value.weight) || value.weight < 1 || value.weight > 100
+    || value.capacity !== undefined && (!Number.isSafeInteger(value.capacity) || value.capacity < 1 || value.capacity > 16)
+    || !Number.isSafeInteger(value.weight) || value.weight < 1 || value.weight > 100
     || value.kind === contract.ProviderGroupMemberKind.SHARE && !value.received) throw new Error("Invalid Provider group member.");
 }
 function identity(value: string): boolean { return value.length > 0 && value.length <= 512 && !/[\0\r\n]/u.test(value); }

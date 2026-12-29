@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { OperationalStore } from "./operational-store.js";
-import { ProviderGroupStore, type ProviderGroupMember } from "./provider-group-store.js";
+import { ProviderGroupStore, providerGroupCapacity, type ProviderGroupMember } from "./provider-group-store.js";
 import { ProviderGroupUsageStore } from "./provider-group-usage-store.js";
 
 const key = { backendId: "native", providerId: "provider" };
@@ -60,13 +60,22 @@ it("keeps the owner's group Fast restriction across restart and rejects malforme
     expect(groups.snapshot(remote).config?.allowFast).toBe(false);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
-it("preserves the four current strategies and exact soft-capacity and weight bounds", () => {
+it("preserves all seven strategies and enforces exact capacity and weight bounds", () => {
   const db = new OperationalStore(":memory:"); try {
     const groups = new ProviderGroupStore(db, "owner");
     for (const patch of [{ capacity: 0 }, { capacity: 17 }, { weight: 0 }, { weight: 101 }, { capacity: 1.5 }]) expect(() => groups.update(key, config([{ ...member("a"), ...patch }]), 0n)).toThrow();
     expect(() => groups.update(key, { ...config([member("a")]), strategy: "usage" as "ordered" }, 0n)).toThrow();
     expect(groups.update(key, config([{ ...member("a"), capacity: 16, weight: 100 }]), 0n).config?.members[0]).toMatchObject({ capacity: 16, weight: 100 });
-    expect(groups.update(key, config([]), 1n).config).toBeUndefined();
+    let revision = 1n;
+    for (const strategy of ["least_busy", "round_robin", "ordered", "weighted", "drain", "most_headroom", "lowest_cost"] as const) {
+      const current = groups.update(key, { strategy, autoSwitch: false, members: [{ ...member("a"), capacity: null }, member("b")] }, revision);
+      revision = current.revision;
+      const saved = groups.snapshot(key).config!;
+      expect(saved.strategy).toBe(strategy);
+      expect(saved.members.map(row => row.capacity)).toEqual([null, 4]);
+      expect(saved.members.map(providerGroupCapacity)).toEqual([Infinity, 4]);
+    }
+    expect(groups.update(key, config([]), revision).config).toBeUndefined();
   } finally { db.close(); }
 });
 it("retains the first admitted workflow authority across a cold reopen without adopting another grant or store owner", () => {

@@ -331,7 +331,7 @@ export class ProviderGroupRuntime {
       const group = this.store.snapshot({ backendId: backend.backendId, providerId: provider.providerId }).config;
       const grouped = group ? this.sharedProvider(backend.backendId, provider.providerId) : undefined;
       return { ...provider, ...(grouped ? { models: grouped.models.map(model => toProtoModelDescriptor(backend.backendId, model)) } : {}),
-        group: group ? { $typeName: "joko.v1.ProviderGroupSummary" as const, ...contract.providerGroupStrategyFields(toGroupStrategy(group.strategy)), autoSwitch: group.autoSwitch, allowFast: group.allowFast,
+        group: group ? { $typeName: "joko.v1.ProviderGroupSummary" as const, strategy: toGroupStrategy(group.strategy), autoSwitch: group.autoSwitch, allowFast: group.allowFast,
         memberCount: new Set(group.members.map(member => member.nodeId)).size } : undefined };
     }) })) };
   }
@@ -358,7 +358,7 @@ export class ProviderGroupRuntime {
       capabilities: [...backend.capabilities.values()].map(toProtoCapability), version: backend.version,
       providers: [{ providerId, displayName: provider?.displayName ?? providerId, connected: models.length > 0, remoteInvocationEnabled: true,
         accessKind: provider?.accessKind ?? "", accessProduct: provider?.accessProduct ?? "", models: models.map(model => toProtoModelDescriptor(backendId, model)),
-        group: { ...contract.providerGroupStrategyFields(toGroupStrategy(group.config.strategy)), autoSwitch: group.config.autoSwitch, allowFast: group.config.allowFast,
+        group: { strategy: toGroupStrategy(group.config.strategy), autoSwitch: group.config.autoSwitch, allowFast: group.config.allowFast,
           memberCount: new Set(group.config.members.map(member => member.nodeId)).size } }] }) };
   }
   async close(): Promise<void> { this.guestSwitch.clear(); await this.reporter.close(); await this.service.close(); }

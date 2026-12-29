@@ -746,9 +746,8 @@ message ProviderScriptGroupMember {
   optional string provider_id = 2;
   bool unavailable = 3;
   bool paused = 4;
-  double capacity = 5;
+  optional uint32 capacity = 5;
   double weight = 6;
-  bool unlimited_capacity = 7;
   uint32 running = 8;
   repeated ProviderScriptCooling cooling = 9;
   // Only an already known, current owner account can contribute windows.

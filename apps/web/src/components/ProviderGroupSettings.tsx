@@ -120,7 +120,8 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
     {!draft && <Button disabled={busy} onClick={() => setReadVersion(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button>}
     {busy && !draft && <p role="status">{t("settings.providerGroups.loading")}</p>}
     {draft && <div className="settings-card">
-      <label className="setting-row"><span className="setting-row__copy"><strong>{t("settings.providerGroups.strategy")}</strong></span><select value={draft.strategy} disabled={busy} onChange={event => change({ ...draft, strategy: Number(event.target.value) })}>
+      <label className="setting-row"><span className="setting-row__copy"><strong>{t("settings.providerGroups.strategy")}</strong></span><select value={draft.strategy} disabled={busy} onChange={event => change({ ...draft,
+        strategy: Number(event.target.value), members: draft.members.map(member => ({ ...member, weight: String(member.value.weight) })) })}>
         <option value={contract.ProviderGroupStrategy.LEAST_BUSY}>{t("settings.providerGroups.leastBusy")}</option>
         <option value={contract.ProviderGroupStrategy.ORDERED}>{t("settings.providerGroups.ordered")}</option>
         {retired && <optgroup label={t("settings.providerGroups.retiredStrategies")}><option value={draft.strategy}>{t(`settings.providerGroups.${retired}`)}</option></optgroup>}
@@ -143,15 +144,15 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
             members: event.target.checked ? [...draft.members, memberDraft(member)] : draft.members.filter(row => row.value.key !== member.key) })} />
             <strong>{member.displayName}</strong>{!candidate.available && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}</label>
           {selected && <div className="provider-group-settings__fields">
-            <label>{t("settings.providerGroups.capacity")}{member.unlimitedCapacity !== undefined || selected.value.unlimitedCapacity !== undefined
-              ? <select value={selected.capacity} disabled={busy} onChange={event => setMember({ capacity: event.target.value })}>
+            <label>{t("settings.providerGroups.capacity")}
+              <select value={selected.capacity} disabled={busy} onChange={event => setMember({ capacity: event.target.value })}>
                 <option value="unlimited">{t("settings.providerGroups.unlimited")}</option>
                 {Array.from({ length: 16 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
               </select>
-              : <input type="number" min={1} max={16} step={1} inputMode="numeric" value={selected.capacity} disabled={busy}
-                aria-invalid={!parseInteger(selected.capacity, 16)} onChange={event => setMember({ capacity: event.target.value })} />}</label>
-            <label>{t("settings.providerGroups.weight")}<input type="number" min={1} max={100} step={1} inputMode="numeric" value={selected.weight} disabled={busy}
-              aria-invalid={!parseInteger(selected.weight, 100)} onChange={event => setMember({ weight: event.target.value })} /></label>
+            </label>
+            {draft.strategy === contract.ProviderGroupStrategy.WEIGHTED &&
+              <label>{t("settings.providerGroups.weight")}<input type="number" min={1} max={100} step={1} inputMode="numeric" value={selected.weight} disabled={busy}
+              aria-invalid={!parseInteger(selected.weight, 100)} onChange={event => setMember({ weight: event.target.value })} /></label>}
             <label>{t("settings.providerGroups.paused")}<SwitchControl checked={selected.value.paused} disabled={busy} aria-label={`${t("settings.providerGroups.paused")} ${member.displayName}`}
               onChange={event => setMember({ value: create(contract.ProviderGroupMemberSchema, { ...selected.value, paused: event.target.checked }) })} /></label>
             <div className="provider-group-settings__reorder">
@@ -208,13 +209,13 @@ function UsagePanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
 function keyOf(value: { readonly backendId: string; readonly providerId: string }): string { return JSON.stringify([value.backendId, value.providerId]); }
 function formatMicros(value: bigint): string { const fraction = (value % 1_000_000n).toString().padStart(6, "0").replace(/0+$/u, ""); return (value / 1_000_000n).toLocaleString() + (fraction ? "." + fraction : ""); }
 function memberDraft(value: contract.ProviderGroupMember): DraftMember {
-  return { value, capacity: value.unlimitedCapacity ? "unlimited" : String(value.capacity), weight: String(value.weight) };
+  return { value, capacity: value.capacity === undefined ? "unlimited" : String(value.capacity), weight: String(value.weight) };
 }
-function toDraft(value: contract.ProviderGroupConfig): Draft { return { strategy: value.pick ?? value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(memberDraft) }; }
+function toDraft(value: contract.ProviderGroupConfig): Draft { return { strategy: value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(memberDraft) }; }
 function parseInteger(value: string, maximum: number): number | undefined { const number = Number(value); return /^\d+$/u.test(value) && Number.isSafeInteger(number) && number >= 1 && number <= maximum ? number : undefined; }
 function validDraft(value: Draft, allowFast: boolean | undefined): contract.ProviderGroupConfig | undefined {
   if (value.members.some(member => (member.capacity !== "unlimited" && !parseInteger(member.capacity, 16)) || !parseInteger(member.weight, 100))) return undefined;
-  return create(contract.ProviderGroupConfigSchema, { ...contract.providerGroupStrategyFields(value.strategy), autoSwitch: value.autoSwitch, allowFast, members: value.members.map(member => ({
-    ...member.value, capacity: member.capacity === "unlimited" ? 4 : Number(member.capacity), unlimitedCapacity: member.capacity === "unlimited", weight: Number(member.weight)
+  return create(contract.ProviderGroupConfigSchema, { strategy: value.strategy, autoSwitch: value.autoSwitch, allowFast, members: value.members.map(member => ({
+    ...member.value, capacity: member.capacity === "unlimited" ? undefined : Number(member.capacity), weight: Number(member.weight)
   })) });
 }

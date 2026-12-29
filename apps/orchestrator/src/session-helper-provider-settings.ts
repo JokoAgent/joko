@@ -69,11 +69,12 @@ function command(group: boolean, change: Input["change"]): Action {
 function invalid(): never { throw new SessionHelperError("PROVIDER_UNAVAILABLE", "Check the original Provider settings on that computer."); }
 function memberView(member?: contract.ProviderGroupMember) {
   if (!member || !key.safeParse(member.key).success || !safeUsageId(member.nodeId) || !safeUsageId(member.providerId)
-    || member.capacity < 1 || member.capacity > 16 || member.weight < 1 || member.weight > 100) invalid();
+    || member.capacity !== undefined && (!Number.isInteger(member.capacity) || member.capacity < 1 || member.capacity > 16)
+    || !Number.isInteger(member.weight) || member.weight < 1 || member.weight > 100) invalid();
   const kind = member.kind === contract.ProviderGroupMemberKind.LOCAL ? "local"
     : member.kind === contract.ProviderGroupMemberKind.DEVICE ? "device" : member.kind === contract.ProviderGroupMemberKind.SHARE ? "share" : invalid();
   return { key: member.key, kind, deviceId: member.nodeId, providerId: member.providerId,
-    limit: member.unlimitedCapacity ? null : member.capacity, weight: member.weight, paused: member.paused };
+    limit: member.capacity ?? null, weight: member.weight, paused: member.paused };
 }
 function strategyName(value: contract.ProviderGroupStrategy) {
   const pick = fromGroupStrategy(value);
@@ -99,7 +100,7 @@ function project(response: Response, change: Input["change"], group: boolean) {
     if (config && (!members.length || new Set(members.map(row => row.key)).size !== members.length)) invalid();
     return { ...(change.action === "save" && { saved: true }), ...(change.action === "delete" && { deleted: true }),
       group: { revision: revision.toString(), fastPolicySupported, config: config ? {
-        strategy: strategyName(config.pick ?? config.strategy), autoSwitch: config.autoSwitch,
+        strategy: strategyName(config.strategy), autoSwitch: config.autoSwitch,
         ...(fastPolicySupported && { allowFast: config.allowFast ?? true }), members
       } : null } };
   }

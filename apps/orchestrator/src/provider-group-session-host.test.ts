@@ -125,7 +125,7 @@ it("reviews helper Provider settings against the exact accounts, revision and pe
   const remove = { case: "deleteGroup" as const, value: true };
   const stale = await endpoint(remove, operation("4"));
   await endpoint(change, operation("3"), review.reviewId);
-  expect(groups.service.snapshot(key).config!.members[0]).toMatchObject({ paused: false, unlimitedCapacity: true });
+  expect(groups.service.snapshot(key).config!.members[0]).toMatchObject({ paused: false, capacity: null });
   await expect(endpoint(remove, operation("4"), stale.reviewId)).rejects.toThrow();
   const latest = await endpoint(remove, operation("5"));
   await endpoint(remove, operation("5"), latest.reviewId);
@@ -498,7 +498,7 @@ it("keeps account priority, settings and task bindings when the owner confirms t
   expect(binding?.backendId).toBe(f.first.id);
   const firstPair = f.groups.store.snapshot(key);
   const settings = { strategy: "weighted" as const, autoSwitch: false, members: firstPair.config!.members.map(member =>
-    member.backendId === second.backendId ? { ...member, capacity: 2, unlimitedCapacity: false, weight: 3, paused: true } : member) };
+    member.backendId === second.backendId ? { ...member, capacity: 2, weight: 3, paused: true } : member) };
   const configured = f.groups.store.update(key, settings, firstPair.revision);
   await set(third, true, configured.revision);
   const before = f.groups.store.snapshot(key);
@@ -1237,7 +1237,7 @@ it("rechecks a member's exact route after catalog discovery and before admitting
 
 it("shares smooth Provider group weights between authenticated peer reservations and local Session creation without counting catalog reads or replays", async () => {
   const f = await fixture();
-  const members = f.members.map(member => ({ ...member, weight: member.backendId === f.first.id ? 3 : 1, capacity: 8, unlimitedCapacity: false }));
+  const members = f.members.map(member => ({ ...member, weight: member.backendId === f.first.id ? 3 : 1, capacity: 8 }));
   f.groups.store.update(f.key, { strategy: "weighted", autoSwitch: false, members }, 0n);
   const client = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
     createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "paired-controller", management: false, trust: "owner", assertCurrent() {} }))))));
@@ -2028,7 +2028,7 @@ it("keeps an admitted ask-only permission override while switching an unavailabl
 });
 
 it("reserves only open computer slots and reports saturation through the owner route until release", async () => {
-  const f = await fixture(), members = f.members.map(member => ({ ...member, capacity: 1, unlimitedCapacity: false }));
+  const f = await fixture(), members = f.members.map(member => ({ ...member, capacity: 1 }));
   f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members }, 0n);
   const [a, b] = members.map(member => member.key) as [string, string];
   const signal = new AbortController().signal;
@@ -2068,7 +2068,7 @@ it("reserves only open computer slots and reports saturation through the owner r
 
 it("keeps unreported peer picks charged, releases a replaced selection, and accepts only newer running snapshots", async () => {
   const f = await fixture();
-  const members = f.members.map(member => ({ ...member, capacity: 1, unlimitedCapacity: false }));
+  const members = f.members.map(member => ({ ...member, capacity: 1 }));
   f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members }, 0n);
   const [a, b] = members.map(member => member.key) as [string, string];
   const peer = (id: string) => createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(
@@ -2165,26 +2165,25 @@ it("keeps precise computer group policies on owner edits, peer summaries and ori
     secondaryWindow: { usedPercent: member.backendId === f.first.id ? 70 : 25, windowMinutes: 10_080, resetAt: now + 86_400_000 }
   }));
   let revision = 0n;
-  const update = async (compatibility: contract.ProviderGroupStrategy, pick?: contract.ProviderGroupStrategy) => {
+  const update = async (strategy: contract.ProviderGroupStrategy) => {
     const saved = await owner.updateProviderGroup({ key: f.key, expectedRevision: revision, update: { case: "config",
-      value: { members, strategy: compatibility, pick, autoSwitch: false } } });
+      value: { members, strategy, autoSwitch: false } } });
     revision = saved.group!.revision;
     return saved.group!.config!;
   };
-  expect(await update(strategy.LEAST_BUSY, strategy.MOST_HEADROOM)).toMatchObject({ strategy: strategy.LEAST_BUSY, pick: strategy.MOST_HEADROOM });
-  expect((await peer.getProviderGroup(request)).group?.config?.pick).toBe(strategy.MOST_HEADROOM);
-  expect(f.groups.sharedProvider(f.key.backendId, f.key.providerId)?.catalog.providers[0]?.group)
-    .toMatchObject({ strategy: strategy.LEAST_BUSY, pick: strategy.MOST_HEADROOM });
-  expect((await update(strategy.LEAST_BUSY)).pick).toBe(strategy.MOST_HEADROOM);
+  expect((await update(strategy.MOST_HEADROOM)).strategy).toBe(strategy.MOST_HEADROOM);
+  expect((await peer.getProviderGroup(request)).group?.config?.strategy).toBe(strategy.MOST_HEADROOM);
+  expect(f.groups.sharedProvider(f.key.backendId, f.key.providerId)?.catalog.providers[0]?.group?.strategy).toBe(strategy.MOST_HEADROOM);
+  expect((await update(strategy.MOST_HEADROOM)).strategy).toBe(strategy.MOST_HEADROOM);
   const pick = (sessionId: string) => peer.pickProviderGroupMember({ ...request, sessionId });
   expect((await pick("headroom")).member?.backendId).toBe(f.second.id);
-  expect((await update(strategy.ORDERED, strategy.DRAIN)).pick).toBe(strategy.DRAIN);
+  expect((await update(strategy.DRAIN)).strategy).toBe(strategy.DRAIN);
   const created = await f.create("drain-native");
   expect(f.store.getSession(created.value.sessionId).descriptor.backendId).toBe(f.second.id);
-  expect((await update(strategy.ORDERED)).pick).toBe(strategy.DRAIN);
-  expect((await update(strategy.ORDERED, strategy.ORDERED)).pick).toBe(strategy.ORDERED);
+  expect((await update(strategy.DRAIN)).strategy).toBe(strategy.DRAIN);
+  expect((await update(strategy.ORDERED)).strategy).toBe(strategy.ORDERED);
   expect((await pick("ordered")).member?.backendId).toBe(f.first.id);
-  expect((await update(strategy.LEAST_BUSY, strategy.LOWEST_COST)).pick).toBe(strategy.LOWEST_COST);
+  expect((await update(strategy.LOWEST_COST)).strategy).toBe(strategy.LOWEST_COST);
   expect((await pick("unpriced")).member?.backendId).toBe(f.first.id);
 });
 
@@ -2194,11 +2193,11 @@ it("distinguishes an unset limit from an explicit four when the owner reads, edi
     createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", trust: "owner", management: true, assertCurrent() {} }))))));
   const listed = await owner.listProviderGroupCandidates({ key: f.key });
   const member = listed.candidates.find(row => row.member?.backendId === f.first.id)!.member!;
-  expect(member).toMatchObject({ capacity: 4, unlimitedCapacity: true });
+  expect(member.capacity).toBeUndefined();
   let revision = 0n;
-  const save = async (unlimitedCapacity: boolean | undefined) => {
+  const save = async (capacity?: number) => {
     const result = await owner.updateProviderGroup({ key: f.key, expectedRevision: revision, update: { case: "config", value: {
-      strategy: contract.ProviderGroupStrategy.ORDERED, autoSwitch: true, members: [{ ...member, unlimitedCapacity }]
+      strategy: contract.ProviderGroupStrategy.ORDERED, autoSwitch: true, members: [{ ...member, capacity }]
     } } });
     revision = result.group!.revision;
     return result.group!.config!.members[0]!;
@@ -2206,13 +2205,13 @@ it("distinguishes an unset limit from an explicit four when the owner reads, edi
   vi.spyOn(f.groups.directory.options, "running").mockReturnValue(4);
   const pick = () => f.groups.router.pick({ group: f.key, sessionId: "fifth", agentKind: "fake", modelId: "text", ownTask: true,
     profile: { ...f.key, modelId: "text", fastMode: false } }, new AbortController().signal);
-  await save(undefined);
+  expect((await save(4)).capacity).toBe(4);
   await expect(pick()).rejects.toMatchObject({ code: "PROVIDER_GROUP_FULL" });
-  await save(true);
-  expect((await save(undefined)).unlimitedCapacity).toBe(true);
+  expect((await save()).capacity).toBeUndefined();
+  expect((await owner.getProviderGroup({ key: f.key })).group?.config?.members[0]?.capacity).toBeUndefined();
   const fifth = await pick();
   expect(fifth.member.key).toBe(member.key); fifth.release();
-  await save(false);
+  expect((await save(4)).capacity).toBe(4);
   await expect(pick()).rejects.toMatchObject({ code: "PROVIDER_GROUP_FULL" });
 });
 

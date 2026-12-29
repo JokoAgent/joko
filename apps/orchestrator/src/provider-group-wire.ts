@@ -24,7 +24,7 @@ export function fromGroupStrategy(value: contract.ProviderGroupStrategy): Provid
   }
 }
 export function toGroupMember(value: ProviderGroupMember): contract.ProviderGroupMember {
-  return create(contract.ProviderGroupMemberSchema, { ...value, kind: { local: contract.ProviderGroupMemberKind.LOCAL, device: contract.ProviderGroupMemberKind.DEVICE,
+  return create(contract.ProviderGroupMemberSchema, { ...value, capacity: value.capacity ?? undefined, kind: { local: contract.ProviderGroupMemberKind.LOCAL, device: contract.ProviderGroupMemberKind.DEVICE,
     share: contract.ProviderGroupMemberKind.SHARE }[value.kind], received: value.received === undefined ? undefined : { ...value.received, generation: BigInt(value.received.generation) } });
 }
 export function fromGroupMember(value: contract.ProviderGroupMember): ProviderGroupMember {
@@ -32,28 +32,18 @@ export function fromGroupMember(value: contract.ProviderGroupMember): ProviderGr
   if (!kind) throw new Error("Invalid Provider group member kind.");
   const received = value.received;
   const member: ProviderGroupMember = { key: value.key, kind, backendId: value.backendId, nativeBackendId: value.nativeBackendId, providerId: value.providerId, nodeId: value.nodeId, displayName: value.displayName,
-    capacity: value.capacity, ...(value.unlimitedCapacity === undefined ? {} : { unlimitedCapacity: value.capacity === 4 && value.unlimitedCapacity }),
+    capacity: value.capacity ?? null,
     weight: value.weight, paused: value.paused, ...(received ? { received: { joinId: received.joinId, shareId: received.shareId, memberId: received.memberId,
       generation: exactNumber(received.generation), hostServerId: received.hostServerId, nativeBackendId: received.nativeBackendId, providerId: received.providerId } } : {}) };
   assertProviderGroupConfig({ strategy: "ordered", autoSwitch: true, members: [member] }); return member;
 }
 export function toGroupSnapshot(value: ProviderGroupSnapshot, fastPolicySupported: boolean): contract.ProviderGroupSnapshot {
   return create(contract.ProviderGroupSnapshotSchema, { key: { backendId: value.backendId, providerId: value.providerId }, revision: value.revision, fastPolicySupported,
-    config: value.config === undefined ? undefined : { ...contract.providerGroupStrategyFields(toGroupStrategy(value.config.strategy)),
+    config: value.config === undefined ? undefined : { strategy: toGroupStrategy(value.config.strategy),
       autoSwitch: value.config.autoSwitch, allowFast: value.config.allowFast, members: value.config.members.map(toGroupMember) } });
 }
-export function fromGroupConfig(value: contract.ProviderGroupConfig, previous?: ProviderGroupConfig): ProviderGroupConfig {
-  const members = value.members.map(wire => {
-    const member = fromGroupMember(wire);
-    // An older editor sends the compatibility value back on unrelated changes.
-    if (member.capacity === 4 && member.unlimitedCapacity === undefined && previous?.members.some(old => old.key === member.key && old.unlimitedCapacity)) {
-      return { ...member, unlimitedCapacity: true };
-    }
-    return member;
-  });
-  const saved = previous && contract.providerGroupStrategyFields(toGroupStrategy(previous.strategy));
-  const pick = value.pick ?? (saved?.strategy === value.strategy ? saved.pick : undefined) ?? value.strategy;
-  const config = { strategy: fromGroupStrategy(pick), autoSwitch: value.autoSwitch, members,
+export function fromGroupConfig(value: contract.ProviderGroupConfig): ProviderGroupConfig {
+  const config = { strategy: fromGroupStrategy(value.strategy), autoSwitch: value.autoSwitch, members: value.members.map(fromGroupMember),
     ...(value.allowFast === undefined ? {} : { allowFast: value.allowFast }) };
   assertProviderGroupConfig(config);
   return config;

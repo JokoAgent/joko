@@ -49,8 +49,7 @@ export function applyGroupChange(anchor: ProviderGroupDirectorySource, current: 
     if (!member || paused === undefined && !capacity.case && weight === undefined
       || weight !== undefined && strategy !== "weighted" || capacity.case === "unlimited" && !capacity.value) invalid();
     members.set(key, { ...member, paused: paused ?? member.paused, weight: weight ?? member.weight,
-      ...(capacity.case === "limit" ? { capacity: capacity.value, unlimitedCapacity: false }
-        : capacity.case === "unlimited" ? { capacity: 4, unlimitedCapacity: true } : {}) });
+      capacity: capacity.case === "limit" ? capacity.value : capacity.case === "unlimited" ? null : member.capacity });
   }
   let rows = [...members.values()];
   if (order.length) {

@@ -138,7 +138,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
     updateProviderGroup: (request, context) => invoke(context, true, async principal => {
       if (request.update.case !== "config" && request.update.case !== "delete") throw new ConnectError("A Provider group update is required.", Code.InvalidArgument);
       const group = key(request.key, principal);
-      const value = await service.update(group, request.update.case === "delete" ? undefined : fromGroupConfig(request.update.value, service.snapshot(group).config),
+      const value = await service.update(group, request.update.case === "delete" ? undefined : fromGroupConfig(request.update.value),
         request.expectedRevision, context.signal, () => principal.assertCurrent());
       return create(contract.UpdateProviderGroupResponseSchema, { group: toGroupSnapshot(value, service.supportsFastPolicy(value)) });
     }),

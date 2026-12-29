@@ -82,7 +82,7 @@ message TaskModelGroupSource {
   bool supports_images = 6;
   bool paused = 7;
   string pause_reason = 8;
-  // Read-only expansion of the current logical Provider route. Omitted on physical sources and older hosts.
+  // Read-only expansion of the current logical Provider route. Omitted on physical sources.
   repeated TaskModelGroupRouteMember route_members = 9;
 }
 message TaskModelGroupRouteMember {
@@ -222,8 +222,6 @@ enum ProviderGroupMemberKind {
 }
 message ProviderGroupSummary {
   ProviderGroupStrategy strategy = 1; bool auto_switch = 2; uint32 member_count = 3;
-  // The exact selection policy. The original strategy remains readable by older peers.
-  optional ProviderGroupStrategy pick = 4;
   // A group restriction can disable Fast but never override the executing subscription.
   optional bool allow_fast = 5;
 }
@@ -233,14 +231,14 @@ message ProviderGroupReceivedIdentity {
 }
 message ProviderGroupMember {
   string key = 1; ProviderGroupMemberKind kind = 2; string backend_id = 3; string provider_id = 4;
-  string node_id = 5; string display_name = 6; uint32 capacity = 7; uint32 weight = 8; bool paused = 9;
+  string node_id = 5; string display_name = 6;
+  // When absent, only the executing Backend's own limits apply.
+  optional uint32 capacity = 7;
+  uint32 weight = 8; bool paused = 9;
   ProviderGroupReceivedIdentity received = 10; string native_backend_id = 11;
-  // With the legacy capacity of 4, true removes the group-level limit.
-  optional bool unlimited_capacity = 12;
 }
 message ProviderGroupConfig {
   ProviderGroupStrategy strategy = 1; bool auto_switch = 2; repeated ProviderGroupMember members = 3;
-  optional ProviderGroupStrategy pick = 4;
   // Unset permits Fast when both the selected model and the executing subscription permit it.
   optional bool allow_fast = 5;
 }
