@@ -359,6 +359,7 @@ import { ExtensionOAuthSettings } from "./extension-cards/oauth-settings.js";
 import { ExtensionOAuthCards } from "./extension-cards/oauth-cards.js";
 import { ExtensionCardMedia } from "./extension-cards/media.js";
 import { ExtensionCardsManager } from "./extension-cards/manager.js";
+import { prepareCardWorkspaceRestore } from "./extension-cards/workspace-restore.js";
 import { PartnerWorkingStatusManager } from "./partner-working-status.js";
 import { PartnerWorkbenchManager } from "./partner-workbench-manager.js";
 import { PartnerWorkbenchBriefReader } from "./partner-workbench-brief.js";
@@ -3795,6 +3796,7 @@ export async function createOrchestratorApplication(
   });
   const extensionLiveScreens = new ExtensionLiveScreens(store, sessionId => extensionCardRuntime?.liveScreenProviders(sessionId) ?? []);
   const extensionCards = new ExtensionCardsManager({ store, vault: credentialVault,
+    prepareWorkspaceRestore: task => prepareCardWorkspaceRestore(task, store, sessionWorktrees, sessionHost, persistedLocale(store)),
     assertProject: (extensionId, sessionId) => extensionProjects.assertEnabledForSession(extensionId, sessionId),
     captureModelSelection: (route, connectionId, group) => {
       const { backendId, providerId, modelId, effort, fastMode } = route;

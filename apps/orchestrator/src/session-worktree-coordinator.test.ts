@@ -29,6 +29,8 @@ import { registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { ExtensionCardsManager } from "./extension-cards/manager.js";
+import { prepareCardWorkspaceRestore } from "./extension-cards/workspace-restore.js";
 import { IdleTaskWorktreeMaintenance } from "./idle-task-worktrees.js";
 import { DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, MessagingManager } from "./messaging-manager.js";
 import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
@@ -302,6 +304,32 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     stop(); client();
     await observer.close();
     expect(await run()).toBe(0);
+  });
+
+  test("a declared card button wakes only its original hibernated checkout and preserves private changes",
+    { timeout: 125_000 }, async () => {
+    const { host, store, worktrees, hibernate, sessionId, path, lease, repositoryRoot, owner, root } = await hibernationFixture();
+    const vault = await CredentialVault.open(join(dirname(repositoryRoot), "card-vault.key"));
+    const dispatch = vi.fn(async () => {});
+    const cards = new ExtensionCardsManager({ store, vault, dispatch, redact: text => text,
+      authority: () => ({ key: "original", name: "Project preview", runtime: { html: "ui/index.html", tools: [], card: {} } }),
+      prepareWorkspaceRestore: task => prepareCardWorkspaceRestore(task, store, worktrees, host, "en") });
+    cleanups.push(() => cards.dispose());
+    const cardId = cards.registerCall("preview", "original", sessionId, null);
+    const html = '<button data-joko-action="open" data-joko-restore-workspace="another">Open</button>';
+    expect(await cards.cards.handleCardUpdate("preview", "original", { type: "card-update", version: 1, callId: cardId, html },
+      root.assertCurrent)).toEqual({ accepted: true });
+    await writeFile(join(path, "private.txt"), "unsent changes");
+    expect((await hibernate()).structuredContent).toMatchObject({ ok: true });
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    const click = await cards.dispatchAction({ sessionId, cardId, actionId: "open", prompt: "", formValues: {}, change: false },
+      root.assertCurrent, owner.id);
+    expect(click).toMatchObject({ accepted: true, clickId: expect.any(String) });
+    expect(cards.pending.view(cardId)).toMatchObject({ clickId: click.clickId, label: "Restoring workspace…" });
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce(), { timeout: 90_000 });
+    expect(store.getSession(sessionId).descriptor.worktree).toMatchObject({ state: "active", leaseId: lease.id, branch: lease.branch, path });
+    expect(await readFile(join(path, "private.txt"), "utf8")).toBe("unsent changes");
+    expect(prepareCardWorkspaceRestore(store.getSession(sessionId).descriptor, store, worktrees, host, "en")).toBeUndefined();
   });
 
   test("idle hibernation requires the original completed IM binding and wakes before an inbound Telegram turn",

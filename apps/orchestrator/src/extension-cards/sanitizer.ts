@@ -361,6 +361,9 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     if (pendingLabel !== undefined) {
       parts.push(` data-joko-pending-label="${escapeAttr(pendingLabel)}"`);
     }
+    if (tag === 'button' && Object.hasOwn(attrs, 'data-joko-restore-workspace')) {
+      parts.push(' data-joko-restore-workspace=""');
+    }
     if (mergeReadyValid) parts.push(` data-joko-pr-merge-ready="${escapeAttr(mergeReady)}"`);
   }
   // 卡内外链/会话链接(v3):data-joko-link 声明外链(经宿主确认后 openExternal)或

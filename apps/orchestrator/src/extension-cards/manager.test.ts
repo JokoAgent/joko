@@ -44,6 +44,89 @@ const mail = (): MailCardData => ({ accountId: "account-one", draftId: "draft-on
 
 const shortcutButton = '<button data-joko-task-shortcut="globe" data-joko-action="open" data-joko-pending-label="Opening" data-joko-task-shortcut-title="  Travel&#10;\t  dates ">Show <b>map</b></button>';
 
+const restoringButton = shortcutButton.replace("<button ", '<button data-joko-restore-workspace="untrusted-path" ');
+
+async function restoreFixture(html = restoringButton) {
+  const f = await fixture(), id = f.register();
+  expect(await f.publish(id, html)).toEqual({ accepted: true });
+  let release!: () => void, fail!: (error: Error) => void, current = true;
+  const wait = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+  const run = vi.fn(async () => wait);
+  const assertCurrent = () => { if (!current) throw new Error("Workspace lease changed"); };
+  const prepareWorkspaceRestore = vi.fn(() => ({ label: "Restoring", run, assertCurrent }));
+  const manager = new ExtensionCardsManager({ ...f.options, prepareWorkspaceRestore });
+  cleanups.push(() => manager.dispose());
+  const invoke = (actionId = "open", guard = () => {}) => manager.dispatchAction({
+    sessionId: "task", cardId: id, actionId, prompt: "", formValues: {}, change: false
+  }, guard, "owner");
+  return { ...f, manager, id, release, fail, run, invoke, prepareWorkspaceRestore, replaceLease: () => { current = false; } };
+}
+
+it("accepts a restore declaration only from the original action button and ignores its value", async () => {
+  const f = await restoreFixture(restoringButton + '<div data-joko-action="other" data-joko-restore-workspace>Other</div>'
+    + '<button data-joko-restore-workspace>None</button><button data-joko-action="bad id" data-joko-restore-workspace>Invalid</button>');
+  const html = f.manager.get("task", f.id).card.html;
+  expect(html.match(/data-joko-restore-workspace=""/gu)).toHaveLength(1);
+  expect(html).not.toContain("untrusted-path");
+  expect(await f.invoke("other")).toMatchObject({ accepted: true });
+  expect(f.prepareWorkspaceRestore).not.toHaveBeenCalled();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+});
+
+it("acknowledges a shortcut immediately and holds its original click across redraws and a long workspace restore", async () => {
+  const f = await restoreFixture();
+  vi.useFakeTimers();
+  try {
+    const request = { ...f.manager.listTaskShortcuts("task", "owner")[0]!, sessionId: "task" };
+    const rpc = new AbortController();
+    const result = await f.manager.dispatchTaskShortcut(request, () => {}, "owner", rpc.signal);
+    expect(result).toMatchObject({ accepted: true, clickId: expect.any(String) });
+    rpc.abort();
+    f.manager.pending.cardUpdated(f.id, restoringButton);
+    expect(f.manager.get("task", f.id).pending).toMatchObject({ clickId: result.clickId, phase: "pending", label: "Restoring" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.manager.pending.view(f.id)).toMatchObject({ phase: "slow", label: "Restoring" });
+    expect(await f.invoke()).toEqual({ accepted: false });
+    expect(f.dispatch).not.toHaveBeenCalled();
+    f.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.dispatch.mock.calls[0]?.[1]).toMatchObject({ clickId: result.clickId, actionId: "open" });
+    expect(f.manager.pending.view(f.id)).toMatchObject({ phase: "slow", label: "Opening" });
+    f.manager.pending.cardUpdated(f.id, restoringButton);
+    expect(f.manager.pending.view(f.id)).toBeNull();
+  } finally { f.release(); vi.useRealTimers(); }
+});
+
+it("delivers an unavailable checkout to the original plugin and preserves the unlabelled click deadline", async () => {
+  const f = await restoreFixture('<button data-joko-action="open" data-joko-restore-workspace>Open</button>');
+  vi.useFakeTimers();
+  try {
+    const result = await f.invoke();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.manager.pending.view(f.id)).toMatchObject({ phase: "slow", label: "Restoring" });
+    f.fail(new Error("Disk full"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.manager.pending.view(f.id)).toEqual({ actionId: "open", phase: "pending", clickId: result.clickId });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.manager.pending.view(f.id)).toBeNull();
+  } finally { f.release(); vi.useRealTimers(); }
+});
+
+it.each(["plugin", "connection", "lease"])("rejects a held click after the original %s changes", async reason => {
+  const f = await restoreFixture();
+  let current = true;
+  const result = await f.invoke("open", () => { if (!current) throw new Error("Disconnected"); });
+  if (reason === "connection") current = false;
+  if (reason === "plugin") f.setSource({ ...f.source(), key: "replacement" });
+  if (reason === "lease") f.replaceLease();
+  f.release();
+  await vi.waitFor(() => expect(f.manager.pending.view(f.id)).toMatchObject({ clickId: result.clickId, phase: "rejected" }));
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+
 it("projects one unambiguous plain shortcut per approved task card and rechecks authorization on use", async () => {
   const f = await fixture(), id = f.register(), other = f.register("other-task");
   const duplicate = '<button data-joko-action="ambiguous" data-joko-task-shortcut="gamepad">Play</button><span data-joko-action="ambiguous">Another action</span>';

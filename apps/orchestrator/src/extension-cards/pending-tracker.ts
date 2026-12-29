@@ -21,6 +21,7 @@ interface Entry {
   readonly extensionId: string;
   readonly sessionId: string | null;
   readonly spawnCallId: string;
+  restoring?: boolean;
   finishedAt?: number;
   timer?: unknown;
 }
@@ -85,6 +86,7 @@ export class CardActionPendingTracker {
     readonly sessionId: string | null;
     readonly actionId: string;
     readonly label?: string;
+    readonly restoreLabel?: string;
   }): string {
     this.#prune();
     const previous = this.#byCall.get(input.callId);
@@ -94,13 +96,17 @@ export class CardActionPendingTracker {
       record: beginExtensionCardPending({
         clickId,
         actionId: input.actionId,
-        ...(input.label ? { label: input.label } : {}),
+        ...(input.restoreLabel || input.label ? { label: input.restoreLabel ?? input.label } : {}),
         now: this.#deps.now(),
       }),
       extensionId: input.extensionId,
       sessionId: input.sessionId,
       spawnCallId: input.spawnCallId,
     };
+    if (input.restoreLabel) {
+      entry.restoring = true;
+      entry.record = acknowledgeExtensionCardPending(entry.record, { status: "accepted" }, this.#deps.now());
+    }
     this.#byCall.set(input.callId, entry);
     this.#schedule(input.callId, entry);
     this.#emit(input.callId, entry);
@@ -111,6 +117,20 @@ export class CardActionPendingTracker {
     const entry = this.#byCall.get(callId);
     if (entry?.record.clickId !== clickId) return;
     this.#drop(callId, entry, true);
+  }
+
+  finishRestore(callId: string, clickId: string, label?: string): void {
+    const entry = this.#byCall.get(callId);
+    if (!entry?.restoring || entry.record.clickId !== clickId) return;
+    delete entry.restoring;
+    if (!isExtensionCardPendingLocking(entry.record)) return;
+    // Unlabelled actions retain their original short deadline, including
+    // the time already spent restoring the workspace.
+    entry.record = label ? { ...entry.record, label } : beginExtensionCardPending({
+      clickId, actionId: entry.record.actionId, now: entry.record.startedAt,
+    });
+    this.#schedule(callId, entry);
+    this.#emit(callId, entry);
   }
 
   acknowledge(senderExtensionId: string, payload: unknown): boolean {
@@ -144,7 +164,7 @@ export class CardActionPendingTracker {
 
   cardUpdated(callId: string, html: string): void {
     for (const [ownerCallId, entry] of [...this.#byCall]) {
-      if (ownerCallId !== callId && entry.spawnCallId !== callId) continue;
+      if (entry.restoring || ownerCallId !== callId && entry.spawnCallId !== callId) continue;
       if (isExtensionCardPendingLocking(entry.record) && ownerCallId === callId && !extensionCardUpdateAnswersPending(entry.record, html)) {
         continue;
       }

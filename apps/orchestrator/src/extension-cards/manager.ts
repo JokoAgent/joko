@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
-import type { ExtensionCardProjection } from "@joko/core";
+import type { ExtensionCardProjection, SessionDescriptor } from "@joko/core";
 import { parseMailAttachmentItems, parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readExtensionCardPendingLabel, readMailCard,
   type AppDefaultModelRouteValue, type ExtensionCardModelSelection, type ExtensionCardPendingView, type TaskModelGroupSelection } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
@@ -41,11 +41,17 @@ export interface ExtensionCardAction {
   readonly ts: number;
 }
 interface SavedCard { readonly version: 1; readonly anchorEventId: string; readonly row: ExtensionCardRow }
+interface CardWorkspaceRestore {
+  readonly label: string;
+  assertCurrent(): void;
+  run(assertCurrent: () => void, signal: AbortSignal): Promise<void>;
+}
 interface Options {
   readonly store: OperationalStore;
   readonly vault: CredentialVault;
   readonly authority: (extensionId: string) => ExtensionCardAuthority | undefined;
   readonly assertProject?: (extensionId: string, sessionId: string) => void;
+  readonly prepareWorkspaceRestore?: (session: SessionDescriptor) => CardWorkspaceRestore | undefined;
   readonly redact: (text: string) => string;
   readonly captureModelSelection?: (route: AppDefaultModelRouteValue, connectionId: string, group?: TaskModelGroupSelection) => () => void;
   readonly dispatch: (scope: ExtensionCardScope, event: ExtensionCardAction, assertCurrent: () => void, connectionId: string, beforeDelivery?: () => void) => Promise<void>;
@@ -64,6 +70,7 @@ export class ExtensionCardsManager {
   readonly pending: CardActionPendingTracker;
   readonly #transient = new Map<string, ExtensionCardPush>();
   readonly #actions = new Set<string>();
+  readonly #restores = new Map<string, { extensionId: string; abort: AbortController; done: Promise<void> }>();
   #closed = false;
   constructor(private readonly options: Options) {
     this.pending = new CardActionPendingTracker(options.pendingDeps);
@@ -309,9 +316,12 @@ export class ExtensionCardsManager {
     this.#actions.add(actionKey);
     let clickId: string | undefined;
     let delivered = false;
+    let restoring = false;
     try {
       const currentModel = modelSelection ? this.options.captureModelSelection!(modelSelection, connectionId, input.modelGroup) : undefined;
       const originalSession = this.options.store.getSession(scope.sessionId).descriptor;
+      const restore = !input.change && !mail && declarations.restores.has(input.actionId)
+        ? this.options.prepareWorkspaceRestore?.(originalSession) : undefined;
       const assertCurrent = () => {
         assertCaller(); this.assertAuthority(scope);
         const session = this.options.store.getSession(scope.sessionId).descriptor;
@@ -323,7 +333,13 @@ export class ExtensionCardsManager {
       const beforeDelivery = () => {
         assertCurrent();
         const latest = this.#read(input.sessionId, input.cardId).row;
-        shortcut?.signal?.throwIfAborted();
+        if (!restoring) shortcut?.signal?.throwIfAborted();
+        if (restoring) {
+          restore!.assertCurrent();
+          if (!this.pending.isLocked(scope.callId) || this.pending.view(scope.callId)?.clickId !== clickId) {
+            throw new Error("The original workspace request has ended.");
+          }
+        }
         if (shortcut && !this.listTaskShortcuts(scope.sessionId, connectionId)
           .some(item => item.cardId === scope.callId && item.actionId === input.actionId && item.revision === shortcut.revision)) {
           throw new Error("Extension card shortcut changed before delivery.");
@@ -358,8 +374,8 @@ export class ExtensionCardsManager {
       const spawnCallId = input.change || readMailCard(scope.html) ? scope.callId : `${extensionCardRootCallId(scope.callId)}::sp${randomUUID().slice(0, 8)}`;
       if (spawnCallId !== scope.callId && !this.cards.reopenForAction(spawnCallId, { ...scope, toolUseId: null })) return { accepted: false };
       beforeDelivery();
+      const pendingLabel = readExtensionCardPendingLabel(scope.html, input.actionId);
       if (!input.change) {
-        const pendingLabel = readExtensionCardPendingLabel(scope.html, input.actionId);
         clickId = this.pending.begin({
           callId: scope.callId,
           spawnCallId,
@@ -367,18 +383,44 @@ export class ExtensionCardsManager {
           sessionId: scope.sessionId,
           actionId: input.actionId,
           ...(pendingLabel ? { label: pendingLabel } : {}),
+          ...(restore ? { restoreLabel: restore.label } : {}),
         });
       }
-      await this.options.dispatch(scope, { type: "event", name: "card-action", callId: scope.callId, actionId: input.actionId,
+      const deliver = () => this.options.dispatch(scope, { type: "event", name: "card-action", callId: scope.callId, actionId: input.actionId,
         spawnCallId, ...(clickId ? { clickId } : {}),
         ...(input.prompt.trim() ? { prompt: input.prompt.trim() } : {}),
         ...(modelSelection ? { modelSelection: input.modelGroup ? { ...modelSelection, modelGroup: input.modelGroup.groupId } : modelSelection } : {}),
         ...(hasValues ? { formValues: values! } : {}), ...(mailAttachment ? { mailAttachment } : {}), change: input.change, ts: Date.now() }, assertCurrent, connectionId, beforeDelivery);
+      if (restore && clickId) {
+        // The click receipt can return before Git finishes. Keep the original
+        // connection and button authority, independent of the completed RPC.
+        const held = clickId, abort = new AbortController();
+        restoring = true;
+        const done = Promise.resolve().then(async () => {
+          beforeDelivery();
+          // A disk failure still lets the plugin present its own recovery
+          // action. Changed ownership or a replaced button cannot dispatch.
+          try { await restore.run(beforeDelivery, abort.signal); } catch { abort.signal.throwIfAborted(); }
+          beforeDelivery();
+          await deliver();
+        }).catch(() => {
+          this.pending.acknowledge(scope.extensionId, { clickId: held, status: "rejected" });
+        }).finally(() => {
+          this.pending.finishRestore(scope.callId, held, pendingLabel);
+          this.#restores.delete(actionKey);
+          this.#actions.delete(actionKey);
+        });
+        this.#restores.set(actionKey, { extensionId: scope.extensionId, abort, done });
+        return { accepted: true, clickId: held };
+      }
+      await deliver();
       delivered = true;
       assertCurrent(); return { accepted: true, ...(clickId ? { clickId } : {}) };
     } finally {
-      if (!delivered && clickId !== undefined) this.pending.cancel(scope.callId, clickId);
-      this.#actions.delete(actionKey);
+      if (!restoring) {
+        if (!delivered && clickId !== undefined) this.pending.cancel(scope.callId, clickId);
+        this.#actions.delete(actionKey);
+      }
     }
   }
   authorizeLink(sessionId: string, cardId: string, url: string): boolean {
@@ -386,11 +428,18 @@ export class ExtensionCardsManager {
     return source.runtime.card?.externalLinks === true && isExtensionCardLinkAllowed(url) && cardDeclarations(saved.row.html).links.has(url);
   }
   revoke(extensionId: string): void {
+    for (const restore of this.#restores.values()) if (restore.extensionId === extensionId) restore.abort.abort();
     this.cards.revoke(extensionId);
     this.pending.revokeExtension(extensionId);
     for (const [id, card] of this.#transient) if (card.extensionId === extensionId) this.#transient.delete(id);
   }
-  async dispose(): Promise<void> { this.oauthCards()?.dispose(); this.#closed = true; this.pending.clear(); await this.cards.flushWrites(); this.#transient.clear(); }
+  async dispose(): Promise<void> {
+    this.oauthCards()?.dispose(); this.#closed = true; this.pending.clear();
+    for (const restore of this.#restores.values()) restore.abort.abort();
+    await Promise.allSettled(Array.from(this.#restores.values(), restore => restore.done));
+    await this.cards.flushWrites();
+    this.#transient.clear();
+  }
   #readAny(cardId: string): SavedCard | undefined {
     if (!/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/u.test(cardId)) throw new Error("Extension card unavailable.");
     const sealed = this.options.store.findSetting<EncryptedCredential>("service", SETTING_OWNER, cardId)?.value;
@@ -456,11 +505,14 @@ function elements(node: DefaultTreeAdapterTypes.Node): DefaultTreeAdapterTypes.E
   return [...("tagName" in node ? [node] : []), ...("childNodes" in node ? node.childNodes.flatMap(elements) : [])];
 }
 function isHostAuthorization(html: string): boolean { return elements(parseFragment(html)).some(element => element.attrs.some(attribute => attribute.name === "data-joko-host-authorization" && attribute.value === "true")); }
-function cardDeclarations(html: string): { actions: Set<string>; changes: Set<string>; prompts: Set<string>; links: Set<string> } {
-  const result = { actions: new Set<string>(), changes: new Set<string>(), prompts: new Set<string>(), links: new Set<string>() };
+function cardDeclarations(html: string) {
+  const result = { actions: new Set<string>(), changes: new Set<string>(), prompts: new Set<string>(), links: new Set<string>(), restores: new Set<string>() };
   for (const element of elements(parseFragment(html))) {
     const attrs = Object.fromEntries(element.attrs.map(attr => [attr.name, attr.value]));
     if (Object.hasOwn(attrs, "disabled")) continue;
+    if (element.tagName === "button" && attrs["data-joko-action"] && attrs["data-joko-restore-workspace"] === "") {
+      result.restores.add(attrs["data-joko-action"]);
+    }
     if (attrs["data-joko-action"] && !Object.hasOwn(attrs, "data-joko-model-select")) {
       result.actions.add(attrs["data-joko-action"]);
       if (Object.hasOwn(attrs, "data-joko-prompt")) result.prompts.add(attrs["data-joko-action"]);
