@@ -5,6 +5,7 @@ import { homedir, platform } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { nativeCatalogDirectory, nativeCatalogProjectDirectory } from "@joko/core";
 
 const DEFAULT_MAXIMUM_ENTRIES = 1_000;
 const DEFAULT_MAXIMUM_TOTAL_ENTRIES = 10_000;
@@ -153,7 +154,7 @@ export async function readCodexCatalogHistorySource(
     database.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
     database.exec("PRAGMA query_only = ON");
     const row = database.prepare('SELECT * FROM "threads" WHERE "id" = ? LIMIT 1').get(nativeSessionId) as SqliteRow | undefined;
-    const workingDirectory = normalizeWorkingDirectory(boundedString(row?.["cwd"], 32_768));
+    const workingDirectory = nativeCatalogDirectory(row?.["cwd"]);
     if (row === undefined || workingDirectory === undefined) return undefined;
     const entry = await stateRowSummary(profile, path, row);
     if (entry !== undefined && entry !== "rejected" && entry.nativeSessionId === nativeSessionId && entry.source.rollout !== undefined) {
@@ -194,7 +195,7 @@ async function scanProfileCatalog(
   const summaries = [...merged.values()].map((candidate): CodexSessionCatalogSummary => {
     const placement = projectlessIds.has(candidate.nativeSessionId) ? "dialogue" : "project";
     const projectDirectory = placement === "project"
-      ? projectDirectoryFor(candidate.workingDirectory)
+      ? nativeCatalogProjectDirectory(candidate.workingDirectory)
       : undefined;
     return {
       nativeSessionId: candidate.nativeSessionId,
@@ -228,8 +229,7 @@ async function configuredProfiles(
   const activeResolved = activeProfileDirectory === undefined || !isAbsolute(activeProfileDirectory)
     ? undefined
     : resolve(activeProfileDirectory);
-  for (const value of candidates) {
-    const configured = value.trim();
+  for (const configured of candidates) {
     if (!isAbsolute(configured)) continue;
     const resolved = resolve(configured);
     if (isPrivateRuntimeProfile(resolved) && resolved !== activeResolved) continue;
@@ -381,17 +381,17 @@ async function stateRowSummary(
     return "rejected";
   }
   const title = stateTaskTitle(row);
-  const workingDirectory = normalizeWorkingDirectory(boundedString(row["cwd"], 32_768))
-    ?? normalizeWorkingDirectory(homedir());
+  const cwd = row["cwd"];
+  const workingDirectory = nativeCatalogDirectory(cwd == null || cwd === "" ? homedir() : cwd);
+  if (!workingDirectory) return "rejected";
   const baseModifiedAt = timestampFromRow(row);
   const archived = booleanValue(row["archived"]);
   const archivedAt = timestampValue(row["archived_at"], 0);
   const modifiedAt = archived ? Math.max(baseModifiedAt, archivedAt) : baseModifiedAt;
   const createdAt = Math.min(createdTimestampFromRow(row, modifiedAt), modifiedAt);
-  const rollout = await catalogFileFence(
-    profile.directory,
-    boundedString(row["rollout_path"], 32_768)
-  );
+  const path = row["rollout_path"];
+  const rollout = typeof path === "string" && path.length <= 32_768 && !/[\u0000-\u001f\u007f]/u.test(path)
+    ? await catalogFileFence(profile.directory, path) : undefined;
   const source = catalogSource({
     profile,
     databaseFile: relative(profile.directory, databasePath),
@@ -529,8 +529,9 @@ async function readRolloutSummary(
   }
   const indexed = sessionIndex.get(nativeSessionId);
   const title = indexed?.title ?? DEFAULT_TASK_TITLE;
-  const workingDirectory = normalizeWorkingDirectory(boundedString(payload["cwd"], 32_768))
-    ?? normalizeWorkingDirectory(homedir());
+  const cwd = payload["cwd"];
+  const workingDirectory = nativeCatalogDirectory(cwd == null || cwd === "" ? homedir() : cwd);
+  if (!workingDirectory) return { kind: "rejected", nativeSessionId };
   const modifiedAt = indexed?.modifiedAt ?? file.modifiedAt;
   const createdAt = Math.min(parsedTimestampValue(payload["timestamp"]) ?? modifiedAt, modifiedAt);
   const rollout = fileFenceFromStat(profile.directory, file.path, file);
@@ -656,7 +657,7 @@ function mergeCatalogSummary(
     : active.workingDirectory;
   const placement = newest.placement;
   const projectDirectory = placement === "project"
-    ? projectDirectoryFor(workingDirectory) ?? newest.projectDirectory ?? older.projectDirectory
+    ? nativeCatalogProjectDirectory(workingDirectory) ?? newest.projectDirectory ?? older.projectDirectory
     : undefined;
   return {
     nativeSessionId: newest.nativeSessionId,
@@ -754,39 +755,6 @@ function parsedTimestampValue(value: unknown, milliseconds = false): number | un
     return Number.isFinite(parsed) ? Math.max(0, parsed) : undefined;
   }
   return undefined;
-}
-
-function normalizeWorkingDirectory(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  let normalized = value.trim();
-  if (/^\\\\\?\\UNC\\/i.test(normalized)) normalized = `//${normalized.slice(8)}`;
-  else if (/^\\\\\?\\/.test(normalized)) normalized = normalized.slice(4);
-  normalized = normalized.replace(/\\/g, "/");
-  const network = normalized.startsWith("//");
-  normalized = normalized.replace(/\/{2,}/g, "/");
-  if (network) normalized = `/${normalized}`;
-  if (!/^(?:[a-z]:\/|\/)/i.test(normalized)) return undefined;
-  while (normalized.length > 1 && normalized.endsWith("/") && !/^[a-z]:\/$/i.test(normalized)) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
-}
-
-function projectDirectoryFor(workingDirectory: string | undefined): string | undefined {
-  if (workingDirectory === undefined) return undefined;
-  const segments = workingDirectory.split("/");
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index]?.toLocaleLowerCase("en-US");
-    if (segment === ".worktrees" && segments[index + 1] !== undefined) {
-      return segments.slice(0, index).join("/") || "/";
-    }
-    if (segment === ".claude"
-      && segments[index + 1]?.toLocaleLowerCase("en-US") === "worktrees"
-      && segments[index + 2] !== undefined) {
-      return segments.slice(0, index).join("/") || "/";
-    }
-  }
-  return workingDirectory;
 }
 
 export function codexProfileKey(directory: string): string {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, open, opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { nativeCatalogDirectory, nativeCatalogProjectDirectory } from "@joko/core";
 import { claudeProjectDirectoryName } from "./claude-project-directory.js";
 
 const DEFAULT_MAXIMUM_ENTRIES = 1_000;
@@ -111,10 +112,8 @@ export async function scanClaudeSessionCatalog(
     const fallbackRoot = file.projectStorageName === undefined
       ? undefined
       : projectRoots.get(projectStorageLookupKey(file.projectStorageName));
-    const workingDirectory = normalizeWorkingDirectory(outcome.summary.workingDirectory)
-      ?? fallbackRoot
-      ?? normalizeWorkingDirectory(homedir());
-    const projectDirectory = projectDirectoryFor(workingDirectory);
+    const workingDirectory = outcome.summary.workingDirectory ?? fallbackRoot ?? nativeCatalogDirectory(homedir());
+    const projectDirectory = nativeCatalogProjectDirectory(workingDirectory);
     const createdAt = Math.min(outcome.summary.createdAt ?? file.modifiedAt, file.modifiedAt);
     const source = catalogSource(file, nativeSessionId, outcome.headDigest);
     summaries.push({
@@ -134,7 +133,7 @@ export async function scanClaudeSessionCatalog(
 }
 
 function configuredDirectory(value: string | undefined): string | undefined {
-  const configured = value?.trim() || join(homedir(), ".claude");
+  const configured = value?.trim() ? value : join(homedir(), ".claude");
   return isAbsolute(configured) ? resolve(configured) : undefined;
 }
 
@@ -278,7 +277,11 @@ async function readSessionSummaryHead(file: CatalogFile): Promise<SummaryOutcome
       if (record === undefined || record["isSidechain"] === true) continue;
       const recordTimestamp = timestampValue(record["timestamp"] ?? record["created_at"] ?? record["createdAt"]);
       if (recordTimestamp !== undefined) createdAt = Math.min(createdAt ?? recordTimestamp, recordTimestamp);
-      workingDirectory = nonemptyString(record["cwd"]) ?? workingDirectory;
+      const cwd = record["cwd"];
+      if (cwd != null && cwd !== "") {
+        workingDirectory = nativeCatalogDirectory(cwd);
+        if (!workingDirectory) return { kind: "rejected", headDigest };
+      }
       const type = nonemptyString(record["type"]);
       if (type !== "user" && type !== "assistant") continue;
       if (hasInternalParent(record)) return { kind: "rejected", headDigest };
@@ -405,9 +408,9 @@ function sourcePathIdentity(path: string): string {
 async function readProjectRootMap(configDirectory: string): Promise<ReadonlyMap<string, string | undefined>> {
   const roots = new Map<string, string | undefined>();
   const addRoot = (path: string): void => {
-    const normalized = normalizeWorkingDirectory(path);
+    const normalized = nativeCatalogDirectory(path);
     if (normalized === undefined) return;
-    const nativePath = process.platform === "win32" ? normalized.replaceAll("/", "\\") : path.trim();
+    const nativePath = process.platform === "win32" ? normalized.replaceAll("/", "\\") : path;
     const key = projectStorageLookupKey(claudeProjectDirectoryName(nativePath));
     if (!roots.has(key)) roots.set(key, normalized);
     else if (roots.get(key) !== normalized) roots.set(key, undefined);
@@ -534,39 +537,6 @@ function isInternalChannel(value: string): boolean {
 
 function taskTitle(value: string): string {
   return value.replace(/\s+/g, " ").trim().slice(0, 120);
-}
-
-function normalizeWorkingDirectory(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  let normalized = value.trim();
-  if (/^\\\\\?\\UNC\\/i.test(normalized)) normalized = `//${normalized.slice(8)}`;
-  else if (/^\\\\\?\\/.test(normalized)) normalized = normalized.slice(4);
-  normalized = normalized.replace(/\\/g, "/");
-  const network = normalized.startsWith("//");
-  normalized = normalized.replace(/\/{2,}/g, "/");
-  if (network) normalized = `/${normalized}`;
-  if (!/^(?:[a-z]:\/|\/)/i.test(normalized)) return undefined;
-  while (normalized.length > 1 && normalized.endsWith("/") && !/^[a-z]:\/$/i.test(normalized)) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
-}
-
-function projectDirectoryFor(workingDirectory: string | undefined): string | undefined {
-  if (workingDirectory === undefined) return undefined;
-  const segments = workingDirectory.split("/");
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index]?.toLocaleLowerCase("en-US");
-    if (segment === ".worktrees" && segments[index + 1] !== undefined) {
-      return segments.slice(0, index).join("/") || "/";
-    }
-    if (segment === ".claude"
-      && segments[index + 1]?.toLocaleLowerCase("en-US") === "worktrees"
-      && segments[index + 2] !== undefined) {
-      return segments.slice(0, index).join("/") || "/";
-    }
-  }
-  return workingDirectory;
 }
 
 function positiveBound(value: number | undefined, fallback: number): number {

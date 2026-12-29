@@ -2396,8 +2396,7 @@ export class SessionHost {
         throw new StoreError("Catalog reclassification project does not belong to the Session Backend.");
       }
       const projectDirectory = entry.projectDirectory ?? entry.workingDirectory;
-      if (projectDirectory === undefined
-        || !(await sameServicePath(projectDirectory, projectTarget.descriptor.workspaceRoot))) {
+      if (!(await matchesNativeCatalogTarget(projectDirectory, projectTarget.descriptor))) {
         throw new StoreError("The native task does not belong to the selected project Target.");
       }
     }
@@ -17521,8 +17520,7 @@ export class SessionHost {
         ) {
           throw new StoreError("The native task changed after the catalog was scanned.");
         }
-        if (catalogEntry.workingDirectory === undefined
-          || !(await sameServicePath(catalogEntry.workingDirectory, target.descriptor.workspaceRoot))) {
+        if (!(await matchesNativeCatalogTarget(catalogEntry.workingDirectory, target.descriptor))) {
           throw new StoreError("The native task does not belong to the selected runtime Target.");
         }
         if (input.catalogImport.projectId !== undefined) {
@@ -17532,8 +17530,7 @@ export class SessionHost {
             throw new StoreError("Catalog import project does not belong to the runtime Backend.");
           }
           const projectDirectory = catalogEntry.projectDirectory ?? catalogEntry.workingDirectory;
-          if (projectDirectory === undefined
-            || !(await sameServicePath(projectDirectory, projectTarget.descriptor.workspaceRoot))) {
+          if (!(await matchesNativeCatalogTarget(projectDirectory, projectTarget.descriptor))) {
             throw new StoreError("The native task does not belong to the selected project Target.");
           }
         } else if (catalogEntry.placement === "project") {
@@ -28716,7 +28713,7 @@ function clearPendingInteractionExpiry(interaction: PendingInteraction): void {
 }
 
 function servicePathIdentity(value: string): string {
-  const normalized = resolve(value).replaceAll("\\", "/").replace(/\/+$/u, "");
+  const normalized = resolve(value);
   return process.platform === "win32" ? normalized.toLocaleLowerCase("en-US") : normalized;
 }
 
@@ -28741,7 +28738,9 @@ function nativeSessionCatalogEntryUsesManagedDirectory(
   return false;
 }
 
-async function sameServicePath(left: string, right: string): Promise<boolean> {
+async function matchesNativeCatalogTarget(directory: string | undefined, target: TargetDescriptor): Promise<boolean> {
+  // A remote Target's service-side placeholder is not a local catalog root.
+  if (!directory || !isAbsolute(directory) || target.remoteWorkspace || target.managed || !isAbsolute(target.workspaceRoot)) return false;
   const canonicalIdentity = async (value: string): Promise<string> => {
     try {
       return servicePathIdentity(await realpath(value));
@@ -28749,7 +28748,7 @@ async function sameServicePath(left: string, right: string): Promise<boolean> {
       return servicePathIdentity(value);
     }
   };
-  return (await canonicalIdentity(left)) === (await canonicalIdentity(right));
+  return (await canonicalIdentity(directory)) === (await canonicalIdentity(target.workspaceRoot));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

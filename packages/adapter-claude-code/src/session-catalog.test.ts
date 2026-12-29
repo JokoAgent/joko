@@ -235,6 +235,10 @@ describe("Claude Code local task catalog", () => {
   );
 
   test.each([
+    ["/home/team/repo ", "/home/team/repo ", "/home/team/repo "],
+    ["/home/team\\repo ", "/home/team\\repo ", "/home/team\\repo "],
+    ["/home/team\\repo /.claude/worktrees/topic ", "/home/team\\repo /.claude/worktrees/topic ", "/home/team\\repo "],
+    ["/home/team\\.worktrees/topic", "/home/team\\.worktrees/topic", "/home/team\\.worktrees/topic"],
     ["\\\\server\\share\\repo\\.worktrees\\topic\\", "//server/share/repo/.worktrees/topic", "//server/share/repo"],
     ["\\\\?\\UNC\\server\\share\\repo\\", "//server/share/repo", "//server/share/repo"],
     ["C:\\", "C:/", "C:/"]
@@ -272,6 +276,30 @@ describe("Claude Code local task catalog", () => {
 
     expect(result.summaries).toHaveLength(2);
     expect(result.rejectedCount).toBe(0);
+  });
+
+  test("identifies each original project from the exact profile map without silently substituting an invalid cwd", async () => {
+    const fixture = await catalogFixture();
+    const paths = ["/repo", "/repo "];
+    await writeFile(join(fixture.root, ".claude.json"), JSON.stringify({ projects: { "/repo": {}, "/repo ": {} } }));
+    for (const [i, path] of paths.entries()) {
+      await writeTranscript(fixture, storageName(path), randomUUID(), 20 - i, [{ type: "user", message: { content: "Task" } }]);
+    }
+    await writeTranscript(fixture, storageName(paths[0]!), randomUUID(), 17, [{ type: "user", cwd: "/repo\n", message: { content: "Invalid" } }]);
+    const result = await scanClaudeSessionCatalog({ configDirectory: fixture.configDirectory });
+    expect(result.summaries.map(item => item.workingDirectory)).toEqual(paths);
+    expect(result.rejectedCount).toBe(1);
+  });
+
+  test.skipIf(process.platform === "win32")("reads only the selected profile when its sibling differs by a trailing space", async () => {
+    const fixture = await catalogFixture();
+    const configDirectory = fixture.configDirectory + " ";
+    const selected = { ...fixture, configDirectory, projectsDirectory: join(configDirectory, "projects") };
+    const original = randomUUID();
+    await writeTranscript(fixture, "repo", randomUUID(), 10, [{ type: "user", cwd: "/repo", message: { content: "Sibling" } }]);
+    await writeTranscript(selected, "repo", original, 9, [{ type: "user", cwd: "/repo ", message: { content: "Selected" } }]);
+    const result = await scanClaudeSessionCatalog({ configDirectory });
+    expect(result.summaries).toEqual([expect.objectContaining({ nativeSessionId: original, workingDirectory: "/repo " })]);
   });
 
   test("uses the home fallback for unknown storage and supplies a title after bounded prompt discovery", async () => {

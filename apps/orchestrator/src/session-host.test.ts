@@ -18316,6 +18316,56 @@ describe("SessionHost", () => {
     }
   );
 
+  it("checks native catalog target identity for both workspace and project before binding or reclassification", async () => {
+    const adapter = new CatalogImportFakeAdapter();
+    const fixture = await createFixture(adapter);
+    const root = mkdtempSync(join(tmpdir(), "joko-native-project-"));
+    cleanups.push(() => { rmSync(root, { recursive: true, force: true }); });
+    const exact = join(root, "docs");
+    const target = { id: "original", backendId: adapter.id, displayName: "Project", workspaceRoot: exact, managed: false, trusted: true };
+    mkdirSync(exact);
+    await fixture.host.registerTarget(target);
+    fixture.store.upsertTarget({ ...target, id: "remote", remoteWorkspace: {
+      kind: "ssh", hostTargetId: "target-one", hostId: "host-a", workspaceRoot: "/remote/docs"
+    } });
+    adapter.catalogEntry = {
+      nativeReference: "managed://original-docs", nativeSessionId: "native-docs", title: "Native task",
+      workingDirectory: exact, projectDirectory: exact, createdAt: 12, modifiedAt: 20,
+      archived: false, placement: "project", existingMatch: "binding_and_placement"
+    };
+    const snapshot = await fixture.host.scanNativeSessionCatalogSnapshot(adapter.id, true);
+    const attach = (targetId: string, projectId: string) => fixture.host.createSession({
+      operationId: "attach-" + targetId + "-" + projectId, connection: fixture.connection, targetId, title: "Task",
+      fastMode: false, permissionMode: "ask", planMode: false, initialPlacement: "project",
+      catalogImport: { projectId, archived: false, createdAt: 12, modifiedAt: 20, snapshotToken: snapshot.token },
+      nativeStart: { kind: "attach", nativeReference: "managed://original-docs" }
+    });
+    if (process.platform !== "win32") {
+      for (const [id, suffix] of [["padded", " "], ["literal", "\\"]] as const) {
+        mkdirSync(exact + suffix);
+        await fixture.host.registerTarget({ ...target, id, workspaceRoot: exact + suffix });
+        await expect(attach(id, "original")).rejects.toMatchObject({ storedError: { message: expect.stringMatching(/runtime Target/u) } });
+        await expect(attach("original", id)).rejects.toMatchObject({ storedError: { message: expect.stringMatching(/project Target/u) } });
+      }
+    }
+    await expect(attach("original", "remote")).rejects.toMatchObject({ storedError: { message: expect.stringMatching(/project Target/u) } });
+    await expect(attach("remote", "original")).rejects.toThrow();
+    expect(adapter.catalogBindingCalls).toBe(0);
+    const saved = await attach("original", "original");
+    expect(adapter.catalogBindingCalls).toBe(1);
+    const sessionId = saved.value.sessionId;
+    const session = fixture.store.getSession(sessionId);
+    expect(session.descriptor).toMatchObject({ targetId: "original", projectId: "original" });
+    fixture.store.moveSessionProject({ sessionId, expectedRevision: session.revision, movedAt: 23 });
+    const refreshed = await fixture.host.scanNativeSessionCatalogSnapshot(adapter.id, true);
+    const restore = (projectId: string) => fixture.host.validateCatalogSessionReclassification({
+      sessionId, projectId, archived: false, modifiedAt: 20, snapshotToken: refreshed.token
+    });
+    await expect(restore("remote")).rejects.toThrow(/project Target/u);
+    if (process.platform !== "win32") await expect(restore("literal")).rejects.toThrow(/project Target/u);
+    await expect(restore("original")).resolves.toMatchObject({ archived: false });
+  });
+
   it("authoritatively validates catalog reclassification without overwriting newer local presentation", async () => {
     const adapter = new CatalogImportFakeAdapter();
     const fixture = await createFixture(adapter);

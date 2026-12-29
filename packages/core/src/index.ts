@@ -25,6 +25,7 @@ export * from "./provider-model-access.js";
 export * from "./model-price-override.js";
 export * from "./partner-workbench.js";
 export * from "./native-session-preview.js";
+export * from "./native-catalog-path.js";
 export * from "./partner-routines.js";
 export * from "./partner-todo.js";
 export * from "./partner-groups.js";

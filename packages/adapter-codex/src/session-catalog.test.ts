@@ -235,6 +235,10 @@ describe("Codex local task catalog", () => {
   });
 
   test.each([
+    ["/home/team/repo ", "/home/team/repo ", "/home/team/repo "],
+    ["/home/team\\repo ", "/home/team\\repo ", "/home/team\\repo "],
+    ["/home/team\\repo /.worktrees/topic ", "/home/team\\repo /.worktrees/topic ", "/home/team\\repo "],
+    ["/home/team\\.worktrees/topic", "/home/team\\.worktrees/topic", "/home/team\\.worktrees/topic"],
     ["\\\\server\\share\\repo\\.worktrees\\topic\\", "//server/share/repo/.worktrees/topic", "//server/share/repo"],
     ["\\\\?\\UNC\\server\\share\\repo\\", "//server/share/repo", "//server/share/repo"],
     ["C:\\", "C:/", "C:/"]
@@ -246,6 +250,44 @@ describe("Codex local task catalog", () => {
     const result = await scanCodexSessionCatalog({ profileDirectories: [profile] });
 
     expect(result.summaries).toEqual([expect.objectContaining({ workingDirectory, projectDirectory })]);
+  });
+
+  test("keeps literal rollout paths apart and refuses malformed state and rollout working directories", async () => {
+    const profile = await profileFixture();
+    writeStateDatabase(profile, [row(randomUUID(), "/repo\n", "invalid", 1_000, "user", "vscode")]);
+    for (const [i, cwd] of ["/repo", "/repo ", "/repo\\", "relative"].entries()) {
+      const id = randomUUID();
+      await writeRollout(profile, "sessions", id, metadata({ id, cwd, thread_source: "user", timestamp: 1 }), 20 - i);
+    }
+    const result = await scanCodexSessionCatalog({ profileDirectories: [profile] });
+    expect(result.summaries.map(entry => entry.workingDirectory)).toEqual(["/repo", "/repo ", "/repo\\"]);
+    expect(result.rejectedCount).toBe(2);
+  });
+
+  test.skipIf(process.platform === "win32")("scans only the selected profile, never a sibling with its trailing space removed", async () => {
+    const base = await profileFixture();
+    const selected = join(base, "profile "), sibling = join(base, "profile");
+    for (const path of [selected, sibling]) {
+      await mkdir(path);
+      writeStateDatabase(path, [row(randomUUID(), path, "original", 1_000, "user", "vscode")]);
+    }
+    const result = await scanCodexSessionCatalog({ profileDirectories: [selected] });
+    expect(result.summaries.map(entry => entry.workingDirectory)).toEqual([selected]);
+  });
+
+  test.skipIf(process.platform === "win32")("retains the exact rollout named by the original state row", async () => {
+    const profile = await profileFixture();
+    writeStateDatabase(profile, [row(randomUUID(), "/repo", "original", 1_000, "user", "vscode")]);
+    const filename = "history.jsonl ";
+    await writeFile(join(profile, filename), "selected");
+    await writeFile(join(profile, filename.trim()), "other");
+    const db = new DatabaseSync(join(profile, "state_5.sqlite"));
+    try {
+      db.exec("ALTER TABLE threads ADD COLUMN rollout_path TEXT");
+      db.prepare("UPDATE threads SET rollout_path = ?").run(filename);
+    } finally { db.close(); }
+    const result = await scanCodexSessionCatalog({ profileDirectories: [profile] });
+    expect(result.summaries[0]?.source.rollout).toMatchObject({ relativePath: filename, size: 8 });
   });
 });
 
