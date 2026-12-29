@@ -28,6 +28,7 @@ import {
 } from "./catalog.js";
 const driverContract = JSON.parse(readFileSync(new URL("./fixtures/driver-contract-0.23.2-win32.json", import.meta.url), "utf8")) as ComputerMcpToolPage;
 import { ComputerRuntime } from "./runtime.js";
+import { ComputerWindowZooms, zoomCrop } from "./window-zoom.js";
 
 class ComputerToolProvider extends PublicComputerToolProvider {
   constructor(options: ConstructorParameters<typeof PublicComputerToolProvider>[0] = {}) {
@@ -3110,6 +3111,36 @@ describe("public computer automation surface", () => {
     } finally {
       await provider.closeAll();
     }
+  });
+
+  it("limits zoom sources to 64 current windows and forgets frames on replacement and reconnect", () => {
+    const zooms = new ComputerWindowZooms();
+    const size = { screenshot_width: 100, screenshot_height: 100 };
+    const native = { width: 200, height: 200 };
+    const jpeg = { width: 100, height: 100, mimeType: "image/jpeg" as const };
+    zooms.remember(2, 1, size);
+    const first = zooms.begin(1, 2)!;
+    const region = { x1: 0, y1: 0, x2: 100, y2: 100 };
+    const crop = { ...native, left: 0, top: 0 };
+    expect(zoomCrop(first, native, region)).toEqual(crop);
+    expect(zoomCrop(first, native, { ...region, x1: 110, x2: 120 })).toBe("INVALID_ARGS");
+    expect(zooms.finish(first, native, crop, jpeg)).toBe(true);
+    const args = { pid: 2, window_id: 1, x: 60, y: 40, from_zoom: true };
+    for (let id = 2; id <= 64; id++) zooms.remember(2, id, size);
+    expect(zooms.resolve(args, false)).toEqual({ pid: 2, window_id: 1, x: 60, y: 40 });
+    zooms.remember(2, 65, size);
+    expect(zooms.resolve(args, false)).toBe("zoom_context_missing");
+    expect(zooms.begin(1, 2)).toBeUndefined();
+    zooms.remember(3, 1, size);
+    expect(zooms.finish(first, native, crop, jpeg)).toBe(false);
+    expect(zooms.begin(1, 2)).toBeUndefined();
+    const fresh = zooms.begin(1, 3)!;
+    expect(zooms.finish(fresh, native, crop, jpeg)).toBe(true);
+    zooms.reset();
+    expect(zooms.begin(1, 3)).toBeUndefined();
+    expect(zooms.resolve({ ...args, pid: 3 }, false)).toBe("zoom_context_missing");
+    zooms.remember(3, 1, { ...size, screenshot_frame_valid: false });
+    expect(zooms.begin(1, 3)).toBeUndefined();
   });
 
   it("uses only declared driver primitives while preserving public input guards and safe replay", async () => {

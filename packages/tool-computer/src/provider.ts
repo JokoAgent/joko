@@ -21,6 +21,7 @@ import {
 } from "./catalog.js";
 import { batchClicks, selectBatchElement, selectBatchWindow, splitLocator, type ElementLocator } from "./run-steps.js";
 import { desktopOverview, driverProperty, driverRequest, recordedRequest, usesDesktopMetadata } from "./driver-requests.js";
+import { ComputerWindowZooms, zoomCrop, type ComputerZoomCrop, type ComputerZoomImage } from "./window-zoom.js";
 import { safeComputerEnvironment } from "./process-runner.js";
 import { adviseAction, adviseAttachedRead, compactWindowTree, isSelectionOnlyClick } from "./result-advice.js";
 import { hasInputProgress, textInputError, textInputFailure } from "./text-input.js";
@@ -115,6 +116,10 @@ export interface ComputerToolCallContext {
   readonly assertInputCurrent?: () => void;
   /** Prepare the exact captured PNG for the current tool result before its snapshot is published. */
   readonly prepareObservationImage?: (png: Uint8Array, assertCurrent: () => void) => Promise<void>;
+  /** Render and stage only the selected region. Native zoom images have already been cropped. */
+  readonly prepareWindowZoom?: (
+    image: Uint8Array, crop: ComputerZoomCrop | undefined, assertCurrent: () => void
+  ) => Promise<ComputerZoomImage>;
 }
 
 export interface ComputerMcpToolPage {
@@ -214,6 +219,7 @@ interface SessionEntry {
   transportEpoch: number;
   readonly snapshots: ComputerWindowSnapshotTracker;
   readonly desktopCaptures: DesktopCaptureTracker;
+  readonly zooms: ComputerWindowZooms;
   readonly activeScreenshots: Set<ManagedWindowScreenshot>;
   readonly observations: SessionObservationsState;
   readonly allowedPids: Set<number>;
@@ -611,6 +617,7 @@ export class ComputerToolProvider {
       transportEpoch: 1,
       snapshots: new ComputerWindowSnapshotTracker(this.#idFactory, this.#now),
       desktopCaptures: new DesktopCaptureTracker({ idFactory: this.#idFactory, now: this.#now }),
+      zooms: new ComputerWindowZooms(),
       activeScreenshots: new Set(),
       observations: { windows: new Set(), requiresObservation: false },
       allowedPids: new Set(this.#initialAllowedPids),
@@ -726,6 +733,7 @@ export class ComputerToolProvider {
     entry.transportEpoch += 1;
     entry.snapshots.resetTransportReferences();
     entry.desktopCaptures.reset();
+    entry.zooms.reset();
     entry.driverTools = undefined;
     entry.cursorMotion = "pending";
     entry.cursorStyle = "pending";
@@ -913,6 +921,17 @@ export class ComputerToolProvider {
     }
     if (name === "run_steps") {
       return this.#runSteps(entry, arguments_, signal, context);
+    }
+
+    let zoomEpoch: number | undefined;
+    if ((name === "click" || name === "drag") && arguments_["from_zoom"] === true &&
+      !entry.driverTools?.some(tool => tool.name === "zoom")) {
+      const mapped = entry.zooms.resolve(arguments_, name === "drag");
+      if (typeof mapped === "string") {
+        return errorToolResult(mapped, { tool: name, sent: false, hint: "Use a point inside the latest zoom of this window." });
+      }
+      zoomEpoch = entry.transportEpoch;
+      arguments_ = mapped;
     }
 
     const pointerError = computerPointerTargetError(name, arguments_);
@@ -1172,6 +1191,7 @@ export class ComputerToolProvider {
       : undefined;
 
     const onlyImage = name === "get_window_state" && arguments_["include_accessibility_tree"] === false;
+    if (name === "get_window_state" && typeof arguments_["window_id"] === "number") entry.zooms.forget(arguments_["window_id"]);
     if (name === "get_window_state" && followup === undefined) {
       entry.observations.requiresObservation = true;
       if (onlyImage) invalidateWindowObservation(entry, arguments_);
@@ -1197,6 +1217,12 @@ export class ComputerToolProvider {
     try {
       result = await this.#withReconnect<ComputerToolCallResult>(entry, signal, async (connection, operationSignal) => {
         entry.driverTools ??= await this.#readToolCatalog(connection, operationSignal);
+        if (zoomEpoch !== undefined && entry.transportEpoch !== zoomEpoch) {
+          return errorToolResult("zoom_context_missing", { tool: name, sent: false });
+        }
+        if (name === "zoom" && !entry.driverTools.some(tool => tool.name === "zoom")) {
+          return this.#zoomWindow(entry, connection, arguments_, operationSignal, context);
+        }
         if (name === "get_accessibility_tree" && !entry.driverTools.some(tool => tool.name === name)) {
           const overview: Record<string, unknown> = {};
           for (const source of ["list_windows", "list_apps"] as const) {
@@ -1592,6 +1618,18 @@ export class ComputerToolProvider {
         ...payload, ok: confirmed, outcome, ...verificationFailure(outcome.status)
       });
     }
+    if (name === "zoom" && context.prepareWindowZoom && entry.driverTools?.some(tool => tool.name === "zoom")) {
+      const image = result.content?.find(item => isRecord(item) && item["type"] === "image" &&
+        (item["mimeType"] === "image/jpeg" || item["mimeType"] === "image/png"));
+      if (!isRecord(image) || typeof image["data"] !== "string" || image["data"].length > 45 * 1024 * 1024) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", { tool: name });
+      }
+      const assertCurrent = () => { signal?.throwIfAborted(); this.#assertCurrent(entry); assertInputCurrent?.(); };
+      assertCurrent();
+      const zoom = await context.prepareWindowZoom(Buffer.from(image["data"], "base64"), undefined, assertCurrent);
+      assertCurrent();
+      return jsonToolResult({ width: zoom.width, height: zoom.height, mime_type: zoom.mimeType, format: "jpeg" });
+    }
     if (name === "list_windows") {
       const payload = driverResultPayload(result);
       if (payload === undefined) return result;
@@ -1719,6 +1757,52 @@ export class ComputerToolProvider {
     return this.#registerWindowObservation(
       entry, result, { ...arguments_, pid: processId, window_id: windowId }, executionOptions?.retainWindowElements
     );
+  }
+
+  async #zoomWindow(
+    entry: SessionEntry,
+    connection: ComputerMcpConnection,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    context: ComputerToolCallContext
+  ): Promise<ComputerToolCallResult> {
+    const tools = entry.driverTools ?? [];
+    if (!context.prepareWindowZoom || !driverProperty(tools, "get_window_state", "display_only")
+      || !driverProperty(tools, "get_window_state", "max_image_dimension")) {
+      return errorToolResult("COMPUTER_DRIVER_INCOMPATIBLE", { tool: "zoom" });
+    }
+    const source = entry.zooms.begin(args["window_id"] as number, args["pid"]);
+    const missing = () => errorToolResult("screenshot_context_missing", {
+      tool: "zoom", hint: "Read this exact window with include_screenshot:true before zooming."
+    });
+    if (!source) return missing();
+    const assertCurrent = () => { signal.throwIfAborted(); this.#assertCurrent(entry); context.assertInputCurrent?.(); };
+    assertCurrent();
+    // Keep the full resolution PNG in the bounded managed capture path. The
+    // task receives only a validated crop and no other window's tree.
+    const captured = await this.#callManagedWindowScreenshot(entry, connection, {
+      pid: source.pid, window_id: source.windowId, include_screenshot: true, include_accessibility_tree: false,
+      display_only: true, max_image_dimension: 0
+    }, signal, { assertInputCurrent: assertCurrent });
+    assertCurrent();
+    const png = captured.observationImage;
+    const native = png && readPngDimensions(png);
+    if (!png || !native || driverResultFailed(captured) || driverResultPayload(captured)?.["screenshot_frame_valid"] === false) {
+      entry.zooms.forget(source.windowId);
+      return errorToolResult("OBSERVATION_UNAVAILABLE", { tool: "zoom" });
+    }
+    const crop = zoomCrop(source, native, args);
+    if (typeof crop === "string") {
+      if (crop === "screenshot_context_missing") {
+        entry.zooms.forget(source.windowId);
+        return missing();
+      }
+      return errorToolResult(crop, { tool: "zoom", message: "Choose a nonempty region within the window screenshot." });
+    }
+    const image = await context.prepareWindowZoom(png, crop, assertCurrent);
+    assertCurrent();
+    if (!entry.zooms.finish(source, native, crop, image)) return missing();
+    return jsonToolResult({ width: image.width, height: image.height, mime_type: image.mimeType, format: "jpeg" });
   }
 
   async #callManagedWindowScreenshot(
@@ -1921,6 +2005,9 @@ export class ComputerToolProvider {
     args: WindowObservationArguments,
     retainElements = false
   ): ComputerToolCallResult {
+    if (!entry.driverTools?.some(tool => tool.name === "zoom") && wantsWindowScreenshot(args)) {
+      entry.zooms.remember(args.pid, args.window_id, driverResultPayload(result) ?? {});
+    }
     if (args["include_accessibility_tree"] === false) {
       entry.snapshots.invalidate(args.pid, args.window_id);
       return result;
@@ -3989,6 +4076,7 @@ function prepareDriverArguments(
   const properties = schema["properties"];
   const prepared = driverDispatchArguments(name, input);
   if (!Object.hasOwn(properties, "post_action_wait")) delete prepared["post_action_wait"];
+  if (prepared["from_zoom"] === false && !Object.hasOwn(properties, "from_zoom")) delete prepared["from_zoom"];
   if (
     name === "drag"
     && platform === "darwin"
@@ -4391,6 +4479,7 @@ function invalidateWindowObservation(
   const windowId = arguments_["window_id"];
   if (typeof processId === "number" && typeof windowId === "number") {
     entry.snapshots.invalidate(processId, windowId);
+    entry.zooms.forget(windowId);
   }
 }
 

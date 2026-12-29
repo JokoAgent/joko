@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CredentialManager } from "./credential-manager.js";
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
+import { renderWindowZoom } from "./computer-window-zoom.js";
 import { McpRouter, type McpResultArtifactStore } from "./mcp-router.js";
 import type { DocumentPathAuthorizer } from "@joko/tool-document";
 
@@ -745,6 +746,122 @@ describe("ComputerToolBridgeProvider", () => {
       await router.dispose();
       await bridge.close();
     }
+  });
+
+  it("renders a fresh window crop and maps clicks and drags only to that session and source", async () => {
+    const observed = await sharp({ create: { width: 200, height: 100, channels: 3, background: "red" } }).png().toBuffer();
+    const full = await sharp({ create: { width: 400, height: 200, channels: 3, background: "red" } })
+      .composite([{ input: { create: { width: 80, height: 80, channels: 3, background: "blue" } }, left: 160, top: 60 }])
+      .png().toBuffer();
+    const resized = await sharp(full).resize(400, 250, { fit: "fill" }).png().toBuffer();
+    const paths: string[] = [];
+    const sent: { name: string; args: Readonly<Record<string, unknown>> }[] = [];
+    const target = { pid: 7, window_id: 2 };
+    const box = { ...target, x1: 80, x2: 120, y1: 30, y2: 70 };
+    const click = { pid: 7, x: 56, y: 56, from_zoom: true };
+    let pixels = full;
+    let wrong = false;
+    const provider = new ComputerToolProvider({
+      platform: "linux", decorateCursor: false, connectionFactory: () => ({
+        async connect() {}, async close() {},
+        async listTools() {
+          return { tools: [
+            { name: "get_window_state", inputSchema: { properties: {
+              pid: {}, window_id: {}, include_screenshot: {}, include_accessibility_tree: {},
+              screenshot_out_file: {}, display_only: {}, max_image_dimension: {}
+            } } },
+            { name: "click", inputSchema: { properties: { pid: {}, window_id: {}, x: {}, y: {} }, additionalProperties: false } },
+            { name: "drag", inputSchema: { properties: { pid: {}, window_id: {}, from_x: {}, from_y: {}, to_x: {}, to_y: {} },
+              additionalProperties: false } }
+          ] };
+        },
+        async callTool(name, args) {
+          if (name === "end_session") return { structuredContent: { ok: true } };
+          if (name === "get_window_state") {
+            const file = args["screenshot_out_file"];
+            if (typeof file === "string") {
+              paths.push(file);
+              if (args["display_only"]) expect(args).toMatchObject({
+                ...target, max_image_dimension: 0, include_accessibility_tree: false, include_screenshot: true
+              });
+              writeFileSync(file, args["display_only"] ? pixels : observed);
+            }
+            return { structuredContent: {
+              ...target, ok: true, ...(wrong ? { window_id: 99 } : {}),
+              screenshot_width: 200, screenshot_height: 100, screenshot_file_path: file
+            } };
+          }
+          sent.push({ name, args });
+          return { structuredContent: { ok: true, effect: "confirmed" } };
+        }
+      })
+    });
+    const staged: Buffer[] = [];
+    const bridge = createBridge(provider, () => true, WORKSPACE_ROOT, { ingestBytes: async (bytes, options) => {
+      staged.push(Buffer.from(bytes));
+      return { id: "image-" + staged.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+        byteLength: bytes.byteLength, mimeType: options?.mimeType ?? "application/octet-stream" };
+    } });
+    const call = (name: string, args: object, session = "one") =>
+      bridge.callTool("call_tool", { name, args }, undefined, bridgeContext("session-" + session));
+    const capture = () => call("get_window_state", { ...target, include_accessibility_tree: false });
+    try {
+      await bridge.prepare();
+      expect(textPayload(await call("zoom", box))).toMatchObject({ errorCode: "screenshot_context_missing" });
+      await expect(capture()).resolves.toMatchObject({ isError: false });
+      expect(textPayload(await call("zoom", box, "two"))).toMatchObject({ errorCode: "screenshot_context_missing" });
+      expect(textPayload(await call("zoom", { ...box, pid: 99 }))).toMatchObject({ errorCode: "screenshot_context_missing" });
+      expect(textPayload(await call("zoom", { ...box, x2: 79 }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+      const zoom = await call("zoom", box);
+      expect(textPayload(zoom)).toMatchObject({ ok: true, data: {
+        width: 112, height: 112, screenshot: { artifact_id: "image-2", mime_type: "image/jpeg" }
+      } });
+      expect(zoom).toMatchObject({
+        content: [{ type: "image", data: staged[1]!.toString("base64"), mimeType: "image/jpeg" }, expect.anything()],
+        hostArtifacts: [{ label: "Window zoom", blob: { id: "image-2" } }]
+      });
+      expect(staged).toHaveLength(2);
+      const { data, info } = await sharp(staged[1]).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      expect(data[0]).toBeGreaterThan(220);
+      expect(data[(56 * info.width + 56) * info.channels + 2]).toBeGreaterThan(220);
+      for (const invalid of [{ ...click, window_id: 3 }, { ...click, pid: 8 }, { ...click, x: 112 }]) {
+        expect((await call("click", invalid)).isError).toBe(true);
+      }
+      expect(sent).toHaveLength(0);
+      await expect(call("click", click)).resolves.toMatchObject({ isError: false });
+      expect(sent).toEqual([{ name: "click", args: { ...target, x: 100, y: 50 } }]);
+      await capture();
+      expect(textPayload(await call("click", click))).toMatchObject({ errorCode: "zoom_context_missing" });
+      await call("zoom", box);
+      await expect(call("drag", { ...target, from_zoom: true, from_x: 0, from_y: 0, to_x: 100, to_y: 90 }))
+        .resolves.toMatchObject({ isError: false });
+      expect(sent[1]).toEqual({ name: "drag", args: { ...target, from_x: 72, from_y: 22, to_x: 122, to_y: 67 } });
+      await capture();
+      pixels = resized;
+      expect(textPayload(await call("zoom", box))).toMatchObject({ errorCode: "screenshot_context_missing" });
+      await capture();
+      wrong = true;
+      expect(textPayload(await call("zoom", box))).toMatchObject({ errorCode: "OBSERVATION_UNAVAILABLE" });
+      expect(sent).toHaveLength(2);
+      expect(paths.length).toBeGreaterThanOrEqual(7);
+      expect(paths.every(path => !existsSync(path))).toBe(true);
+    } finally { await bridge.close(); }
+  });
+
+  it("limits transformed zoom bytes, keeps native coordinates and stops on revoked ownership", async () => {
+    const png = await sharp(randomBytes(1280 * 800 * 3), { raw: { width: 1280, height: 800, channels: 3 } }).png().toBuffer();
+    const crop = { left: 0, top: 0, width: 1280, height: 800 };
+    const guard = vi.fn();
+    const jpeg = await renderWindowZoom(png, crop, 80 * 1024, guard);
+    expect(jpeg.byteLength).toBeLessThanOrEqual(80 * 1024);
+    expect((await sharp(jpeg).metadata()).width).toBeLessThan(1000);
+    expect(guard.mock.calls.length).toBeGreaterThan(2);
+    const original = await sharp(png).resize(111, 77).png().toBuffer();
+    expect(await sharp(await renderWindowZoom(original, undefined, 80 * 1024, guard)).metadata())
+      .toMatchObject({ width: 111, height: 77, format: "jpeg" });
+    await expect(renderWindowZoom(original, undefined, 1, guard)).rejects.toThrow("inline image limit");
+    guard.mockImplementationOnce(() => { throw new Error("revoked"); });
+    await expect(renderWindowZoom(png, crop, 80 * 1024, guard)).rejects.toThrow("revoked");
   });
 
   it("publishes an owned screenshot-only window image without inventing a reusable snapshot", async () => {

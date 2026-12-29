@@ -9,3 +9,4 @@ export * from "./linux-x11-fallback.js";
 export * from "./output-validation.js";
 export * from "./recovery.js";
 export * from "./windows-fallback.js";
+export type { ComputerZoomCrop, ComputerZoomImage } from "./window-zoom.js";

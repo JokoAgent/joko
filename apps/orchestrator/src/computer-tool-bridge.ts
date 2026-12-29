@@ -5,6 +5,7 @@ import { basename, dirname, relative, resolve } from "node:path";
 import type { BlobRef } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
 import sharp from "sharp";
+import { renderWindowZoom } from "./computer-window-zoom.js";
 import { withAgentDesktopInput } from "./input-handoff/input-ownership.js";
 import {
   COMPUTER_POSTCHECK_ACTIONS,
@@ -220,6 +221,11 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
         assertInputCurrent: () => { assertWorkspaceCurrent(); assertInputCurrent?.(); prepared.assertPathsCurrent(); },
         prepareObservationImage: async (png, assertCurrent) => {
           image = await this.#prepareObservationImage(png, assertCurrent);
+        },
+        prepareWindowZoom: async (bytes, crop, assertCurrent) => {
+          const jpeg = await renderWindowZoom(bytes, crop, MAXIMUM_INLINE_OBSERVATION_IMAGE_BYTES, assertCurrent);
+          image = await this.#prepareObservationImage(jpeg, assertCurrent, "jpeg");
+          return { width: image.width, height: image.height, mimeType: "image/jpeg" };
         }
       });
       assertWorkspaceCurrent();
@@ -236,7 +242,8 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       const directWindowScreenshot = call.name === "get_window_state" && result.isError !== true
         && (typeof state?.["snapshot_id"] === "string" || prepared.arguments["include_accessibility_tree"] === false);
       const directDesktopScreenshot = call.name === "get_desktop_state" && result.isError !== true && typeof state?.["capture_id"] === "string";
-      const directScreenshot = directWindowScreenshot || directDesktopScreenshot;
+      const directZoom = call.name === "zoom" && result.isError !== true;
+      const directScreenshot = directWindowScreenshot || directDesktopScreenshot || directZoom;
       if (image !== undefined && (directScreenshot || actionObservation !== undefined)) {
         const { original, content, width, height, preview } = image;
         const screenshot = { artifact_id: original.id, mime_type: original.mimeType,
@@ -246,7 +253,7 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
         const mapped = mapSelectedToolResult(call.name, withScreenshot, workspaceRoot, prepared.arguments);
         image = undefined;
         return { ...mapped, content: [content, ...mapped.content],
-          hostArtifacts: [{ blob: original, label: directDesktopScreenshot ? "Desktop screenshot" : "Window screenshot" }] };
+          hostArtifacts: [{ blob: original, label: directDesktopScreenshot ? "Desktop screenshot" : directZoom ? "Window zoom" : "Window screenshot" }] };
       }
       return mapSelectedToolResult(call.name, result, workspaceRoot, prepared.arguments);
     } catch (error) {
@@ -301,12 +308,14 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     return workerWorkspaceTarget(this.#store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot }).workspaceRoot;
   }
 
-  async #prepareObservationImage(png: Uint8Array, assertCurrent: () => void): Promise<ComputerObservationImage> {
-    const bytes = Buffer.from(png.buffer, png.byteOffset, png.byteLength);
+  async #prepareObservationImage(
+    input: Uint8Array, assertCurrent: () => void, expected: "png" | "jpeg" = "png"
+  ): Promise<ComputerObservationImage> {
+    const bytes = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
     const decoder = sharp(bytes, { failOn: "warning", limitInputPixels: 64 * 1024 * 1024 }).timeout({ seconds: 5 });
     const { width, height, format } = await decoder.metadata();
     assertCurrent();
-    if (format !== "png" || !width || !height || width > 16_384 || height > 16_384) throw new Error("The window screenshot is not a supported PNG.");
+    if (format !== expected || !width || !height || width > 16_384 || height > 16_384) throw new Error("The window image is invalid.");
     let preview;
     if (bytes.byteLength > MAXIMUM_INLINE_OBSERVATION_IMAGE_BYTES) {
       preview = await decoder.clone().resize({ width: 512, height: 512, fit: "inside", withoutEnlargement: true })
@@ -320,13 +329,14 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     assertCurrent();
     const display = preview?.data ?? bytes;
     if (display.byteLength === 0 || display.byteLength > MAXIMUM_INLINE_OBSERVATION_IMAGE_BYTES) throw new Error("The window screenshot preview is unavailable.");
+    const mimeType = expected === "jpeg" ? "image/jpeg" : "image/png";
     const original = await this.#artifacts.ingestBytes(bytes, {
-      fileName: "window-screenshot.png", mimeType: "image/png", expiresAt: Date.now() + 10 * 60_000
+      fileName: expected === "jpeg" ? "window-zoom.jpg" : "window-screenshot.png", mimeType, expiresAt: Date.now() + 10 * 60_000
     });
     try {
       assertCurrent();
       return { original, width, height,
-        content: { type: "image", data: display.toString("base64"), mimeType: preview === undefined ? "image/png" : "image/jpeg" },
+        content: { type: "image", data: display.toString("base64"), mimeType: preview === undefined ? mimeType : "image/jpeg" },
         ...(preview === undefined ? {} : { preview: { width: preview.info.width, height: preview.info.height } }) };
     } catch (error) {
       this.#store.releaseArtifactStaging([original.id]);
