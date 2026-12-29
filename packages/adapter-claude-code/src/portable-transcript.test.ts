@@ -88,6 +88,52 @@ describe("Claude portable transcript project ownership", () => {
     expect(repairClaudeTranscriptText(damaged)).toBe(damaged);
   });
 
+  it("binds replayed parallel results to their original calls without consuming a later open call", () => {
+    const call = { type: "tool_use", id: "Read_9", name: "Read", input: { file_path: "file" } };
+    const result = (uuid: string, values: string[], source = "pair", error = false) => ({
+      uuid, sourceToolAssistantUUID: source, message: { role: "user", content: values.map(text => ({
+        type: "tool_result", tool_use_id: call.id, is_error: error, content: [{ type: "text", text }]
+      })) }
+    });
+    const rows = [
+      { uuid: "pair", message: { role: "assistant", content: [call, call] } },
+      result("left", ["same"]), result("right", ["same"]),
+      result("right", ["changed"], "pair", true),
+      { type: "system", subtype: "compact_boundary" },
+      { uuid: "later", message: { role: "assistant", content: [call] } },
+      result("copy", ["changed"], "pair", true),
+      result("copy-with-different-status", ["changed"]),
+      result("whole-copy", ["same", "same"]),
+      result("late", ["new"], "later")
+    ];
+    const repaired = repairClaudeTranscriptText(rows.map(row => JSON.stringify(row)).join("\n"));
+    const entries = repaired.split("\n").map(line => JSON.parse(line) as {
+      message: { content: { id: string; tool_use_id: string }[] };
+    });
+    const ids = (index: number) => entries[index]!.message.content.map(block => block.id ?? block.tool_use_id);
+    const [left, right] = ids(0), [later] = ids(5);
+    expect(new Set([left, right, later]).size).toBe(3);
+    expect([1, 2, 3, 6, 7, 8, 9].map(ids)).toEqual([[left], [right], [right], [right], [left], [left, right], [later]]);
+    expect(repairClaudeTranscriptText(repaired)).toBe(repaired);
+  });
+
+  it("does not mistake an earlier source's late copy for the next unsourced result", () => {
+    const call = { type: "tool_use", name: "Edit", id: "Edit_8", input: {} };
+    const output = { type: "tool_result", tool_use_id: call.id, content: "ok" };
+    const raw = [
+      { uuid: "first", message: { role: "assistant", content: [call] } },
+      { uuid: "r1", sourceToolAssistantUUID: "first", message: { role: "user", content: [output] } },
+      { uuid: "second", message: { role: "assistant", content: [call] } },
+      { uuid: "late", sourceToolAssistantUUID: "first", message: { role: "user", content: [output] } },
+      { uuid: "r2", message: { role: "user", content: [output] } }
+    ];
+    const rows = JSON.parse(JSON.stringify(raw)) as { message: { content: [{ id?: string; tool_use_id?: string }] } }[];
+    repairClaudeTranscriptRows(rows);
+    const [first, r1, second, late, r2] = rows.map(row => row.message.content[0]);
+    expect(first!.id).not.toBe(second!.id);
+    expect([r1!.tool_use_id, late!.tool_use_id, r2!.tool_use_id]).toEqual([first!.id, first!.id, second!.id]);
+  });
+
   it("stages Claude subagent and tool results beside the isolated transcript and retires only its owned files", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-sidecars-")));
     try {

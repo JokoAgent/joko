@@ -4,8 +4,13 @@ import { pruneUnparsedToolCalls } from "./unparsed-tool-input.js";
 
 type Row = Record<string, unknown>;
 type PendingBatch = { readonly row: number; readonly calls: ToolCall[]; position: number };
+type SourceBatch = PendingBatch & {
+  byResult?: Map<string, ToolCall[]>;
+  byContent?: Map<string, ToolCall>;
+};
 interface ToolCall {
   readonly row: number;
+  readonly occurrence: number;
   readonly originalId: string;
   readonly id: string;
   readonly block: Row;
@@ -95,7 +100,7 @@ function normalizeToolIds(rows: readonly (Row | undefined)[], changed: Set<numbe
       if (!originalId) continue;
       const before = calls.get(originalId)?.length ?? 0;
       const id = minted.test(originalId) || before > 0 ? allocate(originalId, `call-${before}`) : originalId;
-      const call = { row: index, id, originalId, block, scope, assistantUuid, answered: false };
+      const call = { row: index, occurrence: before, id, originalId, block, scope, assistantUuid, answered: false };
       append(calls, originalId, call);
       append(callsByRow, index, call);
       if (scope) append(scopedCalls, JSON.stringify([scope, originalId]), call);
@@ -103,6 +108,7 @@ function normalizeToolIds(rows: readonly (Row | undefined)[], changed: Set<numbe
   }
 
   const open = new Map<string, PendingBatch[]>();
+  const sources = new Map<string, SourceBatch>();
   const addPending = (key: string, call: ToolCall) => {
     const batches = open.get(key);
     const current = batches?.at(-1);
@@ -126,20 +132,31 @@ function normalizeToolIds(rows: readonly (Row | undefined)[], changed: Set<numbe
     for (const call of callsByRow.get(index) ?? []) {
       addPending(call.originalId, call);
       if (call.scope) addPending(JSON.stringify(["scope", call.scope, call.originalId]), call);
-      if (call.assistantUuid) addPending(JSON.stringify(["uuid", call.assistantUuid, call.originalId]), call);
+      if (call.assistantUuid) {
+        const key = JSON.stringify([call.assistantUuid, call.originalId]);
+        const batch = sources.get(key);
+        if (batch?.row === index) batch.calls.push(call);
+        else sources.set(key, { row: index, calls: [call], position: 0 });
+      }
       update(index, call.block, "id", call.id);
     }
     if (record(row["message"])?.["role"] !== "user") continue;
     const assistant = identifier(row["sourceToolAssistantUUID"]) ?? identifier(row["parentUuid"]);
     const scope = identifier(row["parent_tool_use_id"]);
+    const results = new Map<string, Row[]>();
     for (const block of toolBlocks(row)) {
       const id = block["type"] === "tool_result" && identifier(block["tool_use_id"]);
-      if (!id) continue;
-      const exact = assistant === undefined ? undefined : take(JSON.stringify(["uuid", assistant, id]));
-      const scoped = exact || scope === undefined ? undefined : take(JSON.stringify(["scope", scope, id]));
-      const call = exact ?? scoped ?? take(id);
-      const first = calls.get(id)?.[0];
-      update(index, block, "tool_use_id", call?.id ?? (first && first.row < index ? first.id : isolatedId(id)));
+      if (id) append(results, id, block);
+    }
+    for (const [id, blocks] of results) {
+      const source = assistant && sources.get(JSON.stringify([assistant, id]));
+      for (const [ordinal, block] of blocks.entries()) {
+        const call = source
+          ? matchSourceResult(source, identifier(row["uuid"]), block, ordinal, blocks.length)
+          : (scope ? take(JSON.stringify(["scope", scope, id])) : undefined) ?? take(id);
+        const first = calls.get(id)?.[0];
+        update(index, block, "tool_use_id", call?.id ?? (first && first.row < index ? first.id : isolatedId(id)));
+      }
     }
   }
 
@@ -206,6 +223,36 @@ function normalizeToolIds(rows: readonly (Row | undefined)[], changed: Set<numbe
       } else update(index, block, "id", isolatedId(id));
     }
   }
+}
+
+/** Compaction can replay just one result from a parallel call group. An
+ * explicit assistant UUID keeps that replay out of later open groups. */
+function matchSourceResult(batch: SourceBatch, uuid: string | undefined, block: Row, ordinal: number, count: number): ToolCall {
+  const { calls } = batch;
+  if (calls.length === 1) {
+    calls[0]!.answered = true;
+    return calls[0]!;
+  }
+  const byResult = batch.byResult ??= new Map<string, ToolCall[]>();
+  const byContent = batch.byContent ??= new Map<string, ToolCall>();
+  const content = block["content"];
+  const signature = createHash("sha256").update(block["is_error"] === true ? "error\0" : "ok\0")
+    .update(typeof content === "string" ? content : JSON.stringify(content ?? null)).digest("hex");
+  const prior = uuid ? byResult.get(uuid) : undefined;
+  while (calls[batch.position]?.answered) batch.position++;
+  // Two real parallel calls can return identical output. Only use content to
+  // identify a copy after those calls have all received their own response.
+  const call = prior?.[ordinal] ?? (count === calls.length ? calls[ordinal] : calls[batch.position])
+    ?? byContent.get(signature) ?? calls[0]!;
+  call.answered = true;
+  if (uuid) {
+    const recorded = prior ?? [];
+    recorded[ordinal] = call;
+    if (!prior) byResult.set(uuid, recorded);
+  }
+  const previous = byContent.get(signature);
+  if (!previous || call.occurrence < previous.occurrence) byContent.set(signature, call);
+  return call;
 }
 
 function referenceCall(entries: readonly ToolCall[] | undefined, id: string, row: number, positions: Map<string, number>): string | undefined {
