@@ -2502,6 +2502,7 @@ export async function createOrchestratorApplication(
     });
   };
   const hostedAgents = startupHostedAgents = new HostedAgentRuntime({ store, connections, nodeId: serverId, root: join(config.dataDirectory, "hosted-agents"),
+    providerGroups: () => providerGroups,
     publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),
     captureSubscriptionFingerprint: async (backendId, providerId, audience, signal) =>
       backendInstances.adapter(backendId)?.captureSubscriptionFingerprint?.(providerId, audience, signal),

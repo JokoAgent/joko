@@ -29,6 +29,7 @@ export interface HostedAgentConnectOptions {
   readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
   readonly management?: { readonly settings: HostedAgentSettings; readonly slots: HostedAgentSessionSlots;
     readonly assertProviderExists: (backendId: string, providerId: string) => void;
+    readonly supportsReserve?: (backendId: string, providerId: string) => boolean;
     readonly onChanged?: (kind: HostedAgentSettingsUpdate["kind"]) => Promise<void> };
 }
 export function createHostedAgentConnectService(options: HostedAgentConnectOptions): ServiceImpl<typeof contract.HostedAgentService> {
@@ -60,7 +61,7 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
     const owner = management(principal), snapshot = owner.settings.snapshot();
     return create(contract.HostedAgentSettingsSchema, { revision: snapshot.revision, remoteControlEnabled: snapshot.value.remoteControlEnabled,
       providers: snapshot.value.providers.map(provider => ({ backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled,
-        modelAccess: contract.toRemoteModelAccess(provider.modelIds) })),
+        modelAccess: contract.toRemoteModelAccess(provider.modelIds), reservePercent: provider.reservePercent })),
       limits: owner.settings.limits(), limitsOverridden: snapshot.value.limits !== undefined,
       supportsOwnerLimits: true, usage: { ...owner.slots.summary(), ownerTotal: owner.slots.ownerTotal },
       guestHomeRetention: owner.settings.guestHomeRetention(),
@@ -82,8 +83,19 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
         case "remoteControl": update = { kind: "remote_control", enabled: request.update.value.enabled }; break;
         case "provider": {
           const provider = request.update.value; identity(provider.backendId); identity(provider.providerId);
+          if (provider.reservePercent !== undefined) throw new HostedAgentWireError();
           if (provider.enabled) owner.assertProviderExists(provider.backendId, provider.providerId);
           update = { kind: "provider", backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled }; break;
+        }
+        case "providerReserve": {
+          const { backendId, providerId, percent } = request.update.value;
+          identity(backendId); identity(providerId);
+          if (percent !== undefined && (!Number.isInteger(percent) || percent < 0 || percent > 99)) throw new HostedAgentWireError();
+          owner.assertProviderExists(backendId, providerId);
+          if (!owner.supportsReserve?.(backendId, providerId) && (percent !== undefined || owner.settings.reservePercent(backendId, providerId) === undefined)) {
+            throw new HostedAgentHostError("UNAVAILABLE");
+          }
+          update = { kind: "provider_reserve", backendId, providerId, percent }; break;
         }
         case "replaceLimits": update = { kind: "replace_limits", value: request.update.value }; break;
         case "limits": update = { kind: "limits", value: request.update.value }; break;

@@ -18,6 +18,7 @@ import { purgeHostedAgentStorage } from "./hosted-agent-run.js";
 import type { HostedAgentNativeMcp } from "./hosted-agent-native-mcp.js";
 import { HostedAgentDerivations } from "./hosted-agent-derivations.js";
 import { HostedAgentWorkflowProgress } from "./hosted-agent-workflow-progress.js";
+import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 
 function modelFilter(modelIds: readonly string[] | undefined): (modelId: string) => boolean {
   const selected = modelIds && new Set(modelIds);
@@ -53,6 +54,7 @@ export interface HostedAgentBackendCreation {
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
 }
 export interface HostedAgentRuntimeOptions {
+  readonly providerGroups?: () => ProviderGroupRuntime | undefined;
   readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
   readonly publicProviderFamily?: (backendId: string, providerId: string) => string | undefined;
   readonly inferNativeText?: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
@@ -140,6 +142,19 @@ export class HostedAgentRuntime {
     this.#retention = new HostedGuestRetention({ root: options.root, sessions, settings: this.settings,
       safeToRetire: record => this.#canPurgeNativeRecord(sessions, record) });
   }
+  #inheritedReserve(backendId: string, providerId: string): number | undefined {
+    const factory = this.#factories.get(backendId);
+    if (!factory) return undefined;
+    const groups = this.#options.providerGroups?.();
+    const source = groups?.directory.sources().find(item => item.kind === "local" && item.backendId === backendId && item.providerId === providerId);
+    if (!factory.ordinaryTasksOnly && !factory.subscriptionProviderIds?.().includes(providerId)
+      && source?.accessKind !== "subscription"
+      && !factory.describe?.().providers?.some(item => item.providerId === providerId && item.accessKind === "subscription")
+      && !groups?.store.snapshot({ backendId, providerId }).config?.members.some(member => groups.directory.sourceForMember(member)?.accessKind === "subscription")) return undefined;
+    const family = source?.brand ?? this.#options.publicProviderFamily?.(backendId, providerId);
+    const percent = family && groups?.taskModels.config.autoReservePercent[family];
+    return typeof percent === "number" && Number.isInteger(percent) && percent > 0 && percent <= 99 ? percent : 0;
+  }
   connectOptions(): HostedAgentConnectOptions {
     const runtime = this;
     return { get host() { return runtime.endpoint; }, authenticate: context => this.authenticate(context),
@@ -175,13 +190,16 @@ export class HostedAgentRuntime {
       return create(contract.GetHostedAgentCatalogResponseSchema, { ...decorated, backends: decorated.backends.map(backend => ({ ...backend,
         providers: backend.providers.map(provider => {
           const modelIds = this.settings.modelIds(backend.backendId, provider.providerId), allowed = modelFilter(modelIds);
-          return { ...provider, subscriptionFingerprint: "", publicProviderFamily: principal.pairedControllerNodeId && !provider.group
+          return { ...provider, subscriptionFingerprint: "",
+            inheritedReservePercent: principal.pairedControllerNodeId ? undefined : this.#inheritedReserve(backend.backendId, provider.providerId),
+            publicProviderFamily: principal.pairedControllerNodeId && !provider.group
             ? this.#options.publicProviderFamily?.(backend.backendId, provider.providerId) ?? "" : "",
             manageableModels: provider.models, modelAccess: contract.toRemoteModelAccess(modelIds),
             models: provider.models.filter(model => allowed(model.key?.modelId ?? "")) };
         }) })) });
     },
-      management: { settings: this.settings, slots: this.slots, assertProviderExists: (backendId, providerId) => {
+      management: { settings: this.settings, slots: this.slots, supportsReserve: (backendId, providerId) => this.#inheritedReserve(backendId, providerId) !== undefined,
+        assertProviderExists: (backendId, providerId) => {
         if (!this.#factories.get(backendId)?.providerIds().includes(providerId)) throw new HostedAgentHostError("UNAVAILABLE");
       }, onChanged: kind => {
         if (kind === "guest_home_retention") void this.#retention.trigger();

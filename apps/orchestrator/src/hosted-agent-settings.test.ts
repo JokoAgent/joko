@@ -2,6 +2,40 @@ import { expect, it } from "vitest";
 import { OperationalStore, RevisionConflictError } from "@joko/store";
 import { HostedAgentSettings, HOSTED_AGENT_SETTING_KEY } from "./hosted-agent-settings.js";
 import { HostedAgentSessionSlots } from "./hosted-agent-limits.js";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
+import { HostedAgentService } from "@joko/contracts";
+import { createHostedAgentConnectService, type HostedAgentEndpointPort } from "./hosted-agent-connect-service.js";
+
+it("keeps the host reserve private, distinct from permission and zero, and fences writes by the displayed revision", async () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    const settings = new HostedAgentSettings(store), key = { backendId: "native", providerId: "subscription" };
+    const client = (trust: "guest" | "owner") => createClient(HostedAgentService, createRouterTransport(router =>
+      router.service(HostedAgentService, createHostedAgentConnectService({
+        host: {} as HostedAgentEndpointPort,
+        authenticate: () => ({ trust, id: "controller", deviceId: "peer", assertCurrent() {} }),
+        management: { settings, slots: new HostedAgentSessionSlots(() => settings.limits()), assertProviderExists() {},
+          supportsReserve: (backendId, providerId) => backendId === key.backendId && providerId === key.providerId }
+      }))));
+    const owner = client("owner"), guest = client("guest");
+    const set = (expectedRevision: bigint, percent?: number, providerId = key.providerId) => ({ expectedRevision,
+      update: { case: "providerReserve" as const, value: { ...key, providerId, percent } } });
+    await expect(guest.getHostedAgentSettings({})).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(guest.updateHostedAgentSettings(set(0n, 0))).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(owner.updateHostedAgentSettings(set(0n, 99, "api-key"))).rejects.toMatchObject({ code: Code.Unavailable });
+    await expect(owner.updateHostedAgentSettings(set(0n, 100))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const first = (await owner.updateHostedAgentSettings(set(0n, 0))).settings!;
+    expect(first.providers).toMatchObject([{ ...key, enabled: false, reservePercent: 0 }]);
+    expect(settings.providerEnabled(key.backendId, key.providerId)).toBe(false);
+    await expect(owner.updateHostedAgentSettings(set(0n, 20))).rejects.toMatchObject({ code: Code.Aborted });
+    const second = (await owner.updateHostedAgentSettings(set(first.revision, 99))).settings!;
+    expect(new HostedAgentSettings(store).reservePercent(key.backendId, key.providerId)).toBe(99);
+    expect((await owner.updateHostedAgentSettings(set(second.revision))).settings!.providers[0]?.reservePercent).toBeUndefined();
+    const value = settings.snapshot().value;
+    store.setSetting("service", "orchestrator", HOSTED_AGENT_SETTING_KEY, { ...value, providers: [{ ...value.providers[0], reservePercent: "0" }] });
+    expect(new HostedAgentSettings(store).reservePercent(key.backendId, key.providerId)).toBeUndefined();
+  } finally { store.close(); }
+});
 
 it("keeps explicit empty model grants across pause and restart and retires earlier captures even after restoration", () => {
   const store = new OperationalStore(":memory:");

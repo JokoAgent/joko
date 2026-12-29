@@ -730,6 +730,8 @@ message HostedAgentProviderCatalog {
   string subscription_fingerprint = 11;
   // Recognized public Provider family validated against the native configuration.
   string public_provider_family = 12;
+  // Present in the management catalog only for Providers that can keep a reserve.
+  optional uint32 inherited_reserve_percent = 13;
 }
 message HostedAgentBackendCatalog {
   string backend_id = 1;
@@ -759,6 +761,13 @@ message HostedAgentModelAccess { bool all_models = 1; repeated string model_ids 
 message HostedAgentProviderPermission {
   string backend_id = 1; string provider_id = 2; bool enabled = 3;
   HostedAgentModelAccess model_access = 4;
+  optional uint32 reserve_percent = 5;
+}
+message HostedAgentProviderReserve {
+  string backend_id = 1;
+  string provider_id = 2;
+  // Omitted inherits the automatic Provider family route. Zero opts out.
+  optional uint32 percent = 3;
 }
 message HostedAgentProviderModelAccess {
   string backend_id = 1; string provider_id = 2; HostedAgentModelAccess access = 3;
@@ -810,6 +819,7 @@ message UpdateHostedAgentSettingsRequest {
     // Atomically set both pools, clearing omitted overrides. Legacy limits
     // writes preserve omitted owner fields on newer hosts.
     HostedAgentLimits replace_limits = 10;
+    HostedAgentProviderReserve provider_reserve = 11;
   }
 }
 message UpdateHostedAgentSettingsResponse { HostedAgentSettings settings = 1; }

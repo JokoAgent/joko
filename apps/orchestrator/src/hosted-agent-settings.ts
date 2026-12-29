@@ -5,8 +5,11 @@ import { DEFAULT_HOSTED_AGENT_LIMITS, validateHostedAgentLimits, type HostedAgen
 export const HOSTED_AGENT_SETTING_KEY = "settings.hosted_agents";
 const id = z.string().min(1).max(512).refine(value => !/[\0\r\n]/u.test(value));
 const epoch = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const reserve = z.number().int().min(0).max(99);
 const schema = z.strictObject({ format: z.literal(1), remoteControlEnabled: z.boolean(), generation: epoch,
   providers: z.array(z.strictObject({ backendId: id, providerId: id, enabled: z.boolean(), generation: epoch,
+    // A damaged override must never turn off a valid inherited floor.
+    reservePercent: reserve.optional().catch(undefined),
     modelIds: z.array(id).max(4096).refine(ids => new Set(ids).size === ids.length).optional() })).max(10_000),
   limits: z.strictObject({ perDevice: z.number(), total: z.number(), ownerPerDevice: z.number().optional(), ownerTotal: z.number().optional() }).optional(),
   idleReleaseMinutes: z.number().int().min(0).max(120).optional(),
@@ -18,6 +21,7 @@ export interface HostedAgentSettingsSnapshot { readonly revision: bigint; readon
 export type HostedAgentSettingsUpdate =
   | { readonly kind: "remote_control"; readonly enabled: boolean }
   | { readonly kind: "provider"; readonly backendId: string; readonly providerId: string; readonly enabled: boolean }
+  | { readonly kind: "provider_reserve"; readonly backendId: string; readonly providerId: string; readonly percent: number | undefined }
   | { readonly kind: "model_access"; readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[] | undefined }
   | { readonly kind: "limits" | "replace_limits"; readonly value: HostedAgentLimits }
   | { readonly kind: "idle_release"; readonly minutes: number }
@@ -52,6 +56,9 @@ export class HostedAgentSettings {
   modelIds(backendId: string, providerId: string): readonly string[] | undefined {
     return this.snapshot().value.providers.find(provider => provider.backendId === backendId && provider.providerId === providerId)?.modelIds;
   }
+  reservePercent(backendId: string, providerId: string): number | undefined {
+    return this.snapshot().value.providers.find(provider => provider.backendId === backendId && provider.providerId === providerId)?.reservePercent;
+  }
   allowsModel(backendId: string, providerId: string, modelId: string): boolean {
     const selected = this.modelIds(backendId, providerId); return selected === undefined || selected.includes(modelId);
   }
@@ -82,6 +89,18 @@ export class HostedAgentSettings {
           if (prior?.enabled === update.enabled) break;
           const providers = [...value.providers], replacement = { ...prior, backendId: update.backendId, providerId: update.providerId, enabled: update.enabled, generation: nextGeneration(prior?.generation ?? 0) };
           if (index < 0) providers.push(replacement); else providers[index] = replacement;
+          value = { ...value, providers }; break;
+        }
+        case "provider_reserve": {
+          if (!id.safeParse(update.backendId).success || !id.safeParse(update.providerId).success
+            || !reserve.optional().safeParse(update.percent).success) throw new Error("Remote Provider reserve is invalid.");
+          const index = value.providers.findIndex(provider => provider.backendId === update.backendId && provider.providerId === update.providerId);
+          const prior = value.providers[index];
+          if (prior?.reservePercent === update.percent) break;
+          const { reservePercent: _percent, ...base } = prior ?? { backendId: update.backendId, providerId: update.providerId, enabled: false, generation: 1 };
+          // A reserve affects subsequent dispatches. It neither grants access nor retires the active conversation.
+          const replacement = { ...base, ...(update.percent === undefined ? {} : { reservePercent: update.percent }) };
+          const providers = [...value.providers]; if (index < 0) providers.push(replacement); else providers[index] = replacement;
           value = { ...value, providers }; break;
         }
         case "model_access": {
