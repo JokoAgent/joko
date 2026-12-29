@@ -2,7 +2,10 @@
 .provider-group-settings :is(select, input:not([type="checkbox"])) { min-width: 0; max-width: 100%; min-height: var(--settings-control-height); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 9px; background: var(--surface); color: var(--text); font-size: var(--text-12); }
 .provider-group-settings .setting-row > select { width: min(var(--settings-control-width), 100%); min-height: var(--settings-control-height); }
 .provider-group-settings__toggle { flex-direction: row; align-items: center; }
-.provider-group-settings__member { padding-block: var(--settings-card-padding); border-block-start: 1px solid var(--line); }
+.provider-group-settings__device { min-width: 0; padding-block-start: var(--settings-card-padding); border-block-start: 1px solid var(--line); }
+.provider-group-settings__heading { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-row-gap); padding-block-end: var(--settings-row-gap); }
+.provider-group-settings__heading > strong { min-width: 0; overflow-wrap: anywhere; }
+.provider-group-settings__member { padding-inline-start: var(--settings-card-padding); padding-block: var(--settings-card-padding); border-block-start: 1px solid var(--line); }
 .provider-group-settings__choice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--settings-row-gap); }
 .provider-group-settings__choice strong { overflow-wrap: anywhere; }
 .provider-group-settings__choice input[type="checkbox"] { accent-color: var(--accent); }

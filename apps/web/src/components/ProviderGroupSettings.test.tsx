@@ -12,7 +12,7 @@ import { createProviderGroupSettingsApi, type ProviderGroupSettingsApi } from ".
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
-const t: ProviderGroupSettingsTranslator = key => key.split(".").at(-1)!;
+const t: ProviderGroupSettingsTranslator = (key, values) => key.split(".").at(-1)! + (values?.name ? " " + values.name : "");
 function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true, capacity?: number, savedStrategy?: contract.ProviderGroupStrategy,
   fast?: { allowFast?: boolean }) {
   const key = { backendId: "native", providerId: "provider" }, member = create(contract.ProviderGroupMemberSchema, { key: "member", kind,
@@ -203,7 +203,9 @@ it("preserves the user's draft after a CAS conflict and never retries the failed
   const f = fixture(); f.update.mockRejectedValueOnce(new ConnectError("Changed", Code.Aborted)); const { container } = await mount(f);
   const capacity = container.querySelector<HTMLSelectElement>(".provider-group-settings__fields select")!; await choose(capacity, "9"); await act(async () => button(container, "save").click());
   expect(capacity.value).toBe("9"); expect(container.textContent).toContain("conflict"); expect(f.update).toHaveBeenCalledOnce();
-  await act(async () => button(container, "delete").click()); expect(f.update.mock.calls[1]![2]).toBeUndefined();
+  await act(async () => button(container, "delete").click());
+  expect(f.update).toHaveBeenCalledOnce();
+  await act(async () => button(dialog(), "delete").click()); expect(f.update.mock.calls[1]![2]).toBeUndefined();
 });
 it("distinguishes unlimited concurrency from an explicit four on every save", async () => {
   const f = fixture(contract.ProviderGroupMemberKind.LOCAL, true), { container } = await mount(f);
@@ -214,6 +216,100 @@ it("distinguishes unlimited concurrency from an explicit four on every save", as
     await act(async () => button(container, "save").click());
     expect(f.update.mock.calls.at(-1)?.[2]?.members[0]?.capacity).toBe(value === "unlimited" ? undefined : 4);
   }
+});
+function dialog() {
+  const panel = document.querySelector<HTMLElement>('[role="alertdialog"]');
+  if (!panel) throw new Error("Missing group confirmation");
+  return panel;
+}
+async function groupFixture(singleRemote = false) {
+  const f = fixture();
+  const { LOCAL, DEVICE } = contract.ProviderGroupMemberKind;
+  const make = (nodeId: string, key: string, enabled = true, available = true) => create(contract.ProviderGroupCandidateSchema, {
+    member: { key, kind: nodeId === "Home" ? LOCAL : DEVICE, nodeId, backendId: "native-" + key, nativeBackendId: "native",
+      providerId: key, displayName: nodeId, weight: 1 }, available, remotelyEnabled: enabled, providerName: "Account " + key
+  });
+  const a = make("Lab", "a"), b = make("Lab", "b"), extra = make("Lab", "extra");
+  const desk = make("Desk", "desk"), home = make("Home", "home"), second = make("Home", "second");
+  const list = [desk, second, b, home, a, extra, make("Other", "disabled", false), make("Other", "offline", true, false)];
+  f.api.listProviderGroupCandidates = async () => list;
+  const current = await f.get();
+  current.config!.members = singleRemote ? [a.member!] : [home.member!, second.member!, a.member!, b.member!, desk.member!];
+  const { container, root } = await mount(f);
+  const control = (label: string) => {
+    const value = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === label);
+    if (!value) throw new Error("Missing " + label);
+    return value;
+  };
+  const choose = (key: string) => {
+    const label = [...container.querySelectorAll("label.provider-group-settings__choice")].find(row => row.querySelector("strong")?.textContent === "Account " + key);
+    if (!label) throw new Error("Missing " + key);
+    return label.querySelector("input")!;
+  };
+  return { f, container, root, control, choose };
+}
+it("keeps local members fixed to their device and reorders devices separately from accounts", async () => {
+  const { f, control, choose, container } = await groupFixture();
+  expect(choose("home").checked).toBe(true);
+  for (const key of ["home", "second", "disabled", "offline"]) expect(choose(key).disabled).toBe(true);
+  expect(control("moveDeviceUp Lab").disabled).toBe(true);
+  expect(control("moveUp Account a").disabled).toBe(true);
+  expect(control("moveDown Account b").disabled).toBe(true);
+  await act(async () => control("moveDown Account a").click());
+  await act(async () => control("moveUp Account second").click());
+  await act(async () => choose("extra").click());
+  await act(async () => control("moveDeviceUp Desk").click());
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[0]?.[2]?.members.map(member => member.key)).toEqual(["second", "home", "desk", "b", "a", "extra"]);
+});
+it("requires a named confirmation to remove a remote member and keeps a cancelled draft untouched", async () => {
+  const { f, choose, container } = await groupFixture();
+  await act(async () => choose("b").click());
+  expect(dialog().textContent).toContain("removeMember Account b");
+  expect(choose("b").checked).toBe(true);
+  await act(async () => button(dialog(), "cancel").click());
+  expect(choose("b").checked).toBe(true);
+  await act(async () => choose("b").click());
+  await act(async () => button(dialog(), "remove").click());
+  expect(choose("b").checked).toBe(false);
+  expect(f.update).not.toHaveBeenCalled();
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[0]?.[2]?.members.map(member => member.key)).toEqual(["home", "second", "a", "desk"]);
+});
+it("cannot dissolve a saved group by undoing its only unsaved addition", async () => {
+  const { f, choose, container } = await groupFixture(true);
+  await act(async () => choose("extra").click());
+  await act(async () => choose("a").click());
+  await act(async () => button(dialog(), "remove").click());
+  await act(async () => choose("extra").click());
+  expect(dialog().textContent).toContain("removeLast");
+  await act(async () => button(dialog(), "cancel").click());
+  expect(choose("extra").checked).toBe(true);
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[0]?.[2]?.members.map(member => member.key)).toEqual(["extra"]);
+});
+it("confirms dissolution of the last remote member and retires a prompt after an authenticated owner changes", async () => {
+  const f = fixture(contract.ProviderGroupMemberKind.DEVICE), { container, root } = await mount(f);
+  const remove = () => container.querySelector<HTMLInputElement>(".provider-group-settings__choice input")!.click();
+  await act(async () => remove());
+  expect(dialog().textContent).toContain("removeLast");
+  await act(async () => button(dialog(), "cancel").click());
+  expect(f.update).not.toHaveBeenCalled();
+  await act(async () => remove());
+  await act(async () => button(dialog(), "delete").click());
+  expect(f.update).toHaveBeenCalledOnce();
+  expect(f.update.mock.calls[0]?.slice(0, 3)).toEqual([expect.objectContaining(f.key), 1n, undefined]);
+  const next = fixture();
+  await act(async () => root.render(<ProviderGroupSettings locale="en" api={next.api} nodeName="Next" providers={[{ ...next.key, displayName: "New" }]} t={t} />));
+  await act(async () => button(container, "delete").click());
+  const old = button(dialog(), "delete");
+  const last = fixture();
+  last.get.mockRejectedValueOnce(new Error("Retired"));
+  await act(async () => root.render(<ProviderGroupSettings locale="en" api={last.api} nodeName="Last" providers={[{ ...last.key, displayName: "Last" }]} t={t} />));
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(container.querySelector(".provider-group-settings__member")).toBeNull();
+  await act(async () => old.click());
+  expect(next.update).not.toHaveBeenCalled(); expect(last.update).not.toHaveBeenCalled();
 });
 it("ignores an old source response after switching the authenticated owner API", async () => {
   const old = fixture(), next = fixture(); let finish!: (value: contract.ProviderGroupSnapshot) => void;

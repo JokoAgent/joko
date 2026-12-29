@@ -3,11 +3,12 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import * as contract from "@joko/contracts";
 import { providerGroupDraft, providerGroupUsageDateRange, type ProviderGroupSettingsApi } from "../provider-group-settings.js";
-import { Button, Spinner, SwitchControl } from "./ui.js";
+import { Button, Modal, Spinner, SwitchControl } from "./ui.js";
 import { ProviderGroupMemberQuota } from "./ProviderGroupMemberQuota.js";
 import "./provider-group-settings.css";
 
 export const providerGroupSettingsMessageKeys = ["title", "body", "provider", "loading", "loadFailed", "saveFailed", "conflict", "saved", "refresh", "save", "delete", "reloadDraft", "strategy",
+  "removeMember", "removeHint", "removeLast", "deleteGroup", "deleteHint", "remove", "cancel", "moveDeviceUp", "moveDeviceDown",
   "leastBusy", "roundRobin", "ordered", "weighted", "drain", "headroom", "lowestCost", "retiredStrategies", "autoSwitch", "allowFast", "allowFastHint", "members", "noCandidates", "unavailable", "capacity", "weight", "paused", "localPause", "moveUp", "moveDown", "invalidNumbers",
   "usage", "period", "all", "last30Days", "last7Days", "today", "specificDay", "person", "node", "model", "turns", "tokens", "cost", "estimated", "incomplete", "noUsage",
   "accountQuota", "quotaShared", "quotaUnsupported", "quotaOffline", "primaryWindow", "secondaryWindow", "credits", "unlimited", "remaining", "resets", "observed", "extraUsage", "resetCredits",
@@ -74,7 +75,117 @@ function LocalOpenAiPoolPanel({ api, provider, t }: { readonly api: NonNullable<
       <Button onClick={() => setReload(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button></>}
   </fieldset>;
 }
-function GroupPanel({ api, provider, locale, t }: { readonly locale: string; readonly api: ProviderGroupSettingsApi; readonly provider: { readonly backendId: string; readonly providerId: string }; readonly t: ProviderGroupSettingsTranslator }): JSX.Element {
+interface AccountRow {
+  readonly value: contract.ProviderGroupMember;
+  readonly label: string;
+  readonly selected?: DraftMember;
+  readonly available: boolean;
+  readonly allowed: boolean;
+}
+interface DeviceRows {
+  readonly nodeId: string;
+  readonly label: string;
+  readonly local: boolean;
+  readonly accounts: AccountRow[];
+  readonly included: DraftMember[];
+}
+function deviceRows(members: readonly DraftMember[], candidates: readonly contract.ProviderGroupCandidate[]): DeviceRows[] {
+  const sources = new Map(candidates.flatMap(candidate => candidate.member ? [[candidate.member.key, candidate] as const] : []));
+  const devices = new Map<string, DeviceRows>();
+  const add = (value: contract.ProviderGroupMember, selected?: DraftMember) => {
+    const candidate = sources.get(value.key);
+    const local = value.kind === contract.ProviderGroupMemberKind.LOCAL;
+    const available = !!candidate?.available;
+    const device: DeviceRows = devices.get(value.nodeId) ?? { nodeId: value.nodeId, label: value.displayName, local, accounts: [], included: [] };
+    device.accounts.push({ value, label: candidate?.providerName || value.providerId, selected, available,
+      allowed: available && (local || !!candidate?.remotelyEnabled) });
+    if (selected) device.included.push(selected);
+    devices.set(value.nodeId, device);
+    sources.delete(value.key);
+  };
+  members.forEach(member => add(member.value, member));
+  for (const candidate of sources.values()) add(candidate.member!);
+  return [...devices.values()];
+}
+
+function OrderControls({ up, down, busy }: { readonly up: { label: string; move?: () => void };
+  readonly down: { label: string; move?: () => void }; readonly busy: boolean }) {
+  return <div className="provider-group-settings__reorder">
+    <Button disabled={busy || !up.move} onClick={up.move} aria-label={up.label}>↑</Button>
+    <Button disabled={busy || !down.move} onClick={down.move} aria-label={down.label}>↓</Button>
+  </div>;
+}
+
+function MemberList({ draft, candidates, busy, change, requestRemove, t, snapshot, api, locale, provider }: {
+  readonly draft: Draft; readonly candidates: readonly contract.ProviderGroupCandidate[]; readonly busy: boolean;
+  readonly change: (draft: Draft) => void; readonly requestRemove: (row: AccountRow) => void;
+  readonly t: ProviderGroupSettingsTranslator; readonly snapshot: contract.ProviderGroupSnapshot;
+  readonly api: ProviderGroupSettingsApi; readonly locale: string; readonly provider: Pick<contract.ProviderGroupKey, "backendId" | "providerId">;
+}) {
+  const devices = useMemo(() => deviceRows(draft.members, candidates), [draft.members, candidates]);
+  const included = devices.filter(device => device.included.length > 0);
+  const reorder = (device: DeviceRows, by: number) => {
+    const index = included.indexOf(device), other = included[index + by];
+    if (device.local || !other || other.local) return undefined;
+    return () => {
+      const order = [...included];
+      order[index + by] = device; order[index] = other;
+      change({ ...draft, members: order.flatMap(item => item.included) });
+    };
+  };
+  const reorderAccount = (device: DeviceRows, member: DraftMember, by: number) => {
+    const other = device.included[device.included.indexOf(member) + by];
+    if (!other) return undefined;
+    return () => change({ ...draft, members: draft.members.map(row => row === member ? other : row === other ? member : row) });
+  };
+  const add = (row: AccountRow) => {
+    if (!row.allowed || row.selected) return;
+    const members = [...draft.members];
+    const last = members.findLastIndex(member => member.value.nodeId === row.value.nodeId);
+    members.splice(last < 0 ? members.length : last + 1, 0, memberDraft(row.value));
+    change({ ...draft, members });
+  };
+  if (!devices.length) return <p>{t("settings.providerGroups.noCandidates")}</p>;
+  return <>{devices.map(device => <section key={device.nodeId} className="provider-group-settings__device" aria-label={device.label}>
+    <div className="provider-group-settings__heading"><strong>{device.label}</strong>
+      {!device.local && device.included.length > 0 && included.length > 1 && <OrderControls busy={busy}
+        up={{ label: t("settings.providerGroups.moveDeviceUp", { name: device.label }), move: reorder(device, -1) }}
+        down={{ label: t("settings.providerGroups.moveDeviceDown", { name: device.label }), move: reorder(device, 1) }} />}
+    </div>
+    {device.accounts.map(row => {
+      const { value: member, selected, label, available, allowed } = row;
+      const local = member.kind === contract.ProviderGroupMemberKind.LOCAL;
+      const setMember = (patch: Partial<DraftMember>) => change({ ...draft, members: draft.members.map(item => item === selected ? { ...item, ...patch } : item) });
+      return <div className="provider-group-settings__member" key={member.key}>
+        <label className="provider-group-settings__choice"><input type="checkbox" checked={!!selected} disabled={busy || (selected ? local : !allowed)}
+          onChange={() => { if (!selected) add(row); else if (!local) requestRemove(row); }} />
+          <strong>{label}</strong>{!allowed && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}</label>
+        {selected && <div className="provider-group-settings__fields">
+          <label>{t("settings.providerGroups.capacity")}
+            <select value={selected.capacity} disabled={busy} onChange={event => setMember({ capacity: event.target.value })}>
+              <option value="unlimited">{t("settings.providerGroups.unlimited")}</option>
+              {Array.from({ length: 16 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+            </select>
+          </label>
+          {draft.strategy === contract.ProviderGroupStrategy.WEIGHTED &&
+            <label>{t("settings.providerGroups.weight")}<input type="number" min={1} max={100} step={1} inputMode="numeric" value={selected.weight} disabled={busy}
+            aria-invalid={!parseInteger(selected.weight, 100)} onChange={event => setMember({ weight: event.target.value })} /></label>}
+          <label>{t("settings.providerGroups.paused")}<SwitchControl checked={selected.value.paused} disabled={busy} aria-label={`${t("settings.providerGroups.paused")} ${label}`}
+            onChange={event => setMember({ value: create(contract.ProviderGroupMemberSchema, { ...selected.value, paused: event.target.checked }) })} /></label>
+          {device.included.length > 1 && <OrderControls busy={busy}
+            up={{ label: t("settings.providerGroups.moveUp", { name: label }), move: reorderAccount(device, selected, -1) }}
+            down={{ label: t("settings.providerGroups.moveDown", { name: label }), move: reorderAccount(device, selected, 1) }} />}
+          {local && <p className="muted">{t("settings.providerGroups.localPause")}</p>}
+        </div>}
+        {selected && snapshot.config?.members.some(item => item.key === member.key) && <ProviderGroupMemberQuota key={`${member.key}:${snapshot.revision}`} api={api}
+          group={provider} locale={locale} revision={snapshot.revision} member={member} available={available} t={t} />}
+      </div>;
+    })}
+  </section>)}</>;
+}
+
+function GroupPanel({ api, provider, locale, t }: { readonly locale: string; readonly api: ProviderGroupSettingsApi; readonly provider: { readonly backendId: string; readonly providerId: string; readonly displayName: string }; readonly t: ProviderGroupSettingsTranslator }): JSX.Element {
+  const [confirmation, setConfirmation] = useState<{ owner: Owner; snapshot: contract.ProviderGroupSnapshot; draft: Draft; row?: AccountRow }>();
   const [snapshot, setSnapshot] = useState<contract.ProviderGroupSnapshot>();
   const [candidates, setCandidates] = useState<readonly contract.ProviderGroupCandidate[]>([]);
   const [draft, setDraft] = useState<Draft>();
@@ -82,6 +193,7 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
   const [busy, setBusy] = useState(true), [readVersion, setReadVersion] = useState(0);
   const owner = useRef<Owner | undefined>(undefined);
   useEffect(() => {
+    setSnapshot(undefined); setDraft(undefined); setCandidates([]); setConfirmation(undefined); setFeedback(undefined);
     const current: Owner = { api, key: keyOf(provider), abort: new AbortController(), dirty: false, writing: false }; owner.current = current;
     return () => { current.abort.abort(); if (owner.current === current) owner.current = undefined; };
   }, [api, provider.backendId, provider.providerId]);
@@ -94,13 +206,17 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
     }).catch(() => { if (live && !current.abort.signal.aborted) setFeedback("loadFailed"); }).finally(() => { if (live && owner.current === current) setBusy(false); });
     return () => { live = false; };
   }, [api, provider.backendId, provider.providerId, readVersion]);
-  const change = (value: Draft) => { if (owner.current) owner.current.dirty = true; setDraft(value); };
+  const change = (value: Draft) => {
+    if (owner.current) owner.current.dirty = true;
+    if (feedback === "saved") setFeedback(undefined);
+    setDraft(value);
+  };
   // An unrelated draft must not undo an owner restriction loaded after a revision conflict.
   const allowFast = snapshot?.fastPolicySupported ? draft?.fastEdit ?? snapshot.config?.allowFast : snapshot?.config?.allowFast;
   const config = draft && validDraft(draft, allowFast);
   const retired = draft && retiredStrategies[draft.strategy];
   const mutate = async (deleting: boolean) => {
-    const current = owner.current; if (!current || !snapshot || current.writing || busy || !deleting && !config) return;
+    const current = owner.current; if (!current || !snapshot || current.writing || busy || !deleting && !config?.members.length) return;
     current.writing = true; setBusy(true); setFeedback(undefined);
     try {
       const group = await api.updateProviderGroup(provider, snapshot.revision, deleting ? undefined : config!, current.abort.signal);
@@ -114,7 +230,24 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
       } else setFeedback("saveFailed");
     } finally { if (owner.current === current) { current.writing = false; setBusy(false); } }
   };
-  const rows = useMemo(() => [...new Map([...(draft?.members.map(member => ({ member: member.value, available: false })) ?? []), ...candidates].filter(candidate => candidate.member).map(candidate => [candidate.member!.key, candidate])).values()], [draft, candidates]);
+  const confirmRemoval = (row?: AccountRow) => {
+    const current = owner.current;
+    if (busy || !current || current.api !== api || !snapshot || !draft || row?.value.kind === contract.ProviderGroupMemberKind.LOCAL) return;
+    if (row && (!snapshot.config || draft.members.length > 1 && !snapshot.config.members.some(member => member.key === row.value.key))) {
+      change({ ...draft, members: draft.members.filter(item => item !== row.selected) });
+      return;
+    }
+    setConfirmation({ owner: current, snapshot, draft, row });
+  };
+  const pending = confirmation && confirmation.owner === owner.current && confirmation.owner.api === api
+    && confirmation.snapshot === snapshot && confirmation.draft === draft ? confirmation : undefined;
+  const last = pending?.row && pending.draft.members.length === 1;
+  const remove = () => {
+    if (!pending || pending.owner !== owner.current || pending.owner.abort.signal.aborted || busy) return;
+    setConfirmation(undefined);
+    if (!pending.row || last) void mutate(true);
+    else change({ ...pending.draft, members: pending.draft.members.filter(item => item !== pending.row!.selected) });
+  };
   return <div className="settings-card-stack">
     {feedback && <p role={feedback === "saved" ? "status" : "alert"}>{t(`settings.providerGroups.${feedback}`)}</p>}
     {!draft && <Button disabled={busy} onClick={() => setReadVersion(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button>}
@@ -134,43 +267,26 @@ function GroupPanel({ api, provider, locale, t }: { readonly locale: string; rea
           onChange={event => change({ ...draft, fastEdit: event.target.checked })} />
       </div>}
       <h4>{t("settings.providerGroups.members")}</h4>
-      {!rows.length && <p>{t("settings.providerGroups.noCandidates")}</p>}
-      {rows.map(candidate => {
-        const member = candidate.member!, selected = draft.members.find(row => row.value.key === member.key), index = draft.members.findIndex(row => row.value.key === member.key);
-        const setMember = (patch: Partial<DraftMember>) => change({ ...draft, members: draft.members.map(row => row.value.key === member.key ? { ...row, ...patch } : row) });
-        const move = (direction: number) => { const members = [...draft.members], other = index + direction; if (other < 0 || other >= members.length) return; [members[index], members[other]] = [members[other]!, members[index]!]; change({ ...draft, members }); };
-        return <div className="provider-group-settings__member" key={member.key}>
-          <label className="provider-group-settings__choice"><input type="checkbox" checked={selected !== undefined} disabled={busy} onChange={event => change({ ...draft,
-            members: event.target.checked ? [...draft.members, memberDraft(member)] : draft.members.filter(row => row.value.key !== member.key) })} />
-            <strong>{member.displayName}</strong>{!candidate.available && <span className="muted">{t("settings.providerGroups.unavailable")}</span>}</label>
-          {selected && <div className="provider-group-settings__fields">
-            <label>{t("settings.providerGroups.capacity")}
-              <select value={selected.capacity} disabled={busy} onChange={event => setMember({ capacity: event.target.value })}>
-                <option value="unlimited">{t("settings.providerGroups.unlimited")}</option>
-                {Array.from({ length: 16 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
-              </select>
-            </label>
-            {draft.strategy === contract.ProviderGroupStrategy.WEIGHTED &&
-              <label>{t("settings.providerGroups.weight")}<input type="number" min={1} max={100} step={1} inputMode="numeric" value={selected.weight} disabled={busy}
-              aria-invalid={!parseInteger(selected.weight, 100)} onChange={event => setMember({ weight: event.target.value })} /></label>}
-            <label>{t("settings.providerGroups.paused")}<SwitchControl checked={selected.value.paused} disabled={busy} aria-label={`${t("settings.providerGroups.paused")} ${member.displayName}`}
-              onChange={event => setMember({ value: create(contract.ProviderGroupMemberSchema, { ...selected.value, paused: event.target.checked }) })} /></label>
-            <div className="provider-group-settings__reorder">
-              <Button disabled={busy || index === 0} onClick={() => move(-1)} aria-label={t("settings.providerGroups.moveUp", { name: member.displayName })}>↑</Button>
-              <Button disabled={busy || index === draft.members.length - 1} onClick={() => move(1)} aria-label={t("settings.providerGroups.moveDown", { name: member.displayName })}>↓</Button>
-            </div>
-            {member.kind === contract.ProviderGroupMemberKind.LOCAL && <p className="muted">{t("settings.providerGroups.localPause")}</p>}
-          </div>}
-          {snapshot?.config?.members.some(row => row.key === member.key) && <ProviderGroupMemberQuota key={`${member.key}:${snapshot.revision}`} api={api}
-            group={provider} locale={locale} revision={snapshot.revision} member={member} available={candidate.available} t={t} />}
-        </div>;
-      })}
+      {snapshot && <MemberList draft={draft} candidates={candidates} busy={busy} change={change} requestRemove={confirmRemoval}
+        t={t} snapshot={snapshot} api={api} locale={locale} provider={provider} />}
       {!config && <p role="alert">{t("settings.providerGroups.invalidNumbers")}</p>}
       <div className="provider-group-settings__actions"><Button disabled={busy} onClick={() => setReadVersion(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button>
         <Button disabled={busy} onClick={() => { if (owner.current) owner.current.dirty = false; setReadVersion(value => value + 1); }}>{t("settings.providerGroups.reloadDraft")}</Button>
-        <Button disabled={busy || !snapshot?.config} onClick={() => { void mutate(true); }}>{t("settings.providerGroups.delete")}</Button>
-        <Button disabled={busy || !config} onClick={() => { void mutate(false); }}>{t("settings.providerGroups.save")}</Button></div>
+        <Button disabled={busy || !snapshot?.config} onClick={() => confirmRemoval()}>{t("settings.providerGroups.delete")}</Button>
+        <Button disabled={busy || !config?.members.length} onClick={() => { void mutate(false); }}>{t("settings.providerGroups.save")}</Button></div>
     </div>}
+    {pending && <Modal danger open size="small" dialogRole="alertdialog" onClose={() => setConfirmation(undefined)}
+      title={pending.row ? t("settings.providerGroups.removeMember", { name: pending.row.label })
+        : t("settings.providerGroups.deleteGroup", { name: provider.displayName })}
+      description={last ? t("settings.providerGroups.removeLast", { name: provider.displayName })
+        : pending.row ? t("settings.providerGroups.removeHint", { name: pending.row.value.displayName }) : t("settings.providerGroups.deleteHint")}>
+      <div className="modal__actions">
+        <Button onClick={() => setConfirmation(undefined)}>{t("settings.providerGroups.cancel")}</Button>
+        <Button tone="danger" disabled={busy} onClick={remove}>
+          {t(!pending.row || last ? "settings.providerGroups.delete" : "settings.providerGroups.remove")}
+        </Button>
+      </div>
+    </Modal>}
     <UsagePanel api={api} provider={provider} t={t} />
   </div>;
 }
