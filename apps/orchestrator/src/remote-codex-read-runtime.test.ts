@@ -77,6 +77,21 @@ describe("RemoteCodexRuntimeResolver", () => {
         await expect(runtime.openExecServerProcess!(signal)).rejects.toThrow();
       } finally { child.kill(); }
     });
+  it.each([{}, { peerWin32: true }])("never boots the remote daemon if its desktop policy cannot be published (%j)", async options => {
+    const fixture = createFixture(options);
+    cleanups.push(() => fixture.resolver.forceShutdown());
+    const runtime = await fixture.resolver.resolve(fixture.target);
+    const spy = vi.spyOn(fixture.processes, "open").mockImplementation(async request => {
+      expect(request.args[1]).toContain("joko-computer.rules");
+      const handle = new FakeRemoteProcess();
+      setImmediate(() => handle.finish(20));
+      return handle;
+    });
+    await expect(runtime.host.ensureStarted()).rejects.toThrow();
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]![0].args[1]).toContain("joko-computer.rules");
+  });
+
   it("runs the audited Codex locator on a Win32 Device peer without PATH probing", async () => {
     const fixture = createFixture({ peerWin32: true });
     cleanups.push(() => fixture.resolver.forceShutdown());
@@ -85,6 +100,8 @@ describe("RemoteCodexRuntimeResolver", () => {
     expect(runtime.workspaceRoot).toBe("C:\\work\\project");
     expect(fixture.processes.requests).toEqual([]);
     await runtime.host.ensureStarted();
+    expect(fixture.processes.requests[0]).toMatchObject({ executable: DEVICE_PEER_RUNTIME_EXECUTABLES.node,
+      args: ["-e", expect.stringContaining("joko-computer.rules")], cwd: runtime.workspaceRoot });
 
     expect(fixture.processes.requests).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -161,12 +178,15 @@ describe("RemoteCodexRuntimeResolver", () => {
     const invocations = fixture.processes.requests.map((request) => request.args.join(" "));
     expect(invocations).toEqual([
       expect.stringContaining("packages/standalone/current/bin/codex"),
+      expect.stringContaining("joko-computer.rules"),
       "app-server daemon version",
       "app-server daemon bootstrap --remote-control",
       "app-server daemon version",
       "app-server proxy --sock /home/test/.joko/runtime/v1/codex-home/app-server-control/app-server-control.sock"
     ]);
-    for (const request of fixture.processes.requests.slice(1)) {
+    expect(fixture.processes.requests[1]).toMatchObject({ executable: "/bin/sh", cwd: "/srv/project-real",
+      args: ["-c", expect.stringContaining("joko-computer.rules"), "joko-rules", "/home/test/.joko/runtime/v1/codex-home"] });
+    for (const request of fixture.processes.requests.slice(2)) {
       expect(request).toMatchObject({
         executable: "/home/test/.joko/runtime/v1/codex-home/packages/standalone/current/bin/codex",
         cwd: "/srv/project-real",
@@ -207,6 +227,7 @@ describe("RemoteCodexRuntimeResolver", () => {
     await expect(runtime.host.request("thread/list", { cwd: "/srv/project-real", limit: 100, useStateDbOnly: true }))
       .resolves.toMatchObject({ value: { data: [], nextCursor: null } });
     expect(fixture.processes.requests.slice(1).map(request => request.args.join(" "))).toEqual([
+      expect.stringContaining("joko-computer.rules"),
       "app-server daemon version",
       "app-server proxy --sock /home/test/.joko/runtime/v1/codex-home/app-server-control/app-server-control.sock"
     ]);
@@ -532,6 +553,12 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
       args: [...request.args],
       ...(request.env === undefined ? {} : { env: { ...request.env } })
     });
+    if ((request.executable === "/bin/sh" || request.executable === DEVICE_PEER_RUNTIME_EXECUTABLES.node)
+      && request.args[1]?.includes("joko-computer.rules")) {
+      const handle = new FakeRemoteProcess();
+      setImmediate(() => handle.finish(0));
+      return handle;
+    }
     if (request.executable === "/bin/sh") {
       const processHandle = new FakeRemoteProcess();
       setImmediate(() => {

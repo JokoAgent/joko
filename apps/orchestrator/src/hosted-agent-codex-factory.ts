@@ -6,6 +6,7 @@ import type { ProviderCatalogManager } from "./credential-manager.js";
 import type { HostedAgentBackendCreation } from "./hosted-agent-runtime.js";
 import { createHostedAgentManagedProviderRuntime } from "./hosted-agent-managed-provider-runtime.js";
 import { createHostedAgentCodexTunnel } from "./hosted-agent-codex-tunnel.js";
+import { preparePrivateCodexRules } from "./codex-desktop-input.js";
 
 /** Dedicated Model Host SDK, private account authority and native Source environment. */
 export async function createHostedAgentCodexAdapter(options: {
@@ -26,6 +27,9 @@ export async function createHostedAgentCodexAdapter(options: {
   await mkdir(home, { recursive: true, mode: 0o700 });
   const info = await lstat(home);
   if (!info.isDirectory() || info.isSymbolicLink() || await realpath(home) !== resolve(home)) throw new Error("The hosted Codex home is not private.");
+  assertCurrent();
+  await preparePrivateCodexRules(home);
+  assertCurrent();
   // The original SDK alone owns persistent native credentials. Dedicated SDKs
   // use ephemeral RPC authentication; managed Providers use the per-run proxy.
   const nativeAllowed = creation.providerIds.includes("openai");

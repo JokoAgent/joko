@@ -1,5 +1,6 @@
 import { posix as remotePath } from "node:path";
 import { TextDecoder } from "node:util";
+import { CODEX_INPUT_RULE_FILE, CODEX_INPUT_RULE_HEADER, CODEX_INPUT_RULES } from "./codex-desktop-input.js";
 
 import type { RemoteProcessHandle, RemoteProcessTransportPort } from "@joko/remote-ssh";
 import { LOCAL_CODEX_RUNTIME_ASSETS, LOCAL_CODEX_RUNTIME_VERSION, codexPackageDownloadUrl } from "./local-codex-runtime.js";
@@ -146,6 +147,41 @@ release_profile_lock() {
   fi
   if [ -n "$owner_tmp" ]; then rm -f "$owner_tmp"; fi
 }`;
+
+// A probe does not install or change runtime files. Validate the same home
+// again at launch before publishing a policy into the admitted profile.
+export const REMOTE_CODEX_RULES_SCRIPT = `set -eu
+umask 077
+${PROFILE_CHECK}
+check_profile read
+[ "$profile_exists" -eq 1 ] && [ "$profile" = "$1" ] && [ "$(owner_mode "$profile")" = "$owner_uid 700" ] || exit 20
+[ -f "$sentinel" ] && [ "$(cat "$sentinel")" = "${SENTINEL_VALUE}" ] || exit 20
+directory="$profile/rules"
+if ! exists "$directory"; then mkdir "$directory" 2>/dev/null || true; fi
+owned_directory "$directory" || exit 20
+file="$directory/${CODEX_INPUT_RULE_FILE}"
+policy() {
+  cat <<'JOKO_RULES'
+${CODEX_INPUT_RULES}JOKO_RULES
+}
+valid_rule() {
+  owned_file "$file" && [ "$(stat -c '%h' "$file" 2>/dev/null || stat -f '%l' "$file")" = 1 ] &&
+    [ "$(head -c 128 "$file" | head -n 1)" = '${CODEX_INPUT_RULE_HEADER.trimEnd()}' ]
+}
+if exists "$file"; then
+  valid_rule || exit 20
+  if policy | cmp -s - "$file"; then exit 0; fi
+fi
+stage=$(mktemp "$directory/.joko-rules.XXXXXX")
+trap 'rm -f "$stage"' EXIT
+policy > "$stage"
+owned_directory "$directory" || exit 20
+if exists "$file"; then
+  valid_rule || exit 20
+  mv -f "$stage" "$file"
+else
+  ln "$stage" "$file"
+fi`;
 
 const RUNTIME_PROBE_SCRIPT = `set -eu
 ${PROFILE_CHECK}

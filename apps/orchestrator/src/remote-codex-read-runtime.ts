@@ -19,7 +19,8 @@ import type {
   RemoteProcessTransportPort
 } from "@joko/remote-ssh";
 import { isTargetDeleted, type OperationalStore, type StoredTarget } from "@joko/store";
-import { probeRemoteCodexInstallation } from "./remote-codex-installation.js";
+import { probeRemoteCodexInstallation, REMOTE_CODEX_RULES_SCRIPT } from "./remote-codex-installation.js";
+import { pairedCodexRulesProgram } from "./codex-desktop-input.js";
 import type { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
 import type { RemoteExecutionRouter, RemoteProcessAuthority } from "./remote-execution-router.js";
 import { RemoteNativeSkillOwner } from "./remote-native-skills.js";
@@ -824,6 +825,15 @@ class RemoteCodexWebSocketChannel implements JsonRpcRecordChannel {
 }
 
 async function ensureDaemon(options: RemoteCodexWebSocketChannelOptions, signal: AbortSignal): Promise<string> {
+  options.assertCurrent();
+  const peer = options.executable === DEVICE_PEER_RUNTIME_EXECUTABLES.codex;
+  const rules = await runRemoteCommand(options.processes, {
+    executable: peer ? DEVICE_PEER_RUNTIME_EXECUTABLES.node : "/bin/sh",
+    args: peer ? ["-e", pairedCodexRulesProgram()] : ["-c", REMOTE_CODEX_RULES_SCRIPT, "joko-rules", options.profileRoot],
+    cwd: options.workspaceRoot, timeoutMs: PROBE_TIMEOUT_MS, signal
+  });
+  options.assertCurrent();
+  if (rules.exitCode !== 0 || rules.stdout.length !== 0) throw remoteRuntimeFault("The remote Codex desktop rules could not be prepared.");
   const version = async () => {
     options.assertCurrent();
     const result = await runRemoteCommand(options.processes, {

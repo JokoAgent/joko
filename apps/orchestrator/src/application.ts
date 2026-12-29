@@ -80,6 +80,7 @@ import { spawnTerminalHost, terminalEnvironment, TerminalProvider } from "@joko/
 import { disposeSpreadsheetPreviewWorker } from "@joko/tool-document";
 import { RemoteTerminalRuntimeResolver } from "./remote-terminal-runtime.js";
 import { localCodexHistory } from "./local-codex-history.js";
+import { preparePrivateCodexRules } from "./codex-desktop-input.js";
 import { RemoteCodexRuntimeResolver } from "./remote-codex-read-runtime.js";
 import { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
 import { createClaudeMcpBridge } from "./claude-mcp-bridge.js";
@@ -2258,6 +2259,9 @@ export async function createOrchestratorApplication(
         let mcpBridge: CodexMcpBridgeManager | undefined;
         try {
           const codexExecutable = await localBackendRuntimeSetup.resolveExecutable() ?? "codex";
+          // Only the isolated task runner owns this home. The ordinary local
+          // backend is attached to the user's independent native profile.
+          if (standaloneHome !== undefined) await preparePrivateCodexRules(codexHome);
           smartRouting = await prepareCodexSmartRouting({
             executable: codexExecutable,
             desired: subagentModels.smartRoutingEnabled(instanceId),
