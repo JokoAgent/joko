@@ -1,6 +1,6 @@
 import { MobilePartnerGlancePreferences, type MobileGlanceSection } from "./mobile-partner-glance-preferences";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Alert, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { confirmPartnerGlanceFile, partnerGlanceFiles, partnerGlanceTaskGroups,
@@ -148,20 +148,29 @@ function GlancePage({ api, homeApi, partnerId, name, visible, snapshot, workspac
     });
   });
   const unique = new Map(references.map(item => [item.ref.referenceKey, item]));
-  const openVerifiedTask = async (verify: (signal: AbortSignal) => Promise<string>, failed: () => void) => {
-    if (!current.current.visible || current.current.api !== api || AppState.currentState !== "active") return;
-    const request = new AbortController(); taskFlight.current?.abort(); taskFlight.current = request;
-    flights.current.add(request);
-    const active = () => !request.signal.aborted && alive.current && current.current.api === api
-      && current.current.visible && AppState.currentState === "active";
-    try {
-      const sessionId = await verify(request.signal);
-      if (active()) afterClose(() => current.current.onOpenTask(sessionId));
-    } catch { if (active()) failed(); }
-    finally {
-      flights.current.delete(request);
-      if (taskFlight.current === request) taskFlight.current = undefined;
-    }
+  const openVerifiedTask = (verify: (signal: AbortSignal) => Promise<string>, failed: () => void) => {
+    // A native sheet may still be dismissing when a task is replaced or access is revoked.
+    const check = async (dismissed: boolean) => {
+      const active = () => alive.current && current.current.api === api
+        && current.current.visible === !dismissed && AppState.currentState === "active";
+      if (!active()) return;
+      const request = new AbortController(); taskFlight.current?.abort(); taskFlight.current = request;
+      flights.current.add(request);
+      try {
+        const sessionId = await verify(request.signal);
+        if (request.signal.aborted || !active()) return;
+        if (dismissed) current.current.onOpenTask(sessionId);
+        else afterClose(() => { void check(true); });
+      } catch {
+        if (request.signal.aborted || !active()) return;
+        if (dismissed) Alert.alert(m.glance, m.failed);
+        else failed();
+      } finally {
+        flights.current.delete(request);
+        if (taskFlight.current === request) taskFlight.current = undefined;
+      }
+    };
+    return check(false);
   };
   const openTask = (row: PartnerGlanceRow) => {
     if (row.channel) {

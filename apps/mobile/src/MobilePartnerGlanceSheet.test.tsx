@@ -468,6 +468,49 @@ describe("native Partner glance", () => {
     expect(f.openTask).not.toHaveBeenCalled();
   });
 
+  it.each(["task", "access", "file"])("rejects a replaced %s between closing and native dismissal", async change => {
+    const page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n },
+      rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] });
+    const f = await fixture(undefined, [report], page);
+    if (change === "file") await expand("Outputs");
+    await act(async () => button(change === "file" ? "result.pdf · Report" : "Original review").click());
+    expect(f.close).toHaveBeenCalledOnce();
+    await f.render(false);
+    if (change === "file") {
+      vi.mocked(f.api.outputs).mockResolvedValue([create(PartnerTaskOutputSchema, { ...reportInput, runIds: ["replacement"] })]);
+    } else if (change === "access") {
+      vi.mocked(f.api.glance).mockRejectedValue(new Error("access revoked"));
+    } else {
+      vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, { ...page,
+        rows: [{ ...page.rows[0]!, generation: 8n }] }));
+    }
+    await act(async () => native.dismiss?.());
+    expect(f.openTask).not.toHaveBeenCalled();
+    expect(native.alert).toHaveBeenCalledOnce();
+  });
+
+  it.each(["reopen", "suspend"])("retires the final navigation check on %s", async change => {
+    const f = await fixture();
+    await act(async () => button("Original review").click());
+    await f.render(false);
+    let release!: () => void;
+    const task = create(GetPartnerGlanceResponseSchema, { rows: [
+      { sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] });
+    vi.mocked(f.api.glance).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return task;
+    });
+    await act(async () => native.dismiss?.());
+    expect(f.openTask).not.toHaveBeenCalled();
+    const request = vi.mocked(f.api.glance).mock.calls.at(-1)![1];
+    if (change === "reopen") await f.render(true);
+    else await act(async () => { native.state = "background"; for (const listener of native.listeners) listener(native.state); });
+    expect(request.aborted).toBe(true);
+    await act(async () => release());
+    expect(f.openTask).not.toHaveBeenCalled();
+    expect(native.alert).not.toHaveBeenCalled();
+  });
+
   it("checks the original generation again before leaving the sheet", async () => {
     const f = await fixture();
     vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, {
