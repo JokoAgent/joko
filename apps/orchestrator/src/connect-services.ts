@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
+import { canonicalBase64ByteLength } from "./canonical-base64.js";
 import { supportsProjectCheckout } from "./session-project-checkout.js";
 import { SavedMemory } from "./saved-memory.js";
 import { listSavedMemoryReads } from "./saved-memory-reads.js";
@@ -19957,7 +19958,7 @@ async function mapPiImageRef(
   const data = stringValue(value["data"])?.replace(/\s+/gu, "");
   const mimeType = stringValue(value["mimeType"])?.toLowerCase();
   if (data === undefined || data === "" || mimeType === undefined || !/^image\/[a-z0-9][a-z0-9.+-]*$/u.test(mimeType)) return undefined;
-  const byteLength = canonicalPiBase64ByteLength(data);
+  const byteLength = canonicalBase64ByteLength(data);
   if (byteLength === undefined) return undefined;
   if (byteLength > artifacts.maximumBlobBytes) {
     throw new ConnectError("Pi message image exceeds the Artifact Blob capability.", Code.ResourceExhausted);
@@ -19971,33 +19972,6 @@ async function mapPiImageRef(
     heightPixels: 0,
     altText: ""
   });
-}
-
-/** Validate canonical padded base64 and enforce Artifact capacity before
- * allocating the decoded image buffer. */
-function canonicalPiBase64ByteLength(value: string): number | undefined {
-  if (value.length === 0 || value.length % 4 !== 0) return undefined;
-  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
-  const contentLength = value.length - padding;
-  for (let index = 0; index < contentLength; index += 1) {
-    if (piBase64AlphabetValue(value.charCodeAt(index)) < 0) return undefined;
-  }
-  for (let index = contentLength; index < value.length; index += 1) {
-    if (value.charCodeAt(index) !== 0x3d) return undefined;
-  }
-  if (padding === 2 && (piBase64AlphabetValue(value.charCodeAt(contentLength - 1)) & 0x0f) !== 0) return undefined;
-  if (padding === 1 && (piBase64AlphabetValue(value.charCodeAt(contentLength - 1)) & 0x03) !== 0) return undefined;
-  const byteLength = value.length / 4 * 3 - padding;
-  return byteLength > 0 ? byteLength : undefined;
-}
-
-function piBase64AlphabetValue(value: number): number {
-  if (value >= 0x41 && value <= 0x5a) return value - 0x41;
-  if (value >= 0x61 && value <= 0x7a) return value - 0x61 + 26;
-  if (value >= 0x30 && value <= 0x39) return value - 0x30 + 52;
-  if (value === 0x2b) return 62;
-  if (value === 0x2f) return 63;
-  return -1;
 }
 
 function piImageExtension(mimeType: string): string {

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,9 +16,33 @@ it("stages real plugin bytes as portable BlobRefs without returning the host sto
     const staged = await withExtensionMessageImages([{ base64: pixel, name: "report.png" }], images => stageExtensionMessageImages(images, artifacts, store, () => {}));
     const blob = staged.images[0]!.blob;
     expect(blob).toMatchObject({ mimeType: "image/png", fileName: "report.png", byteLength: Buffer.from(pixel, "base64").length });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(() => staged.adopt(store, { sessionId: "", runId: "private-run" })).toThrow("Plugin attachments are invalid.");
+      expect(warning).toHaveBeenCalledExactlyOnceWith("Plugin attachment rejected.", { stage: "deliver", reason: "SESSION_UNAVAILABLE" });
+    } finally { warning.mockRestore(); }
     expect(blob).toEqual(store.getArtifact(blob.id).blob); expect(Object.keys(blob).sort()).toEqual(["byteLength", "fileName", "id", "mimeType", "sha256"]);
     expect(JSON.stringify(staged.images)).not.toContain(root); staged.release();
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});
+it("reports attachment rejection stages without exposing plugin input to diagnostics or the caller", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const use = vi.fn(async () => {});
+  try {
+    for (const [invalid, reason] of [[null, "NOT_ARRAY"], [new Array(11), "TOO_MANY"], [[null], "ITEM_NOT_OBJECT"],
+      [[{ secret: "private" }], "UNKNOWN_FIELD"], [[{ name: "private" }], "BASE64_MISSING"],
+      [[{ base64: "ab==" }], "BASE64_NOT_CANONICAL"], [[{ base64: pixel, name: "private/file" }], "NAME_INVALID"]] as const) {
+      for (const context of [true, false]) {
+        await expect(withExtensionTaskAttachments(context ? [] : invalid, context ? invalid : [], use)).rejects
+          .toMatchObject({ code: "INVALID_ATTACHMENTS", message: "Plugin attachments are invalid." });
+        expect(warn).toHaveBeenCalledExactlyOnceWith("Plugin attachment rejected.", { stage: "validate", reason: context ? "CONTEXT_" + reason : reason });
+        warn.mockClear();
+      }
+    }
+    await expect(withExtensionMessageImages([{ base64: "YQ==", name: "private" }], use)).rejects.toMatchObject({ code: "INVALID_ATTACHMENTS" });
+    expect(warn).toHaveBeenCalledExactlyOnceWith("Plugin attachment rejected.", { stage: "decode", reason: "UNSUPPORTED_IMAGE" });
+    expect(use).not.toHaveBeenCalled();
+  } finally { warn.mockRestore(); }
 });
 it("accepts only bounded canonical plugin image bytes and portable names", async () => {
   expect(await withExtensionMessageImages([{ base64: pixel, name: "preview.png" }], async images => images.map(image => ({ mimeType: image.mimeType, name: image.name, bytes: image.data.length })))).toEqual([
