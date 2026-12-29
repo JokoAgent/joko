@@ -51,6 +51,20 @@ function contrast(data, width, height, word, dark) {
   return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
 }
 
+export async function observeHtmlTitle(path, title, words) {
+  const sharp = require("sharp");
+  const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
+    .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const terms = title.trim().toLowerCase().split(/\s+/u);
+  const start = words.findIndex((_, i) => terms.every((term, offset) => words[i + offset]?.text === term));
+  if (start < 0) return { passed: false, textContrast: [] };
+  const textContrast = words.slice(start, start + terms.length).map(({ x, y, w, h }) => {
+    const word = { bounds: [x / width, y / height, w / width, h / height] };
+    return Math.max(contrast(data, width, height, word, false), contrast(data, width, height, word, true));
+  });
+  return { passed: textContrast.every(ratio => ratio >= 4.5), textContrast };
+}
+
 export async function observeWallpaperFrame(path, visibility, dark, words) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
@@ -94,8 +108,13 @@ export async function observeWallpaperFrame(path, visibility, dark, words) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, , mode, path, visibility, theme, words] = process.argv;
+  const [, , mode, path, ...options] = process.argv;
+  const [visibility, theme, words] = options;
   if (mode === "fixture" && path) await writeWallpaperTestImage(path);
+  else if (mode === "html-title" && path) {
+    const [title, transcript] = options;
+    process.stdout.write(JSON.stringify(await observeHtmlTitle(path, title, JSON.parse(transcript))));
+  }
   else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words) {
     process.stdout.write(JSON.stringify(await observeWallpaperFrame(path, Number(visibility), theme === "dark", JSON.parse(words))));
   } else throw new Error("Expected a native wallpaper fixture or observation with its exact visibility and appearance.");

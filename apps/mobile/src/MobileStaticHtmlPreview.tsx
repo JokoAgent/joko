@@ -57,7 +57,8 @@ export function MobileStaticHtmlPreview({ preview, client, colors, locale, showS
   const onError = () => { if (current()) fail(); };
   const lost = () => { if (current()) lifecycle.onRendererProcessLost(token); };
   const { snapshot } = loaded;
-  return <WebView key={token} source={loaded.source} style={{ flex: 1, backgroundColor: colors.background }}
+  // An unstyled document uses the WebView's default ink and matching canvas.
+  return <WebView key={token} source={loaded.source} style={{ flex: 1 }}
     javaScriptEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
     incognito cacheEnabled={false} domStorageEnabled={false} mixedContentMode="never" mediaCapturePermissionGrantType="deny"
     allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}

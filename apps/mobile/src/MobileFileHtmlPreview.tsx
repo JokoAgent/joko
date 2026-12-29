@@ -125,7 +125,7 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
       : <>
     {failedCount > 0 && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesFailed", { count: failedCount })}</Text>}
     {skippedCount > 0 && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesLimit", { count: skippedCount })}</Text>}
-    <WebView key={token} ref={web} source={webSource} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.background }]}
+    <WebView key={token} ref={web} source={webSource} originWhitelist={["*"]} style={styles.fill}
       scrollEnabled javaScriptEnabled javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} mediaCapturePermissionGrantType="deny"
       sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} domStorageEnabled={false} incognito cacheEnabled={false}
@@ -203,7 +203,7 @@ function MobileHtmlWebsitePreview({ startUrl, colors, locale, ownsSurface, onRea
         return true;
       }} />
     {failed ? <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.websiteFailed")}</Text>
-    : <WebView ref={web} source={source} incognito originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.background }]}
+    : <WebView ref={web} source={source} incognito originWhitelist={["*"]} style={styles.fill}
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
       sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} cacheEnabled={false} mediaCapturePermissionGrantType="deny"
       javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}

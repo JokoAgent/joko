@@ -2021,16 +2021,16 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
         && items.some(item => shows(item, "Source") && item.enabled && item.clickable), "the opened group HTML file", 25_000);
     };
     await open(inline.name);
-    await assertAndroidWebViewText(inline.title, "group-html-inline");
+    await assertGroupHtmlTitle(inline.title, "group-html-inline");
     await tap("Close");
     await open(paged.name);
-    await assertAndroidWebViewText(paged.title, "group-html-paged");
+    await assertGroupHtmlTitle(paged.title, "group-html-paged");
     await tap("Source");
     await waitFor(nodes, items => items.some(item => shows(item, "Wrap") && item.enabled)
       && items.some(item => item.text?.includes("Archive source")), "the original HTML source page", 15_000);
     await screenshot("group-html-source");
     await tap("Rendered");
-    await assertAndroidWebViewText(paged.title, "group-html-rendered");
+    await assertGroupHtmlTitle(paged.title, "group-html-rendered");
 
     const pid = (await adb("shell", "pidof", packageName)).trim();
     expect(pid).toMatch(/^\d+$/u);
@@ -2041,7 +2041,7 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
     // Backgrounding retires the private group attachment transport and modal.
     // Open the same file again from the original authenticated message.
     await open(paged.name);
-    await assertAndroidWebViewText(paged.title, "group-html-reopened");
+    await assertGroupHtmlTitle(paged.title, "group-html-reopened");
     await tap("Close");
     await waitFor(nodes, items => items.some(item => shows(item, group.name))
       && items.some(item => shows(item, paged.name) && item.clickable && item.enabled), "the original group after closing the file", 15_000);
@@ -2247,6 +2247,22 @@ async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => bo
     console.log(JSON.stringify({ phase: activeStep?.name, observation: "screenshot-ocr", screenshot: frame.file, sha256: frame.sha256, point }));
     await adb("shell", "input", "tap", String(point.x), String(point.y));
   });
+}
+
+async function assertGroupHtmlTitle(title: string, name: EvidenceScreenshot): Promise<void> {
+  await assertAndroidWebViewText(title, name);
+  // Accessibility can expose an unreadable black heading on a dark native surface.
+  await waitFor(async () => {
+    const frame = await screenshot(name);
+    const path = join(dirname(apkPath!), "ui-evidence", frame.file);
+    for (const segmentation of ["11", "6"] as const) {
+      const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true, segmentation));
+      const result = JSON.parse(await runWallpaperObserver("html-title", path, title, JSON.stringify(words))) as { passed: boolean };
+      console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, segmentation, result }));
+      if (result.passed) return true;
+    }
+    return false;
+  }, passed => passed, "legible HTML heading " + title, 25_000);
 }
 
 async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot): Promise<void> {

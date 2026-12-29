@@ -1,9 +1,29 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { observeWallpaperFrame } from "./native-wallpaper-observation.mjs";
+import { observeHtmlTitle, observeWallpaperFrame } from "./native-wallpaper-observation.mjs";
 
 const sharp = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url))("sharp");
+
+test("requires every rendered HTML title word to have legible ink on the document canvas", async () => {
+  const words = ["silver", "peak"].map((text, index) => ({ text, x: index * 64, y: 0, w: 60, h: 36 }));
+  const render = async (second, ink = true) => {
+    const data = Buffer.alloc(128 * 36 * 3, 255);
+    for (let y = 0; y < 36; y++) {
+      for (let x = 0; x < 128; x++) {
+        const offset = (y * 128 + x) * 3;
+        if (x >= 64) data.set(second, offset);
+        if (ink && x % 8 < 2) data.fill(0, offset, offset + 3);
+      }
+    }
+    return sharp(data, { raw: { width: 128, height: 36, channels: 3 } }).png().toBuffer();
+  };
+  const light = await render([255, 255, 255]);
+  assert.equal((await observeHtmlTitle(light, "Silver peak", words)).passed, true);
+  assert.equal((await observeHtmlTitle(light, "Silver stream", words)).passed, false);
+  assert.equal((await observeHtmlTitle(await render([21, 25, 29]), "Silver peak", words)).passed, false);
+  assert.equal((await observeHtmlTitle(await render([255, 255, 255], false), "Silver peak", words)).passed, false);
+});
 
 async function observe({ width = 1080, margin = 0.04, fraction = 1, left = 25, right = 25, middle = 0 } = {}, level = 12) {
   const height = 300;
