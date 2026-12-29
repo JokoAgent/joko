@@ -96,6 +96,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
+  | "model-favorites-error"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "html-large-link" | "html-large-chapter" | "html-large-back"
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
@@ -2129,11 +2130,31 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
   await waitNode(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
   const mediumFast = (node: AndroidUiNode) => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "");
   const mediumFastLabel = "native favorite with medium effort and fast mode";
-  if (name === "new-task-model-favorites") await scrollToNode(mediumFast, mediumFastLabel, "later", "new-task-model-results");
-  const visible = await waitFor(nodes, items => items.some(mediumFast), mediumFastLabel, 15_000);
-  expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
-  await screenshot(name);
-  return visible.find(mediumFast)!;
+  const results = "new-task-model-results";
+  const form = "newTask.form";
+  const submit = "newTask.submit";
+  try {
+    if (name === "new-task-model-favorites") {
+      // The first row can be visible through a sliver of the nested list.
+      // Expose the list from the form gutter before swiping inside it.
+      await scrollToNode(node => mediumFast(node) || node.resourceId?.endsWith(submit) === true,
+        "the second favorite or the end of the model panel", "later", form, false, true);
+      await scrollToNode(mediumFast, mediumFastLabel, "later", results, true, true);
+    }
+    const visible = await waitFor(nodes, items => items.some(mediumFast), mediumFastLabel, 15_000);
+    expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
+    await screenshot(name);
+    return visible.find(mediumFast)!;
+  } catch (error) {
+    await screenshot("model-favorites-error").catch(() => undefined);
+    const current = await nodes().catch(() => []);
+    console.info(JSON.stringify({ phase: name, picker: current.filter(item =>
+      [form, results, submit].some(id => item.resourceId?.endsWith(id))
+      || item.contentDescription === filter.contentDescription || item.contentDescription?.startsWith("Test Text"))
+      .map(({ resourceId, contentDescription, enabled, clickable, selected, scrollable, bounds }) =>
+        ({ resourceId, contentDescription, enabled, clickable, selected, scrollable, bounds })) }));
+    throw error;
+  }
 }
 
 async function verifyAndroidToolFocus(): Promise<void> {
