@@ -151,10 +151,13 @@ describe("network work-plan integration", () => {
   }, 30_000);
   it("uses the generated approval action, a real isolated work folder and byte handoff, then runs a chat-only step without opening the existing private plan lane", async () => {
     const f = await fixture(); const plan = await f.propose(); expect(f.adapter.inputs).toEqual([]); expect(f.adapter.infer).not.toHaveBeenCalled();
+    f.adapter.beforeSend = async context => { await writeFile(join(context.target.workspaceRoot, "empty-output.txt"), ""); };
     await f.act("start"); await f.network.tick(); await vi.waitFor(() => expect(f.current().status).toBe("waiting"), { timeout: 8_000 });
     expect(f.adapter.inputs).toHaveLength(1); const first = f.adapter.inputs[0]!, corePlan = f.laneStore.getPlan(f.laneStore.lanes()[0]!.planId!);
     expect(first.context.target.workspaceRoot).toBe(corePlan.workDir); expect(first.context.target.workspaceRoot).not.toBe(f.profiles.getPartner(f.members[0]!.id).homeTargetId);
     const handoff = f.host.storage.message(f.room.id, f.current().steps[0]!.resultMessageId); expect(handoff.attachments).toHaveLength(1);
+    expect(handoff.text).toContain("Skipped empty file: `empty-output.txt`");
+    expect(handoff.text).not.toContain(corePlan.workDir!);
     expect(handoff.attachments[0]?.name).toBe("result.txt"); expect(await readFile(join(corePlan.workDir!, "result.txt"), "utf8")).toBe("ACTUAL_DELIVERED_PLAN_RESULT");
     const invitation = (await f.owner.invitePartnerNetwork({ roomId: f.room.id, operationId: "invite", expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), lifetimeMs: 60_000n })).invitation;
     const foreign = new PartnerNetworkHome({ store: f.store, directory: join(f.root, "foreign"), serverId: "foreign", vault: f.vault, partner: f.partner }); await foreign.initialize(); cleanups.push(() => foreign.close());

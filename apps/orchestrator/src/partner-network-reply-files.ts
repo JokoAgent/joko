@@ -89,6 +89,9 @@ export function networkReplyFileName(root: string, url: string): string {
 }
 
 export const networkReplyBytes = 100 * 1024 * 1024;
+export class NetworkReplyFileSizeError extends Error {
+  constructor(readonly reason: "empty" | "oversized") { super("input-unavailable"); }
+}
 export function replyContainsSecret(content: Uint8Array) {
   let text: string;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(content); } catch { return false; }
@@ -106,7 +109,10 @@ export async function ingestNetworkReplyFile(root: string, name: string, artifac
   if (isShareCredentialPath(path) || rel.split(sep).some(part => part.startsWith("."))) return;
   if (await realpath(root) !== root || await realpath(path) !== path) throw unavailable();
   const info = await lstat(path, { bigint: true });
-  if (!info.isFile() || info.nlink !== 1n || info.size === 0n || info.size > BigInt(Math.min(budget, artifacts.maximumBlobBytes, networkReplyBytes))) throw unavailable();
+  if (!info.isFile() || info.nlink !== 1n) throw unavailable();
+  if (!info.size) throw new NetworkReplyFileSizeError("empty");
+  if (info.size > BigInt(Math.min(artifacts.maximumBlobBytes, networkReplyBytes))) throw new NetworkReplyFileSizeError("oversized");
+  if (info.size > BigInt(budget)) throw unavailable();
   const expected = staging?.expected;
   if (expected && (expected.dev !== info.dev || expected.ino !== info.ino || expected.size !== info.size ||
     expected.mtimeNs !== info.mtimeNs || expected.ctimeNs !== info.ctimeNs)) throw unavailable();

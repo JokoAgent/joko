@@ -1,10 +1,10 @@
-import { sep } from "node:path";
+import { basename, sep } from "node:path";
 import type { PartnerNetworkPlan, PartnerNetworkRoom } from "@joko/contracts";
 import type { PartnerGroupPlan, PartnerGroupRecord } from "@joko/core";
 import { networkHash, type OperationalStore, type PartnerGroupStore, type PartnerProfileRecord } from "@joko/store";
 import type { ArtifactRecord, ArtifactStore } from "./artifact-store.js";
 import type { PartnerGroupWorkDirectories } from "./partner-group-manager.js";
-import { networkReplyBytes, ingestNetworkReplyFile } from "./partner-network-reply-files.js";
+import { NetworkReplyFileSizeError, networkReplyBytes, ingestNetworkReplyFile, replyContainsSecret } from "./partner-network-reply-files.js";
 
 interface LocalPlan { version: 1; hostServerId: string; roomId: string; planId: string; groupId: string; localPlanId: string; accessScope?: string; }
 export interface PartnerNetworkPlanAccessScope {
@@ -75,7 +75,7 @@ export class PartnerNetworkPlanWorkspaces {
   snapshot(path: string): Promise<ReadonlyMap<string, string>> { return this.work.snapshot(path); }
   changedFiles(path: string, before: ReadonlyMap<string, string>) { return this.work.changedFiles(path, before); }
   async outputs(path: string, before: ReadonlyMap<string, string>, artifacts: ArtifactStore, signal: AbortSignal, assertCurrent: () => void,
-    onUnavailable?: () => void): Promise<readonly { artifact: ArtifactRecord; name: string; relativeName: string }[]> {
+    onUnavailable?: (file?: { reason: "empty" | "oversized"; name: string }) => void): Promise<readonly { artifact: ArtifactRecord; name: string; relativeName: string }[]> {
     const files = await this.changedFiles(path, before), results: { artifact: ArtifactRecord; name: string; relativeName: string }[] = [];
     let remaining = networkReplyBytes;
     for (const name of files.slice(0, 20)) {
@@ -87,7 +87,11 @@ export class PartnerNetworkPlanWorkspaces {
       } catch (error) {
         signal.throwIfAborted(); assertCurrent();
         if (!onUnavailable) throw error;
-        onUnavailable();
+        // Never publish the workspace path, private entries or diagnostics for rejected reads.
+        const label = basename(name);
+        if (error instanceof NetworkReplyFileSizeError && !label.includes("\\") && !replyContainsSecret(Buffer.from(label))) {
+          onUnavailable({ reason: error.reason, name: label.replace(/[\p{Cc}\p{Cf}`@]/gu, "_") });
+        } else onUnavailable();
       }
     }
     if (files.length > 20) onUnavailable?.();

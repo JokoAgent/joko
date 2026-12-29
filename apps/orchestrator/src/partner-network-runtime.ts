@@ -542,6 +542,7 @@ export class PartnerNetworkRuntime {
             onAdmitted: () => { guarded.assertCurrent(); work.groupModel?.bind(lane.sessionId); } });
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           let omittedAttachments = 0;
+          const skippedOutputs: string[] = [];
           stage = "delivery";
           const receiptBatch = result.runId ? await this.#replyArtifacts(work, result.runId, signal) : { items: [], omitted: 0, remaining: networkReplyBytes };
           omittedAttachments += receiptBatch.omitted;
@@ -579,7 +580,10 @@ export class PartnerNetworkRuntime {
           }
           if (prepared && before) {
             const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, check,
-              () => { omittedAttachments++; });
+              file => {
+                if (file) skippedOutputs.push(`Skipped ${file.reason} file: \`${file.name}\``);
+                else omittedAttachments++;
+              });
             for (const file of outputs) {
               linkedFiles.set(file.relativeName, file.artifact.sha256);
               add(file);
@@ -602,8 +606,9 @@ export class PartnerNetworkRuntime {
             this.options.store.findTarget(work.partner.homeTargetId)?.descriptor.workspaceRoot
           ].filter((value): value is string => Boolean(value));
           text = scrubPartnerNetworkOutboundText(text, privateRoots);
-          if (omittedAttachments > 0) {
-            const notice = "Some attachments could not be included with this reply.";
+          if (omittedAttachments > 0 || skippedOutputs.length) {
+            if (omittedAttachments) skippedOutputs.push("Some attachments could not be included with this reply.");
+            const notice = skippedOutputs.join("\n");
             for (const link of attachmentLinks) { link.start += notice.length + 2; link.end += notice.length + 2; }
             text = text.trim() && text.trim() !== "NO_REPLY" ? `${notice}\n\n${text}` : notice;
           }

@@ -20,6 +20,22 @@ async function fixture() {
   return { path, artifacts, plans };
 }
 describe("public plan output snapshots", () => {
+  it("reports only safe basenames for empty or oversized plan outputs and delivers the valid sibling", async () => {
+    const f = await fixture(), before = await f.plans.snapshot(f.path), folder = join(f.path, "private-folder");
+    await mkdir(folder);
+    await writeFile(join(folder, "empty`file.txt"), "");
+    await writeFile(join(folder, "oversized.txt"), "12345678");
+    await writeFile(join(folder, ".env"), "");
+    await writeFile(join(folder, "kept.txt"), "1234567");
+    vi.spyOn(f.artifacts, "maximumBlobBytes", "get").mockReturnValue(7);
+    const omitted = vi.fn();
+    const outputs = await f.plans.outputs(f.path, before, f.artifacts, new AbortController().signal, () => {}, omitted);
+    expect(outputs.map(file => file.name)).toEqual(["kept.txt"]);
+    expect(omitted).toHaveBeenCalledTimes(2);
+    expect(omitted.mock.calls.map(args => args[0])).toEqual(expect.arrayContaining([
+      { reason: "empty", name: "empty_file.txt" }, { reason: "oversized", name: "oversized.txt" }
+    ]));
+  });
   it("retains ordinary deliverables while keeping credential paths and recognized credential contents out of the public attachment store", async () => {
     const f = await fixture(), before = await f.plans.snapshot(f.path);
     await writeFile(join(f.path, ".env"), "PRIVATE_CONFIGURATION=kept-local"); await writeFile(join(f.path, "report.txt"), "api_key=private-plan-fixture-value");
