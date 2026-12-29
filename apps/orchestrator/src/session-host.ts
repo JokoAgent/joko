@@ -5684,13 +5684,14 @@ export class SessionHost {
       }
       readPartnerPrivateOrigin(input.partnerPrivateOrigin);
     }
+    let pairedQueueOwner: string | undefined;
     if (input.taskMessageOrigin !== undefined) {
       const origin = readTaskMessageOrigin(input.taskMessageOrigin)!;
       if (input.source !== "system" || (origin.senderDeviceId ? input.originSessionId !== undefined : origin.senderSessionId !== input.originSessionId)
         || input.collaborationReportOrigin !== undefined || input.partnerPrivateOrigin !== undefined) {
         throw new StoreError("Task message provenance requires its original system handoff.");
       }
-      if (origin.senderDeviceId) consumePeerMessage(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text);
+      if (origin.senderDeviceId) pairedQueueOwner = consumePeerMessage(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text);
     }
     if (input.collaborationReportOrigin !== undefined) {
       const report = readCollaborationReportOrigin(input.collaborationReportOrigin)!;
@@ -5732,6 +5733,7 @@ export class SessionHost {
           ...(input.collaborationImageSelection && { collaborationImageSelection: input.collaborationImageSelection }),
           ...(input.pairedWorkerReport === undefined ? {} : { pairedWorkerReport: input.pairedWorkerReport }),
           ...(input.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: input.taskMessageOrigin }),
+          ...(pairedQueueOwner && { pairedQueueOwner }),
           ...(input.overrides === undefined ? {} : { overrides: input.overrides })
         }
       },

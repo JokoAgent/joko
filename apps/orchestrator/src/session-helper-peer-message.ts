@@ -22,11 +22,12 @@ const digest = (message: string) => historyScopeDigest(["task-message.v1", messa
 
 /** Only this module can issue the one-shot handoff passed to SessionHost.
  * The remote sender is a display source, never a local queue editor. */
-const admissions = new WeakMap<TaskMessageOrigin, { id: string; operation: string; message: string; check: () => void }>();
+const admissions = new WeakMap<TaskMessageOrigin, { id: string; operation: string; message: string; check: () => void; owner?: string }>();
 export function consumePeerMessage(source: TaskMessageOrigin, id: string, operation: string, message: string) {
   const grant = admissions.get(source);
   if (!grant || !admissions.delete(source) || grant.id !== id || grant.operation !== operation || grant.message !== message) throw stale();
   grant.check();
+  return grant.owner;
 }
 
 export async function receivePeerMessage(store: OperationalStore,
@@ -73,7 +74,7 @@ export async function receivePeerMessage(store: OperationalStore,
   const value = await enqueuePairedMessage(store, host, id, operationId, message, {
     senderSessionId: input.senderSessionId, senderDeviceId: origin.controllerDeviceId, replyUnavailable: !reply,
     ...(input.groupReplyUnavailable && { groupReplyUnavailable: true as const })
-  }, assertCurrent, owner.assertCurrent, reply);
+  }, assertCurrent, owner.assertCurrent, reply, owner.id);
   if (!creation) return { case: "queuedMessage" as const, value };
   return { case: "created" as const, value: create(TaskControlPeerCreatedSchema, {
     admission: value, providerId: task.providerId ?? "", modelId: task.modelId ?? "",
@@ -86,14 +87,15 @@ export async function receivePeerMessage(store: OperationalStore,
 type MessageHost = Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive">;
 
 async function enqueuePairedMessage(store: OperationalStore, host: MessageHost, id: string, operationId: string,
-  message: string, source: TaskMessageOrigin, assertCurrent: () => void, check: () => void, reply?: (result: EnqueueResult) => void) {
+  message: string, source: TaskMessageOrigin, assertCurrent: () => void, check: () => void,
+  reply?: (result: EnqueueResult) => void, owner?: string) {
   assertCurrent();
   const task = store.getSession(id).descriptor;
   const queued = !!activeTurn(store, id);
   const wasActive = host.isSessionActive(id);
   const last = store.findLatestVisibleUserMessageAt(id);
   const taskMessageOrigin = Object.freeze(source);
-  admissions.set(taskMessageOrigin, { id, operation: operationId, message, check: assertCurrent });
+  admissions.set(taskMessageOrigin, { id, operation: operationId, message, check: assertCurrent, ...(owner && { owner }) });
   const admitted = host.enqueueServiceInput({
     operationId, sessionId: id, source: "system", taskMessageOrigin,
     onAdmitted: (_store, result) => { assertCurrent(); reply?.(result); },

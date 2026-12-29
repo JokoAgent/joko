@@ -36,6 +36,7 @@ import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { historyScopeDigest, PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { peerCreationIdentity } from "./session-helper-peer-create.js";
+import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
 import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
@@ -1496,6 +1497,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(await receive(id, request)).toEqual(rejected);
     expect(there.hostState.enqueueServiceInput).toHaveBeenCalledTimes(1);
     const [entry] = there.hostState.enqueueServiceInput.mock.calls[0]!;
+    const owner = new PeerHistoryAuthority(origin, request.ownerScope, vi.fn());
+    expect(there.store.getOperation(entry.operationId).body).toMatchObject({ pairedQueueOwner: owner.id });
+    expect(JSON.stringify(result)).not.toContain(owner.id);
     expect(entry).not.toHaveProperty("originSessionId");
     expect(entry).toMatchObject({ sessionId: id, source: "system", prompt: { text: args.message },
       taskMessageOrigin: { senderSessionId: "session-b", senderDeviceId: "desktop", groupReplyUnavailable: true, replyUnavailable: true } });
@@ -3452,6 +3456,8 @@ function enqueueService(
   const runId = `run-${suffix}`;
   const attemptId = `attempt-${suffix}`;
   const queueItemId = `queue-${suffix}`;
+  const pairedQueueOwner = input.taskMessageOrigin?.senderDeviceId
+    ? consumePeerMessage(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text) : undefined;
   return store.runOperation(
     {
       id: input.operationId,
@@ -3461,6 +3467,7 @@ function enqueueService(
         prompt: input.prompt,
         source: input.source,
         ...(input.originSessionId === undefined ? {} : { originSessionId: input.originSessionId }),
+        ...(pairedQueueOwner && { pairedQueueOwner }),
         ...(input.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: input.taskMessageOrigin })
       }
     },
