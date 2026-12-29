@@ -24,7 +24,7 @@ function provider(): ProviderConfigurationView {
 async function render(configuration: ProviderConfigurationView) {
   const saveCredential = vi.fn(async () => undefined); const saveProvider = vi.fn(async (_configuration: ProviderConfigurationView) => undefined);
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  const previewProviderModels = vi.fn(async () => []);
+  const previewProviderModels = vi.fn(async (): Promise<ProviderDraftRuntime["models"]> => []);
   const testProviderDraftConnection = vi.fn(async (_runtime: ProviderDraftRuntime, _key: string, modelId: string,
     _signal: AbortSignal): Promise<ProviderConnectionTestView> => ({
     ok: true, modelId, code: "ok", detail: "", httpStatus: 200, latencyMs: 42
@@ -52,6 +52,38 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it("keeps a catalog selection across a key edit and drops the host reference on a different catalog or model", async () => {
+    const initial = provider();
+    const { saveProvider, previewProviderModels } = await render(initial);
+    const picked = { ...initial.runtimes[0]!.models[0]!, modelId: "discovered", name: "Listed", contextWindowTokens: 98_304,
+      contextWindowVerified: true, contextWindowMaxTokens: 131_072, previewId: "original-discovery",
+      inheritedFields: ["name", "contextWindowTokens", "maximumOutputTokens"] as const };
+    previewProviderModels.mockResolvedValue([picked]);
+    await act(async () => button("List available models").click());
+    await act(async () => document.querySelector<HTMLInputElement>('.provider-model-preview__results input[type="checkbox"]')!.click());
+    const card = document.querySelectorAll(".provider-model-card")[1]!;
+    await fill(control("Display name", "input", card), "Owner label");
+    await fill(document.querySelector<HTMLInputElement>('input[type="password"]')!, "changed-key");
+    await act(async () => button("Save").click());
+    const submitted = (index: number) => saveProvider.mock.calls[index]?.[0].runtimes[0]?.models[1];
+    expect(submitted(0)).toMatchObject({ name: "Owner label", modelId: "discovered", contextWindowTokens: 98_304,
+      previewId: "original-discovery", inheritedFields: ["contextWindowTokens", "maximumOutputTokens"] });
+    await fill(control("Base URL", "input"), "https://route.example/other");
+    await act(async () => button("Save").click());
+    expect(submitted(1)?.modelId).toBe("discovered");
+    expect(submitted(1)?.previewId).toBeUndefined();
+    expect(submitted(1)?.inheritedFields).toBeUndefined();
+    await act(async () => button("List available models").click());
+    const checkbox = document.querySelector<HTMLInputElement>('.provider-model-preview__results input[type="checkbox"]')!;
+    await act(async () => checkbox.click());
+    await act(async () => checkbox.click());
+    await fill(control("Model ID", "input", document.querySelectorAll(".provider-model-card")[1]!), "manual");
+    await act(async () => button("Save").click());
+    expect(submitted(2)?.modelId).toBe("manual");
+    expect(submitted(2)?.previewId).toBeUndefined();
+    expect(submitted(2)?.contextWindowMaxTokens).toBeUndefined();
+  });
+
   it("uses only the original saved headers for discovery and a draft probe, including after a key edit", async () => {
     const initial = provider();
     const { updateBackends, previewProviderModels, testProviderDraftConnection, saveProvider, saveCredential } =

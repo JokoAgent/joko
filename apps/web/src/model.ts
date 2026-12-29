@@ -4351,6 +4351,8 @@ export interface ProviderThinkingLevelView {
 
 export interface ProviderModelConfigurationView {
   readonly modelId: string;
+  /** Draft-only handle for this host's original discovery. */
+  readonly previewId?: string;
   readonly name: string;
   readonly endpoint?: string;
   readonly catalogInterfaceId?: string;

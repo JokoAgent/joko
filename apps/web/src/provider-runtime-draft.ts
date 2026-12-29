@@ -76,6 +76,14 @@ export function retainDeferredToolsOnSameRoute(previous: ProviderRuntimeConfigur
 }
 
 export function retainCatalogInterfacesForProviderRoute(previous: ProviderRuntimeConfigurationView, next: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView {
+  const sameCatalog = previous.backendId === next.backendId && previous.compatibility === next.compatibility
+    && comparableEndpoint(previous.endpoint) === comparableEndpoint(next.endpoint) && previous.modelsEndpoint === next.modelsEndpoint
+    && previous.keyless === next.keyless && JSON.stringify(previous.headers) === JSON.stringify(next.headers);
+  if (!sameCatalog && next.models.some(model => model.previewId)) {
+    next = { ...next, models: next.models.map(model => model.previewId
+      ? { ...model, previewId: undefined, inheritedFields: undefined, contextWindowMaxTokens: undefined, contextWindowVerified: undefined }
+      : model) };
+  }
   if (previous.endpoint === next.endpoint && previous.requestPath === next.requestPath && previous.catalogPresetId === next.catalogPresetId) return next;
   if (!next.models.some(model => model.catalogInterfaceId)) return next;
   const origin = providerEndpointOrigin(next.endpoint);
@@ -115,7 +123,7 @@ export function updateProviderModelMetadata(model: ProviderModelConfigurationVie
     ...(patch.contextWindowTokens !== undefined ? { contextWindowVerified: undefined, contextWindowInput: patch.contextWindowInput }
       : changedIdentity && (hasUnverifiedProviderContext(model) || model.inheritedFields?.includes("contextWindowTokens"))
         ? { contextWindowVerified: undefined, contextWindowTokens: 0, contextWindowInput: undefined } : {}),
-    ...(changedIdentity ? { contextWindowMaxTokens: undefined } : {}) };
+    ...(changedIdentity ? { contextWindowMaxTokens: undefined, previewId: undefined } : {}) };
 }
 
 export function providerCompatibilityLabel(compatibility: ProviderCompatibilityView): string {

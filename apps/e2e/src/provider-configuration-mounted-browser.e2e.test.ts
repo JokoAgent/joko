@@ -540,6 +540,51 @@ describe("mounted Provider configuration", () => {
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
+  mountedIt("saves a discovered model from the original directory after a draft key edit and reopens its inherited limits", { timeout: 90_000 }, async () => {
+    const calls: string[] = [];
+    const server = createServer((request, response) => {
+      calls.push(request.url ?? "");
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ data: [{ id: "listed-chat", name: "Listed chat", description: "Live directory",
+        context_window: 98_304, max_context_window: 131_072, max_output_tokens: 32_768,
+        input_modalities: ["text", "audio", "image"], reasoning_levels: ["high", "persistent"], default_effort: "high" },
+        { id: "not-selected" }] }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback listener");
+      const { page, inspector, providers, errors } = await openPresets("pi", "Select directory model");
+      await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
+      await page.locator(".provider-add-wizard__custom").click();
+      const editor = page.locator(".provider-editor-modal");
+      await editor.getByLabel("Display name").first().fill("Preview relay");
+      await editor.getByLabel("Base URL").fill("http://127.0.0.1:" + address.port + "/v1");
+      const key = editor.locator('input[type="password"]');
+      await key.fill("initial-directory-key");
+      await editor.getByRole("button", { name: "List available models" }).click();
+      await editor.locator(".provider-model-preview__results label", { hasText: "Listed chat" }).click();
+      await editor.locator(".provider-model-card").getByLabel("Display name").fill("Owner's label");
+      await key.fill("changed-directory-key");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await editor.waitFor({ state: "hidden" });
+      expect(calls).toEqual(["/v1/models"]);
+      const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.displayName === "Preview relay")!;
+      expect(saved.runtimes[0]!.models).toMatchObject([{ modelId: "listed-chat", displayName: "Owner's label",
+        contextWindowTokens: 98_304n, contextWindowMaxTokens: 131_072n, contextWindowVerified: true }]);
+      const stored = () => providers.listManaged("pi").find(entry => entry.provider.id === saved.providerId)!.provider.models;
+      expect(stored()).toMatchObject([{ id: "listed-chat", name: "Owner's label", metadataOverrides: ["name"],
+        discoveredMetadata: { description: "Live directory", inputModalities: ["text", "audio", "image"],
+          efforts: ["high", "persistent"], defaultEffort: "high" } }]);
+      await page.locator(".provider-master-row", { hasText: "Preview relay" }).dblclick();
+      expect(await editor.locator(".provider-model-card").getByLabel("Display name").inputValue()).toBe("Owner's label");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await editor.waitFor({ state: "hidden" });
+      expect(stored()[0]!.metadataOverrides).toEqual(["name"]);
+      expect(errors).toEqual([]);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+
   mountedIt("identifies a new Pi-only chat connection on Save and reopens its original runtime", { timeout: 90_000 }, async () => {
     const { page, inspector, errors } = await openPresets("pi", "Pi custom connection");
     await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();

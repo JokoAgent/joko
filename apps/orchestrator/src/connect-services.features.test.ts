@@ -228,13 +228,17 @@ describe("Connect typed feature boundaries", () => {
       models: [], tools: [], diagnostics: [],
       capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
       providerRuntimeSupport: { protocols: ["openai-completions"], fields: keyless ? ["models_endpoint", "keyless"] : ["models_endpoint"] } });
-    const services = createConnectServices(stubApplication({ store, providers: {} as ProviderCatalogManager,
+    const root = mkdtempSync(join(tmpdir(), "joko-provider-preview-local-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
+    const services = createConnectServices(stubApplication({ store, providers, credentials,
       connections: { authenticate: () => connection, fence: () => connection } }));
     const preview = (endpoint: string, modelsEndpoint = "/directory") => invoke<contract.PreviewProviderModelsResponse>(
-      services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, {
+      services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, { draft: {
         route: { backendId: "pi", endpoint, modelsEndpoint, apiCompatibility: contract.ProviderApiCompatibility.OPENAI_COMPLETIONS },
         authentication: { case: "keyless", value: true }
-      }));
+      } }));
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: "local-model" }] }));
     vi.stubGlobal("fetch", upstream);
     try {
@@ -285,9 +289,9 @@ describe("Connect typed feature boundaries", () => {
       const ticket = receipt.ticket!.ticketId;
       credentials.upload(ticket, fakeKey, connection.id);
       const preview = (requestedRoute: contract.ProviderDraftRoute) => invoke<contract.PreviewProviderModelsResponse>(
-        services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, {
+        services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, { draft: {
           route: requestedRoute, authentication: { case: "credentialUploadTicketId", value: ticket }
-        }));
+        } }));
       await expect(preview({ ...route, endpoint: "https://other.example.test/v1" })).rejects.toMatchObject({ code: Code.InvalidArgument });
       await expect(preview({ ...route, endpoint: "https://other.example.test/v1", modelsEndpoint: "https://other.example.test/v1/models?client_version=0.147.0" }))
         .rejects.toMatchObject({ code: Code.FailedPrecondition });
@@ -311,8 +315,8 @@ describe("Connect typed feature boundaries", () => {
       const saved = await credentials.commitUpload({ credentialUploadTicketId: upload.credentialUploadTicketId, kind: "api_key", displayName: "Catalog key" });
       const previewSaved = (requestedRoute: typeof route, origin = new URL(requestedRoute.endpoint).origin) =>
         invoke<contract.PreviewProviderModelsResponse>(services.settings.previewProviderModels,
-          create(contract.ProviderDraftRequestSchema, { route: requestedRoute, authentication: { case: "savedCredential",
-            value: { credentialReferenceId: saved.credentialReferenceId, credentialOrigin: origin } } }));
+          create(contract.PreviewProviderModelsRequestSchema, { draft: { route: requestedRoute, authentication: { case: "savedCredential",
+            value: { credentialReferenceId: saved.credentialReferenceId, credentialOrigin: origin } } } }));
       await expect(previewSaved(route)).rejects.toMatchObject({ code: Code.FailedPrecondition });
       await providers.upsertConfiguration({ providerId: "gateway", displayName: "Gateway", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
         runtimes: [{ backendId: "codex", credentialOrigin: new URL(route.endpoint).origin, credentialBindings: { CATALOG_KEY: saved.credentialReferenceId },
@@ -342,7 +346,7 @@ describe("Connect typed feature boundaries", () => {
       credentials.upload(credentialUploadTicketId, value);
       return (await credentials.commitUpload({ credentialUploadTicketId, displayName: "Route key", kind })).credentialReferenceId;
     };
-    const header = "private-tenant-value", key = "temporary-draft-key", origin = "https://gateway.example.test";
+    const header = "privatetenantvalue", key = "temporary-draft-key", origin = "https://gateway.example.test";
     const endpoint = origin + "/v1", modelsEndpoint = endpoint + "/models", providerId = "gateway";
     const original = await storeSecret("original-provider-key", "api_key");
     const save = async (expectedVersion: bigint, tenant: string, headersOnly = false, headerName = "X-Tenant") => {
@@ -355,7 +359,8 @@ describe("Connect typed feature boundaries", () => {
       return providers.listConfigurations()[0]!.version;
     };
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [
-      { id: "safe" }, { id: "echo", display_name: header }, { id: "other", description: header }
+      { id: "safe" }, { id: "echo", display_name: header }, { id: "other", description: header },
+      { id: "modality", input_modalities: ["text", header] }
     ] }));
     vi.stubGlobal("fetch", upstream);
     try {
@@ -363,11 +368,11 @@ describe("Connect typed feature boundaries", () => {
       const route = create(contract.ProviderDraftRouteSchema, { backendId: "codex", apiCompatibility: contract.ProviderApiCompatibility.OPENAI_RESPONSES,
         endpoint, modelsEndpoint, savedHeaders: { providerId, revision } });
       const saved = { case: "savedCredential" as const, value: { credentialReferenceId: original, credentialOrigin: origin } };
-      type Auth = Pick<MessageInitShape<typeof contract.ProviderDraftRequestSchema>, "authentication">;
+      type Auth = Pick<MessageInitShape<typeof contract.ProviderDraftInputSchema>, "authentication">;
       const preview = (value: typeof route, auth: Auth = { authentication: saved }) => invoke<contract.PreviewProviderModelsResponse>(
-        services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, { route: value, ...auth }));
+        services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, { draft: { route: value, ...auth } }));
       const test = (value: typeof route, auth: Auth) => invoke<contract.TestProviderConnectionResponse>(
-        services.settings.testProviderDraftConnection, create(contract.ProviderDraftRequestSchema, { route: value, ...auth }));
+        services.settings.testProviderConnection, create(contract.TestProviderConnectionRequestSchema, { target: { case: "draft", value: { route: value, ...auth } } }));
       const probe = { ...route, probe: create(contract.ProviderDraftProbeSchema, { modelId: "draft-model", requestPath: "/probe" }) };
       const ticket = async () => {
         const { ticket } = await invoke<contract.BeginProviderDraftUploadResponse>(services.credential.beginProviderDraftUpload,
@@ -428,6 +433,78 @@ describe("Connect typed feature boundaries", () => {
       expect(headers.get("x-api-key")).toBe("header-token");
       expect(headers.has("x-tenant")).toBe(false);
       expect(headers.has("authorization")).toBe(false);
+      const savedProbe = vi.spyOn(providers, "testProviderConnection").mockResolvedValueOnce({
+        ok: true, modelId: "saved-model", code: "ok", detail: "", httpStatus: 200, latencyMs: 42 });
+      await expect(invoke(services.settings.testProviderConnection, create(contract.TestProviderConnectionRequestSchema)))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(savedProbe).not.toHaveBeenCalled();
+      await expect(invoke(services.settings.testProviderConnection, create(contract.TestProviderConnectionRequestSchema, {
+        target: { case: "saved", value: { backendId: "codex", providerId, modelId: "saved-model" } }
+      }))).resolves.toMatchObject({ ok: true, modelId: "saved-model", latencyMs: 42 });
+      expect(savedProbe.mock.calls[0]!.slice(0, 3)).toEqual(["codex", providerId, "saved-model"]);
+    } finally { vi.unstubAllGlobals(); store.close(); }
+  });
+
+  it("saves a discovered model from its original draft preview and keeps only edited fields fixed across refresh", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-provider-draft-selection-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const store = new OperationalStore(":memory:");
+    store.upsertBackend({ id: "pi", adapterKind: "pi", instanceGeneration: 1,
+      displayName: "Pi", version: "1", health: "healthy", installationState: "installed", authenticationState: "not_required",
+      models: [], tools: [], diagnostics: [], capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      providerRuntimeSupport: { protocols: ["openai-completions"], fields: ["keyless", "models_endpoint", "model_limits",
+        "model_input_modalities", "model_thinking_levels", "model_fast_mode"] } });
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
+    let active = connection;
+    const services = createConnectServices(stubApplication({ store, credentials, providers, refreshPiGeneration: async () => undefined,
+      connections: { authenticate: () => active, fence: () => active }, sessionHost: immediateHost(store) }));
+    const endpoint = "http://127.0.0.1:11434/v1", apiCompatibility = contract.ProviderApiCompatibility.OPENAI_COMPLETIONS;
+    const route = { backendId: "pi", apiCompatibility, endpoint, modelsEndpoint: "/inventory" };
+    const preview = () => invoke<contract.PreviewProviderModelsResponse>(services.settings.previewProviderModels,
+      create(contract.PreviewProviderModelsRequestSchema, { draft: { route, authentication: { case: "keyless", value: true } } }));
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: "picked", name: "Original", description: "Reported",
+      context_window: 128_000, max_context_window: 256_000, max_output_tokens: 32_000, input_modalities: ["text", "image", "audio"],
+      supports_tool_calls: false, reasoning_levels: ["none", "high", "ultra", "persistent"] }, { id: "skipped" }] }));
+    vi.stubGlobal("fetch", upstream);
+    try {
+      const { previewId, models } = await preview();
+      const model = models.find(item => item.modelId === "picked")!;
+      model.displayName = "Owner label";
+      model.inheritedFields = model.inheritedFields.filter(field => field !== contract.ProviderModelInheritedField.DISPLAY_NAME);
+      model.contextWindowMaxTokens = 999_999_999n;
+      model.contextWindowTokens = 444_444n;
+      let counter = 0;
+      const save = (id: string, modelsEndpoint = "/inventory", modelId = model.modelId, providerId = "local") => {
+        const request = create(contract.SubmitOperationRequestSchema, { operationId: "save-preview-" + ++counter, connectionId: active.id,
+          mutation: { payload: { case: "upsertProvider", value: {
+            previewSelections: [{ previewId: id, backendId: "pi", modelId }],
+            provider: { providerId, displayName: "Local", version: { revision: { value: 0n } }, enabled: true,
+              kind: contract.ProviderKind.LOCAL_KEYLESS, runtimes: [{ ...route, modelsEndpoint, keyless: true, models: [{ ...model, modelId }] }] }
+          } } } });
+        return invoke(services.operation.submitOperation, fromBinary(contract.SubmitOperationRequestSchema, toBinary(contract.SubmitOperationRequestSchema, request)));
+      };
+      active = { ...connection, authKeyDigest: "changed" };
+      await expect(save(previewId)).rejects.toThrow(/preview/i);
+      active = connection;
+      await expect(save(previewId, "/other")).rejects.toThrow(/preview/i);
+      await expect(save(previewId, "/inventory", "unlisted")).rejects.toThrow(/preview/i);
+      const { generation } = store.reserveBackendInstanceGeneration({ backendId: "pi", adapterKind: "pi" });
+      expect(store.publishBackendInstanceDescriptor({ descriptor: { ...store.getBackend("pi").descriptor, instanceGeneration: generation },
+        expectedCurrentGeneration: 1 }).status).toBe("published");
+      await expect(save(previewId)).rejects.toThrow(/preview/i);
+      expect(providers.list()).toEqual([]);
+      const next = await preview();
+      await save(next.previewId);
+      await expect(save(next.previewId, "/inventory", "picked", "duplicate")).rejects.toThrow(/preview/i);
+      const stored = () => providers.listManaged("pi").find(item => item.provider.id === "local")!.provider.models;
+      expect(stored()).toMatchObject([{ id: "picked", name: "Owner label", contextWindow: 128_000, contextWindowMax: 256_000,
+        maxTokens: 32_000, declaredInputModalities: ["text", "image", "audio"], metadataOverrides: ["name"],
+        discoveredMetadata: { name: "Original", description: "Reported", efforts: ["high", "ultra", "persistent"] } }]);
+      await providers.discoverProviderModels("pi", "local", async () => Response.json({ data: [{ id: "picked", name: "Changed",
+        context_window: 192_000, supports_image_input: false, input_modalities: ["text"] }] }));
+      expect(stored()).toMatchObject([{ name: "Owner label", contextWindow: 192_000, input: ["text"], declaredInputModalities: ["text"] }]);
+      expect(upstream).toHaveBeenCalledTimes(2);
     } finally { vi.unstubAllGlobals(); store.close(); }
   });
 

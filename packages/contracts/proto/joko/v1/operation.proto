@@ -1533,6 +1533,14 @@ message UpsertProviderMutation {
   // Compare the identity against the entire receiving catalog before creating.
   // Takes zero as the expected revision and never replaces an existing record.
   bool create_only = 3;
+  // Selections from the open draft only. Discovery metadata stays on the host.
+  repeated ProviderPreviewSelection preview_selections = 4;
+}
+
+message ProviderPreviewSelection {
+  string preview_id = 1;
+  string backend_id = 2;
+  string model_id = 3;
 }
 
 message DeleteProviderMutation {

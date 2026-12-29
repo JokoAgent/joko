@@ -10631,14 +10631,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async previewProviderModels(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal) {
     const { scope, route, authentication } = await this.authorizeProviderDraft(runtime, secret, signal);
-    const response = await createClient(SettingsService, scope.transport).previewProviderModels({ route, authentication }, { signal: scope.signal });
+    const response = await createClient(SettingsService, scope.transport).previewProviderModels({ draft: { route, authentication } }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return response.models.map(mapProviderModelConfiguration);
+    return response.models.map(model => ({ ...mapProviderModelConfiguration(model), previewId: response.previewId }));
   }
 
   async testProviderDraftConnection(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal) {
     const { scope, route, authentication } = await this.authorizeProviderDraft(runtime, secret, signal, modelId);
-    const result = await createClient(SettingsService, scope.transport).testProviderDraftConnection({ route, authentication }, { signal: scope.signal });
+    const result = await createClient(SettingsService, scope.transport).testProviderConnection(
+      { target: { case: "draft", value: { route, authentication } } }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     return { ok: result.ok, code: result.code, httpStatus: result.httpStatus, latencyMs: result.latencyMs,
       detail: result.detail, modelId: result.modelId, ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: Number(result.retryAfterMs) }) };
@@ -10647,7 +10648,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async testProviderConnection(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal) {
     const scope = this.captureActionScope(signal);
     const response = await createClient(SettingsService, scope.transport).testProviderConnection(
-      { backendId, providerId, modelId: modelId ?? "" },
+      { target: { case: "saved", value: { backendId, providerId, modelId: modelId ?? "" } } },
       { signal: scope.signal }
     );
     scope.signal.throwIfAborted();
@@ -10769,7 +10770,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(model.compatibility === undefined ? {} : { apiCompatibility: protoProviderCompatibility(model.compatibility) }),
       endpoint: model.endpoint === undefined ? "" : canonicalProviderEndpoint(model.endpoint, preserveMessagesPath),
       catalogInterfaceId: model.catalogInterfaceId,
-      defaultEffort: model.defaultEffort,
+      defaultEffort: model.previewId ? undefined : model.defaultEffort,
       reasoning: model.reasoning,
       inputModalities: model.inputModalities.map(protoInputModality),
       contextWindowTokens: safeUnsignedBigInt(model.contextWindowTokens),
@@ -10824,6 +10825,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     });
     if (provider.providerId.length === 0 || provider.displayName.length === 0) throw new GatewayError("Provider ID and name are required.");
     await this.submit({ case: "upsertProvider", value: { provider,
+      previewSelections: draft.runtimes.flatMap(runtime => runtime.models.flatMap(model => model.previewId
+        ? [{ backendId: runtime.backendId, modelId: model.modelId.trim(), previewId: model.previewId }] : [])),
       ...(draft.geminiImageBackendSelection === undefined ? {} : { geminiImageBackendId: draft.geminiImageBackendSelection }) } }, true, [], scope.signal);
     // A credential upload may have started a snapshot read before this commit.
     // Let any such read settle, then project the committed Provider revision.

@@ -1167,6 +1167,25 @@ interface HeldProviderModelReview {
   readonly review: ProviderModelWithdrawalReview;
 }
 
+type PreviewOwner = { readonly id: string; readonly authKeyDigest: string };
+type PreviewSelection = { readonly backendId: string; readonly modelId: string; readonly previewId: string };
+interface DraftCatalogSource {
+  readonly backendId: string;
+  readonly instanceGeneration: number;
+  readonly endpoint: string;
+  readonly modelsEndpoint?: string;
+  readonly api: PiManagedProvider["api"];
+  readonly keyless: boolean;
+  readonly savedHeaders?: {
+    readonly providerId: string;
+    readonly revision: bigint;
+    readonly bindings: readonly { name: string; reference: string; generation: string }[];
+  };
+}
+interface DraftCatalogPreview extends DraftCatalogSource, PreviewOwner {
+  readonly models: ReadonlyMap<string, NonNullable<PiManagedModel["discoveredMetadata"]>>;
+}
+
 export interface ProviderLoginFlow {
   readonly providerId: string;
   readonly method: ProviderLoginMethod;
@@ -1336,6 +1355,7 @@ export class ProviderCatalogManager {
   readonly #keyCooldowns = new Map<string, { credential: string; until: number }>();
   #credentialOrigins = new Map<string, ReadonlySet<string>>();
   readonly #modelDiscoveries = new Map<string, { review?: HeldProviderModelReview }>();
+  readonly #draftCatalogs = new Map<string, DraftCatalogPreview>();
   readonly #nativeEntries = new Map<string, NativeProviderAuthEntry>();
   readonly #authentication = new Map<string, { readonly state: ProviderAuthenticationState; readonly error?: string }>();
   #geminiImageConnection: GeminiImageConnection | null | undefined;
@@ -1765,6 +1785,58 @@ export class ProviderCatalogManager {
     });
   }
 
+  /** Keep original facts, never the draft's credentials, submitted values or projected defaults. */
+  holdDraftCatalog(owner: PreviewOwner, source: DraftCatalogSource, models: readonly PiManagedModel[]): string {
+    this.#assertInitialized();
+    const facts = new Map(models.map(model => [model.id, model.discoveredMetadata!] as const));
+    if (!facts.size) return "";
+    let total = facts.size;
+    for (const preview of this.#draftCatalogs.values()) total += preview.models.size;
+    for (const [id, preview] of this.#draftCatalogs) {
+      if (this.#draftCatalogs.size < 32 && total <= 40_000) break;
+      this.#draftCatalogs.delete(id);
+      total -= preview.models.size;
+    }
+    const id = randomUUID();
+    this.#draftCatalogs.set(id, { ...source, id: owner.id, authKeyDigest: owner.authKeyDigest, models: facts });
+    return id;
+  }
+
+  #selectedDraftModels(runtimes: readonly ManagedProviderRuntimeInput[], revision: bigint, owner: PreviewOwner, selections: readonly PreviewSelection[]) {
+    const selected = new Map<PiManagedModel, PiManagedModel>();
+    const invalid = () => new Error("The Provider preview changed. List available models again.");
+    const byBackend = new Map(runtimes.map(runtime => [runtime.backendId, { runtime,
+      models: new Map(runtime.provider.models.map(model => [model.id, model])) }]));
+    const checked = new Set<string>();
+    for (const { previewId, backendId, modelId } of selections) {
+      const preview = this.#draftCatalogs.get(previewId);
+      const target = byBackend.get(backendId);
+      const model = target?.models.get(modelId);
+      const discoveredMetadata = preview?.models.get(modelId);
+      if (!preview || !target || !model || !discoveredMetadata || selected.has(model) || preview.backendId !== backendId) throw invalid();
+      if (!checked.has(previewId)) {
+        const { runtime } = target;
+        const { provider } = runtime;
+        const endpoint = provider.baseUrl && safeDiscoveryBaseUrl(provider.baseUrl);
+        if (preview.id !== owner.id || preview.authKeyDigest !== owner.authKeyDigest
+          || preview.instanceGeneration !== this.#store.getBackend(backendId).descriptor.instanceGeneration
+          || preview.api !== provider.api || preview.keyless !== (provider.keyless === true) || !endpoint
+          || comparableCatalogEndpoint(preview.endpoint) !== comparableCatalogEndpoint(endpoint.href)
+          || preview.modelsEndpoint !== runtime.modelsEndpoint) throw invalid();
+        const headers = preview.savedHeaders;
+        if ((headers?.bindings.length ?? 0) !== Object.keys(provider.headers ?? {}).length
+          || headers && (headers.providerId !== provider.id || headers.revision !== revision || headers.bindings.some(({ name, reference, generation }) => {
+            const binding = provider.headers?.[name];
+            const credential = this.#credentials.find(reference);
+            return !binding || runtime.credentialBindings[binding.env] !== reference || !credential?.configured || credential.generation !== generation;
+          }))) throw invalid();
+        checked.add(previewId);
+      }
+      selected.set(model, materializeDiscoveredModel({ id: model.id, discoveredMetadata, metadataOverrides: [] }));
+    }
+    return selected;
+  }
+
   async upsertConfiguration(input: {
     readonly providerId: string;
     readonly displayName: string;
@@ -1774,6 +1846,7 @@ export class ProviderCatalogManager {
     readonly runtimes: readonly ManagedProviderRuntimeInput[];
     readonly geminiImageBackendId?: string;
   }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void;
+    readonly preview?: { readonly owner: PreviewOwner; readonly selections: readonly PreviewSelection[] };
     readonly importedCredentialReferences?: readonly string[] } = {}): Promise<void> {
     this.#assertInitialized();
     validateProviderConfiguration(input, this.#now(), id => this.#catalogBackendKind(id));
@@ -1785,6 +1858,8 @@ export class ProviderCatalogManager {
         throw new Error("The receiving Provider identity is already configured or reserved.");
       }
       if (revision !== input.expectedVersion) throw new Error("Provider configuration changed concurrently.");
+      const preview = options.preview;
+      const selected = preview && this.#selectedDraftModels(input.runtimes, revision, preview.owner, preview.selections);
       this.#assertBindingOrigins(input.runtimes);
       for (const runtime of input.runtimes) {
         const previous = this.#entries.get(managedProviderKey(runtime.backendId, input.providerId));
@@ -1835,7 +1910,7 @@ export class ProviderCatalogManager {
         const declaredRuntime = { ...runtime, provider: declaredProvider };
         const provider = { ...declaredProvider, models: declaredProvider.models.map(model => {
           const prior = previousModels.get(model.id);
-          const saved = saveDiscoveredModelConfiguration(sameSource ? prior : undefined, model);
+          const saved = saveDiscoveredModelConfiguration(selected?.get(model) ?? (sameSource ? prior : undefined), model);
           const base = declaredProvider.baseUrl ?? "";
           const priorEffective = sameRoute && previous && prior?.catalogInterfaceId
             ? resolveCatalogInterface(previous, prior, prior.catalogInterfaceId, backend, backendKind) : undefined;
@@ -1857,6 +1932,7 @@ export class ProviderCatalogManager {
           upstreamListing: sameSource ? previous?.upstreamListing : undefined,
           glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined };
       });
+      if (selected) validateProviderConfiguration({ ...input, runtimes }, updatedAt, id => this.#catalogBackendKind(id));
       for (const [key] of existing) { this.#entries.delete(key); this.#modelDiscoveries.delete(key); }
       for (const runtime of runtimes) {
         this.#entries.set(managedProviderKey(runtime.backendId, input.providerId), {
@@ -1870,6 +1946,7 @@ export class ProviderCatalogManager {
         for (const [key, entry] of existing) this.#entries.set(key, entry);
         this.#geminiImageConnection = previousImageConnection;
       }, undefined, options.commitCatalog);
+      for (const selection of preview?.selections ?? []) this.#draftCatalogs.delete(selection.previewId);
     });
   }
 

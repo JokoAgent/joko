@@ -340,8 +340,7 @@ service SettingsService {
   rpc ResolveSetupPluginCredentialTransfer(ResolveSetupPluginCredentialTransferRequest) returns (ResolveSetupPluginCredentialTransferResponse);
   rpc ApplySetupPluginCredentialTransfer(ApplySetupPluginCredentialTransferRequest) returns (ApplySetupPluginCredentialTransferResponse);
   rpc ResumeSetupCredentialTransfer(ResumeSetupCredentialTransferRequest) returns (ResumeSetupCredentialTransferResponse);
-  rpc PreviewProviderModels(ProviderDraftRequest) returns (PreviewProviderModelsResponse);
-  rpc TestProviderDraftConnection(ProviderDraftRequest) returns (TestProviderConnectionResponse);
+  rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
   rpc ScanLocalProviderConfigs(ScanLocalProviderConfigsRequest) returns (ScanLocalProviderConfigsResponse);
   rpc EditLocalProviderImport(EditLocalProviderImportRequest) returns (EditLocalProviderImportResponse);
@@ -3091,7 +3090,7 @@ message ProviderDraftProbe {
   optional string request_path = 2;
 }
 
-message ProviderDraftRequest {
+message ProviderDraftInput {
   ProviderDraftRoute route = 1;
   oneof authentication {
     string credential_upload_ticket_id = 2;
@@ -3106,8 +3105,14 @@ message ProviderDraftCredential {
   string credential_origin = 2;
 }
 
+message PreviewProviderModelsRequest {
+  ProviderDraftInput draft = 1;
+}
+
 message PreviewProviderModelsResponse {
   repeated ProviderModelConfiguration models = 1;
+  // References the host's discovery facts for this connection and catalog.
+  string preview_id = 2;
 }
 
 message ListToolProvidersRequest {
@@ -4366,6 +4371,13 @@ message GetSetupExtensionGitSourceResponse {
 }
 
 message TestProviderConnectionRequest {
+  oneof target {
+    SavedProviderConnection saved = 1;
+    ProviderDraftInput draft = 2;
+  }
+}
+
+message SavedProviderConnection {
   string backend_id = 1;
   string provider_id = 2;
   string model_id = 3;

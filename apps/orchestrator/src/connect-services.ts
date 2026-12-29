@@ -5997,10 +5997,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
         default: throw invalidArgument("Choose the original credential transfer kind.");
       }
     },
-    previewProviderModels: async (request, context) => {
+    previewProviderModels: async ({ draft: request }, context) => {
       const connection = authenticate(context);
+      if (!request) throw invalidArgument("A Provider draft is required.");
       if (request.route?.probe) throw invalidArgument("A connection probe cannot preview the catalog.");
-      const { backend, api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent } =
+      const { backend, api, endpoint, modelsEndpoint, apiKey, headers, captured, assertCurrent } =
         authorizeProviderDraft(dependencies, request, connection, context.signal);
       const secrets = [...Object.values(headers ?? {}), ...(apiKey ? [apiKey] : [])].filter(Boolean);
       try {
@@ -6020,9 +6021,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
         const catalogId = contract.publicProviderCatalogId(endpoint.toString());
         const allowPreviewTokenQuote = request.authentication.case !== "keyless"
           && (backend.adapterKind === "codex" || backend.adapterKind === "claude-code" || backend.adapterKind === "claude-agent-sdk-stdio");
-        return { models: models
+        const offered = models
           .filter(model => {
-            if ([model.id, model.name, model.metadata?.name, model.metadata?.description]
+            if ([model.id, model.name, model.metadata?.name, model.metadata?.description, model.metadata?.mode,
+              ...model.metadata?.inputModalities ?? [], ...model.metadata?.outputModalities ?? []]
               .some(value => value && secrets.some(secret => value.includes(secret)))) return false;
             if (catalogId !== undefined) {
               const interfaces = contract.publicProviderInterfaces(catalogId, endpoint.toString(), model.id);
@@ -6048,51 +6050,46 @@ export function createConnectServices(application: OrchestratorApplication, proj
             }
             return projected;
           })
-          .filter(isManagedChatModel)
-          .map(model => ({ ...mapProviderModelConfiguration(model), defaultEffort: model.defaultEffort })) };
+          .filter(isManagedChatModel);
+        const original = request.route?.savedHeaders;
+        const previewId = dependencies.providers!.holdDraftCatalog(connection, {
+          backendId: backend.id, instanceGeneration: backend.instanceGeneration, api, endpoint: endpoint.href, modelsEndpoint,
+          keyless: request.authentication.case === "keyless",
+          ...(captured && original ? { savedHeaders: { providerId: original.providerId, revision: original.revision, bindings: captured.bindings } } : {})
+        }, offered);
+        return { previewId, models: offered.map(model => ({ ...mapProviderModelConfiguration(model), defaultEffort: model.defaultEffort })) };
       } catch (error) {
         if (!(error instanceof ProviderModelDiscoveryError)) throw error;
         throw new ConnectError(error.message, error.code === "unauthorized" ? Code.FailedPrecondition : Code.Unavailable);
       }
     },
-    testProviderDraftConnection: async (request, context) => {
+    testProviderConnection: async ({ target }, context) => {
       const connection = authenticate(context);
-      const probe = request.route?.probe;
-      if (!probe) throw invalidArgument("A connection probe is required.");
-      const { api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent } =
-        authorizeProviderDraft(dependencies, request, connection, context.signal);
-      const result = await testProviderEndpointConnection({ baseUrl: endpoint.toString(), api, modelsEndpoint,
-        apiKey, headers, modelId: probe.modelId, requestPath: probe.requestPath, signal: context.signal });
-      assertCurrent();
-      const { retryAfterMs, ...receipt } = result;
+      const probe = async () => {
+        if (target.case === "draft") {
+          const draft = target.value;
+          const input = draft.route?.probe;
+          if (!input) throw invalidArgument("A connection probe is required.");
+          const { api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent } =
+            authorizeProviderDraft(dependencies, draft, connection, context.signal);
+          const result = await testProviderEndpointConnection({ baseUrl: endpoint.toString(), api, modelsEndpoint,
+            apiKey, headers, modelId: input.modelId, requestPath: input.requestPath, signal: context.signal });
+          assertCurrent();
+          return result;
+        }
+        if (target.case !== "saved") throw invalidArgument("A Provider connection target is required.");
+        const backendId = nonBlankRequest(target.value.backendId, "backend_id");
+        const providerId = nonBlankRequest(target.value.providerId, "provider_id");
+        const providers = dependencies.providers;
+        if (providers === undefined || !providers.hasManagedProvider(backendId, providerId)) {
+          throw new ConnectError("Provider connection test is only available for configured HTTP providers.", Code.NotFound);
+        }
+        return providers.testProviderConnection(backendId, providerId, target.value.modelId || undefined, undefined,
+          context.signal, () => fenceConnection(connection));
+      };
+      const { retryAfterMs, ...receipt } = await probe();
       return create(contract.TestProviderConnectionResponseSchema, {
         ...receipt, ...(retryAfterMs === undefined ? {} : { retryAfterMs: BigInt(retryAfterMs) })
-      });
-    },
-    testProviderConnection: async (request, context) => {
-      const connection = authenticate(context);
-      const backendId = nonBlankRequest(request.backendId, "backend_id");
-      const providerId = nonBlankRequest(request.providerId, "provider_id");
-      const providers = dependencies.providers;
-      if (providers === undefined || !providers.hasManagedProvider(backendId, providerId)) {
-        throw new ConnectError("Provider connection test is only available for configured HTTP providers.", Code.NotFound);
-      }
-      const result = await providers.testProviderConnection(
-        backendId,
-        providerId,
-        request.modelId || undefined,
-        undefined,
-        context.signal,
-        () => fenceConnection(connection)
-      );
-      return create(contract.TestProviderConnectionResponseSchema, {
-        ok: result.ok,
-        code: result.code,
-        httpStatus: result.httpStatus,
-        latencyMs: result.latencyMs,
-        detail: result.detail,
-        modelId: result.modelId,
-        ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: BigInt(result.retryAfterMs) })
       });
     },
     scanLocalProviderConfigs: async (_request, context) => {
@@ -13277,7 +13274,7 @@ function providerDraftRoute(dependencies: ConnectServiceDependencies, route: con
   return { backend, api, endpoint, modelsEndpoint, purpose, captured };
 }
 
-function authorizeProviderDraft(dependencies: ConnectServiceDependencies, request: contract.ProviderDraftRequest,
+function authorizeProviderDraft(dependencies: ConnectServiceDependencies, request: contract.ProviderDraftInput,
   connection: ConnectionRecord, signal: AbortSignal) {
   const { backend, api, endpoint, modelsEndpoint, purpose, captured } = providerDraftRoute(dependencies, request.route);
   const { authentication: auth } = request;
@@ -13316,7 +13313,7 @@ function authorizeProviderDraft(dependencies: ConnectServiceDependencies, reques
   let headers: Readonly<Record<string, string>> | undefined;
   try { headers = captured?.resolve(); }
   catch { throw new ConnectError("The saved Provider headers are unavailable.", Code.FailedPrecondition); }
-  return { backend, api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent };
+  return { backend, api, endpoint, modelsEndpoint, apiKey, headers, captured, assertCurrent };
 }
 
 function assertProviderRuntimeSupport(dependencies: ConnectServiceDependencies, entry: Parameters<ProviderCatalogManager["upsertConfiguration"]>[0]): void {
@@ -25419,6 +25416,7 @@ async function dispatchMutation(
       const configure = (commitCatalog?: (persist: () => void) => void) =>
         dependencies.providers!.upsertConfiguration({ ...entry, geminiImageBackendId: payload.value.geminiImageBackendId }, {
           createOnly: payload.value.createOnly, commitCatalog,
+          ...(payload.value.previewSelections.length ? { preview: { owner: connection, selections: payload.value.previewSelections } } : {}),
           stillActive: () => {
             dependencies.connections.fence(connection);
             reserveAllProviderCredentialSurfaces(dependencies);
