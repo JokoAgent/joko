@@ -191,6 +191,11 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.locator(".partner-network-composer").getByRole("button", { name: "Send", exact: true }).click();
   await page.getByText("Which group result should I produce?", { exact: true }).waitFor({ timeout: 30_000 });
   await page.locator(".question-choice-grid label").filter({ hasText: "Short result" }).click();
+  const approval = page.locator(".interaction-dialog").filter({ hasText: "joko-file-delivery/deliver_files" }).filter({ hasText: report });
+  await approval.waitFor({ timeout: 30_000 });
+  const pending = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
+  expect(pending.snapshot!.messages.flatMap(message => message.attachments.map(item => item.name))).not.toContain(report);
+  await approval.getByRole("button", { name: /^Allow once\b/u }).click();
   await page.locator(".partner-group-timeline").getByText("GROUP_TOOL_FINISHED", { exact: true }).waitFor({ timeout: 30_000 });
   expect(appliedGroupPrompt).toBe(true);
   expect(requestedDelivery).toBe(true);
