@@ -9,13 +9,22 @@ import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./re
 import { makeTgz } from "./skill-market-system-fixture.js";
 
 export async function verifyPackagedAttachment(connect: (host: RealPiSystemFixture) => Promise<Page>) {
+  const pack = "mcp__joko_plugin_authoring__pack_extension_package";
   let next: { name: string; arguments: Record<string, unknown> } | undefined;
   const host = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, providerResponder: ({ request }) => {
     if (!next) return { kind: "text", text: "The original task files are ready." };
     const tool = next;
+    const tools = (request.body["tools"] as readonly { function: { name: string; description: string; parameters: object } }[]).map(item => item.function);
+    const messages = request.body["messages"] as readonly { role: string }[];
+    if (tool.name === pack && messages.at(-1)?.role !== "tool") {
+      expect(tools.find(item => item.name === "joko_load_tool")?.description).toContain(pack);
+      expect(tools.some(item => item.name === pack)).toBe(false);
+      return { kind: "tool", name: "joko_load_tool", arguments: { name: pack } };
+    }
+    const declaration = tools.find(item => item.name === tool.name);
+    expect(declaration).toBeDefined();
+    if (tool.name === pack) expect(declaration?.parameters).toMatchObject({ required: ["directory"] });
     next = undefined;
-    const tools = request.body["tools"] as readonly { function?: { name?: string } }[];
-    expect(tools.map(item => item.function?.name)).toContain(tool.name);
     return { kind: "tool", ...tool };
   } });
   try {
@@ -34,8 +43,11 @@ export async function verifyPackagedAttachment(connect: (host: RealPiSystemFixtu
         row => row.state === "completed" || row.state === "failed", "the original Pi file turn", 30_000);
       expect(finished.state, finished.error?.message).toBe("completed");
       const events = store.listEvents({ sessionId }).filter(event => event.runId === runId);
-      const result = events.find(event => event.payload.type === "tool_result" && event.payload.name === name)?.payload;
-      if (result?.type !== "tool_result") throw new Error("Missing the Pi file tool result.");
+      // The settled native timeline also replays these calls. Count only live results.
+      const results = events.flatMap(event => event.payload.type === "tool_result" && !event.payload.nativeHistory ? [event.payload] : []);
+      expect(results.map(item => item.name)).toEqual(name === pack ? ["joko_load_tool", pack] : [name]);
+      if (name === pack) expect(results[0]!.isError, results[0]!.output).toBe(false);
+      const result = results.at(-1)!;
       expect(result.isError, result.output).toBe(false);
       return name === "deliver_files" ? events.flatMap(event => event.payload.type === "artifact"
         && event.metadata?.namespace === "joko.file_delivery" ? [event.payload.artifact] : [])
@@ -48,7 +60,7 @@ export async function verifyPackagedAttachment(connect: (host: RealPiSystemFixtu
     await mkdir(join(source, "extensions"), { recursive: true });
     await writeFile(join(source, "package.json"), manifest("1.0.0"));
     await writeFile(join(source, "extensions", "index.js"), "export default function activate() {}\n");
-    const packaged = await run("mcp__joko_plugin_authoring__pack_extension_package", { directory: "sample" });
+    const packaged = await run(pack, { directory: "sample" });
     expect(packaged.map(item => item.fileName)).toEqual(["reviewed-package-1.0.0.tgz"]);
     await writeFile(join(host.workspaceDirectory, "notes.tgz"), makeTgz([
       { path: "package/package.json", content: Buffer.from(JSON.stringify({ name: "notes", version: "1.0.0" })) },
