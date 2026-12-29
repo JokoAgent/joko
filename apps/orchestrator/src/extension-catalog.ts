@@ -904,6 +904,7 @@ export class ExtensionCatalogManager {
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
+            || permission.id === CARD_PREVIEW_SETUP.id
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -1012,7 +1013,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
     ...formPermission,
     ...(runtime.card ? [{ id: "runtime-card", label: "Interactive cards", description: "Publishes inert cards and receives explicit card actions.", required: true }] : []),
     ...(runtime.card?.externalLinks ? [{ id: "runtime-card-links", label: "External card links", description: "Opens card links after owner confirmation.", required: true }] : []),
-    ...(runtime.card?.mobilePreview ? [{ id: "runtime-card-preview", label: "Interactive mobile previews", description: "Displays a script-enabled, offline page on the phone after a task shortcut tap.", required: true }] : []),
+    ...(runtime.card?.mobilePreview ? [CARD_PREVIEW_SETUP] : []),
     ...(runtime.mail ? [{ id: "runtime-mail", label: "Mail drafts", description: "Uses the host mail editor with its provider account adapters.", required: true }] : []),
     ...(runtime.network ? [{ id: `runtime-network:${digest(runtime.network)}`, label: "Network access", description: `HTTPS requests to: ${[...runtime.network.hosts, ...(runtime.network.connections?.length ? ["addresses configured in connection settings"] : [])].join(", ")}. Protected credentials stay in the host.`, required: true }] : []),
     ...(runtime.node ? [NODE_WORKER_SETUP] : []),
@@ -1158,6 +1159,12 @@ function gitLabConnection(name: string | undefined, runtime: ExtensionRuntimeDes
 
 const gitLabReadAccess = "Tasks and schedules can check merge requests using the connection for that GitLab host. 任务和调度可用对应主机的 GitLab 连接查询合并请求。";
 
+const CARD_PREVIEW_SETUP = {
+  id: "runtime-card-preview", label: "Interactive mobile previews · 手机交互预览",
+  description: "Displays a script-enabled offline page on the phone after a task shortcut tap. · 点击任务快捷操作后，允许插件在手机上显示含脚本的离线交互页。",
+  kind: "confirmation", required: false
+} as const;
+
 const LIVE_SCREEN_SETUP = {
   id: EXTENSION_LIVE_SCREEN_PERMISSION, label: "Plugin live screens · 插件实时屏幕",
   description: "Lets paired devices view and control virtual screens the plugin associates with its tasks. · 允许配对设备查看并操作此插件与任务关联的虚拟屏幕。",
@@ -1168,6 +1175,7 @@ function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor |
   const network = runtime?.network;
   const pick: readonly SetupRequirement[] = runtime?.pick ? [{ id: "directory-confirmation", label: "Allow directory selection", description: "The plugin can request a native chooser and receive a bounded read deposit only for a directory you explicitly select.", kind: "confirmation", required: true }] : [];
   const capabilities = [
+    ...(runtime?.card?.mobilePreview ? [CARD_PREVIEW_SETUP] : []),
     ...(runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : []),
     ...(runtime?.liveScreens ? [LIVE_SCREEN_SETUP] : [])
   ];

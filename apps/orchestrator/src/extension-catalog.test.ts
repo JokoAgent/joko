@@ -268,6 +268,29 @@ it("reclaims the bounded upload capacity when the original setup attempt is canc
   } finally { store.close(); }
 });
 
+it("keeps script-enabled phone previews separate from ordinary interactive cards and other plugin grants", async () => {
+  const { catalog, store } = await fixture();
+  try {
+    const shape = { html: "ui/runtime/index.html", tools: [{ name: "play", description: "Play", inputSchema: { type: "object" } }] };
+    expect(() => parseExtensionRuntime({ ...shape, card: { mobilePreview: "true" } })).toThrow();
+    const runtime = parseExtensionRuntime({ ...shape, card: { mobilePreview: true } });
+    const installation = resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime }] });
+    let entry = catalog.reconcile([installation], []).entries[0]!;
+    const granted = (id: string) => entry.permissions.find(permission => permission.id === id)?.granted;
+    for (const grant of [false, true]) {
+      entry = catalog.beginSetup(entry.id, entry.revision);
+      const attemptId = entry.setup.attemptId!;
+      if (grant) entry = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId: "runtime-card-preview",
+        value: true, expectedRevision: entry.revision });
+      entry = catalog.completeSetup(entry.id, attemptId, entry.revision);
+      expect(granted("runtime-card")).toBe(true);
+      expect(granted("runtime-card-preview")).toBe(grant);
+    }
+    entry = catalog.reconcile([{ ...installation, enabled: false }], []).entries[0]!;
+    expect(granted("runtime-card-preview")).toBe(false);
+  } finally { store.close(); }
+});
+
 it("requires a separate current grant for a packaged worker even when HTTPS is already approved", async () => {
   const { catalog, store } = await fixture();
   try {
