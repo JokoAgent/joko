@@ -592,7 +592,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
   ),
   tool(
     "run_steps",
-    "Run 1 to 16 actions in one exact window. Provide pid and window_id or the exact app name and an optional window title substring (case-insensitive). Ambiguous windows stop the batch. Use role, name and optional zero-based nth to locate a fresh element before an action. Each step checks snapshot freshness, password fields, shortcuts and physical input. Unconfirmed effects appear in unverified_steps. Refusal, error or incomplete typing stops the batch. Desktop targets and nested batches or replays are forbidden.",
+    "Run 1 to 16 actions in one exact window. Provide pid and window_id or the exact app name and an optional window title substring (case-insensitive). Ambiguous windows stop the batch. Use role, name and optional zero-based nth to locate a fresh element before an action. Joko checks snapshot freshness, password fields, shortcuts and physical input before each step. Unconfirmed effects appear in unverified_steps. Refusal, error or incomplete typing stops the batch. Desktop targets and nested batches or replays are forbidden.",
     objectSchema({
       pid,
       window_id: windowId,

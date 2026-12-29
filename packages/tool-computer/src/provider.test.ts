@@ -3366,7 +3366,7 @@ describe("public computer automation surface", () => {
     } finally { now.mockRestore(); await provider.closeAll(); }
   });
 
-  it("validates run_steps upfront, guards post-window-step targeted text, tracks unverified_steps, stops on hard failures, and blocks run_steps in replay_trajectory", async () => {
+  it.each(["linux", "win32", "darwin"] as const)("validates run_steps upfront, guards post-window-step targeted text, tracks unverified_steps, stops on hard failures, and blocks run_steps in replay_trajectory on %s", async platform => {
     let clickEffect: "confirmed" | "unverifiable" | "refused" = "unverifiable";
     let throwAxOnStep = false;
     let partialRemaining = false;
@@ -3382,7 +3382,7 @@ describe("public computer automation surface", () => {
               window_id: 4,
               snapshot_id: "s00000010",
               elements: [
-                { element_index: 1, element_token: "s00000010:1", role: "AXTextField" },
+                { element_index: 1, element_token: "s00000010:1", role: "AXTextField", focused: partialRemaining },
                 { element_index: 2, element_token: "s00000010:2", role: "AXTextField" },
                 { element_index: 3, element_token: "s00000010:3", role: "AXSecureTextField" },
                 { element_index: 4, element_token: "s00000010:4", role: "AXButton" }
@@ -3410,7 +3410,7 @@ describe("public computer automation surface", () => {
     });
 
     const provider = new UndecoratedComputerToolProvider({
-      connectionFactory: connectionHarness([connection]).factory
+      platform, connectionFactory: connectionHarness([connection]).factory
     });
     const fence = await provider.openSession("run-steps-suite");
     try {
@@ -3605,7 +3605,16 @@ describe("public computer automation surface", () => {
 
       // 2) partial type_text (remaining_chars: 3)
       clickEffect = "confirmed";
+      if (platform === "linux") {
+        const beforeUnknown = connection.callRequests.length;
+        await expect(provider.callTool(fence, "run_steps", {
+          pid: 20, window_id: 4, steps: [{ tool: "type_text", args: { text: "abcde" } }]
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD", failed_step: 0 } });
+        expect(connection.callRequests.slice(beforeUnknown).some(call => call.name === "type_text")).toBe(false);
+      }
+      // Observe a focused ordinary field before measuring partial delivery.
       partialRemaining = true;
+      await provider.callTool(fence, "get_window_state", { pid: 20, window_id: 4, include_screenshot: false });
       const callsBeforePartial = connection.callRequests.length;
       const partialBatch = await provider.callTool(fence, "run_steps", {
         pid: 20,
@@ -3624,6 +3633,7 @@ describe("public computer automation surface", () => {
         }
       });
       expect(connection.callRequests.slice(callsBeforePartial).filter((c) => c.name === "press_key")).toHaveLength(0);
+      expect(connection.callRequests.slice(callsBeforePartial).filter((c) => c.name === "type_text")).toHaveLength(1);
       partialRemaining = false;
 
       // 3) thrown AXError -25205 -> ACTION_OUTCOME_UNKNOWN
