@@ -25,6 +25,7 @@ export interface DiscoveredProviderModelMetadata {
   readonly defaultEffort?: string | null;
   readonly supportsImages?: boolean;
   readonly supportsAudioInput?: boolean;
+  readonly supportsReasoning?: boolean;
   readonly supportsTools?: boolean;
   readonly supportsFastMode?: boolean;
 }
@@ -252,21 +253,15 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   const api = record["nativeApi"] !== undefined ? record["nativeApi"] : record["native_api"] !== undefined ? record["native_api"]
     : copilot ? copilotEndpointApi(record["supported_endpoints"]) : undefined;
   if (api === null || typeof api === "string" && ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(api)) result["nativeApi"] = api;
-  const declaredLevels = (value: unknown, key: string) => Array.isArray(value) ? value.map(row => isRecord(row) ? row[key] : row).filter(level => level !== "none") : undefined;
   const parameters = Array.isArray(record["supported_parameters"]) ? record["supported_parameters"] : undefined;
-  const options = Array.isArray(record["reasoning_options"]) ? record["reasoning_options"] : [];
   const go = openCode === "go" && isRecord(capabilities["reasoning"]) ? capabilities["reasoning"] : undefined;
-  const declaredGoLevels = go?.["effort"];
-  const goLevels = go?.["supported"] === false ? [] : go?.["supported"] === true && Array.isArray(declaredGoLevels)
-    && declaredGoLevels.every(level => level === "none" || EFFORTS.includes(level))
-    ? declaredGoLevels.map(level => level === "none" ? "off" : level) : undefined;
-  const rawLevels = goLevels ?? reasoning["supportedEfforts"] ?? declaredLevels(reasoning["supported_efforts"], "effort") ?? record["supported_efforts"]
-    ?? declaredLevels(record["supported_reasoning_levels"], "effort")
-    ?? (record["supportsReasoningEffort"] === false ? [] : declaredLevels(record["reasoningEfforts"], "value"))
-    ?? (vercel ? options.find(row => isRecord(row) && row["type"] === "effort")?.["values"] : undefined)
-    ?? (record["reasoning"] === false || info["supports_reasoning"] === false ? [] : undefined);
-  if (goLevels?.includes("off")) result["reasoningOffEffort"] = "none";
-  if (Array.isArray(rawLevels) && rawLevels.every(level => typeof level === "string" && (goLevels !== undefined && level === "off" || EFFORTS.includes(level)))) result["efforts"] = [...new Set(rawLevels)];
+  const supportsReasoning = go?.["supported"] ?? record["supportsReasoning"];
+  if (typeof supportsReasoning === "boolean") result["supportsReasoning"] = supportsReasoning;
+  const effortList = discoveredEfforts(record, reasoning, info, go, vercel);
+  if (effortList) {
+    result["efforts"] = effortList.levels;
+    if (effortList.off) result["reasoningOffEffort"] = "none";
+  }
   const defaultEffort = [reasoning["defaultEffort"], reasoning["default_effort"], record["default_effort"], record["default_reasoning_level"], record["reasoningEffort"]]
     .find(value => value !== undefined);
   if (defaultEffort === null || defaultEffort === "none") result["defaultEffort"] = null;
@@ -280,6 +275,54 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   const tools = parameters ? parameters.includes("tools") : info["supports_function_calling"] ?? capabilities["trained_for_tool_use"];
   for (const [key, value] of [["supportsImages", images], ["supportsTools", tools], ["supportsFastMode", fast]] as const) if (typeof value === "boolean") result[key] = value;
   return result as DiscoveredProviderModelMetadata;
+}
+
+interface EffortList {
+  readonly levels: string[];
+  readonly off: boolean;
+}
+
+// Unknown additions can coexist with recognized levels. A malformed list supplies no evidence.
+function readEfforts(value: unknown, key?: "effort" | "value"): EffortList | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names = value.map(row => key && isRecord(row) ? row[key] : row);
+  if (!names.every(name => typeof name === "string")) return undefined;
+  const levels = [...new Set(names.filter(name => EFFORTS.includes(name)))];
+  const off = names.includes("none");
+  return levels.length || off || names.length === 0 ? { levels, off } : undefined;
+}
+
+function discoveredEfforts(record: Record<string, unknown>, reasoning: Record<string, unknown>, info: Record<string, unknown>,
+  go: Record<string, unknown> | undefined, vercel: boolean): EffortList | undefined {
+  const disabled = { levels: [], off: false };
+  if (go?.["supported"] === false) return disabled;
+  const goEffort = go?.["supported"] === true ? go["effort"] : undefined;
+  const offered = readEfforts(goEffort);
+  if (offered) return offered.off ? { levels: ["off", ...offered.levels], off: true } : offered;
+
+  const explicit = (value: unknown, key?: "effort") => {
+    const list = readEfforts(value, key);
+    return list && { levels: list.levels, off: false };
+  };
+  if (reasoning["supportedEfforts"] != null) return explicit(reasoning["supportedEfforts"]);
+  if (Array.isArray(reasoning["supported_efforts"])) return explicit(reasoning["supported_efforts"], "effort");
+  if (record["supported_efforts"] != null) return explicit(record["supported_efforts"]);
+  const supported = record["supported_reasoning_levels"];
+  const list = readEfforts(supported, "effort");
+  const deny = record["reasoning"] === false || info["supports_reasoning"] === false;
+  if (list) return { levels: list.levels, off: list.off && !list.levels.length && !deny && record["supportsReasoningEffort"] !== false };
+  if (record["supportsReasoningEffort"] === false) return disabled;
+  const declared = readEfforts(record["reasoningEfforts"], "value");
+  if (declared) return { levels: declared.levels, off: false };
+  if (vercel && Array.isArray(record["reasoning_options"])) {
+    const values = record["reasoning_options"].find(row => isRecord(row) && row["type"] === "effort")?.["values"];
+    if (values != null) return explicit(values);
+  }
+  if (deny) return disabled;
+  if (record["efforts"] !== undefined) return explicit(record["efforts"]);
+  if (goEffort != null || supported != null || record["reasoningEfforts"] != null || record["supportsReasoning"] === false) return undefined;
+  const levels = readEfforts(record["reasoning_levels"]);
+  return levels && (levels.levels.length || !levels.off) ? { levels: levels.levels, off: false } : undefined;
 }
 
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];

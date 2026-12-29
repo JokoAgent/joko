@@ -170,6 +170,35 @@ describe("Provider model discovery", () => {
       .toMatchObject({ complete: false });
   });
 
+  it("imports reasoning_levels without turning unknown or partial lists into an explicit withdrawal", () => {
+    const read = (fields: Record<string, unknown>, url?: string) =>
+      parseProviderModels({ data: [{ id: "learned", reasoning_levels: ["ultra"], ...fields }] }, url)[0]!.metadata;
+    expect(read({ reasoning_levels: ["low", "persistent", "ultra", "low", "next"] })?.efforts).toEqual(["low", "persistent", "ultra"]);
+    for (const fields of [
+      { supported_reasoning_levels: [{ effort: "high" }, { effort: "next" }] },
+      { supported_reasoning_levels: ["next"], reasoningEfforts: [{ value: "high" }] },
+      { efforts: ["high"] }, { reasoning: { supportedEfforts: ["high"] } }
+    ]) expect(read(fields)?.efforts).toEqual(["high"]);
+    for (const fields of [{ reasoning: false }, { model_info: { supports_reasoning: false } },
+      { supportsReasoningEffort: false }, { supported_reasoning_levels: [] }, { reasoning_levels: [] },
+      { reasoning: false, supported_reasoning_levels: ["next"] }]) expect(read(fields)?.efforts).toEqual([]);
+    const previous = refreshDiscoveredModel({ id: "learned" }, { efforts: ["low", "high"], defaultEffort: "high" });
+    for (const fields of [{ reasoning_levels: ["none", "next"] }, { reasoning_levels: ["next"] },
+      { reasoning_levels: ["medium", { effort: "high" }] }, { supported_reasoning_levels: ["future"] },
+      { supported_reasoning_levels: [{ other: "high" }] }, { reasoningEfforts: [{ value: "future" }] },
+      { reasoning: { supportedEfforts: ["next"] } }, { reasoning: { supported_efforts: ["next"] } },
+      { supported_efforts: ["next"] }]) {
+      const metadata = read(fields);
+      expect(metadata?.efforts).toBeUndefined();
+      expect(refreshDiscoveredModel(previous, metadata ?? {}).discoveredMetadata).toMatchObject({ efforts: ["low", "high"], defaultEffort: "high" });
+    }
+    expect(read({ supportsReasoning: false })?.efforts).toBeUndefined();
+    expect(read({ type: "language", reasoning_options: [{ type: "effort", values: ["future"] }] },
+      "https://ai-gateway.vercel.sh/v1/models")?.efforts).toBeUndefined();
+    for (const effort of [["future"], ["low", 1]]) expect(read({ capabilities: { reasoning: { supported: true, effort } } },
+      "https://opencode.ai/inference/go/openai/v1/models")?.efforts).toBeUndefined();
+  });
+
   it("reads declared Go efforts and media MIME types only from the official OpenCode directories", () => {
     const row = { id: "go-model", modalities: { input: ["text", "application/pdf", "image/png", "image/jpeg"], output: ["text"] },
       capabilities: { reasoning: { supported: true, effort: ["none", "low", "high"] } }, supported_parameters: ["tools"] };

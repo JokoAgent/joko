@@ -23,7 +23,7 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
   const effective = catalogDefaults(model, endpoint, backend, api);
   const live = effective.discoveredMetadata;
   if (backend !== "codex" || (effective.api ?? api) !== "openai-responses"
-    || !live?.efforts || live.nativeApi && live.nativeApi !== "openai-responses"
+    || !live?.efforts || live.supportsReasoning === false || live.nativeApi && live.nativeApi !== "openai-responses"
     || effective.metadataOverrides?.includes("thinkingLevelMap")
     || effective.metadataOverrides?.includes("reasoning") && !effective.reasoning) return effective;
   // Raw catalog evidence survives storage independently of Pi's selectable enum.
@@ -88,7 +88,12 @@ export function refreshDiscoveredModel(model: PiManagedModel, update: PiModelDis
   const discoveredMetadata = { ...model.discoveredMetadata, ...update };
   if (Object.hasOwn(update, "tokenQuote") && !update.tokenQuote) delete discoveredMetadata.tokenQuote;
   if (Object.hasOwn(update, "magpieBaseUrl") && !update.magpieBaseUrl) delete discoveredMetadata.magpieBaseUrl;
-  if (update.efforts !== undefined && update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
+  if (update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
+  if (update.supportsReasoning === undefined) delete discoveredMetadata.supportsReasoning;
+  if (update.efforts === undefined && (update.supportsReasoning !== undefined
+    || model.discoveredMetadata?.supportsReasoning !== undefined || model.discoveredMetadata?.efforts?.length === 0)) {
+    delete discoveredMetadata.efforts;
+  }
   if (update.inputModalities !== undefined && update.supportsAudioInput === undefined) delete discoveredMetadata.supportsAudioInput;
   if (update.supportsAudioInput === false && discoveredMetadata.inputModalities !== undefined) {
     discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "audio");
@@ -130,7 +135,7 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
   const user = Object.fromEntries(PI_MODEL_METADATA_FIELDS.filter(field => overrides.has(field)).map(field => [field, model[field]]));
   const base = Object.fromEntries(Object.entries(model).filter(([field]) => !PI_MODEL_METADATA_FIELDS.includes(field as PiModelMetadataField)
     && !["contextWindowSource", "maxOutputTokensSource", "declaredInputModalities"].includes(field)));
-  const levels = metadata.efforts;
+  const levels = metadata.supportsReasoning === false ? [] : metadata.efforts;
   const thinkingLevelMap = levels === undefined ? undefined : Object.fromEntries(
     thinkingLevels.map(level => [level, levels.includes(level) ? (level === "off" ? metadata.reasoningOffEffort ?? level : level) : null]));
   const declared = metadata.supportsAudioInput === false ? metadata.inputModalities?.filter(value => value !== "audio")
@@ -154,6 +159,7 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
     ...(metadata.outputModalities === undefined ? {} : { declaredOutputModalities: metadata.outputModalities }),
     ...(metadata.supportsTools === undefined ? {} : { supportsTools: metadata.supportsTools }),
     ...(metadata.supportsFastMode === undefined ? {} : { supportsFastMode: metadata.supportsFastMode }),
+    ...(metadata.supportsReasoning === undefined ? {} : { reasoning: metadata.supportsReasoning }),
     ...(thinkingLevelMap === undefined ? {} : { reasoning: levels!.some(level => thinkingLevels.includes(level)), thinkingLevelMap }),
     ...(metadata.defaultEffort == null ? {} : { defaultEffort: metadata.defaultEffort }),
     ...user,

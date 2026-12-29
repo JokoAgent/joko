@@ -1055,9 +1055,11 @@ describe("ProviderCatalogManager", () => {
       provider: { id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-responses", keyless: true,
         models: [{ id: "main" }, { id: "off", reasoning: false }, { id: "mapped", reasoning: true, thinkingLevelMap: { persistent: null } },
           { id: "compat", api: "openai-completions" }] } });
-    const refresh = (provider: ProviderCatalogManager, supportedEfforts: string[]) =>
+    const refresh = (provider: ProviderCatalogManager, supportedEfforts: string[], useLevels = false) =>
       provider.discoverProviderModels("codex", "local", (async () => Response.json({
-        data: ["main", "off", "mapped", "compat"].map(id => ({ id, reasoning: { supportedEfforts, defaultEffort: supportedEfforts.at(-1) } }))
+        data: ["main", "off", "mapped", "compat"].map(id => useLevels
+          ? { id, reasoning_levels: supportedEfforts, default_reasoning_level: supportedEfforts.at(-1) }
+          : { id, reasoning: { supportedEfforts, defaultEffort: supportedEfforts.at(-1) } })
       })) as typeof fetch);
     await refresh(catalog, ["low", "max", "ultra", "persistent"]);
     const reopened = open();
@@ -1070,6 +1072,17 @@ describe("ProviderCatalogManager", () => {
     await refresh(reopened, ["low"]);
     expect(read("main")?.thinkingLevelMap?.["persistent"]).toBeUndefined();
     expect(read("main")?.defaultEffort).toBe("low");
+    await refresh(reopened, ["low", "future", "persistent"], true);
+    const latest = open();
+    const persisted = () => latest.resolveSessionModel("codex", "local", "main");
+    expect(persisted()).toMatchObject({ defaultEffort: "persistent", thinkingLevelMap: { persistent: "persistent", low: "low" } });
+    expect(latest.resolveSessionModel("codex", "local", "off")?.reasoning).toBe(false);
+    expect(latest.resolveSessionModel("codex", "local", "mapped")?.thinkingLevelMap?.["persistent"]).toBeNull();
+    expect(latest.resolveSessionModel("codex", "local", "compat")?.thinkingLevelMap?.["persistent"]).toBeUndefined();
+    await refresh(latest, ["unknown"], true);
+    expect(persisted()?.defaultEffort).toBe("persistent");
+    await refresh(latest, [], true);
+    expect(persisted()?.thinkingLevelMap?.["persistent"]).toBeUndefined();
   });
 
   it("requires Magpie evidence for the entire Pi route before model grants, and retires it on refresh", async () => {

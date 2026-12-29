@@ -33,6 +33,7 @@ export interface PiModelDiscoveryMetadata {
   readonly defaultEffort?: string | null;
   readonly supportsImages?: boolean;
   readonly supportsAudioInput?: boolean;
+  readonly supportsReasoning?: boolean;
   readonly supportsTools?: boolean;
   readonly supportsFastMode?: boolean;
 }
@@ -886,7 +887,7 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (metadata === undefined) return;
   if (!hasPlainObjectPrototype(metadata) || model.metadataOverrides === undefined) invalid();
   const keys = ["mode", "name", "contextWindow", "contextWindowMax", "maxOutputTokens", "description", "nativeApi", "inputModalities",
-    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsAudioInput", "supportsTools", "supportsFastMode", "tokenQuote", "magpieBaseUrl"];
+    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsAudioInput", "supportsReasoning", "supportsTools", "supportsFastMode", "tokenQuote", "magpieBaseUrl"];
   if (Object.keys(metadata).some(key => !keys.includes(key))) invalid();
   if (metadata.magpieBaseUrl !== undefined) {
     const url = typeof metadata.magpieBaseUrl === "string" && URL.parse(metadata.magpieBaseUrl);
@@ -912,7 +913,7 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   }
   if (metadata.nativeApi != null && !["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"].includes(metadata.nativeApi)) invalid();
   if (metadata.reasoningOffEffort !== undefined && metadata.reasoningOffEffort !== "none") invalid();
-  for (const value of [metadata.supportsImages, metadata.supportsAudioInput, metadata.supportsTools, metadata.supportsFastMode]) if (value !== undefined && typeof value !== "boolean") invalid();
+  for (const value of [metadata.supportsImages, metadata.supportsAudioInput, metadata.supportsReasoning, metadata.supportsTools, metadata.supportsFastMode]) if (value !== undefined && typeof value !== "boolean") invalid();
   if (metadata.defaultEffort !== undefined && metadata.defaultEffort !== null
     && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].includes(metadata.defaultEffort)) invalid();
 }
