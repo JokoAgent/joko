@@ -450,6 +450,33 @@ describe("DingTalkApi", () => {
     await transport.close();
   });
 
+  it.each(["", "# Heading\n"])("bounds the first DingTalk card after line normalization and delivers the remaining lines once (%s)", async heading => {
+    const cards: string[] = [], tails: string[] = [];
+    const api = createApi(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+      if (path.startsWith("/v1.0/card/")) {
+        const { content } = JSON.parse(String(init?.body)) as { content?: string };
+        if (content) cards.push(content);
+        return json({ success: true });
+      }
+      const { msgParam } = JSON.parse(String(init?.body)) as { msgParam: string };
+      const { content, text } = JSON.parse(msgParam) as { content?: string; text: string };
+      tails.push(content ?? text);
+      return json({ processQueryKey: "tail-" + tails.length });
+    });
+    const target = { kind: "direct" as const, id: "owner", sessionWebhook: null, sessionWebhookExpiresAt: null };
+    const text = heading + "a\nb\n".repeat(866) + "终";
+    expect(text.length).toBeLessThan(DINGTALK_TEXT_LIMIT);
+    await expect(api.deliverCompletedReply(target, { text, streamMessageId: "joko_ai_original" }))
+      .resolves.toMatchObject({ textMessageIds: ["joko_ai_original", "tail-1"] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.length).toBeLessThanOrEqual(5_000);
+    expect(cards[0]).toContain("a\n\nb");
+    expect([cards[0]!.replaceAll("\n\n", "\n"), ...tails].join("\n")).toBe(text);
+    api.close();
+  });
+
   it("reports managed DingTalk image omissions once after the original reply and never replays it on notice failure", async () => {
     let uploaded = 0, rejectNotice = false;
     const writes: string[] = [];

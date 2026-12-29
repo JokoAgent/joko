@@ -1,3 +1,5 @@
+import { fitsReplyCard, SAFE_CARD_HEAD_LENGTH } from "./cards.js";
+
 export const DINGTALK_TEXT_LIMIT = 3_500;
 
 const BLOCK_CUT_MIN_RATIO = 0.5;
@@ -70,20 +72,20 @@ export function chunkDingTalkMarkdown(source: string): readonly string[] | null 
   if (!text || hasDingTalkUnuploadedImage(text) || !hasDingTalkMarkdown(text)) return null;
   const initialScan = scanLines(text);
   if (initialScan.openFenceAtEnd !== null) return null;
-  if (text.length <= DINGTALK_TEXT_LIMIT) return [text];
+  if (text.length <= DINGTALK_TEXT_LIMIT && fitsReplyCard(text)) return [text];
 
   const maxChunks = Math.max(2, Math.ceil(text.length / DINGTALK_TEXT_LIMIT) * 2);
   const parts: string[] = [];
+  const fits = (chunk: string) => chunk.length <= DINGTALK_TEXT_LIMIT
+    && (parts.length > 0 || fitsReplyCard(chunk)) && !hasDingTalkUnuploadedImage(chunk);
   let rest = text;
   while (rest.trim() !== "") {
     if (parts.length >= maxChunks) return null;
-    if (rest.length <= DINGTALK_TEXT_LIMIT && !hasDingTalkUnuploadedImage(rest)) {
+    if (fits(rest)) {
       parts.push(rest);
       break;
     }
-    const cut = cutMarkdownPrefix(rest, (chunk) =>
-      chunk.length <= DINGTALK_TEXT_LIMIT && !hasDingTalkUnuploadedImage(chunk)
-    );
+    const cut = cutMarkdownPrefix(rest, fits);
     if (cut === null || cut.rest.length >= rest.length) return null;
     parts.push(cut.chunk);
     rest = cut.rest;
@@ -104,9 +106,11 @@ export function splitDingTalkText(source: string): readonly string[] {
   const normalized = source.trim() || "(Empty response)";
   const parts: string[] = [];
   let remaining = normalized;
-  while (remaining.length > DINGTALK_TEXT_LIMIT) {
-    let splitAt = remaining.lastIndexOf("\n", DINGTALK_TEXT_LIMIT);
-    if (splitAt < Math.floor(DINGTALK_TEXT_LIMIT / 2)) splitAt = DINGTALK_TEXT_LIMIT;
+  let limit = fitsReplyCard(remaining.slice(0, DINGTALK_TEXT_LIMIT)) ? DINGTALK_TEXT_LIMIT : SAFE_CARD_HEAD_LENGTH;
+  while (remaining.length > limit) {
+    let splitAt = remaining.lastIndexOf("\n", limit);
+    if (splitAt < Math.floor(limit / 2)) splitAt = limit;
+    limit = DINGTALK_TEXT_LIMIT;
     if (splitAt > 0 && isHighSurrogate(remaining.charCodeAt(splitAt - 1)) && isLowSurrogate(remaining.charCodeAt(splitAt))) {
       splitAt -= 1;
     }

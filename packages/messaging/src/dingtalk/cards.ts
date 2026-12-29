@@ -4,8 +4,12 @@ import type { DingTalkCallbackUpdate } from "./model.js";
 export const DINGTALK_CARD_TOPIC = "/v1.0/card/instances/callback";
 export const DINGTALK_AI_TEMPLATE = "02fcf2f4-5e02-4a85-b672-46d1f715543e.schema";
 
+const CARD_LIMIT = 5_000;
+// In the densest reply every second character is a soft line break.
+export const SAFE_CARD_HEAD_LENGTH = Math.floor(CARD_LIMIT * 2 / 3);
+
 /** Preserve literal fences and table rows when the card renderer joins soft line breaks. */
-export function cardMarkdown(text: string): string {
+function normalizedCardMarkdown(text: string): string {
   const lines: string[] = [];
   let fence = "";
   const block = /^\s*(?:$|[-+*>|]\s*|#{1,6}\s|\d+[.)]\s|`{3,}|~{3,})/u;
@@ -19,8 +23,16 @@ export function cardMarkdown(text: string): string {
     if (marker && (!fence || marker.startsWith(fence))) fence = fence ? "" : marker;
     lines.push(line);
   }
-  const normalized = lines.join("\n");
-  return normalized.length <= 5_000 ? normalized : text;
+  return lines.join("\n");
+}
+
+export function fitsReplyCard(text: string): boolean {
+  return text.length <= SAFE_CARD_HEAD_LENGTH || normalizedCardMarkdown(text).length <= CARD_LIMIT;
+}
+
+export function cardMarkdown(text: string): string {
+  const normalized = normalizedCardMarkdown(text);
+  return normalized.length <= CARD_LIMIT ? normalized : text;
 }
 
 export function aiParams(text: string, flowStatus: "1" | "2" | "3" | "5") {
