@@ -45,6 +45,8 @@ import type { ExtensionLiveScreenProvider } from "../extension-live-screens.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
 import { composerResult, type ComposerReply, type ComposerTransfer } from "../extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction, type ExtensionHostItems } from "../extension-host-actions.js";
+import { ExtensionStatusSubscriptions, type StatusWatch } from "../extension-status-subscriptions.js";
+import { statusWatchControls } from "../extension-remote-status.js";
 import { projectMessageDisplay } from "../extension-message-actions.js";
 
 interface Authority extends ExtensionCardAuthority {
@@ -168,9 +170,11 @@ export class ExtensionCardRuntime {
   readonly #network: ExtensionNetwork | undefined;
   readonly #files = new ExtensionFileDeposits();
   readonly #taskInvocations: ExtensionTaskInvocations;
+  readonly statuses: ExtensionStatusSubscriptions;
   readonly memorySearch: ExtensionMemorySearch;
   constructor(private readonly options: Options) {
     this.#taskInvocations = new ExtensionTaskInvocations(options.store);
+    this.statuses = new ExtensionStatusSubscriptions(options.redact);
     this.memorySearch = new ExtensionMemorySearch(options.store, (id, generation) => options.subscriptionTarget?.(id, generation),
       targetId => this.#messageHookAuthorities("will-search-memory", targetId).map(authority => {
         const { extensionId, resourceId, discoveredRevision, extensionEntry, packageName, packageVersion } = authority.surface;
@@ -200,16 +204,44 @@ export class ExtensionCardRuntime {
     try { return this.#capture(id); } catch { return; }
   }
 
+  #installedHostUi(extensionId: string, sessionId: string) {
+    const extension = this.options.catalog.get(extensionId);
+    this.options.projects?.assertEnabledForSession(extensionId, sessionId);
+    if (!extension.hostUi) throw new Error("The control is unavailable.");
+    const { extensionEntry, ...host } = extension.hostUi;
+    if (extension.owner.kind !== "resource" || !this.options.resources.get(extension.owner.resourceId).resourceDetails.some(detail =>
+      detail.kind === "extension" && detail.entryPath === extensionEntry && JSON.stringify(detail.hostUi) === JSON.stringify(host)))
+      throw new Error("The inspected package no longer owns this action.");
+    return extension;
+  }
+  async *observeStatus(input: StatusWatch) {
+    const read = () => {
+      input.signal.throwIfAborted(); input.assertCurrent();
+      return statusWatchControls(this.options.store, this.#installedHostUi(input.extensionId, input.sessionId), input);
+    };
+    const ids = read();
+    const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
+    const instance = await this.#prepareMessageHook(this.#capture(input.extensionId), deadline);
+    if (!instance) throw new Error("The original plugin is unavailable.");
+    const page = await this.#ensure(instance);
+    deadline.throwIfAborted();
+    yield* this.statuses.observe(input, instance.connectionId, ids, instance.abort.signal, () => {
+      this.#assert(instance);
+      if (page !== instance.page || page.isClosed() || JSON.stringify(ids) !== JSON.stringify(read()))
+        throw new Error("The current status owner changed.");
+    }, consumers => {
+      if (instance.current && page === instance.page && !page.isClosed()) this.#postHostEvent(page, "ui-consumers", { consumers });
+    });
+  }
+
   async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | ComposerReply
     | { message: import("@joko/contracts").ExtensionMessageDisplay } | undefined> {
     const read = () => {
-      const extension = this.options.catalog.get(input.extensionId);
+      const extension = this.#installedHostUi(input.extensionId, input.sessionId);
       const action = resolveHostAction(input, extension, this.options.store);
-      this.options.projects?.assertEnabledForSession(input.extensionId, input.sessionId);
-      const { extensionEntry, ...host } = extension.hostUi!;
-      if (extension.owner.kind !== "resource" || !this.options.resources.get(extension.owner.resourceId).resourceDetails.some(detail =>
-        detail.kind === "extension" && detail.entryPath === extensionEntry && JSON.stringify(detail.hostUi) === JSON.stringify(host)))
-        throw new Error("The inspected package no longer owns this action.");
+      const live = input.kind === "contribution" && extension.hostUi?.contributions.find(item => item.id === input.id)?.liveStatus;
+      if (live) this.statuses.requireEnabled(input.statusSubscriptionId, input.connectionId, input.extensionId, input.sessionId, input.id, input.remoteStatus);
+      else if (input.statusSubscriptionId) throw new Error("The control does not receive live updates.");
       return action;
     };
     const selected = read();
@@ -597,6 +629,7 @@ export class ExtensionCardRuntime {
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
       hostUi: extension.hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
+      liveStatus: extension.hostUi?.contributions.some(item => item.liveStatus) === true,
       messageDisplays: extension.hostUi?.contributions.filter(item => item.messageAccess && item.messageAccess !== "read").map(item => item.id),
       settings: !!this.options.declaredSettings && !!extension.hostUi?.settings?.length
         && extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted),
@@ -811,6 +844,10 @@ export class ExtensionCardRuntime {
       case "card-action-ack": {
         current();
         return { ok: this.options.cards.acknowledgeAction(id, request) };
+      }
+      case "host-status": {
+        current();
+        return this.statuses.publish(instance.connectionId, request);
       }
       case "card-preview-resource": {
         current();
@@ -1337,7 +1374,7 @@ export class ExtensionCardRuntime {
   }
   #postHostEvent(
     page: Page,
-    type: "settings-changed" | "host-context-changed",
+    type: "settings-changed" | "host-context-changed" | "ui-consumers",
     payload?: Readonly<Record<string, unknown>>
   ): void {
     const event = payload === undefined ? { type } : { type, ...payload };

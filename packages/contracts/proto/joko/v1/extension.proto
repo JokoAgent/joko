@@ -924,6 +924,8 @@ message ExtensionHostUiContribution {
   bool icon_only = 18;
   // Only for approved status items, declared buttons and popovers.
   bool remote_sessions = 19;
+  // Subscribed only while the original task and approved plugin are visible.
+  bool live_status = 20;
 }
 
 // Optimistic checks for a paired task status control. The authenticated

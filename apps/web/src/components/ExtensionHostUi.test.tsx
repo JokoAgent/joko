@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
-import type { InteractionView, SessionView } from "../model.js";
+import type { InteractionView, ExtensionLiveStatusView, SessionView } from "../model.js";
 import { ExtensionComposerLayer, ExtensionControlPrompt, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionSelectionActions } from "./ExtensionHostUi.js";
 import { readSelectionInStream, SelectionQuoteButton } from "./SelectionQuoteButton.js";
 
@@ -106,6 +106,78 @@ it("keeps only approved status slots for the original paired device and retires 
   expect(listExtensions).toHaveBeenCalledTimes(2);
   expect(document.body.textContent).toBe("PingWaiting");
   expect(run).toHaveBeenCalledOnce();
+});
+
+it("subscribes only from the visible paired task pane and retires status snapshots, actions and late messages with the original owner", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const live = { ...control, position: "statusbar", remoteSessions: true, liveStatus: true };
+  const remote = { ...entry, hostUi: { contributions: [
+    { ...live, contributionId: "action", title: "Check" },
+    { ...live, contributionId: "view", title: "Details", invokesTool: false },
+    { ...live, contributionId: "label", title: "Awaiting", status: true, invokesTool: false, position: "statusbar.trailing" }
+  ] } };
+  const signals: AbortSignal[] = [];
+  const send: ((snapshot: ExtensionLiveStatusView) => void)[] = [];
+  const observeExtensionStatus = vi.fn<NonNullable<AppController["observeExtensionStatus"]>>(async function* (_, signal) {
+    const index = signals.push(signal) - 1;
+    do { yield await new Promise<ExtensionLiveStatusView>(resolve => { send[index] = resolve; }); } while (!signal.aborted);
+  });
+  const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async () => undefined);
+  const peer = { controllerDeviceId: "original", targetDeviceId: "target" };
+  const controller = { state: { activeProfile: { id: "profile", serverId: "server", deviceId: "original" },
+    connectionState: "connected", connectionGeneration: 1, snapshot: { extensionCatalogRevision: 3n, extensions: [remote],
+      devices: [{ id: "target", revision: 3n, presence: "online", kind: "desktop", remoteControlEnabled: true }],
+      deviceControlRelations: [{ ...peer, outboundEnabled: true, inboundAllowed: true, effective: true, revision: 2n }] } },
+    listExtensions: async () => ({ extensions: [remote] }), observeExtensionStatus, runExtensionHostUi: run } as unknown as AppController;
+  const render = async (generation: bigint, statusBar = true) => act(async () => root.render(
+    <ExtensionHostUiScope controller={controller} t={t} statusBar={statusBar}
+      session={{ id: "task", generation, remoteWorkspace: { ...peer, kind: "device_peer", workspaceRoot: "/project" } } as SessionView}>
+      <ExtensionHostUiSlot position="statusbar" t={t} />
+      <ExtensionHostUiSlot position="statusbar.trailing" t={t} />
+    </ExtensionHostUiScope>));
+  const publish = async (index: number, title: string, disabled = false, visible = true) => act(async () => send[index]!({
+    subscriptionId: "subscription-" + index, controls: [
+      { contributionId: "action", title: "Live", visible, disabled }, { contributionId: "view", visible, disabled },
+      { contributionId: "label", title, visible: true, disabled: false }
+    ]
+  }));
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const change = async (value: DocumentVisibilityState) => act(async () => {
+    visibility.mockReturnValue(value); document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    await render(1n, false);
+    expect(observeExtensionStatus).not.toHaveBeenCalled();
+    await render(1n);
+    expect(observeExtensionStatus).toHaveBeenCalledWith({ extensionId: "original", revision: 3n, sessionId: "task", generation: 1n,
+      remoteStatus: { ...peer, targetDeviceRevision: "3", relationRevision: "2" } }, signals[0]);
+    expect(document.body.textContent).toBe("");
+    await publish(0, "Busy", true);
+    expect(document.body.textContent).toBe("LiveDetailsBusy");
+    expect(document.querySelectorAll("button:disabled")).toHaveLength(2);
+    await publish(0, "Hidden", false, false);
+    expect(document.body.textContent).toBe("Hidden");
+    await publish(0, "Ready");
+    await act(async () => document.querySelector("button")!.click());
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ id: "action", statusSubscriptionId: "subscription-0" }), expect.anything());
+    await change("hidden");
+    expect(signals[0]!.aborted).toBe(true);
+    expect(document.body.textContent).toBe("");
+    await change("visible");
+    await publish(1, "Fresh");
+    await publish(0, "Late");
+    expect(document.body.textContent).toBe("LiveDetailsFresh");
+    await render(2n);
+    expect(signals[1]!.aborted).toBe(true);
+    await publish(1, "Stale");
+    expect(document.body.textContent).toBe("");
+    await publish(2, "Replacement");
+    expect(document.body.textContent).toBe("LiveDetailsReplacement");
+    await render(2n, false);
+    await publish(2, "Closed");
+    expect(document.body.textContent).toBe("");
+  } finally { visibility.mockRestore(); }
 });
 
 it("offers only explicit plugin choices and invokes the displayed item on the verified original task", async () => {

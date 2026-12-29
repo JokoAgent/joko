@@ -15,6 +15,8 @@ import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { ExtensionCatalogManager } from "./extension-catalog.js";
+import { ExtensionStatusSubscriptions, type StatusWatch } from "./extension-status-subscriptions.js";
+import { statusWatchControls } from "./extension-remote-status.js";
 import { resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
 import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { ExtensionSourceDescriptor } from "./extension-source-manager.js";
@@ -349,7 +351,10 @@ it("derives the paired status controller from the authenticated connection and f
     ], contributions: [
       { id: "run", title: "Check", position: "statusbar", kind: "button", remoteSessions: true, tool: "check" },
       { id: "details", title: "Details", position: "statusbar.trailing", kind: "button", remoteSessions: true, view: "info", presentation: "popover" },
-      { id: "only-here", title: "Local", position: "statusbar", kind: "button", tool: "check" }
+      { id: "only-here", title: "Local", position: "statusbar", kind: "button", tool: "check" },
+      { id: "progress", title: "Progress", position: "statusbar", kind: "status", remoteSessions: true, liveStatus: true },
+      { id: "info-live", title: "Status", position: "statusbar.trailing", kind: "button", remoteSessions: true, liveStatus: true,
+        view: "info", presentation: "popover" }
     ] });
     const installed = resource({ kind: "package", packageIdentity: "test-status",
       resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime, hostUi }] });
@@ -358,7 +363,7 @@ it("derives the paired status controller from the authenticated connection and f
       entry = catalog.beginSetup(entry.id, entry.revision);
       const attemptId = entry.setup.attemptId!;
       for (const fieldId of [contract.EXTENSION_HOST_UI_PERMISSION, contract.EXTENSION_COMPOSER_DRAFT_PERMISSION,
-        ...(paired ? [contract.EXTENSION_REMOTE_STATUS_PERMISSION] : [])])
+        ...(paired ? [contract.EXTENSION_REMOTE_STATUS_PERMISSION, contract.EXTENSION_LIVE_STATUS_PERMISSION] : [])])
         entry = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId, value: true, expectedRevision: entry.revision });
       entry = catalog.completeSetup(entry.id, attemptId, entry.revision);
     };
@@ -368,9 +373,14 @@ it("derives the paired status controller from the authenticated connection and f
       return { id: "surface", extensionId: entry.id, endpoint: "/page", expiresAt: NOW + 1000, authority: input.authority };
     });
     const invoked = vi.fn();
+    const statuses = new ExtensionStatusSubscriptions(text => text), demand = vi.fn();
+    const observeStatus = (input: StatusWatch) => {
+      const read = () => statusWatchControls(store, catalog.get(input.extensionId), input);
+      return statuses.observe(input, "sandbox", read(), new AbortController().signal, read, demand);
+    };
     const application = { config: { publicOrigin: "https://orchestrator.example.test" }, store, adapters: [],
       sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store), extensionProjects: new ExtensionProjectPolicies(store),
-      extensionMainViews: { open }, extensionHostActions: { hostAction: async (action: ExtensionHostAction) => {
+      extensionMainViews: { open }, extensionHostActions: { statuses, observeStatus, hostAction: async (action: ExtensionHostAction) => {
         const selected = resolveHostAction(action, catalog.get(action.extensionId), store);
         invoked(selected.tool, action.remoteStatus);
       } }, piResources: { list: () => [installed], get: () => installed }
@@ -380,7 +390,8 @@ it("derives the paired status controller from the authenticated connection and f
     grant(false);
     expect((await read()).map(control => control.remoteSessions)).toEqual([false, false, false]);
     grant(true);
-    expect((await read()).map(control => control.remoteSessions)).toEqual([true, true, false]);
+    expect((await read()).map(control => control.remoteSessions)).toEqual([true, true, false, true, true]);
+    expect((await read()).filter(control => control.liveStatus).map(control => control.contributionId)).toEqual(["progress", "info-live"]);
     const request = { sessionId: "task", extensionId: entry.id, expectedSessionGeneration: 1n, expectedRevision: { value: entry.revision },
       placement: { case: "contributionId" as const, value: "run" }, remoteStatus: { targetDeviceId: device.id,
         targetDeviceRevision: device.revision, relationRevision: relation.revision } };
@@ -396,6 +407,27 @@ it("derives the paired status controller from the authenticated connection and f
     await expect(extensions.openExtensionHostUi(popup, auth)).resolves.toMatchObject({ surface: { taskSessionId: "task", draftEnabled: false } });
     expect(open).toHaveBeenCalledOnce();
     expect(recheck).not.toThrow();
+    const livePopup = { ...popup, placement: { ...popup.placement, value: "info-live" } };
+    await expect(extensions.openExtensionHostUi(livePopup, auth)).rejects.toThrow();
+    const abort = new AbortController();
+    const feed = extensions.observeExtensionStatus(request, { ...auth, signal: abort.signal })[Symbol.asyncIterator]();
+    try {
+      const initial = await feed.next();
+      if (initial.done) throw new Error("Missing status");
+      const statusSubscriptionId = initial.value.subscriptionId;
+      const target = { subscriptionId: statusSubscriptionId, sessionId: request.sessionId, deviceId: device.id };
+      expect(demand).toHaveBeenCalledWith([{ ...target, id: "progress" }, { ...target, id: "info-live" }]);
+      await expect(extensions.openExtensionHostUi({ ...livePopup, statusSubscriptionId }, other)).rejects.toThrow();
+      await expect(extensions.openExtensionHostUi({ ...livePopup, statusSubscriptionId }, auth)).resolves.toMatchObject({ surface: { taskSessionId: "task" } });
+      expect(recheck).not.toThrow();
+      expect(statuses.publish("sandbox", { type: "host-status", updates: [
+        { id: "progress", target, state: { title: "Ready" } }, { id: "info-live", target, state: { disabled: true } }
+      ] })).toEqual({ ok: true, observed: [true, true] });
+      expect((await feed.next()).value).toMatchObject({ controls: [{ title: "Ready" }, { disabled: true }] });
+      expect(recheck).toThrow();
+      await expect(extensions.openExtensionHostUi({ ...livePopup, statusSubscriptionId }, auth)).rejects.toThrow();
+      await extensions.openExtensionHostUi(popup, auth);
+    } finally { abort.abort(); await feed.return?.(); }
     store.setDeviceControlRelation({ controllerDeviceId: "original", targetDeviceId: device.id, inboundAllowed: false });
     expect(recheck).toThrow();
   } finally { await host.dispose(); store.close(); }

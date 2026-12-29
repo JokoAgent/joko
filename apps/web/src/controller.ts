@@ -6228,6 +6228,15 @@ export function useAppController(): AppController {
       if (catalogGateway() !== gateway) throw new Error("The plugin connection changed.");
       return result;
     },
+    observeExtensionStatus: async function* (input, signal) {
+      const gateway = catalogGateway();
+      if (!gateway.observeExtensionStatus) throw new Error("Live plugin status is unavailable.");
+      for await (const response of gateway.observeExtensionStatus(input, signal)) {
+        signal.throwIfAborted();
+        if (catalogGateway() !== gateway) throw new Error("The plugin connection changed.");
+        yield response;
+      }
+    },
     runExtensionHostUi: async (input, signal) => {
       const gateway = catalogGateway();
       if (!gateway.runExtensionHostUi) throw new Error("Plugin controls are unavailable.");

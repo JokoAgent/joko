@@ -3050,7 +3050,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         return;
       }
     }}>
-      <ExtensionHostUiScope controller={controller} session={session} t={t} enabled={!reviewReadOnly && !guest && !session.pairedWorkerOrigin
+      <ExtensionHostUiScope statusBar controller={controller} session={session} t={t} enabled={!reviewReadOnly && !guest && !session.pairedWorkerOrigin
         && !session.derivationOrigin?.sideChat && !currentShareSelection && presentation === "standard"}>
       {presentation !== "filesRail" && <PartnerConversationHeader session={session} navigationOpen={navigationOpen} onOpenNavigation={onOpenNavigation} t={t}><header className="session-header">
         <div className="session-header__leading">

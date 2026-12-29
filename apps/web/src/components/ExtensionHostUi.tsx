@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { SelectedReply } from "./SelectionQuoteButton.js";
 import type { ExtensionHostUiPosition, ExtensionRemoteStatusOwner, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
+import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, ExtensionLiveStatusView, SessionView } from "../model.js";
 import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
 import { ExtensionHostSettings } from "./ExtensionHostSettings.js";
 import { ExtensionMessageActions, ExtensionReplyContext, useReplyActions } from "./ExtensionMessageActions.js";
@@ -19,6 +19,7 @@ type Selection = {
   readonly extensionId: string;
   readonly revision: bigint;
   readonly contributionId: string;
+  readonly statusSubscriptionId?: string;
   readonly document: Document;
   readonly presentation?: ExtensionHostPresentation;
   readonly selectedText?: string;
@@ -95,10 +96,72 @@ function pairedStatus(controller: AppController, session?: SessionView): Extensi
     targetDeviceRevision: device.revision.toString(), relationRevision: relation.revision.toString() };
 }
 
-export function ExtensionHostUiScope({ controller, session, enabled = true, t, children }: {
+// Only the pane mounting both status slots consumes updates. Sidebar scopes
+// may share the same task but must not keep the task visible to a plugin.
+function useLiveStatus(controller: AppController, owner: string, session: SessionView | undefined,
+  remoteStatus: ExtensionRemoteStatusOwner | undefined, entries: readonly CatalogItem[]) {
+  const watches = session && controller.observeExtensionStatus ? entries.flatMap(({ id, revision, hostUi }) => {
+    const ids = hostUi.contributions.filter(item => item.liveStatus).map(item => item.contributionId);
+    return ids.length ? [{ input: { extensionId: id, revision, sessionId: session.id, generation: session.generation, remoteStatus }, ids }] : [];
+  }) : [];
+  const key = watches.length ? JSON.stringify([owner, watches.map(({ input, ids }) =>
+    [input.extensionId, input.revision.toString(), ids])]) : undefined;
+  const source = useRef({ controller, watches });
+  source.current = { controller, watches };
+  const [updates, setUpdates] = useState<{ key: string; results: ReadonlyMap<string, ExtensionLiveStatusView> }>();
+  useEffect(() => {
+    if (!key) { setUpdates(undefined); return; }
+    let active: AbortController | undefined;
+    const refresh = () => {
+      active?.abort();
+      setUpdates(undefined);
+      if (document.visibilityState === "hidden") return;
+      const { signal } = active = new AbortController();
+      const { watches, controller } = source.current;
+      for (const { input, ids } of watches) {
+        const publish = (next?: ExtensionLiveStatusView) => {
+          if (signal.aborted) return;
+          setUpdates(previous => {
+            const results = new Map(previous?.key === key ? previous.results : undefined);
+            if (next) results.set(input.extensionId, next);
+            else results.delete(input.extensionId);
+            return { key, results };
+          });
+        };
+        void (async () => {
+          try {
+            for await (const response of controller.observeExtensionStatus!(input, signal)) {
+              if (signal.aborted || response.controls.length !== ids.length
+                || !ids.every(id => response.controls.some(item => item.contributionId === id))) return;
+              publish(response);
+            }
+          } catch { /* An expired lease hides its live controls until a new subscription. */ }
+          finally { publish(); }
+        })();
+      }
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => { document.removeEventListener("visibilitychange", refresh); active?.abort(); };
+  }, [key]);
+  return entries.map(entry => {
+    if (!entry.hostUi.contributions.some(item => item.liveStatus)) return entry;
+    const result = updates && updates.key === key ? updates.results.get(entry.id) : undefined;
+    const contributions = entry.hostUi.contributions.flatMap(item => {
+      if (!item.liveStatus) return [item];
+      const update = result?.controls.find(control => control.contributionId === item.contributionId);
+      return result && update?.visible ? [{ ...item, title: update.title ?? item.title, disabled: update.disabled,
+        statusSubscriptionId: result.subscriptionId }] : [];
+    });
+    return { ...entry, hostUi: { ...entry.hostUi, contributions } };
+  });
+}
+
+export function ExtensionHostUiScope({ controller, session, enabled = true, statusBar, t, children }: {
   readonly controller: AppController;
   readonly session?: SessionView;
   readonly enabled?: boolean;
+  readonly statusBar?: boolean;
   readonly t: Translator;
   readonly children: ReactNode;
 }) {
@@ -133,16 +196,18 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   // Retire selection and in-flight reads on the same render that changes ownership.
   const candidates = !active ? [] : sessionId === undefined ? snapshot.extensions : verified?.owner === owner ? verified.entries : [];
   const approved = candidates.filter(approvedHostUi);
-  const entries: readonly CatalogItem[] = !remoteStatus ? approved : approved.flatMap(entry => {
+  const eligible: readonly CatalogItem[] = !remoteStatus ? approved : approved.flatMap(entry => {
     const contributions = entry.hostUi.contributions.filter(item => item.remoteSessions
       && (item.position === "statusbar" || item.position === "statusbar.trailing")
       && !item.dynamicItems && !item.options && !item.inline && !item.messageAccess);
     return contributions.length ? [{ ...entry, hostUi: { contributions } }] : [];
   });
+  const entries = useLiveStatus(controller, owner, statusBar ? session : undefined, remoteStatus, eligible);
   const review = sessionId === undefined || remoteStatus ? undefined : candidates.find(needsExtensionControlReview);
   const selectedExtension = selected?.owner === owner
     ? entries.find(entry => entry.id === selected.extensionId && entry.revision === selected.revision) : undefined;
-  const choice = selectedExtension?.hostUi.contributions.find(item => item.contributionId === selected?.contributionId);
+  const choice = selectedExtension?.hostUi.contributions.find(item => item.contributionId === selected?.contributionId
+    && !item.disabled && item.statusSubscriptionId === selected.statusSubscriptionId);
   const selection = choice && selectedExtension ? selected : undefined;
   // Keep the action on the task, not the transient text toolbar. Scrolling
   // may dismiss the toolbar during a permission prompt or a slow invocation.
@@ -183,9 +248,9 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   };
   const close = () => select(undefined);
   useEffect(() => {
-    if (!active || selected && selected.owner !== owner) select(undefined);
+    if (!active || selected && !selection) select(undefined);
     if (!active || failure && failure.owner !== owner) setFailure(undefined);
-  }, [active, owner, selected, failure]);
+  }, [active, owner, selected, selection, failure]);
   return <HostUiContext.Provider value={{ controller, owner, session, entries, review, remoteStatus, selected: selection, select, pending, duringTool,
     selecting, runSelection }}>
     {children}
@@ -197,7 +262,8 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
       closeLabel={t("common.close")} size="large">
       <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session} ownerDocument={selection.document}
         presentation={selection.presentation} selectedText={selection.selectedText}
-        placement={{ kind: "contribution", id: selection.contributionId, ...(remoteStatus && { remoteStatus }) }} dismiss={close} t={t} />
+        placement={{ kind: "contribution", id: selection.contributionId, ...(remoteStatus && { remoteStatus }),
+          ...(choice.statusSubscriptionId && { statusSubscriptionId: choice.statusSubscriptionId }) }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
 }
@@ -367,10 +433,11 @@ export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir 
   const activation = (extension: CatalogItem, item: Contribution, open: boolean, document: Document) => {
     onInvoke?.();
     select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId, document,
+      statusSubscriptionId: item.statusSubscriptionId,
       ...(position === "workdir.menu" && item.taskScoped && extension.hostUi.contextEnabled && workingDir ? { presentation: { workingDir } } : {}) });
   };
   const tool = (extension: CatalogItem, item: Contribution) => session && controller.runExtensionHostUi &&
-    <ToolControl key={JSON.stringify([owner, extension.id, item.contributionId])} controller={controller} t={t}
+    <ToolControl key={JSON.stringify([owner, extension.id, item.contributionId, item.statusSubscriptionId])} controller={controller} t={t}
       extension={extension} item={item} session={session} onInvoke={onInvoke} />;
   if (position === "session.menu" || position === "message.menu" || position === "workdir.menu") return <>
     {controls.map(({ extension, item }) => item.invokesTool ? tool(extension, item) : <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
@@ -385,7 +452,7 @@ export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir 
         if (item.invokesTool) return tool(extension, item);
         const open = selectedControl?.extension.id === extension.id && selectedControl.item.contributionId === item.contributionId;
         const inline = opensInline(item);
-        return <Button key={key} tone="ghost" type="button" title={extension.name}
+        return <Button key={key} tone="ghost" type="button" title={extension.name} disabled={item.disabled}
           aria-expanded={inline ? open : undefined} aria-haspopup={inline ? undefined : "dialog"}
           onClick={event => activation(extension, item, open, event.currentTarget.ownerDocument)}>
           <ControlTitle item={item} />
@@ -435,13 +502,14 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
   }, [busy, extensionId, generation, id, item.dynamicItems, revision, sessionId]);
   const invoke = async (value?: string, ownerDocument = document) => {
     const hidden = () => ownerDocument.visibilityState === "hidden";
-    if (running.current || !controller.runExtensionHostUi || !scope || hidden()) return;
+    if (running.current || item.disabled || !controller.runExtensionHostUi || !scope || hidden()) return;
     const abort = new AbortController();
     running.current = abort; setBusy(true); setError(false);
     try {
       const message = reply && await reply.begin(key, item.messageAccess === "transform", abort);
       if (abort.signal.aborted || item.messageAccess && (!message || hidden())) return;
       const request = { extensionId, revision, sessionId, generation, id, kind: "contribution" as const, value,
+        ...(item.statusSubscriptionId && { statusSubscriptionId: item.statusSubscriptionId }),
         ...(scope.remoteStatus && { remoteStatus: scope.remoteStatus }),
         selectionToken: choices?.selectionToken, ...(message && { message }) };
       let response = await scope.duringTool(extensionId, revision, () => controller.runExtensionHostUi!(request, abort.signal));
@@ -471,7 +539,7 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
       </select>
       : item.position.endsWith(".menu") ? <button type="button" role="menuitem" title={extension.name}
         disabled={busy} onClick={() => { void invoke(); }}>{item.title}</button>
-      : <Button type="button" tone="ghost" title={item.iconOnly ? item.title : extension.name} disabled={busy}
+      : <Button type="button" tone="ghost" title={item.iconOnly ? item.title : extension.name} disabled={busy || item.disabled}
         onClick={event => { void invoke(undefined, event.currentTarget.ownerDocument); }}><ControlTitle item={item} /></Button>}
     {error && <span role="alert">{t("extensions.hostUi.actionFailed")}</span>}
   </>;

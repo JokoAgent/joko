@@ -159,6 +159,38 @@ retries an unknown delivery. The plugin owns persistence, merge rules and
 business idempotency. Neither side receives file access, task history, model
 execution, another plugin's Library or the other device's credentials.
 
+## Live task status
+
+Declare `hostUi` next to `runtime` in the same manifest binding.
+
+```js
+{ contributions: [{ id: "progress", kind: "status", title: "Progress",
+  position: "statusbar", liveStatus: true }] }
+```
+
+With controls and live status approved, the runtime receives a complete list
+of visible consumers. Replace the previous list each time and stop updates for
+consumers that disappear. Keep each target intact, including its subscription
+ID and any device ID. Publish only public labels of up to 200 characters.
+
+```js
+joko.onHostMessage(async message => {
+  if (message.type !== "ui-consumers") return
+  const updates = message.consumers
+    .filter(item => item.id === "progress")
+    .map(({ id, ...target }) => ({ id, target, state: { title: "Ready" } }))
+  if (updates.length) await joko.hostUi.publishStatus(updates)
+})
+```
+
+Each update replaces the named control's state. Missing fields restore the
+declared title, visibility and enabled state. Use `visible: false` to hide or
+`disabled: true` to disable a button. Both `statusbar` and `statusbar.trailing`
+support a status label, a declared tool button or a task popover button.
+Paired tasks also require `remoteSessions: true` on that control,
+`capabilities: ["history"]` in `hostUi` and separate paired status approval.
+Status updates grant no access to the task transcript.
+
 ## Private runtime storage and locale
 
 The resident page may GET `/kv` for its plugin-scoped JSON object and PUT `/kv`

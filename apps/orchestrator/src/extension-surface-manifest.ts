@@ -53,6 +53,7 @@ export interface ExtensionHostUiContribution {
   readonly kind?: "status" | "select" | "button";
   readonly presentation?: "popover";
   readonly remoteSessions?: true;
+  readonly liveStatus?: true;
   readonly view?: string;
   readonly tool?: string;
   readonly arguments?: Readonly<Record<string, unknown>>;
@@ -339,6 +340,8 @@ export function parseExtensionSurfaceManifest(
     const runtime = rawRuntime === undefined ? undefined : parseExtensionRuntime({ ...rawRuntime, ...(binding.form ? { form: true } : {}) }, taskView !== undefined);
     if (hostUi && !hostUi.contributions.length && !hostUi.commands?.length && !hostUi.settings?.length && !hostUi.composerPet && !runtime?.tasks)
       throw new Error("Independent plugin task pages require task management.");
+    if (!runtime && hostUi?.contributions.some(item => item.liveStatus))
+      throw new Error("Live status controls require a runtime on the same inspected extension.");
     for (const action of [...hostUi?.commands ?? [], ...hostUi?.contributions ?? []]) {
       if (action.tool && (!runtime?.tools.some(tool => tool.name === action.tool) || !hostActionVisible(runtime, action.tool)))
         throw new Error("Extension host actions require a tool declared on the same inspected extension.");
@@ -747,12 +750,16 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept", "messageAccess", "icon", "iconOnly", "remoteSessions", "presentation"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept", "messageAccess", "icon", "iconOnly", "remoteSessions", "presentation", "liveStatus"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
     const body = item.position === "message.body" || item.position === "tool.body";
     const remote = item.remoteSessions === true;
+    if (item.liveStatus !== undefined && (typeof item.liveStatus !== "boolean" || item.liveStatus && (
+      item.position !== "statusbar" && item.position !== "statusbar.trailing" || item.visible === false
+      || item.kind !== "button" && item.kind !== "status" || item.dynamicItems || item.options !== undefined || item.inline !== undefined)))
+      throw new Error("Live controls must be declared status bar items or buttons.");
     if (item.remoteSessions !== undefined && typeof item.remoteSessions !== "boolean"
       || item.presentation !== undefined && (!remote || item.presentation !== "popover" || item.view === undefined)
       || remote && (!Array.isArray(raw.capabilities) || !raw.capabilities.includes("history")
@@ -799,6 +806,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         || typeof icon !== "string" || icon.length > 64 || !icon.trim() || FORBIDDEN_TEXT.test(icon)))
       throw new Error("Invalid message action icon.");
     const selection = { ...(item.match === undefined ? {} : { match }), ...(icon === undefined ? {} : { icon }),
+      ...(item.liveStatus === true && { liveStatus: true as const, ...(item.kind === "button" && { kind: "button" as const }) }),
       ...(remote && { remoteSessions: true as const, ...(item.kind === "button" && { kind: "button" as const }),
         ...(item.presentation === "popover" && { presentation: "popover" as const }) }),
       ...(iconOnly === true && { iconOnly: true as const }) };

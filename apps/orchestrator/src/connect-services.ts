@@ -6330,7 +6330,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         connectionId: connection.id, assertCurrent, signal: context.signal,
         ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken,
           ...(request.remoteStatus && { remoteStatus: remoteStatusOwner(connection.deviceId, request.remoteStatus) }),
-          selectedText: request.selectedText, message: request.message } : { list: true })
+          selectedText: request.selectedText, message: request.message, statusSubscriptionId: request.statusSubscriptionId } : { list: true })
       });
       assertCurrent();
       return result;
@@ -6648,6 +6648,30 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (!result || !("selectionToken" in result)) throw new ConnectError("The plugin list is unavailable.", Code.FailedPrecondition);
       return result;
     },
+    observeExtensionStatus: async function* (request, context) {
+      const connection = authenticate(context);
+      const runtime = dependencies.extensionHostActions;
+      if (!runtime?.observeStatus) throw new ConnectError("Live plugin status is unavailable.", Code.Unimplemented);
+      const sessionId = nonBlankRequest(request.sessionId, "session_id");
+      const extensionId = nonBlankRequest(request.extensionId, "extension_id");
+      const revision = fromProtoRevision(request.expectedRevision, "observe_extension_status.expected_revision");
+      const revoked = new AbortController();
+      const unsubscribe = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+      const signal = AbortSignal.any([context.signal, revoked.signal]);
+      const assertCurrent = () => { signal.throwIfAborted(); dependencies.connections.fence(connection); };
+      try {
+        assertCurrent();
+        for await (const status of runtime.observeStatus({ connectionId: connection.id, signal, assertCurrent,
+          sessionId, generation: request.expectedSessionGeneration, extensionId, revision,
+          ...(request.remoteStatus && { remoteStatus: remoteStatusOwner(connection.deviceId, request.remoteStatus) }) })) {
+          assertCurrent();
+          yield status;
+        }
+      } catch {
+        assertCurrent();
+        throw new ConnectError("The original plugin status changed.", Code.FailedPrecondition);
+      } finally { unsubscribe(); }
+    },
     invokeExtensionHostUi: async (request, context) => {
       const result = await hostAction(request, context);
       return { completed: true, ...(result && "message" in result ? { message: result.message } : {}) };
@@ -6710,6 +6734,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
           throw invalidArgument("A paired status button needs its original task.");
         placement = { ...placement, remoteStatus: remoteStatusOwner(connection.deviceId, request.remoteStatus) };
       }
+      if (request.statusSubscriptionId !== undefined) {
+        if (!sessionId || placement.kind !== "contribution" || !request.statusSubscriptionId || request.messageView || request.selectedText !== undefined)
+          throw invalidArgument("A live status button needs its original task.");
+        placement = { ...placement, statusSubscriptionId: request.statusSubscriptionId, statusConnectionId: connection.id };
+      }
       if (request.messageView) {
         const { target, token, viewId } = request.messageView;
         if (placement.kind !== "contribution" || !target || !sessionId || !request.expectedRevision
@@ -6724,7 +6753,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         fromProtoRevision(request.expectedRevision, "open_extension_host_ui.expected_revision"), false, undefined, sessionId, placement);
       const generation = authority.hostUi?.taskGeneration;
       const expected = request.expectedSessionGeneration;
-      const needsGeneration = !!authority.hostUi?.acceptsSelection || !!request.remoteStatus || placement.kind === "command" && sessionId !== undefined;
+      const needsGeneration = !!authority.hostUi?.acceptsSelection || !!request.remoteStatus || !!request.statusSubscriptionId
+        || placement.kind === "command" && sessionId !== undefined;
       if (authority.hostUi?.acceptsSelection ? !contract.isExtensionSelectedText(request.selectedText) : request.selectedText !== undefined) {
         throw invalidArgument("The selected text does not match the plugin view.");
       }
@@ -14670,6 +14700,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
   const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
   const contributions = controls ? hostUi.contributions.filter(item => (item.visible !== false || item.dynamicItems)
+    && (!item.liveStatus || allowed(contract.EXTENSION_LIVE_STATUS_PERMISSION))
     && (!item.messageAccess || allowed(contract.extensionMessagePermission(item.messageAccess)))
     && (item.position !== "message.selection" || allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION))
     && (item.position !== "composer.completion" || allowed(contract.EXTENSION_COMPOSER_COMPLETION_PERMISSION))
@@ -14680,6 +14711,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
       ? contract.ExtensionMessageAccess.READ : contract.ExtensionMessageAccess.UNSPECIFIED,
     icon: item.icon, iconOnly: !!item.iconOnly,
     remoteSessions: !!item.remoteSessions && !!hostUi.capabilities?.includes("history") && allowed(contract.EXTENSION_REMOTE_STATUS_PERMISSION),
+    liveStatus: !!item.liveStatus,
     invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
     trigger: item.trigger, acceptExtensions: [...item.accept?.extensions ?? []], acceptMimeTypes: [...item.accept?.mimeTypes ?? []],
     matchRoles: [...item.match?.roles ?? []], matchTools: [...item.match?.tools ?? []], matchPlugins: [...item.match?.plugins ?? []],
@@ -14974,6 +15006,14 @@ function requireExtensionMainViewAuthority(
     throw new ConnectError("Extension main view is not ready.", Code.FailedPrecondition);
   }
   const remoteStatus = hostPlacement?.kind === "contribution" ? hostPlacement.remoteStatus : undefined;
+  if (hostPlacement?.kind === "contribution" && (control?.liveStatus || hostPlacement.statusSubscriptionId)) {
+    const subscriptions = dependencies.extensionHostActions?.statuses;
+    if (!subscriptions || !control?.liveStatus || !taskSessionId || !hostPlacement.statusConnectionId)
+      throw new ConnectError("The original status control is unavailable.", Code.PermissionDenied);
+    try { subscriptions.requireEnabled(hostPlacement.statusSubscriptionId, hostPlacement.statusConnectionId,
+      extensionId, taskSessionId, control.id, remoteStatus); }
+    catch { throw new ConnectError("The original status control changed.", Code.PermissionDenied); }
+  }
   const task = taskSessionId === undefined ? undefined : extensionControlSession(dependencies.store, taskSessionId, extension, control, remoteStatus);
   if (hostPlacement?.kind === "contribution" && hostPlacement.messageView) {
     if (!task || task.worktree?.checkoutPending || !dependencies.store.getTarget(task.targetId).descriptor.trusted

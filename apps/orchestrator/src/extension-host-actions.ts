@@ -20,6 +20,7 @@ export interface ExtensionHostAction {
   readonly selectedText?: string;
   readonly message?: import("@joko/contracts").ExtensionMessageInput;
   readonly remoteStatus?: import("@joko/contracts").ExtensionRemoteStatusOwner;
+  readonly statusSubscriptionId?: string;
 }
 
 export interface ExtensionHostItems {

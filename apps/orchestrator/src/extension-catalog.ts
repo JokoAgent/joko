@@ -2,7 +2,7 @@ import { extensionListing } from "./extension-listing.js";
 import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-model.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { EXTENSION_MESSAGE_ACCESS, extensionMessagePermission } from "@joko/contracts";
+import { EXTENSION_MESSAGE_ACCESS, EXTENSION_LIVE_STATUS_PERMISSION, extensionMessagePermission } from "@joko/contracts";
 
 import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_APPEARANCE_FIELDS, extensionAppearancePermission, EXTENSION_COMPOSER_DRAFT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION, EXTENSION_REMOTE_STATUS_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
@@ -904,7 +904,7 @@ export class ExtensionCatalogManager {
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
-            || permission.id === CARD_PREVIEW_SETUP.id || permission.id === EXTENSION_REMOTE_STATUS_PERMISSION
+            || permission.id === CARD_PREVIEW_SETUP.id || permission.id === EXTENSION_REMOTE_STATUS_PERMISSION || permission.id === EXTENSION_LIVE_STATUS_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -1052,9 +1052,14 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
         : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false
     }] : []),
+    ...(hostUi.contributions.some(item => item.liveStatus) ? [{
+      id: EXTENSION_LIVE_STATUS_PERMISSION, label: "Live status · 实时状态",
+      description: "While the status bar is visible, share this task ID and any separately approved paired device ID with the plugin. · 状态栏可见时，允许插件读取任务标识及另行批准的配对设备标识。",
+      kind: "confirmation" as const, required: false
+    }] : []),
     ...(hostUi.contributions.some(item => item.remoteSessions) ? [{
       id: EXTENSION_REMOTE_STATUS_PERMISSION, label: "Paired task status · 配对任务状态",
-      description: "When you use a status bar control on a paired task, share its task and device IDs with this plugin. · 点击配对任务的状态栏控件时，允许插件读取该任务和目标设备的标识。",
+      description: "Share task and device IDs when using a paired task control or its separately approved live status. · 使用配对任务控件或另行批准的实时状态时，允许插件读取任务和设备标识。",
       kind: "confirmation" as const, required: false
     }] : []),
     ...EXTENSION_MESSAGE_ACCESS.filter(access => hostUi.contributions.some(control => control.messageAccess === access))

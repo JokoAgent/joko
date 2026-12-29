@@ -704,7 +704,7 @@ export interface OrchestratorApplication {
   readonly extensionForms?: ExtensionFormHost;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionCards?: ExtensionCardsManager;
-  readonly extensionHostActions?: Pick<ExtensionCardRuntime, "hostAction">;
+  readonly extensionHostActions?: Pick<ExtensionCardRuntime, "hostAction"> & Partial<Pick<ExtensionCardRuntime, "observeStatus" | "statuses">>;
   readonly extensionMessageHooks?: Pick<ExtensionCardRuntime, "hasMessageHook" | "screenMessage" | "publishSessionLifecycle">;
   readonly memorySearchProviders?: ExtensionCardRuntime["memorySearch"];
   readonly extensionNetwork?: ExtensionNetworkSettings;

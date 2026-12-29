@@ -4855,6 +4855,9 @@ export interface ExtensionHostUiView {
     readonly title: string;
     readonly position: ExtensionHostUiPosition;
     readonly remoteSessions?: true;
+    readonly liveStatus?: true;
+    readonly disabled?: boolean;
+    readonly statusSubscriptionId?: string;
     readonly messageAccess?: import("@joko/contracts").ExtensionMessagePermission;
     readonly icon?: string;
     readonly iconOnly?: true;
@@ -4906,12 +4909,18 @@ export interface ExtensionComposerResponse {
 }
 export interface ExtensionHostUiActionView {
   readonly remoteStatus?: import("@joko/contracts").ExtensionRemoteStatusOwner;
+  readonly statusSubscriptionId?: string;
   readonly extensionId: string; readonly revision: bigint;
   readonly sessionId: string; readonly generation: bigint;
   readonly kind: "command" | "contribution"; readonly id: string;
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
   readonly selectedText?: string;
   readonly message?: import("@joko/contracts").ExtensionMessageInput;
+}
+export type ExtensionStatusOwner = Pick<ExtensionHostUiActionView, "extensionId" | "revision" | "sessionId" | "generation" | "remoteStatus">;
+export interface ExtensionLiveStatusView {
+  readonly subscriptionId: string;
+  readonly controls: readonly { readonly contributionId: string; readonly title?: string; readonly visible: boolean; readonly disabled: boolean }[];
 }
 
 export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
@@ -7556,6 +7565,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   callExtensionComposer?(input: ExtensionComposerRequest, signal: AbortSignal): Promise<ExtensionComposerResponse>;
+  observeExtensionStatus?(input: ExtensionStatusOwner, signal: AbortSignal): AsyncIterable<ExtensionLiveStatusView>;
   runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string }
     | { message: import("@joko/contracts").ExtensionMessageDisplay } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,

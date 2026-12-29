@@ -25,6 +25,13 @@ describe("Extension surface manifest", () => {
     const approved = inspect(slots)[0]!.hostUi!;
     expect(approved.contributions.filter(item => item.remoteSessions)).toHaveLength(3);
     expect(parseExtensionHostUi(approved)).toEqual(approved);
+    const live = inspect({ ...slots, contributions: [remote, popup, status,
+      { ...remote, id: "local", remoteSessions: false }].map(item => ({ ...item, liveStatus: true })) })[0]!.hostUi!;
+    expect(parseExtensionHostUi(live)).toEqual(live);
+    expect(live.contributions.every(item => item.liveStatus)).toBe(true);
+    for (const invalid of [{ ...remote, liveStatus: 1 }, { ...dynamic, kind: "button", liveStatus: true },
+      { ...status, liveStatus: true, position: "message.menu" }, { ...remote, liveStatus: true, visible: false }])
+      expect(() => inspect({ ...slots, contributions: [invalid] })).toThrow();
     expect(() => inspect({ ...slots, capabilities: ["draft"] })).toThrow();
     for (const invalid of [{ ...remote, kind: undefined }, { ...remote, position: "composer.header" }, { ...remote, dynamicItems: true },
       { ...remote, tool: "unknown" }, { ...popup, presentation: undefined }, { ...popup, presentation: "dialog" },

@@ -13,7 +13,7 @@ import { ExtensionMainViewManager } from "../extension-main-view-manager.js";
 import type { ExtensionCatalogDescriptor } from "../extension-catalog.js";
 import type { PiInstalledPackageLease, PiResourceDescriptor } from "../resource-manager.js";
 import type { BridgeToolProvider } from "../mcp-router.js";
-import { parseExtensionRuntime, type ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
+import { parseExtensionHostUi, parseExtensionRuntime, type ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
 import { launchExtensionBrowser } from "../extension-browser.js";
 import { AppConnection } from "../mcp-apps/connection.js";
 import { ExtensionCardRuntime, validateExtensionEnvelope, validateExtensionRuntimeRequest } from "./runtime.js";
@@ -144,14 +144,18 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     card: { externalLinks: true, mobilePreview: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
   const residentDeclaration = parseExtensionRuntime({ html: declaration.html, tools: [] }, true);
+  const hostUi = parseExtensionHostUi({ contributions: [
+    { id: "current", kind: "status", title: "Progress", position: "statusbar", liveStatus: true }
+  ] });
   const extension = (extensionId = id) => ({ id: extensionId, revision: 1n, name: extensionId === id ? "Fixture mail" : "Alternate mail", installed: true,
-    permissions: [{ id: "runtime-card-preview", granted: true }],
+    permissions: ["runtime-card-preview", "extension-host-ui", "extension-host-ui-live-status"].map(id => ({ id, granted: true })),
+    hostUi: { ...hostUi, extensionEntry: "extensions/main.js" },
     enabled: extensionId === id ? enabled : alternateEnabled,
     owner: { kind: "resource", resourceId: extensionId === id ? "resource" : "alternate-resource", resourceVersion: 1n, discoveredRevision: revision },
     setup: { state: "not_required" }, runtime: { ...(extensionId === alternateId && residentTaskViewOnly ? residentDeclaration : declaration), extensionEntry: "extensions/main.js" },
     taskView: { ...taskView, extensionEntry: "extensions/main.js" } } as unknown as ExtensionCatalogDescriptor);
   const resource = { id: "resource", kind: "package", scope: "managed", state: "installed", enabled: true, backendId: "runtime", versionNumber: 1n,
-    discoveredRevision: revision, packageIdentity: "@sample/mail", version: "1.0.0", resourceDetails: [{ kind: "extension", entryPath: "extensions/main.js", runtime: declaration, taskView }] } as unknown as PiResourceDescriptor;
+    discoveredRevision: revision, packageIdentity: "@sample/mail", version: "1.0.0", resourceDetails: [{ kind: "extension", entryPath: "extensions/main.js", runtime: declaration, taskView, hostUi }] } as unknown as PiResourceDescriptor;
   const alternate = { ...resource, id: "alternate-resource", packageIdentity: "@sample/alternate-mail" };
   const resident = { ...alternate, resourceDetails: [{ ...alternate.resourceDetails[0]!, runtime: residentDeclaration }] };
   const getResource = (resourceId: string) => resourceId === resource.id ? resource : residentTaskViewOnly ? resident : alternate;
@@ -162,7 +166,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
       const installedResource = getResource(resourceId);
       const { form, ...manifestRuntime } = installedResource.resourceDetails[0]!.runtime!;
       await writeFile(join(destination, "package.json"), JSON.stringify({ name: installedResource.packageIdentity, version: "1.0.0", pi: { extensions: ["extensions/main.js"] },
-        joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", form, runtime: manifestRuntime, taskView }] } } }));
+        joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", form, runtime: manifestRuntime, taskView, hostUi }] } } }));
       await writeFile(join(destination, "extensions/main.js"), "export default function setup() {}\n");
       await writeFile(join(destination, "ui/task/index.html"), "<!doctype html><title>Task evidence</title>");
       await mkdir(join(destination, "ui/review"));
@@ -239,6 +243,10 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           return { ok: true, result: { accountId: 'one', messageId: 'one', from: 'Sender', to: 'Owner', cc: '', bcc: '', date: 'Today', subject: message.arguments.markRead ? 'Opened' : 'Unread', bodyHtml: '<p>Hello</p>', bodyText: mailSource, attachments: [] } };
         });
         joko.onHostMessage(async message => {
+          if (message.type === "ui-consumers" && message.consumers.length) {
+            await joko.hostUi.publishStatus(message.consumers.map(({id,...target}) => ({id,target,state:{title:"Ready "+target.sessionId}})));
+            return;
+          }
           if (message.actionId === 'verify' && message.supportsPreview) {
             await joko.card.preview({ clickId: message.clickId, immersive: true, play: true,
               html: '<button onclick="this.textContent=2">One</button><script src="main.js"></script>',
@@ -386,6 +394,13 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(JSON.stringify(resourcePage.result)).not.toContain("runtime.js");
     const subject = { extensionId: id, packageName: "@sample/mail" };
     await expect(provider.callTool("missing_handler", {}, undefined, context)).rejects.toThrow("Tool handler unavailable");
+    const stop = new AbortController();
+    const status = runtime.observeStatus({ connectionId: "owner", sessionId: "task", generation: 1n, extensionId: id,
+      revision: 1n, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]), assertCurrent() {} });
+    try {
+      expect((await status.next()).value).toMatchObject({ controls: [{ contributionId: "current", visible: true }] });
+      expect((await status.next()).value, startupErrors.join("; ")).toMatchObject({ controls: [{ title: "Ready task" }] });
+    } finally { stop.abort(); await status.return(undefined); }
     expect(store.readExtensionUsage(subject)).toEqual({ historyGeneration: 0n, callsLast7Days: 0n });
     await expect(provider.callTool("usage", {}, undefined, context)).resolves.toMatchObject({ isError: true, structuredContent: { nonceVisible: false } });
     expect(store.readExtensionUsage(subject)).toMatchObject({ historyGeneration: 0n, callsLast7Days: 1n, lastUsedAt: expect.any(Number) });

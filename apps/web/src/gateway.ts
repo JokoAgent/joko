@@ -8662,6 +8662,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return callExtensionComposer(createClient(ExtensionService, scope.transport), input, signal, scope.signal);
   }
 
+  async *observeExtensionStatus(input: import("./model.js").ExtensionStatusOwner, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    let active: string | undefined;
+    for await (const response of client.observeExtensionStatus({
+      extensionId: input.extensionId, expectedRevision: { value: input.revision }, sessionId: input.sessionId,
+      expectedSessionGeneration: input.generation, remoteStatus: remoteStatusBinding(input.remoteStatus)
+    }, { signal: scope.signal })) {
+      scope.signal.throwIfAborted();
+      const { subscriptionId, controls } = response;
+      if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(subscriptionId) || active && subscriptionId !== active
+        || !controls.length || controls.length > 512 || new Set(controls.map(item => item.contributionId)).size !== controls.length
+        || controls.some(item => !isExtensionHostUiId(item.contributionId) || item.title !== undefined
+          && (!item.title.trim() || item.title.length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(item.title))))
+        throw new GatewayError("The live plugin status is invalid.");
+      active = subscriptionId;
+      yield { subscriptionId, controls };
+    }
+  }
+
   async runExtensionHostUi(input: import("./model.js").ExtensionHostUiActionView, signal: AbortSignal) {
     const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
     const owner = { extensionId: input.extensionId, expectedRevision: { value: input.revision }, sessionId: input.sessionId,
@@ -8679,6 +8698,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       return { items: mapExtensionHostChoices(result.items), selectionToken: result.selectionToken };
     }
     const result = await client.invokeExtensionHostUi({ ...owner, remoteStatus: remoteStatusBinding(input.remoteStatus),
+      statusSubscriptionId: input.statusSubscriptionId,
       placement: { case: input.kind === "command" ? "commandId" : "contributionId", value: input.id },
       value: input.value, selectionToken: input.selectionToken, selectedText: input.selectedText, message: input.message }, { signal: scope.signal });
     scope.signal.throwIfAborted();
@@ -8706,6 +8726,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const response = await client.openExtensionHostUi({
       extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation, selectedText,
       remoteStatus: placement.kind === "contribution" ? remoteStatusBinding(placement.remoteStatus) : undefined,
+      statusSubscriptionId: placement.kind === "contribution" ? placement.statusSubscriptionId : undefined,
       messageView: placement.kind === "contribution" ? placement.messageView : undefined,
       placement: placement.kind === "composerPet" ? { case: "composerPet", value: true }
         : { case: placement.kind === "command" ? "commandId" : placement.kind === "page" ? "pageId" : "contributionId", value: placement.id }
@@ -22708,13 +22729,14 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       || (position === "composer.completion" ? trigger !== "/" && trigger !== "@" : trigger !== undefined)
       || (position === "composer.attachment" ? !isExtensionComposerAccept(accept) : Object.keys(accept).length > 0))
       throw new GatewayError("Invalid plugin composer provider.");
-    if (item.remoteSessions && (position !== "statusbar" && position !== "statusbar.trailing" || item.dynamicItems || options.length || inline || match)
+    if ((item.remoteSessions || item.liveStatus) && (position !== "statusbar" && position !== "statusbar.trailing" || item.dynamicItems || options.length || inline || match)
       || position === "message.selection" && (item.dynamicItems || options.length || inline || status)
       || item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
       ...(item.remoteSessions && { remoteSessions: true as const }),
+      ...(item.liveStatus && { liveStatus: true as const }),
       ...(messageAccess && { messageAccess }), ...(item.icon && { icon: item.icon }), ...(item.iconOnly && { iconOnly: true as const }),
       ...(trigger === "/" || trigger === "@" ? { trigger: trigger as "/" | "@" } : {}), ...(position === "composer.attachment" && { accept }),
       ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }), ...(match && { match }) }];

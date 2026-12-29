@@ -10,6 +10,7 @@ import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { ComposerTransfer } from "./extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
 import { extensionControlSession } from "./extension-remote-status.js";
+import { ExtensionStatusSubscriptions } from "./extension-status-subscriptions.js";
 
 const request: ExtensionHostAction = { connectionId: "owner", extensionId: "extension", revision: 1n, sessionId: "task", generation: 1n,
   kind: "contribution", id: "choices", signal: new AbortController().signal, assertCurrent: vi.fn() };
@@ -30,6 +31,50 @@ it("rechecks the exact displayed dynamic item against the authenticated task, sa
     expect(() => snapshot(selected, { ...state, ...patch })).toThrow();
   expect(() => snapshot(selected, state, "restarted")).toThrow();
   expect(snapshot({ ...request, list: true }, { items: state.items }).items).toEqual([]);
+});
+
+it("routes live status only to a current subscription and closes hidden or retired task actions", async () => {
+  const statuses = new ExtensionStatusSubscriptions(text => text.replace("secret", "redacted"));
+  const instance = new AbortController(), first = new AbortController(), second = new AbortController();
+  const notify = vi.fn(), check = vi.fn();
+  const remoteStatus = { controllerDeviceId: "owner", targetDeviceId: "device", targetDeviceRevision: "1", relationRevision: "2" };
+  const stream = statuses.observe({ ...request, remoteStatus, signal: first.signal }, "one", ["choices"], instance.signal, check, notify);
+  const opening = (await stream.next()).value;
+  if (!opening) throw new Error("Missing status");
+  const subscriptionId = opening.subscriptionId;
+  expect(opening.controls).toMatchObject([{ contributionId: "choices", visible: true, disabled: false }]);
+  const target = { subscriptionId, sessionId: "task", deviceId: "device" };
+  const publish = (state: object, change: object = {}, instance = "one") =>
+    statuses.publish(instance, { type: "host-status", updates: [{ id: "choices", target: { ...target, ...change }, state }] });
+  const requireEnabled = (owner = "owner") => statuses.requireEnabled(subscriptionId, owner, "extension", "task", "choices", remoteStatus);
+  expect(notify).toHaveBeenLastCalledWith([{ ...target, id: "choices" }]);
+  expect(() => requireEnabled()).not.toThrow();
+  expect(() => requireEnabled("other")).toThrow();
+  for (const change of [{ deviceId: "other" }, { sessionId: "other" }, { deviceId: undefined }])
+    expect(publish({ title: "Wrong" }, change)).toEqual({ ok: true, observed: [false] });
+  expect(publish({ title: "Wrong" }, {}, "two")).toEqual({ ok: true, observed: [false] });
+  expect(publish({ title: "secret" })).toEqual({ ok: true, observed: [false] });
+  for (const input of [{ title: " " }, { title: "a".repeat(201) }, { title: "x", tool: "forged" }, { disabled: 1 }])
+    expect(publish(input)).toEqual({ ok: false });
+  const pending = stream.next();
+  expect(publish({ title: "Updated", disabled: true })).toEqual({ ok: true, observed: [true] });
+  expect((await pending).value).toMatchObject({ subscriptionId, controls: [{ title: "Updated", disabled: true }] });
+  expect(() => requireEnabled()).toThrow();
+  expect(publish({ visible: false })).toEqual({ ok: true, observed: [true] });
+  expect(() => requireEnabled()).toThrow();
+  const next = statuses.observe({ ...request, signal: second.signal }, "one", ["choices"], instance.signal, () => {}, notify);
+  const local = (await next.next()).value;
+  expect(local && local.subscriptionId).not.toBe(subscriptionId);
+  expect(notify.mock.calls.at(-1)![0]).toHaveLength(2);
+  check.mockImplementation(() => { throw new Error("Revoked"); });
+  expect(publish({ visible: true })).toEqual({ ok: true, observed: [false] });
+  check.mockReset();
+  expect((await stream.next()).done).toBe(true);
+  expect(notify.mock.calls.at(-1)![0]).toMatchObject([{ sessionId: "task", id: "choices" }]);
+  const waiting = next.next(); second.abort();
+  expect((await waiting).done).toBe(true);
+  expect(notify).toHaveBeenLastCalledWith([]);
+  expect(publish({ visible: true })).toEqual({ ok: true, observed: [false] });
 });
 
 it("rechecks a paired status control against the original controller, task, device grant and plugin", () => {

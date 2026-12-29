@@ -608,6 +608,7 @@ service ExtensionService {
   rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
   rpc GetExtensionHostSettings(GetExtensionHostSettingsRequest) returns (GetExtensionHostSettingsResponse);
   rpc ListExtensionHostUiItems(ListExtensionHostUiItemsRequest) returns (ListExtensionHostUiItemsResponse);
+  rpc ObserveExtensionStatus(ObserveExtensionStatusRequest) returns (stream ObserveExtensionStatusResponse);
   rpc InvokeExtensionHostUi(InvokeExtensionHostUiRequest) returns (InvokeExtensionHostUiResponse);
   rpc PushExtensionComposerAttachment(PushExtensionComposerAttachmentRequest) returns (PushExtensionComposerAttachmentResponse);
   rpc CallExtensionComposerProvider(CallExtensionComposerProviderRequest) returns (stream CallExtensionComposerProviderResponse);
@@ -3350,6 +3351,7 @@ message OpenExtensionHostUiRequest {
   // Only for one of the returned, task-scoped views of a message action.
   ExtensionMessageView message_view = 10;
   ExtensionRemoteStatusBinding remote_status = 11;
+  optional string status_subscription_id = 12;
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
@@ -3377,6 +3379,24 @@ message ListExtensionHostUiItemsResponse {
   // Scoped to the authenticated connection and exact task and plugin runtime.
   string selection_token = 2;
 }
+message ObserveExtensionStatusRequest {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string session_id = 3;
+  uint64 expected_session_generation = 4;
+  ExtensionRemoteStatusBinding remote_status = 5;
+}
+message ObserveExtensionStatusResponse {
+  message Control {
+    string contribution_id = 1;
+    optional string title = 2;
+    bool visible = 3;
+    bool disabled = 4;
+  }
+  // Complete replacement, scoped to this stream and its original connection.
+  string subscription_id = 1;
+  repeated Control controls = 2;
+}
 message InvokeExtensionHostUiRequest {
   string extension_id = 1;
   Revision expected_revision = 2;
@@ -3392,6 +3412,7 @@ message InvokeExtensionHostUiRequest {
   optional string selected_text = 9;
   ExtensionMessageInput message = 10;
   ExtensionRemoteStatusBinding remote_status = 11;
+  optional string status_subscription_id = 12;
 }
 message InvokeExtensionHostUiResponse {
   bool completed = 1;

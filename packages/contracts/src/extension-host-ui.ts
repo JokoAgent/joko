@@ -2,6 +2,7 @@ export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
 export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_HOST_UI_VISIBILITY_PERMISSION = "extension-host-ui-visibility";
 export const EXTENSION_REMOTE_STATUS_PERMISSION = "extension-host-ui-remote-status";
+export const EXTENSION_LIVE_STATUS_PERMISSION = "extension-host-ui-live-status";
 export interface ExtensionRemoteStatusOwner {
   readonly controllerDeviceId: string;
   readonly targetDeviceId: string;
@@ -83,7 +84,9 @@ export type ExtensionHostUiPosition = typeof EXTENSION_HOST_UI_POSITIONS[number]
 
 export type ExtensionHostUiPlacement = { readonly kind: "command" | "page"; readonly id: string }
   | { readonly kind: "contribution"; readonly id: string; readonly messageView?: ExtensionMessageViewBinding;
-      readonly remoteStatus?: ExtensionRemoteStatusOwner }
+      readonly remoteStatus?: ExtensionRemoteStatusOwner; readonly statusSubscriptionId?: string;
+      /** Populated by the service from the authenticated connection. */
+      readonly statusConnectionId?: string }
   | { readonly kind: "composerPet" };
 
 export const EXTENSION_COMPOSER_FILE_LIMIT = 64 * 1024 * 1024;
