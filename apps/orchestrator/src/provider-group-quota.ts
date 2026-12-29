@@ -69,7 +69,7 @@ export function providerGroupQuota(snapshot: ProviderAccountUsageSnapshot | unde
     ...(weekly?.resetAt !== undefined && weekly.usedPercent < 100 ? { weeklyResetAt: weekly.resetAt } : {}),
     ...(five?.resetAt !== undefined && five.usedPercent < 100 ? { fiveHourResetAt: five.resetAt } : {}) };
 }
-function selectedModelBucket(buckets: readonly ProviderAccountUsageBucket[] | undefined, modelId: string, now: number): ProviderAccountUsageBucket | undefined {
+export function selectedModelBucket(buckets: readonly ProviderAccountUsageBucket[] | undefined, modelId: string, now: number): ProviderAccountUsageBucket | undefined {
   const token = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/gu, "");
   const candidates = (buckets ?? []).filter(bucket => {
     const windows = [bucket.primaryWindow, bucket.secondaryWindow].filter((window): window is ProviderAccountUsageWindow => window !== undefined);

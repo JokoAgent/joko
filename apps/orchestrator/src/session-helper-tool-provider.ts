@@ -49,6 +49,7 @@ import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { HELPER_SETTINGS_ACTIONS, HELPER_SETTINGS_TOOLS, type SessionHelperSettings } from "./session-helper-settings.js";
+import { HELPER_PROVIDER_TOOLS, type SessionHelperProviderAccess } from "./session-helper-provider-access.js";
 import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
@@ -129,7 +130,7 @@ const SEARCH_HISTORY_ROLES = [
 const HISTORY_ROLES = [...SEARCH_HISTORY_ROLES, "error"] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
-const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal", "settings"] as const;
+const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal", "settings", "usage"] as const;
 const CONTROL_KEY = { type: "string", minLength: 1, maxLength: 160 } as const;
 const publicCapabilities = new Set<string>(Object.values(capabilityNames));
 const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
@@ -398,6 +399,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   ...GITHUB_READ_TOOLS,
   ...TERMINAL_HELPER_TOOLS,
   ...HELPER_SETTINGS_TOOLS,
+  ...HELPER_PROVIDER_TOOLS,
   nestedTool(
     "get_shared_task_state",
     "control",
@@ -1020,7 +1022,8 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "reply_group_thread", "control_session",
-      "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS],
+      "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS,
+      ...HELPER_PROVIDER_TOOLS.map(tool => tool.name)],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects",
       "list_session_queue", "update_session_queued_message", "cancel_session_queued_message", "move_session_queued_message",
       "hold_session_queued_message", "steer_session_queued_message", "steer_session", "stop_session_turn"],
@@ -1119,6 +1122,7 @@ type HelperHost = Pick<
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
 export interface SessionHelperToolProviderOptions {
+  readonly providerAccess?: () => Pick<SessionHelperProviderAccess, "call"> | undefined;
   readonly appSettings?: SessionHelperSettings;
   readonly store: OperationalStore;
   readonly host: () => HelperHost | undefined;
@@ -1211,6 +1215,7 @@ interface TaskTagDeleteConfirmation {
  * task, Target, and generation identity are never accepted from model input.
  */
 export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
+  readonly #providerAccess: SessionHelperToolProviderOptions["providerAccess"];
   readonly #appSettings: SessionHelperSettings | undefined;
   readonly id = SESSION_HELPER_TOOL_PROVIDER_ID;
   readonly generation = 1;
@@ -1253,6 +1258,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #confirmationSecret = randomBytes(32);
 
   constructor(options: SessionHelperToolProviderOptions) {
+    this.#providerAccess = options.providerAccess;
     this.#appSettings = options.appSettings;
     this.#store = options.store;
     this.#host = options.host;
@@ -1847,6 +1853,24 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     context: BridgeToolCallContext,
     signal: AbortSignal | undefined
   ): Promise<unknown> {
+    const providerTool = HELPER_PROVIDER_TOOLS.find(tool => tool.name === name);
+    if (providerTool) {
+      const owner = this.#taskControlOwner(caller, context, signal, providerTool.readOnly);
+      const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
+      assertCurrent();
+      const service = this.#providerAccess?.();
+      if (!service) throw new SessionHelperError("HOST_NOT_READY", "The Provider service is unavailable.");
+      const result = await service.call(name, input, context, {
+        connection: owner.connection, backendId: caller.backendId, signal: signal ?? new AbortController().signal, assertCurrent,
+        quotaTask: id => {
+          const task = this.#store.findSession(id);
+          if (!task || !owner.host.isOwnerInboxToolTask?.(task) || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return;
+          return task.descriptor;
+        }
+      });
+      assertCurrent();
+      return result;
+    }
     switch (name) {
       case "get_capabilities": return this.#getCapabilities(input, caller, context);
       case "get_settings_link":
@@ -2585,9 +2609,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         && { runtime: context.runtimeCatalog }),
       allowed: tool => {
         if (guest) return tool.category === "product";
-        if (tool.category === "settings") {
+        if (tool.category === "settings" || tool.category === "usage") {
           const host = this.#host();
-          if (!localOwner || !this.#appSettings || !context.inputQueueItem || !host?.captureOwnerInputConnection || !context.assertCurrent) return false;
+          const available = HELPER_PROVIDER_TOOLS.some(row => row.name === tool.name) ? this.#providerAccess?.() : this.#appSettings;
+          if (!localOwner || !available || !context.inputQueueItem || !host?.captureOwnerInputConnection || !context.assertCurrent) return false;
           try {
             this.#assertLocalControlTarget(host, caller.id);
             const origin = host.captureOwnerInputConnection(caller.id, context.inputQueueItem);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
+import * as contract from "@joko/contracts";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
   TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema, TaskControlPeerModelQuerySchema,
   TaskControlPeerProjectActionSchema, type TaskControlPeerProjectAction, type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
@@ -45,6 +46,10 @@ import type { HelperDeletionServices } from "./session-helper-deletion.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 import { finishDispatchReturns } from "./task-dispatch-receipt.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
+import { HELPER_PROVIDER_TOOLS, SessionHelperProviderAccess } from "./session-helper-provider-access.js";
+import { ScheduleScriptUsage } from "./schedule-script-usage.js";
+import { ScheduleScriptDevices } from "./schedule-script-device.js";
+import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
 const openStores: OperationalStore[] = [];
@@ -56,6 +61,104 @@ afterEach(() => {
 });
 
 describe("SessionHelperToolBridgeProvider", () => {
+  it("uses the original owner's native Provider tools without exporting account or task identities", async () => {
+    const { store, hostState } = fixture();
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = (key = "1") => ({ ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn(),
+      requestIdentity: key.repeat(64), effectIdentity: "f".repeat(64) });
+    let active = true;
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: () => {
+      if (!active) throw new Error("owner retired");
+    } }) };
+    const account = { observedAt: Date.now(), providerId: "provider-a", primaryWindow: { usedPercent: 12 }, planType: "plus",
+      buckets: [{ id: "model-a", primaryWindow: { usedPercent: 25 } }, { id: "other", primaryWindow: { usedPercent: 75 } }],
+      account: "private-name", credentials: "private-credential" };
+    const source: ProviderGroupDirectorySource = { key: "key", kind: "local", nodeId: "home", backendId: "backend-a",
+      nativeBackendId: "backend-a", nativeBackendInstanceGeneration: 1, providerId: "provider-a", displayName: "private-device",
+      agentKind: "native", providerName: "private-provider", models: [], accessKind: "subscription", available: true, remotelyEnabled: true,
+      subscriptionSourceKey: "private-source", assertCurrent() {} };
+    let current = source;
+    const ownerTaskQuota = vi.fn(async () => account);
+    const groups = {
+      sources: () => [current], taskMember: () => undefined, ownerTaskQuota,
+      scriptUsage: new ScheduleScriptUsage({ nodeId: "home", ownerGeneration: () => "original", sources: () => [current],
+        readAccountUsage: async () => account, group: (backendId, providerId) => ({ backendId, providerId, revision: 1n, cleanup: [] }),
+        history: () => ({ self: [], members: [], direct: [], grouped: [], relays: [], recipients: [] }),
+        groupState: () => ({ running: 0, cooling: [] }) }),
+      scriptDevices: new ScheduleScriptDevices({ groupCatalog: () => [], captureProviderScriptReader: () => { throw new Error("no paired fallback"); } })
+    };
+    const share = create(contract.ProviderSharingOwnedSchema, { shareId: "share-1", providerId: "provider-a", backendId: "backend-a", revision: 1n,
+      members: [{ memberId: "member-1", status: "active", generation: 1n, homeServerId: "private-home", person: { name: "A" } }],
+      availableModels: [{ key: { modelId: "model-a" } }], invitations: [{ linkId: "private-link" }] });
+    const member = vi.fn((request: contract.SetProviderShareMemberRequest) => {
+      share.members[0]!.status = request.action === "pause" ? "paused" : "active";
+      share.members[0]!.generation++;
+      share.revision++;
+      return share;
+    });
+    const setModelAccess = vi.fn((request: contract.SetProviderShareModelAccessRequest) => {
+      share.members[0]!.modelAccess = request.access; share.revision++; return share;
+    });
+    const insights = vi.fn(async () => create(contract.ProviderSharingInsightsSchema, { visibility: { quota: true },
+      quotaStatus: "ready", accounts: [{ state: "ready", usage: { providerId: "private-share", observedAt: { seconds: BigInt(Math.floor(Date.now() / 1000)) },
+        credits: { balance: "4.5" } } }] }));
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const service = new SessionHelperProviderAccess({ store, groups, sharing: { host: { list: () => [share], member, setModelAccess },
+      home: { insights } }, locale: "en", approve });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, providerAccess: () => service });
+    const tool = provider.tools.find(candidate => candidate.name === "call_tool")!;
+    const call = (name: string, args: Record<string, unknown>, key = "1") => callNested(provider, name, args, input(key));
+    for (const { name } of HELPER_PROVIDER_TOOLS) {
+      expect(requiresNativeRootCall(tool, { name, args: {} }), name).toBe(true);
+      expect(errorData(await callNested(provider, name, {}))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    }
+    const providerId = "provider-a", memberId = "member-1", target = { providerId, memberId };
+    const views = [
+      resultData(await call("get_subscription_usage", {})),
+      resultData(await call("get_provider_usage_history", { providerId })),
+      resultData(await call("get_provider_group", { providerId })),
+      resultData(await call("list_provider_share_members", {})),
+      resultData(await call("get_provider_share_model_access", target))
+    ];
+    expect(views).toMatchObject([{ accounts: [{ providerId, planType: "plus" }] }, { self: { days: [] } }, { config: null },
+      { members: [{ memberId, status: "active" }] }, { models: null, availableModels: ["model-a"] }]);
+    expect(JSON.stringify(views)).not.toContain("private");
+    expect(errorData(await call("get_subscription_usage", { device: "peer" }))).toMatchObject({ errorCode: "PROVIDER_UNAVAILABLE" });
+    const readQuota = async () => resultData(await call("get_session_quota", { sessionId: "session-a" }));
+    const local = await readQuota();
+    expect(local).toMatchObject({ status: "available", source: "local", windows: [{ usedPercent: 25 }] });
+    expect(JSON.stringify(local)).not.toMatch(/provider-a|private-|model-a|session-a/u);
+    ownerTaskQuota.mockImplementationOnce(async () => { current = { ...source, subscriptionSourceKey: "rotated" }; return account; });
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    current = { ...source, kind: "share", received: { joinId: "join", shareId: "share", hostServerId: "host", memberId,
+      generation: 1, nativeBackendId: "backend-a", providerId } };
+    expect(await readQuota()).toMatchObject({ status: "available", source: "shared", balance: { remaining: 4.5 } });
+    insights.mockResolvedValueOnce(create(contract.ProviderSharingInsightsSchema, { visibility: { quota: false }, quotaStatus: "disabled" }));
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    current = source;
+    const pause = { memberId, status: "pause" };
+    expect(errorData(await callNested(provider, "set_provider_share_member_status", pause, { ...input(), ...context() })))
+      .toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await call("set_provider_share_member_status", { ...pause, status: "remove" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(approve).not.toHaveBeenCalled();
+    const paused = resultData(await call("set_provider_share_member_status", pause));
+    expect(paused).toMatchObject({ status: "paused", shutdown: "requested" });
+    expect(resultData(await call("set_provider_share_member_status", pause))).toEqual(paused);
+    expect(approve).toHaveBeenCalledTimes(1); expect(member).toHaveBeenCalledTimes(1);
+    expect(resultData(await call("set_provider_share_model_access", { ...target, models: [] }, "2"))).toMatchObject({ models: [] });
+    expect(setModelAccess.mock.calls[0]![0]).not.toHaveProperty("budget");
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await call("set_provider_share_model_access", { ...target, models: null }, "3"))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    approve.mockImplementationOnce(async () => { active = false; return true; });
+    expect(errorData(await call("set_provider_share_model_access", { ...target, models: null }, "4"))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(setModelAccess).toHaveBeenCalledTimes(1);
+    active = true;
+    share.members.length = 0;
+    expect(errorData(await call("set_provider_share_member_status", pause))).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
+    expect(member).toHaveBeenCalledTimes(1);
+  });
+
   it("requests a native parent proof for the actual paired queue, local execution control and workspace handoff", () => {
     const { provider } = fixture();
     const tool = provider.tools.find(candidate => candidate.name === "call_tool")!;
@@ -80,10 +183,13 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(81);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(81);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(89);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(89);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
-      .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
+      .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings",
+        "list_provider_share_members", "set_provider_share_member_status", "get_provider_share_model_access", "set_provider_share_model_access"]);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "usage").map(tool => tool.name))
+      .toEqual(["get_subscription_usage", "get_provider_usage_history", "get_provider_group", "get_session_quota"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(47);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
@@ -103,7 +209,8 @@ describe("SessionHelperToolBridgeProvider", () => {
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 },
-        { name: "settings", tool_count: 5 }
+        { name: "settings", tool_count: 9 },
+        { name: "usage", tool_count: 4 }
       ],
       hint: expect.stringMatching(/pin_sessions.*unpin_sessions.*snooze_sessions.*deviceId::sessionId/u)
     });

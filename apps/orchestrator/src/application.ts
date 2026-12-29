@@ -72,6 +72,7 @@ import { createSocks5Dispatcher } from "@joko/outbound-network";
 import { ContactStore, NotFoundError, OperationalStore, OperationalStoreCorruptionError, PartnerStore,
   PartnerWorkbenchStore, StaleGenerationError, VoiceDictionaryPeerStore } from "@joko/store";
 import { SessionHelperSettings } from "./session-helper-settings.js";
+import { SessionHelperProviderAccess } from "./session-helper-provider-access.js";
 import { readNodeToggle, type CodexCompactionOwner } from "./node-toggle-settings.js";
 import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from "@joko/git-safety";
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
@@ -1599,6 +1600,18 @@ export async function createOrchestratorApplication(
   }, sessionHostForHelperTools, providerGroups?.taskModels);
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
+    providerAccess: () => providerGroups && providerSharing && new SessionHelperProviderAccess({
+      store, groups: providerGroups, sharing: providerSharing, locale: persistedLocale(store) ?? "en",
+      approve: async (request, signal) => {
+        const host = sessionHostForHelperTools;
+        if (!host) return false;
+        const revoked = new AbortController();
+        const detach = connections.onRevoked(request.connectionId, () => revoked.abort());
+        try {
+          return await host.requestOwnerToolApproval(request, signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal);
+        } finally { detach(); }
+      }
+    }),
     maxDelegationDepth: () => runtimeGovernance.agentResource().maxDelegationDepth,
     taskGroupReplies,
     scheduleNotifications: () => scheduleRunNotifications,

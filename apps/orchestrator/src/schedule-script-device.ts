@@ -206,7 +206,8 @@ export class ScheduleScriptDevices {
   /** Owner helpers have no script broker entry for this method. Capture both
    * operations on the same route before reading the current membership. */
   async change(deviceId: string, operationId: string, providerId: string | undefined, memberId: string,
-    change: contract.ProviderShareManageRequest["change"], context: ProviderReadContext) {
+    change: contract.ProviderShareManageRequest["change"], context: ProviderReadContext,
+    confirm: (request: contract.ProviderShareManageRequest) => Promise<void>) {
     if (!context.controllerDeviceId || !this.sources.captureProviderShareManager) unavailable();
     const { entry, providers } = this.#select(deviceId, providerId, context);
     const manager = this.sources.captureProviderShareManager(entry.backendId);
@@ -223,6 +224,7 @@ export class ScheduleScriptDevices {
     const selected = matches[0]!;
     const request = create(contract.ProviderShareManageRequestSchema, { ...scope, operationId, memberId, change,
       providerId: selected.providerId, shareId: selected.shareId, memberGeneration: selected.memberGeneration, shareRevision: selected.shareRevision });
+    await confirm(request);
     context.signal.throwIfAborted(); context.assertCurrent();
     const receipt = await manager.change(request, context.signal);
     context.signal.throwIfAborted(); context.assertCurrent();

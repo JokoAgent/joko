@@ -151,9 +151,9 @@ describe("paired Provider script reads", () => {
     const { devices, host, send, dispatch, state } = pairedFixture();
     const context = { schedule: { backendId: "pi" }, controllerDeviceId: "controller", signal: new AbortController().signal, assertCurrent() {} };
     const status = (action: string, value = context) => devices.change("peer", "helper-share-" + "0".repeat(64), undefined, "owner",
-      { case: "status", value: action }, value);
+      { case: "status", value: action }, value, async () => {});
     const models = (ids?: string[]) => devices.change("peer", "helper-share-" + (ids ? "1" : "2").repeat(64), "sub", "owner",
-      { case: "models", value: contract.toRemoteModelAccess(ids) }, context);
+      { case: "models", value: contract.toRemoteModelAccess(ids) }, context, async () => {});
     await expect(send("settings.set_provider_share_member_status", { device: "peer", memberId: "owner", status: "pause" })).rejects.toBeDefined();
     await expect(status("pause", { ...context, controllerDeviceId: "other" })).rejects.toBeDefined();
     expect(dispatch).not.toHaveBeenCalled();

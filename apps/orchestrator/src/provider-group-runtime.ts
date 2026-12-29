@@ -112,6 +112,9 @@ export class ProviderGroupRuntime {
     return { group: binding.group, memberKey: member.key, nodeId: member.nodeId, nodeName: member.displayName, backendId: binding.backendId,
       providerId: binding.providerId, modelId: binding.modelId, quotaReadable: source !== undefined && source.kind !== "share" && source.nodeId === member.nodeId && source.nativeBackendId === member.nativeBackendId };
   }
+  async ownerTaskQuota(backendId: string, providerId: string, signal: AbortSignal) {
+    return this.#options.readAccountUsage(backendId, providerId, signal);
+  }
   async taskAccountUsage(sessionId: string, signal: AbortSignal): Promise<{ readonly member: ProviderGroupTaskMember; readonly snapshot?: ProviderAccountUsageSnapshot } | undefined> {
     const member = this.taskMember(sessionId); if (!member) return undefined; if (!member.quotaReadable) return { member };
     const source = this.sources().find(source => source.backendId === member.backendId && source.providerId === member.providerId); if (!source) return { member };
