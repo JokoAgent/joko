@@ -29,7 +29,25 @@ interface EngineObservation {
   plan?: string; at: number;
   windows: readonly { label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: number; models?: readonly string[] }[];
 }
-const engineSlot = (row: EngineObservation["windows"][number]) => [row.label, row.windowMinutes, row.models];
+const engineSlot = (row: EngineObservation["windows"][number]) => [row.label, engineCapacityMinutes(row), row.models];
+
+// Account workers may name the period directly or append it to the group.
+// Keep the full label and model restriction for routing and ledger identity.
+export function engineCapacityMinutes({ label, windowMinutes }: { label: string; windowMinutes?: number }): number | undefined {
+  if (windowMinutes !== undefined) return windowMinutes;
+  const at = label.lastIndexOf(" · ");
+  const period = at > 0 ? label.slice(at + 3).trim() : label;
+  if (/^(?:hour(?:ly)?|每小[时時])$/iu.test(period)) return 60;
+  if (/^(?:day|daily|日限|每日|今日)$/iu.test(period)) return 1440;
+  if (/^(?:week(?:ly)?|[周週]限|[本每][周週])$/iu.test(period)) return 10080;
+  if (/^(?:month(?:ly)?|月限|本月|每月)$/iu.test(period)) return 43200;
+  const match = /^(\d{1,6})\s*(m|mins?|minutes?|分[钟鐘]?|h|hrs?|hours?|小?[时時]|d|days?|天|日|w|wk|weeks?|周|週)$/iu.exec(period);
+  if (!match) return;
+  const unit = match[2]!;
+  const scale = /^(?:w|周|週)/iu.test(unit) ? 10080 : /^(?:d|日|天)/iu.test(unit) ? 1440 : /^(?:h|小|时|時)/iu.test(unit) ? 60 : 1;
+  const minutes = Number(match[1]) * scale;
+  return minutes >= 1 && minutes <= 527_040 ? minutes : undefined;
+}
 
 export function toCapacityEstimate(value: SubscriptionCapacityEstimate | undefined) {
   return value && create(contract.SubscriptionCapacityEstimateSchema, { ...value, updatedAt: toProtoTimestamp(value.updatedAt) });
@@ -153,7 +171,7 @@ export class SubscriptionCapacity {
     receiver.latestAt = input.at;
     receiver.slots.clear();
     return input.windows.map(row => this.#observe(receiver, engineSlot(row), {
-      usedPercent: 100 - row.remainingPercent, windowMinutes: row.windowMinutes, resetAt: row.resetsAt
+      usedPercent: 100 - row.remainingPercent, windowMinutes: engineCapacityMinutes(row), resetAt: row.resetsAt
     }, input.at, input.running, false, model => engineWindowApplies(row, model)));
   }
 

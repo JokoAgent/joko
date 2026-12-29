@@ -15,7 +15,7 @@ import { toProtoTimestamp } from "./proto-mapper.js";
 import { finishEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { EngineAccountIdentities } from "./extension-engine-account-identity.js";
 import { belowQuotaReserve, PROVIDER_GROUP_QUOTA_MAX_AGE_MS } from "./provider-group-quota.js";
-import { toCapacityEstimate, type SubscriptionCapacity } from "./subscription-capacity.js";
+import { engineCapacityMinutes, toCapacityEstimate, type SubscriptionCapacity } from "./subscription-capacity.js";
 
 const poolKey = "plugin-acp.accounts.v1";
 const bindingKey = "plugin-acp.account-binding.v1";
@@ -466,7 +466,8 @@ export class ExtensionEngineAccountPool {
           windows: quota.windows?.map((window, index) => ({ label: window.label, remainingPercent: window.remainingPercent,
             capacity: estimates ? toCapacityEstimate(estimates[index]) : undefined,
             resetsAt: window.resetsAt === undefined ? undefined : toProtoTimestamp(window.resetsAt),
-            windowMinutes: window.windowMinutes, models: window.models && { ids: window.models } })), balances: quota.balances } };
+            windowMinutes: estimates && estimates[index] ? engineCapacityMinutes(window) : window.windowMinutes,
+            models: window.models && { ids: window.models } })), balances: quota.balances } };
     });
     return { backendId, providerId, strategy, providers: sessionId ? [] : this.providers(), authority, revision: original.revision, methods: declaration.methods?.map(method => ({
       id: method.id, label: method.label, secret: method.kind === "secret", secretLabel: method.secretLabel })), accounts,

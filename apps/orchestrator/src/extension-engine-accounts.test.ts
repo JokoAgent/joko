@@ -3,9 +3,9 @@ import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { EngineAccountUnavailable, ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import { readEngineAccountReceipt } from "./extension-engine-account-control.js";
-import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
+import { ExtensionEngineAccountWorker, readEngineQuota } from "./extension-engine-account-worker.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
-import { SubscriptionCapacity } from "./subscription-capacity.js";
+import { engineCapacityMinutes, SubscriptionCapacity } from "./subscription-capacity.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
 
 it.each(["request", "close"] as const)("retries the original account worker cleanup on the next %s", async action => {
@@ -206,6 +206,35 @@ it("refuses a paused pinned account before starting its worker probe", async () 
 });
 const status = (name: string) => ({ state: "signed-in", identity: { name }, fingerprint: name });
 const quota = { updatedAt: 123000, windows: [{ label: "Plan", remainingPercent: 43 }] };
+
+it("keeps a learned plugin quota period only for an exact period or a named group suffix", async () => {
+  const raw = ["Hourly", "本週", "daily", "每月", "5 HOURS", "组 · 90 分钟", "Group · 7 days", "2wk",
+    "12 monthly", "Group - 5h", "10 minutes remaining", "0 h", "527041 m", "Plan"].map(label => ({ label, remainingPercent: 70 }));
+  const parsed = readEngineQuota({ updatedAt: 123000, windows: [...raw, { label: "Weekly", remainingPercent: 80, windowMinutes: 45 }] }, value => value);
+  expect(parsed?.windows?.map(engineCapacityMinutes)).toEqual([60, 10080, 1440, 43200, 300, 90, 10080, 20160,
+    undefined, undefined, undefined, undefined, undefined, undefined, 45]);
+  const balanceOnly = { updatedAt: 123000, balances: [{ currency: "USD", amount: "12.0000" }] };
+  expect(readEngineQuota(balanceOnly, value => value)).toEqual(balanceOnly);
+  expect(readEngineQuota({ ...balanceOnly, windows: [{ label: "Weekly", remainingPercent: 30, windowMinutes: 0 }] }, value => value)).toBeUndefined();
+  const { pool, request, backendId, close } = probeFixture(true);
+  const signal = new AbortController().signal;
+  request.mockImplementation(async (method): ReturnType<RpcTransport["request"]> => method === "usage"
+    ? { updatedAt: Date.now(), windows: [{ label: "Weekly", remainingPercent: 31 },
+      { label: "Opus · 5h", remainingPercent: 12 },
+      { label: "Private · daily", remainingPercent: 40, models: ["private"] }] } : status("original"));
+  try {
+    const windows = (await pool.view(true, undefined, signal)).accounts[0]!.quota!.windows;
+    expect(windows).toMatchObject([{ windowMinutes: 10080, capacity: { status: "warming" } },
+      { windowMinutes: 300, capacity: { status: "warming" } }, { windowMinutes: 1440, capacity: { status: "warming" } }]);
+    const inspected = pool.peekProviderInfo(backendId, "alpha")?.windows;
+    expect(inspected).toMatchObject([{ usedPercent: 69 }]);
+    expect(inspected?.[0]?.windowMinutes).toBeUndefined();
+    const [shared] = await readSharedEngineQuota(pool, backendId, signal, { cachedOnly: true, modelId: "opus" });
+    expect(shared?.usage?.buckets.map(row => row.primaryWindow?.usedPercent)).toEqual([69, 88]);
+    expect(shared?.usage?.buckets.map(row => row.primaryWindow?.windowMinutes)).toEqual([undefined, undefined]);
+    expect(shared?.usage?.buckets.every(row => row.primaryWindow?.capacity === undefined)).toBe(true);
+  } finally { await close(); }
+});
 
 it("keeps a learned plugin quota on the same account and out of shared usage", async () => {
   const { pool, request, backendId, close } = probeFixture(true);
