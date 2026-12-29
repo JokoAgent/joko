@@ -19,6 +19,7 @@ import {
   type ComputerPublicToolName,
   type RunStepsAllowedToolName
 } from "./catalog.js";
+import { batchClicks, selectBatchElement, selectBatchWindow, splitLocator, type ElementLocator } from "./run-steps.js";
 import { safeComputerEnvironment } from "./process-runner.js";
 import { adviseAction, adviseAttachedRead, compactWindowTree, isSelectionOnlyClick } from "./result-advice.js";
 import { hasInputProgress, textInputError, textInputFailure } from "./text-input.js";
@@ -245,6 +246,7 @@ interface ManagedWindowScreenshot {
 
 interface CallExecutionOptions {
   readonly suppressAutoPostcheck?: boolean;
+  readonly retainWindowElements?: boolean;
 }
 
 type FollowupObservation = "automatic" | { readonly screenshot?: ManagedWindowScreenshot };
@@ -1685,7 +1687,9 @@ export class ComputerToolProvider {
       return result;
     }
     markWindowObservationSucceeded(entry, processId, windowId);
-    return this.#registerWindowObservation(entry, result, { ...arguments_, pid: processId, window_id: windowId });
+    return this.#registerWindowObservation(
+      entry, result, { ...arguments_, pid: processId, window_id: windowId }, executionOptions?.retainWindowElements
+    );
   }
 
   async #callManagedWindowScreenshot(
@@ -1885,7 +1889,8 @@ export class ComputerToolProvider {
   #registerWindowObservation(
     entry: SessionEntry,
     result: ComputerToolCallResult,
-    args: WindowObservationArguments
+    args: WindowObservationArguments,
+    retainElements = false
   ): ComputerToolCallResult {
     if (args["include_accessibility_tree"] === false) {
       entry.snapshots.invalidate(args.pid, args.window_id);
@@ -1894,7 +1899,7 @@ export class ComputerToolProvider {
     const driverSnapshotId = readDriverSnapshotId(result);
     const snapshotId = entry.snapshots.record(args.pid, args.window_id, driverSnapshotId, windowObservationScope(args));
     if (driverSnapshotId !== undefined) entry.snapshots.registerAlias(snapshotId, driverSnapshotId);
-    return stampSnapshotId(result, snapshotId, entry.snapshots, this.#checkSecureInputTarget !== undefined);
+    return stampSnapshotId(result, snapshotId, entry.snapshots, this.#checkSecureInputTarget !== undefined, retainElements);
   }
 
   async #observeWindowOnce(
@@ -2128,14 +2133,89 @@ export class ComputerToolProvider {
     };
   }
 
+  async #locateStepElement(
+    entry: SessionEntry,
+    locator: ElementLocator,
+    target: { pid: number; window_id: number },
+    signal: AbortSignal | undefined,
+    context: ComputerToolCallContext
+  ): Promise<{ target: Record<string, unknown> } | { error: ComputerToolCallResult }> {
+    const deadline = Date.now() + 3_000;
+    for (;;) {
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+      const read = await this.#callPublicTool(
+        entry, "get_window_state", { ...target, include_screenshot: false }, signal, context,
+        undefined, { retainWindowElements: true }
+      );
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+      const payload = driverResultPayload(read);
+      if (driverResultFailed(read)) {
+        const code = payload?.["errorCode"];
+        return { error: errorToolResult(typeof code === "string" ? code : "OBSERVATION_UNAVAILABLE", {
+          message: "The target window could not be read for this step.", candidates: []
+        }) };
+      }
+      const snapshot = payload?.["snapshot_id"];
+      if (typeof snapshot !== "string" || !entry.snapshots.validate(snapshot, target.pid, target.window_id).ok) {
+        return { error: errorToolResult("STALE_SNAPSHOT", { message: "No fresh snapshot of this window is available." }) };
+      }
+      const elements = payload?.["elements"];
+      const hit = selectBatchElement(Array.isArray(elements) ? elements : [], locator);
+      if (hit?.ok) return { target: { ...hit.target, snapshot_id: snapshot } };
+      if (hit) return { error: errorToolResult("INVALID_ARGS", { message: hit.message, candidates: hit.candidates }) };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return { error: errorToolResult("ELEMENT_NOT_FOUND", {
+          message: "No matching element appeared within three seconds. Inspect get_window_state before retrying.", candidates: []
+        }) };
+      }
+      await replayDelay(Math.min(150, remaining), signal);
+    }
+  }
+
   async #runSteps(
     entry: SessionEntry,
     arguments_: Record<string, unknown>,
     signal: AbortSignal | undefined,
     context: ComputerToolCallContext
   ): Promise<ComputerToolCallResult> {
-    const pid = arguments_["pid"] as number;
-    const windowId = arguments_["window_id"] as number;
+    let pid = arguments_["pid"];
+    let windowId = arguments_["window_id"];
+    const app = arguments_["app"];
+    const title = arguments_["window"];
+    if (typeof app === "string") {
+      if (pid !== undefined || windowId !== undefined || !app.trim() || (typeof title === "string" && !title.trim())) {
+        return errorToolResult("INVALID_ARGS", {
+          tool: "run_steps", message: "Select one app and optional title, or pass pid and window_id."
+        });
+      }
+      signal?.throwIfAborted();
+      context.assertInputCurrent?.();
+      const list = await this.#callPublicTool(entry, "list_windows", {}, signal, context);
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+      if (driverResultFailed(list)) return list;
+      const windows = driverResultPayload(list)?.["windows"];
+      if (!Array.isArray(windows)) {
+        return errorToolResult("COMPUTER_DRIVER_ERROR", { tool: "run_steps", message: "No window list was returned." });
+      }
+      const match = selectBatchWindow(windows, app, typeof title === "string" ? title : undefined);
+      if (!match.ok) {
+        return errorToolResult("INVALID_ARGS", { tool: "run_steps", message: match.message, candidates: match.candidates });
+      }
+      pid = match.target.pid;
+      windowId = match.target.window_id;
+    }
+    if ((app === undefined && title !== undefined) || typeof pid !== "number" || typeof windowId !== "number") {
+      return errorToolResult("INVALID_ARGS", {
+        tool: "run_steps", message: "Provide pid and window_id, or an app and optional window title."
+      });
+    }
     const rawSteps = arguments_["steps"] as readonly Record<string, unknown>[];
     const delayMs = typeof arguments_["delay_ms"] === "number" ? arguments_["delay_ms"] : 0;
     const observe = arguments_["observe"];
@@ -2150,7 +2230,11 @@ export class ComputerToolProvider {
       });
     }
 
-    const preparedSteps: Array<{ readonly tool: RunStepsAllowedToolName; readonly args: Record<string, unknown> }> = [];
+    const preparedSteps: Array<{
+      readonly tool: RunStepsAllowedToolName;
+      readonly args: Record<string, unknown>;
+      readonly locator?: ElementLocator;
+    }> = [];
     for (let index = 0; index < rawSteps.length; index += 1) {
       const step = rawSteps[index]!;
       const stepTool = step["tool"];
@@ -2212,8 +2296,14 @@ export class ComputerToolProvider {
         });
       }
 
+      const split = splitLocator(allowedTool, stepRawArgs);
+      if ("message" in split) {
+        return errorToolResult("INVALID_ARGS", {
+          tool: "run_steps", step: index, step_tool: allowedTool, message: split.message
+        });
+      }
       const mergedRaw: Record<string, unknown> = {
-        ...stepRawArgs,
+        ...split.args,
         pid,
         window_id: windowId,
         ...(topSession !== undefined && stepRawArgs["session"] === undefined ? { session: topSession } : {}),
@@ -2223,7 +2313,7 @@ export class ComputerToolProvider {
       };
       let normalizedStepArgs: Record<string, unknown>;
       try {
-        normalizedStepArgs = normalizeComputerToolArguments(allowedTool, mergedRaw);
+        normalizedStepArgs = normalizeComputerToolArguments(allowedTool, mergedRaw, split.locator !== undefined);
       } catch (error) {
         if (error instanceof ComputerToolArgumentError) {
           return errorToolResult("INVALID_ARGS", {
@@ -2237,13 +2327,20 @@ export class ComputerToolProvider {
         throw error;
       }
 
-      const targetError = computerPointerTargetError(allowedTool, normalizedStepArgs);
+      const targetError = split.locator ? undefined : computerPointerTargetError(allowedTool, normalizedStepArgs);
       if (targetError !== undefined) {
         return errorToolResult("INVALID_ARGS", {
           tool: "run_steps",
           step: index,
           step_tool: allowedTool,
           message: targetError
+        });
+      }
+      if (batchClicks.has(allowedTool) && !split.locator && normalizedStepArgs["element_index"] === undefined
+        && normalizedStepArgs["element_token"] === undefined
+        && (normalizedStepArgs["x"] === undefined || normalizedStepArgs["y"] === undefined)) {
+        return errorToolResult("INVALID_ARGS", {
+          tool: "run_steps", step: index, step_tool: allowedTool, message: "Specify a point or a target element."
         });
       }
       const scrollError = scrollCoordinateError(allowedTool, normalizedStepArgs);
@@ -2266,10 +2363,10 @@ export class ComputerToolProvider {
           message: `The shortcut ${blockedChord} locks, logs out, or powers down this computer. Joko does not dispatch session-level shortcuts.`
         });
       }
-      preparedSteps.push({ tool: allowedTool, args: normalizedStepArgs });
+      preparedSteps.push({ tool: allowedTool, args: normalizedStepArgs, ...(split.locator ? { locator: split.locator } : {}) });
     }
 
-    const preBatchSnapshotId = entry.snapshots.latestSnapshotId(pid, windowId);
+    let preBatchSnapshotId = entry.snapshots.latestSnapshotId(pid, windowId);
     const stepResults: Array<Record<string, unknown>> = [];
     const unverifiedSteps: number[] = [];
     let windowStepDelivered = false;
@@ -2308,10 +2405,23 @@ export class ComputerToolProvider {
         break;
       }
 
-      const stepResult = await this.#callPublicTool(
+      let stepArgs = step.args;
+      let lookupError: ComputerToolCallResult | undefined;
+      if (step.locator) {
+        // A fresh lookup supersedes every pre-batch index. Never revive that
+        // earlier snapshot via the automatic postcheck.
+        preBatchSnapshotId = undefined;
+        const located = await this.#locateStepElement(entry, step.locator, { pid, window_id: windowId }, signal, context);
+        if ("error" in located) lookupError = located.error;
+        else stepArgs = { ...stepArgs, ...located.target };
+      }
+      if (preparedSteps[index + 1]?.locator && batchClicks.has(step.tool) && stepArgs["post_action_wait"] === undefined) {
+        stepArgs = { ...stepArgs, post_action_wait: "none" };
+      }
+      const stepResult = lookupError ?? await this.#callPublicTool(
         entry,
         step.tool,
-        step.args,
+        stepArgs,
         signal,
         context,
         undefined,
@@ -3840,6 +3950,7 @@ function prepareDriverArguments(
   }
   const properties = schema["properties"];
   const prepared = driverDispatchArguments(name, input);
+  if (!Object.hasOwn(properties, "post_action_wait")) delete prepared["post_action_wait"];
   if (
     name === "drag"
     && platform === "darwin"
@@ -4471,7 +4582,8 @@ function stampSnapshotId(
   result: ComputerToolCallResult,
   snapshotId: string,
   snapshots: ComputerWindowSnapshotTracker,
-  trackElementPoints: boolean
+  trackElementPoints: boolean,
+  retainElements: boolean
 ): ComputerToolCallResult {
   const payload = driverResultPayload(result);
   const stamped: Record<string, unknown> = { ...(payload ?? {}), snapshot_id: snapshotId };
@@ -4511,7 +4623,7 @@ function stampSnapshotId(
     else if (!sawFocus && secureMissingFocus) snapshots.recordSecureFocus(snapshotId, "uncertain");
   }
   // Register all tokens and secure indices before removing duplicate UI metadata.
-  return replaceJsonResultPayload(result, compactWindowTree(stamped));
+  return replaceJsonResultPayload(result, retainElements ? stamped : compactWindowTree(stamped));
 }
 
 function replaceJsonResultPayload(

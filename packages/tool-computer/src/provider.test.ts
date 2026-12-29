@@ -3112,6 +3112,150 @@ describe("public computer automation surface", () => {
     }
   });
 
+  it("locates a single app and resolves named steps against new, uncompacted window reads", async () => {
+    let reads = 0;
+    const tools = modernDriverCatalog().map(tool => tool.name === "click" ? {
+      ...tool, inputSchema: { ...tool.inputSchema, properties: {
+        ...tool.inputSchema["properties"] as Record<string, unknown>, post_action_wait: { type: "string", enum: ["none"] }
+      } }
+    } : tool);
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools }),
+      callTool: async name => {
+        if (name === "list_windows") return { structuredContent: { ok: true, windows: [
+          { pid: 7, window_id: 3, process_name: "Notes", title: "Scratch" },
+          { pid: 8, window_id: 4, process: { name: "Notes" }, title: "Draft 2" },
+          { pid: 9, window_id: 5, app_name: "Notes Pro", title: "Draft 2" }
+        ] } };
+        if (name === "get_window_state") {
+          reads += 1;
+          const snapshot_id = "s0000000" + reads;
+          return { structuredContent: {
+            ok: true, snapshot_id, tree_markdown: "# controls", elements: reads === 1 ? [] : reads === 2 ? [
+              { role: "AXButton", label: "Edit", element_token: snapshot_id + ":0", element_index: 0 },
+              { role: "AXButton", title: "Edit", element_token: snapshot_id + ":1", element_index: 1 }
+            ] : [{ role: "AXTextField", name: "Subject", element_index: 3 }]
+          } };
+        }
+        return { structuredContent: { ok: true, effect: "confirmed" } };
+      }
+    });
+    const runtime = new ComputerRuntime({ platform: "linux" });
+    vi.spyOn(runtime, "enrichWindows").mockImplementation(async value => value);
+    const provider = new UndecoratedComputerToolProvider({
+      runtime, allowedPids: [], connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("batch-locators");
+    try {
+      const steps = [
+        { tool: "click", role: "AXButton", name: "Edit", nth: 1 },
+        { set_value: { name: "Subject", value: "Hello" } },
+        ...Array.from({ length: 14 }, () => ({ tool: "press_key", args: { key: "Tab" } }))
+      ];
+      await expect(provider.callTool(fence, "run_steps", { app: " notes ", window: "rAfT", steps }))
+        .resolves.toMatchObject({ structuredContent: { ok: true, completed_steps: 16, pid: 8, window_id: 4 } });
+      expect(connection.callRequests.slice(0, 6).map(call => call.name)).toEqual([
+        "list_windows", "get_window_state", "get_window_state", "click", "get_window_state", "set_value"
+      ]);
+      expect(connection.callRequests[3]?.arguments).toMatchObject({
+        pid: 8, window_id: 4, element_token: "s00000002:1", post_action_wait: "none"
+      });
+      expect(connection.callRequests[5]?.arguments).toMatchObject({ pid: 8, window_id: 4, value: "Hello" });
+      const args = connection.callRequests[5]?.arguments;
+      expect(args?.["element_index"] === 3 || args?.["element_token"] === "s00000003:3").toBe(true);
+      for (const call of connection.callRequests.slice(1)) {
+        expect(call.arguments).not.toHaveProperty("role");
+        expect(call.arguments).not.toHaveProperty("nth");
+      }
+    } finally { await provider.closeAll(); }
+  });
+
+  it("refuses ambiguous windows, unsafe locator combinations and stale named actions before sending input", async () => {
+    const target = { pid: 7, window_id: 8 };
+    const connection = new FakeConnection({ callTool: async name => name === "list_windows"
+      ? { structuredContent: { ok: true, windows: [
+        { ...target, app_name: "Editor", title: "One" }, { pid: 7, window_id: 9, app_name: "Editor", title: "Two" }
+      ] } }
+      : { structuredContent: { ok: true, elements: [
+        { element_index: 1, role: "Edit", label: "Field", value: "private" },
+        { element_index: 2, role: "Edit", name: "Field", is_password: true }
+      ] } } });
+    const runtime = new ComputerRuntime({ platform: "linux" });
+    vi.spyOn(runtime, "enrichWindows").mockImplementation(async value => value);
+    const provider = new UndecoratedComputerToolProvider({
+      runtime, connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("ambiguous");
+    const run = (steps: object[], scope: object = target) => provider.callTool(fence, "run_steps", { ...scope, steps });
+    try {
+      for (const step of [
+        { tool: "click", args: {}, name: "Field" }, { tool: "click", click: {} }, { click: {}, scroll: {} },
+        { replay_trajectory: { dir: "." } }, { run_steps: {} }
+      ]) expect(() => run([step])).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      const enter = { press_key: { key: "return" } };
+      for (const scope of [{}, { ...target, app: "Editor" }, { ...target, window: "One" }, { app: "   " }]) {
+        await expect(run([enter], scope)).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+      }
+      for (const step of [
+        { click: { nth: 1 } }, { click: { role: "Edit", x: 1, y: 1 } }, { click: { name: "Field", snapshot_id: "stale" } },
+        { tool: "scroll", direction: "up", name: "Field", element_index: 1 }, { hotkey: { role: "Edit", keys: ["ctrl", "v"] } },
+        { tool: "set_value", value: "private", name: "Field", nth: -1 }, { double_click: {} }, { right_click: { x: 1 } }
+      ]) await expect(run([enter, step])).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+      expect(connection.callRequests).toHaveLength(0);
+      for (const app of ["Editor", "edit"]) {
+        const result = await run([enter], { app });
+        expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS", data: {
+          candidates: app === "Editor" ? [expect.objectContaining({ title: "One" }), expect.objectContaining({ title: "Two" })] : []
+        } } });
+      }
+      for (const locator of [{ name: "Field" }, { role: "Edit", nth: 2 }]) {
+        const result = await run([{ click: locator }, enter]);
+        expect(result).toMatchObject({ isError: true, structuredContent: {
+          errorCode: "INVALID_ARGS", failed_step: 0, data: { candidates: [{ element_index: 1 }, { element_index: 2 }] }
+        } });
+        expect(JSON.stringify(result)).not.toContain("private");
+      }
+      await expect(run([{ set_value: { role: "Edit", nth: 1, value: "private" } }, enter])).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "SECURE_FIELD", completed_steps: 0 }
+      });
+      expect(connection.callRequests.every(call => ["list_windows", "get_window_state"].includes(call.name))).toBe(true);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("stops a pending element lookup on timeout, a mismatched window or cancellation", async () => {
+    const abort = new AbortController();
+    let mode = "timeout";
+    const now = vi.spyOn(Date, "now");
+    const connection = new FakeConnection({ callTool: async name => {
+      if (name === "list_windows") return { structuredContent: { ok: true, windows: [] } };
+      if (mode === "timeout") now.mockReturnValue(Date.now() + 3001);
+      if (mode === "cancel") abort.abort();
+      return { structuredContent: {
+        ok: true, window_id: mode === "wrong" ? 9 : 8,
+        elements: mode === "timeout" ? [] : [{ element_index: 1, title: "Send", value: "private" }]
+      } };
+    } });
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "linux", connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("lookup-guard");
+    const run = () => provider.callTool(fence, "run_steps", {
+      pid: 7, window_id: 8, steps: [{ click: { name: "Send" } }, { press_key: { key: "return" } }]
+    }, abort.signal);
+    try {
+      await expect(run()).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "ELEMENT_NOT_FOUND", completed_steps: 0 }
+      });
+      mode = "wrong";
+      const wrong = await run();
+      expect(wrong).toMatchObject({ isError: true, structuredContent: { errorCode: "OBSERVATION_UNAVAILABLE", failed_step: 0 } });
+      expect(JSON.stringify(wrong)).not.toContain("private");
+      mode = "cancel";
+      await expect(run()).rejects.toMatchObject({ name: "AbortError" });
+      expect(connection.callRequests.every(call => ["list_windows", "get_window_state"].includes(call.name))).toBe(true);
+    } finally { now.mockRestore(); await provider.closeAll(); }
+  });
+
   it("validates run_steps upfront, guards post-window-step targeted text, tracks unverified_steps, stops on hard failures, and blocks run_steps in replay_trajectory", async () => {
     let clickEffect: "confirmed" | "unverifiable" | "refused" = "unverifiable";
     let throwAxOnStep = false;
@@ -3160,13 +3304,13 @@ describe("public computer automation surface", () => {
     });
     const fence = await provider.openSession("run-steps-suite");
     try {
-      // Schema rejections: 0 steps, 9 steps, nested run_steps / replay_trajectory.
+      // Schema rejections: 0 steps, 17 steps, nested run_steps / replay_trajectory.
       expect(() => provider.callTool(fence, "run_steps", { pid: 20, window_id: 4, steps: [] }))
         .toThrow(expect.objectContaining({ code: "invalid_arguments" }));
       expect(() => provider.callTool(fence, "run_steps", {
         pid: 20,
         window_id: 4,
-        steps: Array.from({ length: 9 }, () => ({ tool: "press_key", args: { key: "Tab" } }))
+        steps: Array.from({ length: 17 }, () => ({ tool: "press_key", args: { key: "Tab" } }))
       })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
       expect(() => provider.callTool(fence, "run_steps", {
         pid: 20,

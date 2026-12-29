@@ -355,6 +355,16 @@ describe("ComputerToolBridgeProvider", () => {
       });
       expect(textPayload(await call("replay_trajectory", { dir: recording }))["errorCode"]).toBe("PATH_NOT_ALLOWED");
       expect(provider.callRequests.map(request => request.name)).toEqual(["get_window_state", "replay_trajectory", "start_recording"]);
+      const args = { x: 7, y: 8, debug_image_out: screenshot };
+      for (const step of [{ tool: "click", args }, { tool: "click", ...args }, { click: args }]) {
+        authorize.mockClear();
+        expect(await call("run_steps", { app: "Editor", steps: [step] })).toMatchObject({ isError: false });
+        expect(authorize).toHaveBeenCalledExactlyOnceWith({ path: screenshot, operation: "write", overwrite: false });
+        expect(provider.callRequests.at(-1)?.arguments["steps"]).toEqual([{ tool: "click", args }]);
+      }
+      authorize.mockResolvedValueOnce(() => { throw new Error("Permission revoked."); });
+      expect(textPayload(await call("run_steps", { app: "Editor", steps: [{ click: args }] }))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+      expect(provider.callRequests.filter(request => request.name === "run_steps")).toHaveLength(3);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

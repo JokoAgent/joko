@@ -1,4 +1,6 @@
 import type { ComputerToolDescriptor } from "./provider.js";
+import { RUN_STEPS_ALLOWED_TOOLS, canonicalStep } from "./run-steps.js";
+export { RUN_STEPS_ALLOWED_TOOLS, type RunStepsAllowedToolName } from "./run-steps.js";
 
 export const COMPUTER_TOOL_NAMES = [
   "status",
@@ -47,23 +49,6 @@ export const CLICK_ACTIONS = [
 ] as const;
 
 export type ComputerClickAction = (typeof CLICK_ACTIONS)[number];
-
-export const RUN_STEPS_ALLOWED_TOOLS = [
-  "click",
-  "double_click",
-  "right_click",
-  "drag",
-  "type_text",
-  "set_value",
-  "press_key",
-  "hotkey",
-  "scroll",
-  "invoke_menu",
-  "bring_to_front",
-  "set_window_frame"
-] as const;
-
-export type RunStepsAllowedToolName = (typeof RUN_STEPS_ALLOWED_TOOLS)[number];
 
 export const BROWSER_KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   " ": "space",
@@ -438,6 +423,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
           'Accessibility action to perform on the target element (default: "press"). Do not pass "raise"; use bring_to_front to raise a window.'
       },
       count: numberValue({ integer: true, minimum: 1 }),
+      post_action_wait: choice("none"),
       modifier: stringArray(),
       from_zoom: booleanValue(),
       debug_image_out: stringValue(),
@@ -450,6 +436,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
     "Double-click a target element or window-local coordinate. Always include pid and include window_id for coordinates.",
     objectSchema({
       pid,
+      post_action_wait: choice("none"),
       window_id: windowId,
       element_index: elementIndex,
       element_token: elementToken,
@@ -465,6 +452,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
     "Right-click a target element or window-local coordinate. Always include pid and include window_id for coordinates.",
     objectSchema({
       pid,
+      post_action_wait: choice("none"),
       window_id: windowId,
       element_index: elementIndex,
       element_token: elementToken,
@@ -604,20 +592,20 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
   ),
   tool(
     "run_steps",
-    "Execute 1 to 8 sequential window-scoped actions against one exact window through Joko's per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, physical user-input yield), with one optional final observe read. Delivered steps without confirmed effect are listed in unverified_steps while continuing the batch; stops immediately on any refusal, error, partial type_text, or uncertain error. Cannot target the whole desktop or nest run_steps/replay_trajectory.",
+    "Run 1 to 16 actions in one exact window. Provide pid and window_id or the exact app name and an optional window title substring (case-insensitive). Ambiguous windows stop the batch. Use role, name and optional zero-based nth to locate a fresh element before an action. Each step checks snapshot freshness, password fields, shortcuts and physical input. Unconfirmed effects appear in unverified_steps. Refusal, error or incomplete typing stops the batch. Desktop targets and nested batches or replays are forbidden.",
     objectSchema({
       pid,
       window_id: windowId,
+      app: { type: "string", minLength: 1 },
+      window: { type: "string", minLength: 1 },
       steps: {
         type: "array",
         minItems: 1,
-        maxItems: 8,
+        maxItems: 16,
         description:
-          "Ordered window-scoped actions (max 8). Each step inherits top-level pid and window_id when omitted. Do not pass per-step observe, postcondition, or desktop target.",
+          "Use {tool,args}, {tool,...args} or {click:{...}}. Each action inherits the window. Choose a token, index, coordinates or an exact role and/or label (name) with optional nth. Use observe only on the batch.",
         items: {
           type: "object",
-          additionalProperties: false,
-          required: ["tool"],
           properties: {
             tool: { type: "string", enum: [...RUN_STEPS_ALLOWED_TOOLS] },
             args: { type: "object" }
@@ -632,7 +620,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
       }),
       observe,
       session
-    }, ["pid", "window_id", "steps"])
+    }, ["steps"])
   ),
   tool(
     "zoom",
@@ -696,10 +684,18 @@ export class ComputerToolArgumentError extends Error {
 
 export function normalizeComputerToolArguments(
   name: ComputerPublicToolName,
-  input: Readonly<Record<string, unknown>>
+  input: Readonly<Record<string, unknown>>,
+  elementLookupPending = false
 ): Record<string, unknown> {
   const normalized = { ...input };
   validateAgainstSchema(normalized, computerPublicTool(name)!.inputSchema);
+  if (name === "run_steps") {
+    normalized["steps"] = (normalized["steps"] as unknown[]).map(raw => {
+      const step = canonicalStep(raw);
+      if (!step) throw new ComputerToolArgumentError("steps");
+      return step;
+    });
+  }
   if (typeof normalized["session_goal"] === "string") {
     normalized["session_goal"] = normalized["session_goal"].trim();
     if (normalized["session_goal"] === "") throw new ComputerToolArgumentError("session_goal");
@@ -744,7 +740,7 @@ export function normalizeComputerToolArguments(
       typeof key === "string" ? normalizeComputerKeyName(key) : key
     );
   }
-  if (name === "set_value" && normalized["element_index"] === undefined && normalized["element_token"] === undefined) {
+  if (name === "set_value" && !elementLookupPending && normalized["element_index"] === undefined && normalized["element_token"] === undefined) {
     throw new ComputerToolArgumentError("element_token");
   }
   if (normalized["observe"] !== undefined && normalized["postcondition"] !== undefined) {
