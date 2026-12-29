@@ -4,6 +4,14 @@ import * as pinyinSearch from "pinyin-pro";
 import { inspectPartnerGroupMentions } from "./partner-group-mentions.js";
 import { inspectNetworkMentions, pickNetworkMention } from "./partner-network-mentions.js";
 
+it("matches a Greek final sigma without changing displayed names or collapsing two members", () => {
+  const people = [{ name: "ΝΙΚΟΣ" }, { name: "Νικοσ" }, { name: "Νίκη" }];
+  const search = createPartnerMemberSearch(pinyinSearch, people);
+  expect(search("νικοσ")).toEqual(people.slice(0, 2));
+  expect(search("ΝΙΚΟΣ")).toEqual(people.slice(0, 2));
+  expect(createPartnerMemberSearch(pinyinSearch, people, () => "Alias")("νικοσ")).toEqual(people.slice(0, 2));
+});
+
 it("ranks literal names ahead of phonetic matches and keeps namesakes in roster order", () => {
   const members = ["XM Labs", "axm", "小满", "ＸＭ", "小满", "吕明", "单明"].map((name, id) => ({ id, name }));
   const search = createPartnerMemberSearch(pinyinSearch, members);

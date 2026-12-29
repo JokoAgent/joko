@@ -59,6 +59,15 @@ function ids(options: readonly NetworkMentionOption[]) {
   return options.map(option => option.kind === "member" ? option.actorId : option.kind);
 }
 
+it("finds a member by either sigma spelling and removes a disabled group assistant from the audience", () => {
+  const room = searchRoom();
+  room.members.push(create(PartnerNetworkActorSchema, { id: "original", name: "ΝΙΚΟΣ", kind: "human", state: "joined" }));
+  room.assistantId = "";
+  const search = createNetworkMentionSearch(pinyin, { room, thread: "", messages: [] }, audience);
+  expect(ids(search("νικοσ"))).toEqual(["original"]);
+  expect(ids(search(""))).not.toContain("assistant");
+});
+
 it("ranks the selected quote, current speakers and recent identities before scoped mention audiences", () => {
   const snapshot = create(PartnerNetworkSnapshotSchema, {
     executions: [{ roomId: "room", status: "running", actorId: "spoke" }, { roomId: "room", status: "failed", actorId: "own" },

@@ -23,12 +23,11 @@ export function createPartnerMemberSearch<T extends { name: string }>(
   reading: Reading, members: readonly T[], displayName?: (member: T) => string
 ) {
   const roster = members.map(member => ({
-    member, name: (displayName?.(member) ?? member.name).normalize("NFKC").trim().toLowerCase(),
-    original: member.name.normalize("NFKC").trim().toLowerCase()
+    member, name: normalize(displayName?.(member) ?? member.name), original: normalize(member.name)
   }));
   const matchesReading = createReadingMatcher(reading);
   return (query: string): T[] => {
-    const needle = query.normalize("NFKC").trim().toLowerCase();
+    const needle = normalize(query);
     if (!needle) return [...members];
     const literal = filterPartnerGroupMentionCandidates(needle, roster);
     const selected = new Set(literal);
@@ -54,7 +53,7 @@ type MentionContext = {
 };
 
 function normalize(text: string) {
-  return text.normalize("NFKC").trim().toLowerCase();
+  return text.normalize("NFKC").trim().toLowerCase().replaceAll("ς", "σ");
 }
 
 function mentionsName(text: string, label: string) {
