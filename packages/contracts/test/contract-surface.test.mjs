@@ -1861,8 +1861,24 @@ test("plugin settings retain every explicit scalar override, including falsy val
   assert.equal(Object.hasOwn(values, "absent"), false);
 });
 
+test("automatic provider reserve percentages survive both the save request and the returned model configuration", () => {
+  for (const [schema, revision] of [
+    [contract.SaveTaskModelGroupsRequestSchema, "expectedRevision"],
+    [contract.TaskModelGroupConfigSchema, "revision"]
+  ]) {
+    const autoReservePercent = { openai: 1, anthropic: 99 };
+    const request = create(schema, { [revision]: 17n, autoReservePercent });
+    const decoded = fromBinary(schema, toBinary(schema, request));
+    assert.equal(decoded[revision], 17n);
+    assert.deepEqual(decoded.autoReservePercent, autoReservePercent);
+    assert.deepEqual(fromBinary(schema, new Uint8Array()).autoReservePercent, {});
+  }
+});
+
 test("public messages allow only the explicit typed maps and reject Struct or Any", () => {
   const maps = new Map([
+    ["joko.v1.SaveTaskModelGroupsRequest.auto_reserve_percent", { kind: "scalar", value: ScalarType.UINT32 }],
+    ["joko.v1.TaskModelGroupConfig.auto_reserve_percent", { kind: "scalar", value: ScalarType.UINT32 }],
     ["joko.v1.PartnerNetworkSnapshot.assistant_reply_sources", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ManagedModelRuntimeCatalogModel.descriptions", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.SetupCatalogDescriptions.values", { kind: "scalar", value: ScalarType.STRING }],
