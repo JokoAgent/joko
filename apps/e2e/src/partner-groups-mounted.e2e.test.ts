@@ -1,5 +1,5 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
-import { createClient } from "@connectrpc/connect";
+import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as wire from "@joko/contracts";
 import { networkHash } from "@joko/store";
@@ -60,6 +60,8 @@ async function verifyGroupPhoto(page: Page, settings: Locator, readGroup: () => 
 mountedIt("recovers a new single-speaker group, delivers an attachment and decision to its hidden real Pi lane, then retains an existing work arrangement across service restart", async () => {
   let members: string[] = [];
   let appliedGroupPrompt = false;
+  let requestedDelivery = false;
+  const report = "group-report.txt", originalReport = "Report from the original Aster task.";
   const groupPrompt = "Use the group name Aster Research in this room.";
   const responder: RealPiProviderResponder = ({ request }) => {
     const serialized = JSON.stringify(request.body), messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : [];
@@ -69,7 +71,15 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
       ? { needsPlan: true, steps: [{ partnerId: members[0], task: "Write result" }, { partnerId: members[1], task: "Review result" }] }
       : { needsPlan: false, steps: [] }) };
     if (serialized.includes("You are a permission reviewer")) return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The local group fixture writes only its approved work folder." }) };
-    if (record(messages.at(-1))?.["role"] === "tool") return { kind: "text", text: "GROUP_TOOL_FINISHED" };
+    if (record(messages.at(-1))?.["role"] === "tool") {
+      if (appliedGroupPrompt && !requestedDelivery && serialized.includes(groupPrompt)) {
+        requestedDelivery = true;
+        const tools = request.body["tools"] as readonly { function?: { name?: string } }[];
+        expect(tools.map(tool => tool.function?.name)).toContain("deliver_files");
+        return { kind: "tool", name: "deliver_files", arguments: { files: [{ path: report }] } };
+      }
+      return { kind: "text", text: "GROUP_TOOL_FINISHED" };
+    }
     if (text.includes("The user approved a plan")) {
       const step = text.includes("step 1 is yours") ? 1 : 2;
       return { kind: "tool", name: "write", arguments: { path: `group-result-${step}.txt`, content: `Group step ${step} completed.\n` } };
@@ -168,6 +178,8 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.setViewportSize({ width: 1440, height: 960 });
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   expect(await page.getByRole("button", { name: "Arrange work", exact: true }).count()).toBe(0);
+  const reportPath = resolve(fixture.application.store.getTarget(profiles[0]!.homeTargetId).descriptor.workspaceRoot, report);
+  await writeFile(reportPath, originalReport);
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
   await page.locator(".partner-network-composer summary").click();
   await page.getByRole("button", { name: "@Aster (Group owner)", exact: true }).click();
@@ -181,9 +193,18 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.locator(".question-choice-grid label").filter({ hasText: "Short result" }).click();
   await page.locator(".partner-group-timeline").getByText("GROUP_TOOL_FINISHED", { exact: true }).waitFor({ timeout: 30_000 });
   expect(appliedGroupPrompt).toBe(true);
+  expect(requestedDelivery).toBe(true);
   const conversation = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
   expect(JSON.stringify(conversation.snapshot, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(groupPrompt);
+  const delivered = conversation.snapshot!.messages.find(message => message.authorId === originalActor.id && message.text === "GROUP_TOOL_FINISHED")!;
+  expect(delivered.attachments.map(item => item.name)).toEqual([report]);
+  // The download must use the authorized group snapshot even after the source has changed.
+  await writeFile(reportPath, "Later unrelated edit.");
   const reply = page.locator(".partner-group-timeline article").filter({ has: page.getByText("GROUP_TOOL_FINISHED", { exact: true }) });
+  const reportDownload = page.waitForEvent("download");
+  await reply.getByRole("button", { name: report + " · Download", exact: true }).click();
+  const downloadedReport = await reportDownload;
+  expect(await readFile((await downloadedReport.path())!, "utf8")).toBe(originalReport);
   await reply.getByRole("button", { name: "Quote reply", exact: true }).click();
   expect(await composer.inputValue()).toBe("@Aster (Group owner) ");
   expect(conversation.snapshot!.messages.find(message => message.authorId === conversation.snapshot!.room!.selfId && message.text.includes("GROUP_QUESTION"))?.attachments).toHaveLength(1);
@@ -278,6 +299,11 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   const restored = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: workGroupId });
   const persisted = await readSettings();
   expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).localTasks).toEqual([localTask]);
+  const readReport = (roomId: string) => manager.clients.partnerNetwork.mediaPartnerNetwork({
+    roomId, action: "read", mediaId: delivered.attachments[0]!.id
+  });
+  expect(new TextDecoder().decode((await readReport(groupId)).data)).toBe(originalReport);
+  await expect(readReport(workGroupId)).rejects.toMatchObject({ code: Code.NotFound });
   expect(wire.samePartnerGlanceTask(original.rows[0]!, (await glance()).rows[0]!)).toBe(true);
   expect(persisted.settings).toMatchObject({ systemPrompt: groupPrompt, projectMode: "none", modelOverride: { backendId: "pi" } });
   expect(persisted.revision).toBe(initial.revision + 1n);
