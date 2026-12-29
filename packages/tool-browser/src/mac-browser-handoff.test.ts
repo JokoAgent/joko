@@ -112,6 +112,23 @@ describe("macOS managed browser handoff", () => {
     } finally { clock.mockRestore(); }
   });
 
+  it("releases document interception before detaching even when a navigation races retirement", async () => {
+    const f = await setup();
+    let release!: () => void;
+    const disabled = new Promise<void>(resolve => { release = resolve; });
+    f.send.mockImplementationOnce(async () => { await disabled; return {}; });
+    f.life.abort();
+    expect(f.send).toHaveBeenLastCalledWith("Fetch.disable");
+    f.request("managed", "retiring");
+    expect(f.send).toHaveBeenLastCalledWith("Fetch.continueRequest", { requestId: "retiring" });
+    expect(f.detach).not.toHaveBeenCalled();
+    release();
+    await settle();
+    f.context.emit("close");
+    expect(f.detach).toHaveBeenCalledOnce();
+    expect(f.host.open).not.toHaveBeenCalled();
+  });
+
   it("hands off one original GET without a referrer and continues every other paused document on the managed path", async () => {
     const f = await setup();
     f.created("link", link + "#heading"); f.request("link", "first"); f.request("link", "duplicate");
@@ -144,7 +161,7 @@ describe("macOS managed browser handoff", () => {
       expect(f.host.open).toHaveBeenCalledTimes(2);
       for (const requestId of ["expired", "changed", "controlled"]) expect(f.send).toHaveBeenCalledWith("Fetch.continueRequest", { requestId });
       expect(f.send).not.toHaveBeenCalledWith("Target.closeTarget", expect.anything());
-      f.context.emit("close"); expect(f.detach).toHaveBeenCalledOnce();
+      f.context.emit("close"); await settle(); expect(f.detach).toHaveBeenCalledOnce();
     } finally { clock.mockRestore(); }
   });
 });

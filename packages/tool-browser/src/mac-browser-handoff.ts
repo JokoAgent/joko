@@ -82,7 +82,7 @@ export async function startMacBrowserHandoff(context: BrowserContext, options: O
   if (!browser || !app || !page || options.signal.aborted) return;
   const session = await browser.newBrowserCDPSession();
   const targets = new Map<string, Tracked>();
-  let live = false, disposed = false, reopening = false;
+  let live = false, disposed = false, reopening = false, intercepting = false;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -90,7 +90,10 @@ export async function startMacBrowserHandoff(context: BrowserContext, options: O
     targets.clear();
     options.signal.removeEventListener("abort", dispose);
     context.off("close", dispose);
-    void session.detach().catch(() => undefined);
+    // Keep the handler available for in-flight navigations until Chromium stops pausing documents.
+    const detach = () => session.detach().catch(() => undefined);
+    if (intercepting) void session.send("Fetch.disable").then(detach, detach);
+    else void detach();
   };
   if (options.signal.aborted) { dispose(); return; }
   options.signal.addEventListener("abort", dispose, { once: true });
@@ -145,6 +148,7 @@ export async function startMacBrowserHandoff(context: BrowserContext, options: O
     session.on("Target.targetInfoChanged", ({ targetInfo }) => observe(targetInfo, false));
     session.on("Target.targetDestroyed", ({ targetId }) => { targets.delete(targetId); });
     await session.send("Target.setDiscoverTargets", { discover: true });
+    if (disposed) return;
     if (options.allowExternalLinks) {
       session.on("Fetch.requestPaused", ({ requestId, frameId, request }) => {
         const resume = () => session.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
@@ -165,6 +169,7 @@ export async function startMacBrowserHandoff(context: BrowserContext, options: O
           if (valid() && targets.get(frameId) === entry) await close(frameId);
         }).catch(resume);
       });
+      intercepting = true;
       await session.send("Fetch.enable", { patterns: [{ resourceType: "Document", requestStage: "Request" }] });
     }
     live = !disposed;
