@@ -3773,9 +3773,7 @@ export function useAppController(): AppController {
         const source = sourceGateway.taskCopyChannel!(signal);
         await source.portable.acknowledgeOutgoingTaskCopy({
           sessionId, destinationServerId: selection.profile.serverId, operationId
-        }, { signal: source.signal, timeoutMs: 15_000 }).catch(error => {
-          if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
-        });
+        }, { signal: source.signal, timeoutMs: 15_000 });
         assertSource();
       },
       async cancel(selection, operationId, signal) {

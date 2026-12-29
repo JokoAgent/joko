@@ -22,6 +22,7 @@ import type { Translator } from "./types.js";
 import {
   cancelPortableTaskImport,
   copyPortableTask,
+  TaskCopyOutcomeUnknownError,
   taskCopyLookup,
   pendingTaskCopy,
   type TaskCopyApi,
@@ -124,6 +125,7 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
         });
       }),
       receipt: vi.fn(async () => undefined),
+      acknowledge: vi.fn(async () => undefined),
       cancel
     };
 
@@ -183,6 +185,7 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
         });
       }),
       receipt: vi.fn(async () => undefined),
+      acknowledge: vi.fn(async () => undefined),
       cancel: vi.fn(async (_selection, operationId) => ({ state: "completed" as const, receipt: receiptFor(operationId) }))
     };
 
@@ -207,7 +210,7 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
     expect([...document.querySelectorAll("button")].some(button => button.textContent === "Open task")).toBe(true);
   });
 
-  it("falls back to unknown when cancelPortableTaskCopyImport is unimplemented on an older destination", async () => {
+  it("keeps the result unknown if the destination cannot confirm cancellation", async () => {
     const controller = new AbortController();
     const channel = {
       signal: controller.signal,
@@ -277,12 +280,56 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
     expect(api.copy).not.toHaveBeenCalled();
   });
 
-  it("accepts an older source without a journal but does not hide a lookup failure", async () => {
+  it("requires a successful source lookup even if the journal service is unavailable", async () => {
     const source = (code: Code) => ({ signal: new AbortController().signal,
       portable: { getOutgoingTaskCopy: async () => { throw new ConnectError("lookup", code); } }
     }) as unknown as TaskCopyChannel;
-    await expect(pendingTaskCopy(source(Code.Unimplemented), session.id, destinationProfile)).resolves.toBeUndefined();
+    await expect(pendingTaskCopy(source(Code.Unimplemented), session.id, destinationProfile)).rejects.toMatchObject({ code: Code.Unimplemented });
     await expect(pendingTaskCopy(source(Code.Unavailable), session.id, destinationProfile)).rejects.toMatchObject({ code: Code.Unavailable });
+  });
+
+  it.each([Code.Unimplemented, Code.Unavailable])("does not import a copy without an outgoing route receipt (%i)", async code => {
+    const grant = create(PortableTaskCopyGrantSchema, {
+      transferId: "33333333-3333-4333-8333-333333333333", operationId, readSecret: new Uint8Array(32).fill(7),
+      sourceServerId: sourceProfile.serverId, destinationServerId: destinationProfile.serverId,
+      sourceSessionId: session.id, sourceSessionGeneration: session.generation
+    });
+    const signal = new AbortController().signal;
+    const sourceChannel = { signal, portable: {
+      preparePortableTaskCopy: async () => ({ grant }),
+      trackOutgoingTaskCopy: async () => { throw new ConnectError("route", code); }
+    } } as unknown as TaskCopyChannel;
+    const destination = { signal, portable: {
+      getPortableTaskCopyReceipt: async () => ({}), importPortableTaskCopy: vi.fn(async () => ({ receipt: receiptFor(operationId) }))
+    } } as unknown as TaskCopyChannel;
+    const cancelSource = vi.fn();
+    await expect(copyPortableTask({ operationId, source: session, sourceProfile, selection, sourceChannel, destination,
+      cancelSource, assertCurrent: vi.fn(), assertTask: vi.fn(), onPhase: vi.fn() })).rejects.toBeInstanceOf(TaskCopyOutcomeUnknownError);
+    expect(destination.portable.importPortableTaskCopy).not.toHaveBeenCalled();
+    expect(cancelSource).toHaveBeenCalledExactlyOnceWith(grant);
+    expect(grant.readSecret).toEqual(new Uint8Array(32));
+  });
+
+  it("keeps the same receipt when source acknowledgement fails before a progress update", async () => {
+    const acknowledge = vi.fn(async () => undefined).mockRejectedValueOnce(new ConnectError("unconfirmed", Code.Unimplemented));
+    const api: TaskCopyApi = { owner: "owner-1", machines: [destinationProfile], loadDestination: async () => destination,
+      copy: vi.fn(async (_selection, _source, id) => receiptFor(id)),
+      receipt: vi.fn(async (_selection, id) => receiptFor(id)), acknowledge };
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    await act(async () => {
+      root.render(<TaskCopyDialog api={api} session={session} t={t} onClose={vi.fn()} openTask={vi.fn(async () => undefined)} />);
+    });
+    await flush();
+    const button = (text: string) => [...document.querySelectorAll("button")].find(node => node.textContent === text);
+    await act(async () => button("Copy task")!.click());
+    expect(button("Open task")).toBeUndefined();
+    expect(button("Check receipt")).toBeDefined();
+    await act(async () => button("Check receipt")!.click());
+    expect(api.copy).toHaveBeenCalledTimes(1);
+    expect(api.receipt).toHaveBeenCalledWith(selection, vi.mocked(api.copy).mock.calls[0]![2], expect.any(AbortSignal));
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+    expect(button("Open task")).toBeDefined();
   });
 
   it("keeps an active destination distinct from an absent receipt and refuses another paired device", async () => {

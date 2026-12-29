@@ -105,7 +105,9 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
       setProgress(undefined);
       if (result === "active") { setStatus("unknown"); return; }
       if (result === undefined) { setStatus("retry"); return; }
-      await apiRef.current.acknowledge?.(selection, session.id, operationId, pending.signal);
+      // The destination may already have a receipt before any transfer progress.
+      mayHaveDispatched.current = true;
+      await apiRef.current.acknowledge(selection, session.id, operationId, pending.signal);
       if (!current()) return;
       if (result === "cancelled") {
         finishCancellation(loaded);
@@ -152,7 +154,7 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
     void apiRef.current.cancel(original.selection, original.operationId, cancelling.signal).then(async outcome => {
       if (!current()) return;
       if (outcome.state === "cancelled" || (outcome.state === "completed" && outcome.receipt?.task)) {
-        await apiRef.current.acknowledge?.(original.selection, session.id, original.operationId, cancelling.signal);
+        await apiRef.current.acknowledge(original.selection, session.id, original.operationId, cancelling.signal);
         if (!current()) return;
       }
       request.current = undefined;

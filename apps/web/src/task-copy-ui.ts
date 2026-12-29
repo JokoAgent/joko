@@ -53,7 +53,7 @@ export interface TaskCopyApi {
     onPhase: (phase: "preparing" | "transferring") => void,
     onProgress?: (progress: TaskCopyProgressView) => void): Promise<PortableTaskCopyReceipt>;
   receipt(selection: TaskCopySelection, operationId: string, signal: AbortSignal): Promise<TaskCopyLookup>;
-  acknowledge?(selection: TaskCopySelection, sessionId: string, operationId: string, signal: AbortSignal): Promise<void>;
+  acknowledge(selection: TaskCopySelection, sessionId: string, operationId: string, signal: AbortSignal): Promise<void>;
   cancel?(selection: TaskCopySelection, operationId: string, signal: AbortSignal): Promise<TaskCopyCancelOutcome>;
 }
 
@@ -98,10 +98,7 @@ async function sourceRoute(channel: TaskCopyChannel, profile: ConnectionProfile)
 
 export async function pendingTaskCopy(source: TaskCopyChannel, sessionId: string, profile: ConnectionProfile): Promise<OutgoingTaskCopyView | undefined> {
   const { copy } = await source.portable.getOutgoingTaskCopy({ sessionId, destinationServerId: profile.serverId },
-    { signal: source.signal, timeoutMs: 15_000 }).catch(error => {
-      if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
-      return { copy: undefined };
-    });
+    { signal: source.signal, timeoutMs: 15_000 });
   if (!copy) return undefined;
   const { route } = copy;
   if (!copy.operationId || copy.sessionId !== sessionId || copy.destinationServerId !== profile.serverId
@@ -236,7 +233,7 @@ export async function copyPortableTask(input: {
         ...(selection.parent ? { parentTargetId: selection.parent.id, expectedParentRevision: { value: selection.parent.revision } } : {})
       }
     }, { signal: sourceChannel.signal, timeoutMs: 15_000 }).catch(error => {
-      if (ConnectError.from(error).code !== Code.Unimplemented) throw new TaskCopyOutcomeUnknownError(error);
+      throw new TaskCopyOutcomeUnknownError(error);
     });
     assertCurrent();
     input.assertTask();
