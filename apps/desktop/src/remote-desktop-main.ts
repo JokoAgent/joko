@@ -93,6 +93,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly credentialsOwner?: DesktopRemoteCredentialsNativeOwner;
   readonly systemAudioMute: SystemAudioMuteGuard<number | object>;
   readonly getMainWindow: () => BrowserWindow | undefined;
+  readonly privacyCleared?: () => void;
   readonly changed: (state: DesktopRemoteDesktopState | undefined) => void;
   readonly hidePrivateNotices?: () => void;
   readonly coverPrivacyLockFailure?: (current: () => boolean) => Promise<void>;
@@ -160,7 +161,10 @@ export function createDesktopRemoteDesktopMainHost(
     suspendInput: (current, signal) => input.pauseForPrivacy(current, signal)
   }) : supportsPrivacy ? new DesktopRemoteDesktopPrivacyScreen({
     excluded: (owner, ids) => { if (process.platform === "darwin") media.setPrivacyExclusions(owner, ids); },
-    cleared: (owner) => { if (process.platform === "darwin") media.clearPrivacyExclusions(owner); },
+    cleared: (owner) => {
+      if (process.platform === "darwin") media.clearPrivacyExclusions(owner);
+      options.privacyCleared?.();
+    },
     prepare: async (owner, displayId, current, signal) => {
       if (process.platform === "darwin") await media.preparePrivacy(owner, displayId, current, signal);
     },

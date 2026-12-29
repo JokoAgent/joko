@@ -19,21 +19,32 @@ function artwork(choice: Choice, theme: DesktopWindowTheme, systemDark: boolean)
  * must win even if an earlier SVG finishes decoding last. */
 export class DesktopDockIcon {
   #revision = 0;
+  #restorePending = false;
+  #retired = false;
+  #installedRevision = 0;
   #applied: string | undefined;
   get appliedArtwork(): string | undefined { return this.#applied; }
+  get installedRevision(): number { return this.#installedRevision; }
 
   constructor(private readonly directory: string, private readonly install: (png: Buffer) => void,
     private readonly render = async (path: string) => sharp(path).resize(1024, 1024, { fit: "contain",
       background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer()) {}
 
   async refresh(choice: Choice, theme: DesktopWindowTheme, systemDark: boolean, restore = false): Promise<void> {
+    if (this.#retired) return;
     const revision = ++this.#revision;
     const image = artwork(choice, theme, systemDark);
     // Keep the installed bundle icon until a custom choice has been applied.
-    if (choice === "default" && this.#applied === undefined || !restore && this.#applied === image) return;
+    if (choice === "default" && this.#applied === undefined) return;
+    if (restore) this.#restorePending = true;
+    if (!this.#restorePending && this.#applied === image) return;
     const png = await this.render(join(this.directory, image));
     if (revision !== this.#revision) return;
     this.install(png);
+    this.#installedRevision = revision;
     this.#applied = image;
+    this.#restorePending = false;
   }
+
+  retire(): void { this.#retired = true; ++this.#revision; }
 }

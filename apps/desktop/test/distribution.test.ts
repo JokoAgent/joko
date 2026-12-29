@@ -337,6 +337,7 @@ describe("Desktop distribution", () => {
     expect(packagedSmoke).toContain('"system_handoff_failed_navigation_preserved"');
     expect(packagedSmoke).toContain('"system_handoff_second_instance_delivery_acknowledged"');
     expect(packagedSmoke).toContain('"system_handoff_second_instance_acknowledged"');
+    expect(packagedSmoke).toContain('process.platform === "darwin" ? ["system_handoff_dock_restored", "system_handoff_dock_icons_verified"]');
     expect(packagedSmoke).toContain('"system_handoff_tray_reopened"');
     expect(packagedSmoke).toContain('"JOKO_DESKTOP_SYSTEM_HANDOFF_SMOKE_OK"');
   });

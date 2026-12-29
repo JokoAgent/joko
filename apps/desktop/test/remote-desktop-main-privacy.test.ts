@@ -6,7 +6,7 @@ import type { DesktopRemoteDesktopPrivacyScreenDependencies } from "../src/remot
 const h = vi.hoisted(() => ({
   host: undefined as DesktopRemoteDesktopHostDependencies | undefined,
   privacy: undefined as DesktopRemoteDesktopPrivacyScreenDependencies | undefined,
-  excluded: vi.fn(), cleared: vi.fn(), prepare: vi.fn(async () => undefined),
+  excluded: vi.fn(), cleared: vi.fn(), visibility: vi.fn(), prepare: vi.fn(async () => undefined),
   coverage: vi.fn(), pause: vi.fn(async () => async () => undefined), active: true,
   os: "10.0.19041", macVersion: "14.0", linuxNative: false, linuxWayland: true,
   linuxSession: "unlocked" as "unlocked" | "locked-logged-in" | "unsupported",
@@ -125,7 +125,7 @@ const systemVersion = Object.getOwnPropertyDescriptor(process, "getSystemVersion
 beforeEach(() => {
   nativeTheme.removeAllListeners();
   h.host = undefined; h.privacy = undefined; h.active = true; h.os = "10.0.19041"; h.macVersion = "14.0";
-  h.excluded.mockReset(); h.cleared.mockReset(); h.prepare.mockClear(); h.coverage.mockReset(); screen.removeAllListeners();
+  h.excluded.mockReset(); h.cleared.mockReset(); h.visibility.mockClear(); h.prepare.mockClear(); h.coverage.mockReset(); screen.removeAllListeners();
   h.linuxNative = false; h.linuxWayland = true; h.linuxSession = "unlocked"; h.linuxInput = false; h.linuxCursor = false;
   h.linuxMonitors = [{ name: "DP-1", width: 1920, height: 1080, x: -1920, y: 0, scale: 1, transform: 0 }];
   h.releaseControl.mockClear(); h.resetSource.mockClear();
@@ -179,7 +179,7 @@ function compose(target: NodeJS.Platform, credentialsOwner?: { readonly serverId
     sourceDirectory: "/trusted-app", settings: createDesktopRemoteDesktopSettingsStore("/unused-settings.json"),
     ...(credentialsOwner === undefined ? {} : { credentialsOwner }),
     systemAudioMute: new SystemAudioMuteGuard({ supported: true, getMuted: async () => false, setMuted: async () => undefined }),
-    getMainWindow: () => undefined, changed: vi.fn()
+    getMainWindow: () => undefined, privacyCleared: h.visibility, changed: vi.fn()
   });
 }
 it("Linux Main passes only native leased actions and joins the same adapter stop", async () => {
@@ -267,7 +267,10 @@ it("native credential Main rejects a Mac below the native package minimum", () =
 it.each(["win32", "darwin"] as const)("privacy Main %s routes only its actual capture exclusions and awaits source proof", async (target) => {
   compose(target); expect(h.host?.privacyScreen).toBeDefined(); expect(h.privacy).toBeDefined();
   const owner = Object.freeze({}); const signal = new AbortController().signal;
-  h.privacy!.excluded(owner, [1, 2]); await h.privacy!.prepare(owner, "1", () => true, signal); h.privacy!.cleared(owner);
+  h.privacy!.excluded(owner, [1, 2]); await h.privacy!.prepare(owner, "1", () => true, signal);
+  expect(h.visibility).not.toHaveBeenCalled();
+  h.privacy!.cleared(owner);
+  expect(h.visibility).toHaveBeenCalledOnce();
   if (target === "darwin") {
     expect(h.excluded).toHaveBeenCalledExactlyOnceWith(owner, [1, 2]); expect(h.prepare).toHaveBeenCalledExactlyOnceWith(owner, "1", expect.any(Function), signal);
     expect(h.cleared).toHaveBeenCalledExactlyOnceWith(owner);

@@ -247,6 +247,7 @@ async function runSmokeJourney() {
     "system_handoff_second_instance_delivery_acknowledged",
     "system_handoff_second_instance_acknowledged",
     "system_handoff_deep_link_acknowledged",
+    ...(process.platform === "darwin" ? ["system_handoff_dock_restored", "system_handoff_dock_icons_verified"] : []),
     "system_handoff_primary_surfaces_verified",
     "system_handoff_auxiliary_owner_fenced",
     "system_handoff_tray_reopened",

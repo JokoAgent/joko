@@ -271,6 +271,7 @@ import {
 import { startWallpaperPlayback } from "./wallpaper-playlist.js";
 import { DesktopWallpaperStore } from "./wallpaper-store.js";
 import { DesktopDockIcon } from "./dock-icon.js";
+import { DesktopAppPresence } from "./app-presence.js";
 import { registerDesktopLoginItemIpc } from "./login-item.js";
 import { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { DesktopRegionCapture, supportsRegionCapture, type RegionCaptureNode } from "./region-capture.js";
@@ -1100,6 +1101,8 @@ let desktopWindowInteractionSettings: DesktopWindowInteractionSettingsStore | un
 let desktopMainWindowCloseSettings: DesktopMainWindowCloseSettingsStore | undefined;
 let desktopWallpaperStore: DesktopWallpaperStore | undefined;
 let desktopDockIcon: DesktopDockIcon | undefined;
+let desktopAppPresence: DesktopAppPresence | undefined;
+function restoreDesktopAppPresence(): void { desktopAppPresence?.request(); }
 function refreshDesktopDockIcon(restore = false): void {
   if (!desktopDockIcon || !desktopWallpaperStore || !desktopWindowAppearance || quitting) return;
   void desktopDockIcon.refresh(desktopWallpaperStore.get().appIcon ?? "default", desktopWindowAppearance.theme(),
@@ -1304,6 +1307,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("activate", () => {
     showMainWindow();
+    restoreDesktopAppPresence();
     refreshDesktopDockIcon(true);
     void globalVoiceShortcutRecovery.request();
   });
@@ -1333,6 +1337,8 @@ if (!app.requestSingleInstanceLock()) {
   // The renderer and an update handoff may both cancel quit. Keep reusable
   // Desktop hosts and window ownership alive through those attempts.
   app.once("quit", () => {
+    desktopAppPresence?.dispose();
+    desktopDockIcon?.retire();
     desktopRemoteDesktopViewers.dispose();
     dedicatedHardwareTaskFocusFence.clear();
     dedicatedHardwareActions?.cancelAll("suspended");
@@ -1423,6 +1429,12 @@ if (!app.requestSingleInstanceLock()) {
     );
     await desktopMainWindowCloseSettings.initialize();
     const dock = process.platform === "darwin" ? app.dock : undefined;
+    const canRestorePresence = () => canShowDesktopWindow({
+      quitting,
+      channelQuitHandoffPending: desktopUpdateChannelQuitHandoffPending,
+      nativeInstallQuitHandoffPending: desktopUpdateNativeInstallQuitHandoffPending,
+      completeExitQuitHandoffPending: desktopCompleteExitQuitHandoffPending
+    });
     desktopWallpaperStore = new DesktopWallpaperStore({ directory: join(app.getPath("userData"), "wallpaper"), dockAvailable: !!dock });
     await desktopWallpaperStore.initialize();
     if (dock) {
@@ -1434,7 +1446,13 @@ if (!app.requestSingleInstanceLock()) {
       });
       desktopWallpaperStore.onChanged(() => refreshDesktopDockIcon());
       nativeTheme.on("updated", () => refreshDesktopDockIcon());
+      desktopAppPresence = new DesktopAppPresence({
+        kind: "dock", dock, regular: () => app.setActivationPolicy("regular"), restoreIcon: () => refreshDesktopDockIcon(true)
+      }, canRestorePresence);
+      restoreDesktopAppPresence();
       refreshDesktopDockIcon();
+    } else if (process.platform === "win32") {
+      desktopAppPresence = new DesktopAppPresence({ kind: "taskbar", main: () => mainWindow }, canRestorePresence);
     }
     desktopWallpaperStore.onChanged(broadcastDesktopWallpaperSettings);
     app.once("will-quit", startWallpaperPlayback(desktopWallpaperStore));
@@ -1485,6 +1503,7 @@ if (!app.requestSingleInstanceLock()) {
           refreshTrayContextMenu();
         },
         onStateChanged: notifyAwayGuard,
+        onExcludedWindows: ids => { if (!ids.length) restoreDesktopAppPresence(); },
         setPrivacyKeepAwake: privacyChanged
       });
       macScreenGuardMenu = desktopAwayGuard.menuItem;
@@ -1669,6 +1688,8 @@ function createWindow(): void {
   mainWindowContentsByWindow.set(window, windowContents);
   const attentionSourceId = windowContents.id;
   mainWindow = window;
+  window.on("show", restoreDesktopAppPresence);
+  restoreDesktopAppPresence();
   bindNativeTrackpadForApplicationWindow(window);
   if (process.platform === "win32" || process.platform === "linux") {
     window.on("app-command", (event, command) => {
@@ -4336,7 +4357,8 @@ async function verifyPackagedSmokeSystemHandoff(
     throw new Error("Packaged smoke did not clear the exact primary attention key.");
   }
   if (process.platform === "darwin") {
-    if (!desktopDockIcon) throw new Error("The packaged Dock icon owner is missing.");
+    const dock = app.dock;
+    if (!dock || !desktopDockIcon || !desktopAppPresence) throw new Error("The packaged Dock icon owner is missing.");
     for (const [choice, artwork] of [["portrait", /^avatar-(light|dark)\.svg$/u], ["default", /^icon-light\.svg$/u]] as const) {
       const confirmed: unknown = await owner.webContents.executeJavaScript(`(async () => {
         const { wallpaper, capabilities } = window.jokoDesktop;
@@ -4350,6 +4372,18 @@ async function verifyPackagedSmokeSystemHandoff(
       const deadline = Date.now() + 10_000;
       while (!artwork.test(desktopDockIcon.appliedArtwork ?? "") && Date.now() < deadline) await waitForPackagedSmokePoll();
       if (!artwork.test(desktopDockIcon.appliedArtwork ?? "")) throw new Error("The native Dock icon was not installed.");
+      if (choice === "portrait") {
+        const installed = desktopDockIcon.installedRevision;
+        dock.hide();
+        while (dock.isVisible() && Date.now() < deadline) await waitForPackagedSmokePoll();
+        if (dock.isVisible()) throw new Error("The packaged Dock did not hide.");
+        await desktopAppPresence.restore();
+        while (desktopDockIcon.installedRevision === installed && Date.now() < deadline) await waitForPackagedSmokePoll();
+        if (!dock.isVisible() || desktopDockIcon.installedRevision <= installed || !artwork.test(desktopDockIcon.appliedArtwork ?? "")) {
+          throw new Error("The original Dock artwork did not return after showing the packaged application.");
+        }
+        recordPackagedSmokeProgress("system_handoff_dock_restored");
+      }
     }
     recordPackagedSmokeProgress("system_handoff_dock_icons_verified");
   }
@@ -5765,6 +5799,9 @@ function showGlobalVoiceOverlay(): void {
     }
   });
   globalVoiceOverlayWindow = window;
+  window.on("show", restoreDesktopAppPresence);
+  window.on("hide", restoreDesktopAppPresence);
+  window.once("closed", restoreDesktopAppPresence);
   positionGlobalVoiceOverlay(window);
   window.setAlwaysOnTop(true, process.platform === "darwin" ? "floating" : "pop-up-menu");
   if (process.platform === "darwin") window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -8901,6 +8938,7 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       });
       remoteDesktop = createDesktopRemoteDesktopMainHost({
         hidePrivateNotices: () => managedDocumentWatch?.notices.hide(),
+        privacyCleared: restoreDesktopAppPresence,
         ...(desktopAwayGuard === undefined ? {} : { coverPrivacyLockFailure: desktopAwayGuard.coverLockFailure,
           awayGuard: desktopAwayGuard }),
         ...(linuxAwayGuard && { awayGuard: linuxAwayGuard }),
