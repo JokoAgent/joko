@@ -62,6 +62,10 @@ describe("native Partner glance", () => {
     const f = await fixture(undefined, [], page);
     expect(section("Channel tasks")).toEqual(["Observed newest", "Observed older", "Observed other"]);
     expect(section("IM one")).toEqual(["Observed newest", "Observed older"]);
+    await act(async () => button("All channel tasks").click());
+    expect(section("IM one")).toEqual(["Observed pinned", "Observed newest", "Observed older"]);
+    expect(document.body.textContent?.match(/Observed pinned/gu)).toHaveLength(1);
+    await act(async () => button("Back to tasks").click());
     const read = vi.mocked(f.api.readChannel);
     read.mockResolvedValueOnce(create(ReadPartnerChannelResponseSchema, { messages: [{ cursor: 9n, text: "Public reply", assistant: true }] }));
     await act(async () => button("Observed pinned").click());

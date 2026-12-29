@@ -8,7 +8,8 @@ import type { MachineSelection } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { webPartnerTasks } from "../task-inbox-sources.js";
-import { matchesPartnerSourceTask, partnerSourceKey } from "../partner-sources.js";
+import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView } from "../partner-sources.js";
+import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import type { Translator } from "./types.js";
@@ -20,7 +21,8 @@ const PARTNER_PREVIEW_LIMIT = 5;
 
 export function useSidebarPartners(controller: AppController | undefined, enabled: boolean, sessions: readonly SessionView[],
   selection: MachineSelection = "all",
-  sourceMatcher?: (profile: ConnectionProfile, snapshot: AppSnapshot) => (session: SessionView) => boolean) {
+  sourceMatcher?: (profile: ConnectionProfile, snapshot: AppSnapshot) => (session: SessionView) => boolean,
+  channelMatcher?: (profile: ConnectionProfile, row: PartnerGlanceRow) => boolean) {
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const foreground = usePartnerDocumentForeground();
@@ -55,7 +57,8 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     try { return controllerRef.current?.partnerAutonomyApi?.(owner); } catch { return undefined; }
   }, [owner]);
   const [expansion, setExpansion] = useState<{ owner: string; entryKey: string; showAll: boolean }>();
-  const [page, setPage] = useState<{ key: string; rows: readonly PartnerGlanceRow[]; remote?: AppSnapshot }>();
+  const [page, setPage] = useState<{ key: string; rows: readonly PartnerGlanceRow[]; remote?: AppSnapshot; channels?: PartnerSourceTaskView["channels"] }>();
+  const [channel, setChannel] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [retry, setRetry] = useState(0);
   const selected = owner && expansion?.owner === owner ? entries.find(entry => entry.key === expansion.entryKey) : undefined;
@@ -64,6 +67,7 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     [member.partnerId, String(member.revision), member.group?.actorId, member.group?.accessRevision.toString()])]);
   const opening = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
+    setChannel(undefined);
     if (!key || !sourceKey || !selected) return;
     const request = new AbortController();
     let reading = false;
@@ -72,6 +76,7 @@ export function useSidebarPartners(controller: AppController | undefined, enable
       reading = true;
       try {
         let remote: AppSnapshot | undefined;
+        let channels: PartnerSourceTaskView["channels"];
         const rows = await readPartnerTaskRows(selected.members, request.signal, async ({ partnerId, revision, group }) => {
           const assistant = group?.assistant ? group : undefined;
           if (local) {
@@ -87,9 +92,10 @@ export function useSidebarPartners(controller: AppController | undefined, enable
             : await readTasks?.(sourceKey, partnerId, revision, request.signal);
           if (!observed || remote && remote.generation !== observed.snapshot.generation) throw new Error("The saved Partner task source changed.");
           remote = observed.snapshot;
+          if (!group) channels = observed.channels;
           return observed.rows;
         });
-        if (!request.signal.aborted) { setPage({ key, rows, remote }); setFailed(undefined); }
+        if (!request.signal.aborted) { setPage({ key, rows, remote, channels }); setFailed(undefined); }
       } catch {
         if (!request.signal.aborted) { setPage(undefined); setFailed(key); }
       } finally { reading = false; }
@@ -106,14 +112,20 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     if (!snapshot) return [];
     const matchesSource = sourceMatcher?.(selected.profile, snapshot);
     const { sidebar, matched } = webPartnerTasks(page.rows, snapshot, taskNow);
-    return sidebar.flatMap(row => {
+    return sidebar.flatMap<{ row: PartnerGlanceRow; session?: SessionView }>(row => {
+      if (row.channel) {
+        if (!selected.row || !(selected.local ? api : page.channels) || channelMatcher && !channelMatcher(selected.profile, row)
+          || selected.local && state?.snapshot?.sessions.some(item => item.id === row.sessionId)) return [];
+        return [{ row }];
+      }
       const session = matched.get(row);
       if (!session || !matchesPartnerSourceTask(session, row)
         || matchesSource && !matchesSource(session)) return [];
       return [{ row, session }];
     });
-  }, [key, sourceMatcher, page, selected?.profile, sessions, state?.snapshot, taskNow]);
-  const displayed = expansion?.showAll ? taskPairs : taskPairs.slice(0, COLLAPSED_TASKS);
+  }, [api, key, sourceMatcher, channelMatcher, page, selected?.profile, sessions, state?.snapshot, taskNow]);
+  const preview = expansion?.showAll ? taskPairs : taskPairs.slice(0, COLLAPSED_TASKS);
+  const displayed = preview.flatMap(({ row, session }) => session ? [{ row, session }] : []);
   const current = useRef({ key, displayed });
   current.current = { key, displayed };
   const confirm = async (sessionId: string, open: (session: SessionView) => void) => {
@@ -142,7 +154,9 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     setPage(undefined); setFailed(undefined);
     setExpansion(selected?.key === entryKey ? undefined : { owner, entryKey, showAll: false });
   };
-  return { owner, entries, localAvailable: api !== undefined, selected, displayed, confirm, toggle,
+  return { owner, entries, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
+    channel, channelApi: local ? api : page?.channels,
+    toggleChannel: (id: string) => { opening.current?.abort(); setChannel(current => current === id ? undefined : id); },
     remoteGeneration: page?.key === key ? page?.remote?.generation : undefined,
     hasMore: taskPairs.length > COLLAPSED_TASKS, showAll: expansion?.showAll === true,
     toggleAll: () => setExpansion(previous => previous && { ...previous, showAll: !previous.showAll }),
@@ -157,7 +171,7 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
   readonly onClose: () => void;
   readonly renderTasks: (sessions: readonly SessionView[]) => ReactNode;
 }): JSX.Element | null {
-  const { owner, entries, localAvailable, selected, displayed } = navigation;
+  const { owner, entries, localAvailable, selected, preview: taskPreview, displayed, channelApi } = navigation;
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
   if (!owner || entries.length === 0) return null;
@@ -189,13 +203,26 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
         </div>
         {failure?.owner === owner && failure.entryKey === key && <p role="alert">{t("partners.actionFailed")}</p>}
         {selected?.key === key && <div className="sidebar-partner-tasks">
-          {local ? renderTasks(displayed.map(({ row: task, session }) => ({ ...session, name: task.title || session.name })))
-            : <ul>{displayed.map(({ row: task }) => <li className="session-row" key={task.sessionId}>
-              <button type="button" className="session-row__main" data-partner-task-id={task.sessionId} onClick={() => void navigation.confirm(task.sessionId, onClose)}>
-                <MessageSquare aria-hidden="true" /><span>{task.title}</span></button></li>)}</ul>}
+          {local && taskPreview.length === displayed.length ? renderTasks(displayed.map(({ row: task, session }) => ({
+            ...session, name: task.title || session.name
+          }))) : taskPreview.map(({ row: task, session }) => {
+            const channel = task.channel;
+            if (channel && row && channelApi) return <div key={task.sessionId}>
+              <button type="button" className="session-row__main" data-partner-channel-id={task.sessionId}
+                aria-expanded={navigation.channel === channel.bindingKey} onClick={() => navigation.toggleChannel(channel.bindingKey)}>
+                <MessageSquare aria-hidden="true" /><span>{task.title} · {channel.displayName}</span></button>
+              {navigation.channel === channel.bindingKey && <PartnerChannelDetail api={channelApi} partnerId={row.id}
+                revision={row.revision} row={task} locale={controller.state.effectiveLocale} onChanged={navigation.retry} />}
+            </div>;
+            if (!session) return null;
+            return local ? <div key={task.sessionId}>{renderTasks([{ ...session, name: task.title || session.name }])}</div>
+              : <ul key={task.sessionId}><li className="session-row">
+                <button type="button" className="session-row__main" data-partner-task-id={task.sessionId} onClick={() => void navigation.confirm(task.sessionId, onClose)}>
+                  <MessageSquare aria-hidden="true" /><span>{task.title}</span></button></li></ul>;
+          })}
           {navigation.failed && <p role="alert">{m.failed} <button type="button" onClick={navigation.retry}>{m.refresh}</button></p>}
           {navigation.loading && <p className="sidebar__empty" role="status">{m.loading}</p>}
-          {!navigation.failed && !navigation.loading && displayed.length === 0 && <p className="sidebar__empty">{t("partners.noTasks")}</p>}
+          {!navigation.failed && !navigation.loading && taskPreview.length === 0 && <p className="sidebar__empty">{t("partners.noTasks")}</p>}
           {navigation.hasMore && <button type="button" className="session-list-show-all" onClick={navigation.toggleAll}>{navigation.showAll ? m.less : m.more}</button>}
         </div>}
       </div></PartnerAvatarProvider>)}

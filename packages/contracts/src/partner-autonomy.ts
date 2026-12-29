@@ -84,7 +84,7 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
 const english = {
   channels: "Channel tasks", pinChannel: "Pin to inbox", unpinChannel: "Unpin", pinned: "Pinned", previous: "Earlier messages",
   channelEmpty: "No text messages on this page.", channelFailed: "This channel could not refresh. Reopen it from recent activity.",
-  sender: "Sender", assistant: "Partner",
+  sender: "Sender", assistant: "Partner", allChannels: "All channel tasks", backToTasks: "Back to tasks",
   projects: "Linked projects", automations: "Routines and schedules", running: "Running", queued: "Queued", disabled: "Disabled",
   enabled: "Enabled", workspaceFailed: "The workspace could not refresh.", openWorkspace: "Open workbench",
   glance: "At a glance", close: "Close", refresh: "Refresh", failed: "Recent activity could not refresh.", loading: "Loading…",
@@ -95,6 +95,7 @@ const english = {
 const chinese: typeof english = {
   channels: "渠道任务", pinChannel: "置顶到收件箱", unpinChannel: "取消置顶", pinned: "已置顶", previous: "更早的消息",
   channelEmpty: "本页没有文字消息。", channelFailed: "渠道刷新失败，请从近况重新打开。", sender: "发送者", assistant: "伙伴",
+  allChannels: "全部渠道任务", backToTasks: "返回任务列表",
   projects: "绑定项目", automations: "例行与定时任务", running: "进行中", queued: "排队中", disabled: "已停用",
   enabled: "已启用", workspaceFailed: "工作台刷新失败。", openWorkspace: "打开工作台",
   glance: "近况", close: "关闭", refresh: "刷新", failed: "近期活动刷新失败。", loading: "加载中…",

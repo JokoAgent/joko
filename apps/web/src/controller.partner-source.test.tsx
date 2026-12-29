@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema, partnerChannelSelection,
+  ReadPartnerChannelResponseSchema, type PartnerChannelSelection } from "@joko/contracts";
 import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTransport } from "@joko/connection-transport/trust";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
@@ -31,6 +32,19 @@ it("rejects a canonical relationship that changes after node adoption without ro
   const view = await mount(true);
   await act(async () => { await expect(view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "session")).rejects.toThrow("canonical task or home changed"); });
   expect(view.app()!.state.route.kind).toBe("partners"); expect(window.location.hash).toBe("#/partners");
+});
+it("keeps a channel read on the paired source and retires it when the source is refreshed", async () => {
+  const view = await mount(false, undefined, second, undefined, true);
+  const source = partnerSourceKey(second), signal = new AbortController().signal;
+  const page = await view.app()!.readSourcePartnerTasks!(source, "same-partner", 1n, signal);
+  const task = page.rows.find(row => row.channel)!;
+  const selection = partnerChannelSelection("same-partner", 1n, task);
+  await expect(page.channels!.readChannel({ ...selection, bindingKey: "another" }, signal)).rejects.toThrow("original channel");
+  expect((await page.channels!.readChannel(selection, signal)).messages[0]?.text).toBe(second.serverId);
+  await act(async () => { await view.app()!.refreshPartnerSource!(source); });
+  await expect(page.channels!.readChannel(selection, signal)).rejects.toThrow("source changed");
+  expect(view.app()!.state.activeProfile?.id).toBe(first.id);
+  expect(view.app()!.state.route.kind).toBe("partners");
 });
 it("opens an independent Partner task only on its original paired source after adopting the node", async () => {
   const view = await mount();
@@ -136,7 +150,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   load(profile: ConnectionProfile): Promise<void>;
   probe(): void;
   read(profile: ConnectionProfile): void;
-}) {
+}, withChannel = false) {
   const reads: string[] = [];
   const taskReads: string[] = [];
   const linkReads = vi.fn();
@@ -157,14 +171,20 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     return { connect: async () => { callbacks.onSnapshot?.(snapshot); callbacks.onState?.("connected"); }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
-      partnerAutonomyApi: (ownerKey: string) => ({ readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey, glance: async (id: string) => {
+      partnerAutonomyApi: (ownerKey: string) => ({ readChannel: async (selection: PartnerChannelSelection) =>
+        create(ReadPartnerChannelResponseSchema, { selection, messages: [{ cursor: 9n, text: value.serverId }] }),
+        pinChannel: vi.fn(), ownerKey, glance: async (id: string) => {
         taskReads.push((active ? "active:" : "source:") + value.serverId);
         const revision = drift && active && value.id === second.id ? 2n : 1n;
         if (id === "") {
           const task = assistantTask(value, revision);
           return create(GetPartnerGlanceResponseSchema, { assistantGroup: task.group, rows: [task] });
         }
-        return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows: [independentTask(value)] });
+        const rows = [independentTask(value)];
+        if (withChannel) rows.push(create(PartnerGlanceRowSchema, { sessionId: "hidden", targetId: "guest", generation: 1n,
+          creatorPartnerId: "same-partner", online: true, readOnly: true, channel: { bindingKey: "room", connectionKey: "chat",
+            displayName: "IM", backendId: "pi", pinned: true, activityAt: { seconds: 1n }, sessionRevision: { value: 1n } } }));
+        return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows });
       } }),
       refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], taskGroups: [assistantTask(value).group],
         directory: { revision: 1n, templates: [], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),

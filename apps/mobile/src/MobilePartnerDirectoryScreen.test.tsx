@@ -399,13 +399,41 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await show("", false, false); expect(container.querySelector('[data-testid="home.partners"]')).toBeNull();
 });
 
+it.each(["first", "second"])("reads a hidden channel inline on the %s home source without selecting a public task", async id => {
+  const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "hidden", targetId: "guest", generation: 3n,
+    creatorPartnerId: ada.partnerId, readOnly: true, title: "Channel", online: true, phase: groupWire.PartnerGlancePhase.RUNNING,
+    channel: { connectionKey: "im", bindingKey: "local", displayName: "IM", backendId: "pi", activityAt: { seconds: 1n }, sessionRevision: { value: 3n } } });
+  const readChannel = vi.fn(async () => create(groupWire.ReadPartnerChannelResponseSchema, { messages: [{ cursor: 9n, text: "Approved text" }] }));
+  const channel = vi.fn(() => ({ readChannel, pinChannel: vi.fn() })), confirm = vi.fn(), snapshot = create(SnapshotSchema);
+  const f = pairedGroupsFixture(source => source === id ? { channel, list: async () => [task], confirm } : undefined,
+    source => ({ ownerKey: source, online: true, snapshot }));
+  const onVisibleTasks = vi.fn(), onOpen = vi.fn(), onOpenTask = vi.fn();
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, { roster: f.roster, groups: f.groupRoster,
+    storage: { getItem: async () => null, setItem: async () => undefined }, colors, locale: "en", query: "", active: true, visible: true,
+    canCreate: false, snapshot, onVisibleTasks, onOpen, onOpenTask })));
+  await act(async () => { await vi.waitFor(() => expect(f.roster.snapshot.every(item => item.status === "online")
+    && f.groupRoster.snapshot.every(item => item.status === "online")).toBe(true)); });
+  if (id === "second") await press("Show all");
+  await press(id === "first" ? "Ada · Tasks" : "Ada · Same node name · Tasks");
+  await press("Channel · IM");
+  expect(channel).toHaveBeenCalledWith(ada);
+  expect(readChannel).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "hidden", generation: 3n, bindingKey: "local",
+    partnerRevision: expect.objectContaining({ value: ada.revision }) }), expect.any(AbortSignal), undefined);
+  expect(container.textContent).toContain("Approved text");
+  expect(onVisibleTasks.mock.calls.every(([rows]) => !rows.length)).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(onOpenTask).not.toHaveBeenCalled();
+});
+
 it("only claims displayed, generation-matched tasks from the active Partner's original source", async () => {
   const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "nested", targetId: "project", generation: 3n,
     creatorPartnerId: "ada", title: "Original follow-up", online: true });
   const other = create(groupWire.PartnerGlanceRowSchema, { ...task, sessionId: "other", creatorPartnerId: "someone-else", title: "Another Partner's task" });
   const list = vi.fn(async () => [task, other]);
   const confirm = vi.fn(async () => task.sessionId);
-  const f = pairedGroupsFixture(id => id === "first" ? { list, confirm } : undefined);
+  const f = pairedGroupsFixture(id => id === "first" ? { channel: vi.fn(), list, confirm } : undefined);
   const onVisibleTasks = vi.fn(), openTask = vi.fn();
   const storage = { getItem: async () => null, setItem: async () => undefined };
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
@@ -436,7 +464,7 @@ it("ranks expanded Partner tasks and wakes the original task at its deadline wit
     const rows = ["ordinary", "earlier", "later", "forever", "waiting"].map(sessionId => create(groupWire.PartnerGlanceRowSchema, {
       sessionId, title: sessionId, targetId: "project", generation: 3n, creatorPartnerId: ada.partnerId, online: true }));
     const list = vi.fn(async () => rows);
-    const f = pairedGroupsFixture(id => id === "first" ? { list, confirm: async () => "unused" } : undefined);
+    const f = pairedGroupsFixture(id => id === "first" ? { channel: vi.fn(), list, confirm: async () => "unused" } : undefined);
     const onVisibleTasks = vi.fn();
     const snapshot = create(SnapshotSchema, { sessions: rows.map(({ sessionId, targetId }) => ({
       sessionId, targetId, nativeBinding: { runtimeGeneration: 3n },
@@ -469,7 +497,7 @@ it("opens only the original room task and leaves private and replaced membership
   const snoozed = { ...task, sessionId: "snoozed-task", title: "Later report" };
   const rows = [task, privateTask, replaced, snoozed];
   const confirm = vi.fn(async () => task.sessionId);
-  const f = pairedGroupsFixture(id => id === "first" ? { list: async () => rows, confirm } : undefined,
+  const f = pairedGroupsFixture(id => id === "first" ? { channel: vi.fn(), list: async () => rows, confirm } : undefined,
     undefined, id => id === "first" ? { ...catalog, taskGroups: [group] } : catalog);
   const onVisibleTasks = vi.fn(), onOpenTask = vi.fn();
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
@@ -499,7 +527,7 @@ it("opens only the original room task for a group assistant without inventing a 
     group, title: "Assistant work", online: true });
   const other = { ...task, group: { ...group, joinId: "second-join" }, sessionId: "wrong", title: "Other group" };
   const list = vi.fn(async () => [task, other]), confirm = vi.fn(async () => task.sessionId);
-  const f = pairedGroupsFixture(id => id === "first" ? { list, confirm } : undefined,
+  const f = pairedGroupsFixture(id => id === "first" ? { channel: vi.fn(), list, confirm } : undefined,
     undefined, id => id === "first" ? { ...catalog, partners: [], taskGroups: [group] } : catalog);
   const onVisibleTasks = vi.fn(), onOpenTask = vi.fn();
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
@@ -526,7 +554,7 @@ it("keeps a second node's Partner task separate from the current home list and h
   const local = create(SnapshotSchema, { sessions: [{ sessionId: task.sessionId, targetId: task.targetId, nativeBinding: { runtimeGeneration: 3n } }] });
   const remote = create(SnapshotSchema, local);
   const list = vi.fn(async () => [task]), confirm = vi.fn();
-  const f = pairedGroupsFixture(id => id === "second" ? { list, confirm } : undefined,
+  const f = pairedGroupsFixture(id => id === "second" ? { channel: vi.fn(), list, confirm } : undefined,
     id => id === "second" ? { ownerKey: id, online: true, snapshot: remote } : undefined);
   const onVisibleTasks = vi.fn(), onOpen = vi.fn(), onOpenTask = vi.fn(), onOpenSourceTask = vi.fn(async () => undefined);
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);

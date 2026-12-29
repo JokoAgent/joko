@@ -67,6 +67,9 @@ message PartnerGlanceChannel {
   bool pinned = 4;
   google.protobuf.Timestamp activity_at = 5;
   Revision session_revision = 6;
+  string backend_id = 7;
+  optional string installation_id = 8;
+  optional string project_id = 9;
 }
 message PartnerChannelSelection {
   string partner_id = 1;

@@ -5,6 +5,7 @@ import { partnerAutonomyMessages, partnerGroupMessages, partnerTaskGroups, readP
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { MobilePartnerChannelDetail } from "./MobilePartnerChannelDetail";
 import { MobilePartnerAvatar, MobilePartnerAvatarProvider } from "./MobilePartnerAvatar";
 import { MobilePartnerGroupAvatar } from "./MobilePartnerGroupAvatar";
 import { MobilePartnerDirectoryRow } from "./MobilePartnerDirectoryScreen";
@@ -157,6 +158,10 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     [partnerId, String(revision), group?.actorId, group?.accessRevision.toString()])]) : undefined;
   const transport = expandedSource ? roster.transport(expandedSource.key) : undefined;
   const tasks = transport?.tasks, taskOwner = transport?.ownerKey;
+  const [channel, setChannel] = useState<string>();
+  const partner = expandedEntry?.partner;
+  const channelApi = useMemo(() => partner && tasks ? tasks.channel(partner) : undefined, [partner, tasks, taskOwner]);
+  useLayoutEffect(() => { setChannel(undefined); }, [taskKey, taskOwner]);
   useEffect(() => { setShowAllTasks(false); }, [expandedPartner]);
   useEffect(() => {
     setTaskFailed(false);
@@ -191,13 +196,20 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   }, [nextWake, wake]);
   const reachable = observed?.sidebar ?? NO_VISIBLE_TASKS;
   const displayed = useMemo(() => showAllTasks ? reachable : reachable.slice(0, 5), [reachable, showAllTasks]);
-  const currentTasks = expandedSource?.current ? displayed : NO_VISIBLE_TASKS;
+  const currentTasks = useMemo(() => expandedSource?.current ? displayed.filter(row => !row.channel) : NO_VISIBLE_TASKS, [expandedSource?.current, displayed]);
   const visibleTasks = useRef(currentTasks);
   useLayoutEffect(() => { visibleTasks.current = currentTasks; onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);
   useLayoutEffect(() => () => { onVisibleTasks?.(NO_VISIBLE_TASKS); }, [onVisibleTasks]);
   const openTask = async (row: PartnerGlanceRow) => {
     const expanded = members.find(item => item.group?.assistant ? row.group?.assistant : item.partnerId === row.creatorPartnerId)?.partner;
     if (!tasks || !expanded || !expandedSource || !onOpenTask || !transport?.isCurrent()) return;
+    if (row.channel) {
+      taskOpen.current?.abort();
+      const key = row.channel.bindingKey;
+      setChannel(current => current === key ? undefined : key);
+      return;
+    }
+    setChannel(undefined);
     if (!expandedSource.current) {
       if ("actorId" in expanded) open({ kind: "assistant-task", sourceKey: expandedSource.key, group: expanded, task: row });
       else open({ kind: "partner-task", sourceKey: expandedSource.key, id: expanded.partnerId, revision: expanded.revision, task: row });
@@ -212,8 +224,16 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   };
   const taskMessages = partnerAutonomyMessages(locale);
   const taskList = <View style={styles.tasks}>
-    {displayed.map(row => <Pressable key={row.sessionId} accessibilityRole="button" style={styles.task}
-      onPress={() => { void openTask(row); }}><Text numberOfLines={1} style={{ color: colors.ink }}>{row.title}</Text></Pressable>)}
+    {displayed.map(row => <View key={row.sessionId}>
+      <Pressable accessibilityRole="button" style={styles.task} accessibilityLabel={row.channel && `${row.title} · ${row.channel.displayName}`}
+        accessibilityState={row.channel && { expanded: channel === row.channel.bindingKey }}
+        onPress={() => { void openTask(row); }}><Text numberOfLines={1} style={{ color: colors.ink }}>{row.title}</Text>
+        {row.channel && <Text numberOfLines={1} style={{ color: colors.muted }}>{row.channel.displayName}</Text>}
+      </Pressable>
+      {row.channel && channel === row.channel.bindingKey && channelApi && partner && <MobilePartnerChannelDetail api={channelApi}
+        partnerId={partner.partnerId} revision={partner.revision} row={row} locale={locale} colors={colors}
+        onChanged={() => { setChannel(undefined); setTaskRetry(value => value + 1); }} />}
+    </View>)}
     {taskFailed ? <Pressable accessibilityRole="button" style={styles.task} onPress={() => setTaskRetry(value => value + 1)}>
       <Text style={{ color: colors.negative }}>{taskMessages.failed} {taskMessages.refresh}</Text></Pressable>
       : taskPage?.key !== taskKey ? <ActivityIndicator color={colors.muted} /> : displayed.length === 0

@@ -1,9 +1,10 @@
-import { matchesTaskCreator, RunState, ScheduleRunOutcome, taskBackendIds, type TaskBackendSelection, type TaskCreatorFilter,
+import { matchesPartnerChannelFilters, matchesTaskCreator, RunState, ScheduleRunOutcome, taskBackendIds, type TaskBackendSelection, type TaskCreatorFilter,
   type TaskPluginFilter, activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, taskInboxPolicy, partnerGlanceTasks,
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 import { mobileSessionAttention } from "./mobile-session-attention";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
 export type MobileHomeSearchSort = "relevance" | "activityDesc" | "activityAsc";
@@ -354,7 +355,15 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
     .map(item => item.sessionId) : []);
   const unreadRuns = rows.length && snapshot ? unreadInboxRunTimes(snapshot.schedules) : undefined;
   const policy = mobileInboxPolicies(snapshot);
-  return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
+  const visible = display ? rows.filter(row => {
+    if (!row.channel) return true;
+    const channel = row.channel, backends = taskBackendIds(display.backendId);
+    if (!matchesPartnerChannelFilters(row, display, profileScope) || backends.length && !backends.includes(channel.backendId)) return false;
+    if (display.lastActivity !== "all" && (!channel.activityAt || timestampMs(channel.activityAt) < now - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000)) return false;
+    return display.projectFilter === "all" || display.projectFilter.includes(channel.projectId && projectIds?.has(channel.projectId)
+      ? `project:${channel.projectId}` : "dialogue");
+  }) : rows;
+  return partnerGlanceTasks(visible, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || !matchesTaskListStatus(task, "all", "list")) return null;
     if (keep && !keep(task)) return;
     if (projectIds && display && display.projectFilter !== "all"

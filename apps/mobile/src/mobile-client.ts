@@ -1727,6 +1727,21 @@ export class MobileClient {
         get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)),
         readAvatar: (groupId, digest, caller) => readGroup(caller, (api, request) => api.readAvatar(groupId, digest, request)) } : undefined,
       tasks: taskFactory ? {
+        channel: partner => {
+          const current = (id: string, revision?: bigint) => {
+            if (partner.partnerId !== id || partner.revision !== revision) throw new Error("The original channel owner changed.");
+          };
+          return {
+            readChannel: (selection, signal, before) => readTasks(partner, signal, (api, request) => {
+              current(selection.partnerId, selection.partnerRevision?.value);
+              return api.readChannel(selection, request, before);
+            }),
+            pinChannel: (selection, revision, pinned, signal) => readTasks(partner, signal, (api, request) => {
+              current(selection.partnerId, selection.partnerRevision?.value);
+              return api.pinChannel(selection, revision, pinned, request);
+            })
+          };
+        },
         list: (partner, caller) => readTasks(partner, caller, async (api, request) => {
           if ("actorId" in partner) return (await readPartnerGlance(api, "", request, false, partner)).rows;
           const page = await readPartnerGlance(api, partner.partnerId, request, false);

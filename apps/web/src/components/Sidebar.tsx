@@ -9,7 +9,7 @@ import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo
 import { createPortal } from "react-dom";
 import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
-import { matchesTaskCreator, taskBackendIds, taskCreatorKey, toggleTaskBackend, toggleTaskCreator, toggleTaskPlugin,
+import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, taskCreatorKey, toggleTaskBackend, toggleTaskCreator, toggleTaskPlugin,
   type TaskBackendSelection, type TaskCreator, type TaskCreatorFilter } from "@joko/contracts";
 import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
@@ -1234,7 +1234,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       const pluginScope = JSON.stringify(profile.id === localProfile?.id ? localSearchProfileKey : remoteMachineProfileKey(profile));
       const scope = savedConnectionProfileKey(profile), waiting = liveAwaitingSessionIds(source);
       return session => matchesListSource(session, sourceFilters, pluginScope, scope, waiting);
-    } : undefined);
+    } : undefined, (profile, row) => matchesPartnerChannelFilters(row, sourceFilters, savedConnectionProfileKey(profile),
+      JSON.stringify(profile.id === localProfile?.id ? localSearchProfileKey : remoteMachineProfileKey(profile))));
   const nestedPartnerIds = new Set(partnerNavigation.selected?.local ? partnerNavigation.displayed.map(({ session }) => session.id) : []);
   const remotePartnerProfile = partnerNavigation.selected?.local === false ? partnerNavigation.selected.profile : undefined;
   const remotePartnerGeneration = partnerNavigation.remoteGeneration?.toString();
@@ -2849,7 +2850,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             onSelect={(session, modifiers) => { void partnerNavigation.confirm(session.id, current => callbacks.onSelect(current, modifiers)); }}
             onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />}
         {!searchPopupOpen && props.groupNavigation}
-        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && !hasLocalRows && partnerNavigation.displayed.length === 0
+        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && !hasLocalRows && partnerNavigation.preview.length === 0
           && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </SidebarLocationContext.Provider>

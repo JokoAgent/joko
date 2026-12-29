@@ -30,6 +30,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const [failed, setFailed] = useState(false), [linkFailed, setLinkFailed] = useState(false);
   const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
   const [channel, setChannel] = useState<string>();
+  const [channelsOnly, setChannelsOnly] = useState(false);
   const [taskNow, setTaskNow] = useState(Date.now);
   const [all, setAll] = useState(false), [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]);
   const [outputFailed, setOutputFailed] = useState(false), [refresh, setRefresh] = useState(0);
@@ -109,12 +110,14 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       }
     }
   };
-  const { grouped, matched, nextWake } = mobilePartnerTasks(rows, snapshot, taskNow);
+  const { grouped, matched, nextWake, channelTasks } = mobilePartnerTasks(rows, snapshot, taskNow);
+  const browsingChannels = channelsOnly && !!channelTasks.length;
   useLayoutEffect(() => {
     // Native dismissal may arrive after the same sheet has already reopened.
     if (visible) pending.current = undefined;
     setExpanded({});
     setChannel(undefined);
+    setChannelsOnly(false);
     return () => taskFlight.current?.abort();
   }, [visible, foreground, api, partnerId]);
   useEffect(() => { if (visible && foreground) setTaskNow(Date.now()); }, [visible, foreground, page, snapshot]);
@@ -213,10 +216,14 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
             </View>)}
             {routineFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.routineUpdateFailed}</Text>}
           </View>}
+          {!!channelTasks.length && action(browsingChannels ? m.backToTasks : m.allChannels, () => {
+            taskFlight.current?.abort(); setChannel(undefined); setChannelsOnly(!browsingChannels);
+          })}
           {partnerGlanceSections.map(section => {
-            const tasks = grouped[section];
+            if (browsingChannels && section !== "channels") return null;
+            const tasks = browsingChannels ? channelTasks : grouped[section];
             if (!tasks.length) return null;
-            const foldable = section !== "inbox" && section !== "working" && tasks.length > 5;
+            const foldable = !browsingChannels && section !== "inbox" && section !== "working" && tasks.length > 5;
             const open = expanded[section] === true;
             const toggle = open ? m.less : m.more;
             return <View key={section} style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>
@@ -225,6 +232,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
                   {group.tasks.map(({ row, unread, canOpen }) =>
                     <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
                       {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}
+                      {browsingChannels && row.channel?.pinned && <Text style={{ color: colors.muted }}>{m.pinned}</Text>}
                       {row.channel && section !== "channels" && <Text style={{ color: colors.muted }}>{row.channel.displayName}{row.channel.pinned && ` · ${m.pinned}`}</Text>}
                       {visible && foreground && canOpen && row.channel && channel === row.channel.bindingKey && observation?.partnerRevision &&
                         <MobilePartnerChannelDetail api={api} partnerId={partnerId} revision={observation.partnerRevision.value} row={row} locale={locale} colors={colors}

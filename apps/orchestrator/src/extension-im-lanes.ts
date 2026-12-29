@@ -202,7 +202,7 @@ export class ExtensionImLanes {
           if (!session.hidden || this.#public(lane).archived) continue;
           const title = lane.title.includes(lane.routeKey) ? "" : this.options.redact(lane.title).trim();
           result.push({ partnerId, sessionId: session.id, targetId: session.targetId, generation: session.binding.generation,
-            title: title || `${extensionId} · ${index + 1}`, displayName: extensionId, connectionKey,
+            title: title || `${extensionId} · ${index + 1}`, displayName: extensionId, connectionKey, installationId: installation,
             bindingKey: hash([connectionKey, lane.routeKey, lane.revision, lane.sessionId]),
             userText: runId => this.options.channelInput(session.id, binding.generation, runId) });
         } catch { continue; } // Project access and the guest directory can change independently of the binding.

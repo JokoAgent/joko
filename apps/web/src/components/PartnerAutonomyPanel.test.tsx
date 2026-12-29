@@ -51,6 +51,11 @@ describe("Partner glance", () => {
       selection: expect.objectContaining({ sessionId: "Room", bindingKey: "binding-Room", generation: 3n }) }), expect.anything());
     expect(group("inbox.section.inbox").textContent).toContain("Room");
     expect(group("Channel tasks").textContent).not.toContain("Room");
+    await click("All channel tasks");
+    expect([...group("Channel tasks").querySelectorAll("button")].map(item => item.textContent))
+      .toEqual(["Needs help", "Other", "Busy", "RoomPinned", "First"]);
+    expect(host.textContent?.match(/Room/gu)).toHaveLength(1);
+    await click("Back to tasks");
     expect(host.textContent).not.toContain("Latest");
     expect(navigate).not.toHaveBeenCalled();
   });

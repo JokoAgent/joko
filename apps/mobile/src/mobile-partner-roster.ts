@@ -2,7 +2,7 @@ import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connec
 import type { MobilePartnerAvatarTransport, MobilePartnerAvatarValue } from "./mobile-partner-avatar";
 import type { MobilePartnerCatalog, MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
-import type { PartnerGlanceRow, PartnerGroupApi, PartnerTaskGroup, Snapshot } from "@joko/contracts";
+import type { PartnerAutonomyApi, PartnerGlanceRow, PartnerGroupApi, PartnerTaskGroup, Snapshot } from "@joko/contracts";
 import { createMobileDirectoryReadRecovery, isRecoverableMobileDirectoryRead, readMobileDirectory } from "./mobile-directory-read-recovery";
 
 export function mobilePartnerRosterSourceKey(profile: MobileConnectionProfile): string {
@@ -12,7 +12,7 @@ export function mobilePartnerRosterSourceKey(profile: MobileConnectionProfile): 
 export type MobilePartnerTaskOwner = MobilePartnerDirectoryProfile | PartnerTaskGroup;
 
 export function observedMobilePartnerTask(snapshot: Snapshot | undefined, partnerId: string | undefined, row: PartnerGlanceRow) {
-  if (!row.online || row.creatorPartnerId !== partnerId || row.generation < 1n) return undefined;
+  if (row.channel || !row.online || row.creatorPartnerId !== partnerId || row.generation < 1n) return undefined;
   const matches = snapshot?.sessions.filter(session => session.sessionId === row.sessionId);
   const session = matches?.length === 1 ? matches[0] : undefined;
   if (!session || session.targetId !== row.targetId || session.nativeBinding?.runtimeGeneration !== row.generation
@@ -31,6 +31,7 @@ export interface MobilePartnerRosterSourceTransport {
   readonly avatar?: MobilePartnerAvatarTransport;
   readonly groups?: Pick<PartnerGroupApi, "list" | "get" | "readAvatar">;
   readonly tasks?: {
+    channel(partner: MobilePartnerDirectoryProfile): Pick<PartnerAutonomyApi, "pinChannel" | "readChannel">;
     list(partner: MobilePartnerTaskOwner, signal: AbortSignal): Promise<readonly PartnerGlanceRow[]>;
     confirm(partner: MobilePartnerTaskOwner, row: PartnerGlanceRow, signal: AbortSignal): Promise<string>;
   };

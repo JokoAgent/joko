@@ -1,5 +1,6 @@
 import { isEndpointTrustError } from "@joko/connection-transport";
-import { readPartnerGlance, samePartnerTaskGroup, type PartnerGlanceRow, type PartnerTaskGroup } from "@joko/contracts";
+import { readPartnerGlance, samePartnerTaskGroup, type PartnerAutonomyApi, type PartnerGlanceRow, type PartnerTaskGroup,
+  type PartnerChannelSelection } from "@joko/contracts";
 import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileView, PartnerSessionView, SessionView } from "./model.js";
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
@@ -33,10 +34,11 @@ export interface PartnerSourceResolution {
 export interface PartnerSourceTaskView {
   readonly rows: readonly PartnerGlanceRow[];
   readonly snapshot: AppSnapshot;
+  readonly channels?: Pick<PartnerAutonomyApi, "pinChannel" | "readChannel">;
 }
 
 export function matchesPartnerSourceTask(session: SessionView, row: PartnerGlanceRow): boolean {
-  return session.id === row.sessionId && session.targetId === row.targetId && session.generation === row.generation
+  return !row.channel && session.id === row.sessionId && session.targetId === row.targetId && session.generation === row.generation
     && !session.archived && !session.hidden && !session.provisionalDraftId && !session.derivationOrigin?.sideChat && !session.collaborationWorker;
 }
 export interface PartnerSourceDependencies {
@@ -283,9 +285,28 @@ export class PartnerSourceDirectory {
         throw new Error("The Partner task observation changed.");
       }
       const snapshot = source.snapshot!;
-      return { snapshot, rows: page.rows.filter(row => row.creatorPartnerId === (assistant ? undefined : partnerId) && row.online
-        && snapshot.sessions.filter(session => session.id === row.sessionId).length === 1
-        && snapshot.sessions.some(session => matchesPartnerSourceTask(session, row))) };
+      const rows = page.rows.filter(row => row.creatorPartnerId === (assistant ? undefined : partnerId) && row.online
+        && (row.channel ? !snapshot.sessions.some(session => session.id === row.sessionId)
+          : snapshot.sessions.filter(session => session.id === row.sessionId).length === 1
+            && snapshot.sessions.some(session => matchesPartnerSourceTask(session, row))));
+      const channel = async <T>(selection: PartnerChannelSelection, caller: AbortSignal, action: (signal: AbortSignal) => Promise<T>) => {
+        this.#assertOwner(source, epoch);
+        if (selection.partnerId !== partnerId || selection.partnerRevision?.value !== revision
+          || !rows.some(row => row.channel && row.sessionId === selection.sessionId && row.channel.bindingKey === selection.bindingKey
+            && row.targetId === selection.targetId && row.generation === selection.generation)) throw new Error("The original channel changed.");
+        const signal = AbortSignal.any([request, caller]), release = this.#beginRead(source);
+        try {
+          signal.throwIfAborted();
+          const value = await action(signal);
+          signal.throwIfAborted();
+          this.#assertOwner(source, epoch);
+          return value;
+        } finally { release(); }
+      };
+      return { snapshot, rows, channels: rows.some(row => row.channel) ? {
+        readChannel: (selected, caller, before) => channel(selected, caller, signal => api.readChannel(selected, signal, before)),
+        pinChannel: (selected, expected, pinned, caller) => channel(selected, caller, signal => api.pinChannel(selected, expected, pinned, signal))
+      } : undefined };
     } finally { finish(); }
   }
   async readAvatar(key: string, partnerId: string, revision: bigint, image: Exclude<PartnerAvatarView, string>, signal: AbortSignal): Promise<string> {

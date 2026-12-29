@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema, ReadPartnerChannelResponseSchema } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -48,12 +48,16 @@ describe("Sidebar organizer display controls", () => {
       sessionId, generation, title, targetId: original.targetId, deviceId: activeProfile.deviceId, creatorPartnerId: partner.id, online: true
     });
     const rows = [observed(original.id, original.generation, "Original Partner task"), observed(wrongGeneration.id, 6n, "Stale task")];
+    rows.push(create(PartnerGlanceRowSchema, { sessionId: "channel", generation: 3n, targetId: original.targetId, title: "Pinned room",
+      online: true, creatorPartnerId: partner.id, readOnly: true, channel: { bindingKey: "room", connectionKey: "telegram", displayName: "IM",
+        backendId: "pi", activityAt: { seconds: 1n }, pinned: true, sessionRevision: { value: 3n } } }));
+    const readChannel = vi.fn(async () => create(ReadPartnerChannelResponseSchema, { messages: [{ cursor: 9n, text: "Room text" }] }));
     const page = (revision: bigint) => create(GetPartnerGlanceResponseSchema, { partnerId: partner.id, partnerRevision: { value: revision }, rows });
     const glance = vi.fn(async () => page(partner.revision));
     const snapshot = { ...scheduleSnapshot([original, wrongGeneration, pinned]), generation: 1n };
     const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1,
       activeProfile, snapshot, route: { kind: "session" }, partnerSources: [{ key: source, profileId: activeProfile.id, name: "Local", epoch: 1,
-        status: "online", rows: [partner] }] }, partnerAutonomyApi: () => ({ glance }) } as unknown as AppController;
+        status: "online", rows: [partner] }] }, partnerAutonomyApi: () => ({ glance, readChannel }) } as unknown as AppController;
     const onNavigate = vi.fn();
     const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl,
       partnerController: controller, onNavigate });
@@ -67,6 +71,13 @@ describe("Sidebar organizer display controls", () => {
     expect(glance).toHaveBeenLastCalledWith(partner.id, expect.any(AbortSignal), undefined, false);
     expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
     expect(nested(original.id)?.textContent).toContain("Original Partner task");
+    const channel = required(view.container.querySelector<HTMLButtonElement>('[data-partner-channel-id="channel"]'));
+    await act(async () => channel.click());
+    expect(view.container.textContent).toContain("Room text");
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(nested("channel")).toBeNull();
+    await act(async () => channel.click());
+    expect(view.container.textContent).not.toContain("Room text");
     expect(nested(wrongGeneration.id)).toBeNull();
     expect(view.container.querySelector(task(wrongGeneration.id))).not.toBeNull();
     expect(view.container.querySelector(`.session-section--pinned ${task(pinned.id)}`)).not.toBeNull();

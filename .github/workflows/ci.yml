@@ -449,6 +449,7 @@ jobs:
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerAutonomyPanel.test.tsx src/components/PartnerGlanceComputers.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerGlanceSheet.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/home-navigation.test.ts -t 'reads a hidden channel inline|filters hidden Partner channels|only claims displayed, generation-matched tasks'
       - name: Recover the original visible Partner reply and private thread
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |

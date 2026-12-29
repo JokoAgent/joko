@@ -25,6 +25,7 @@ export interface PartnerObservedTask {
   readonly online: boolean; readonly deviceId?: string; readonly deviceName?: string;
   readonly group?: TaskGroup;
   readonly channel?: Pick<PartnerChannelSource, "connectionKey" | "bindingKey" | "displayName"> & {
+    readonly backendId: string; readonly projectId?: string; readonly installationId?: string;
     readonly pinned: boolean; readonly activityAt: number; readonly sessionRevision: string;
   };
 }
@@ -142,7 +143,7 @@ export class PartnerAutonomyManager {
     return { partner, home };
   }
 
-  #channels(partnerId: string, homeId: string) {
+  #channels(partnerId: string, revision: bigint, home: SessionDescriptor) {
     const { store, profiles } = this.options;
     const channels = new Map<string, { source: PartnerChannelSource; session: SessionDescriptor; revision: bigint }>();
     const seen = new Set<string>();
@@ -151,18 +152,21 @@ export class PartnerAutonomyManager {
       if (seen.has(id)) { channels.delete(id); continue; }
       seen.add(id);
       const stored = store.findSession(id), session = stored?.descriptor;
-      if (id === homeId || !stored || !session?.hidden || source.partnerId !== partnerId || source.targetId !== session.targetId
+      if (id === home.id || !stored || !session?.hidden || source.partnerId !== partnerId || source.targetId !== session.targetId
         || source.generation !== session.binding.generation || session.archived || session.deletedAt !== undefined
         || profiles.isPartnerSessionRetiring(id) || profiles.isPartnerSessionRestarting(id) || store.findPendingSessionLifecycleCleanup(id)
         || isCollaborationWorkerSession(store, id)) continue;
-      channels.set(id, { source, session, revision: stored.revision });
+      // Reusing a lane after a restart must not reopen an earlier selection.
+      const bindingKey = hash(JSON.stringify([partnerId, String(revision), home.id, home.binding.generation,
+        source.connectionKey, source.bindingKey, id, session.targetId, session.binding.generation]));
+      channels.set(id, { source: { ...source, bindingKey }, session, revision: stored.revision });
     }
     return channels;
   }
 
   #selected(selection: ChannelSelection) {
     const { partner, home } = this.#home(selection.partnerId);
-    const channel = this.#channels(partner.id, home.id).get(selection.sessionId);
+    const channel = this.#channels(partner.id, partner.revision, home).get(selection.sessionId);
     if (partner.revision !== selection.partnerRevision || !channel || channel.source.bindingKey !== selection.bindingKey
       || channel.source.targetId !== selection.targetId || BigInt(channel.source.generation) !== selection.generation) {
       throw new Error("The original channel changed.");
@@ -201,7 +205,7 @@ export class PartnerAutonomyManager {
       if (task.partnerId === partnerId) ids.add(task.sessionId);
       if (!creators.has(task.sessionId)) creators.set(task.sessionId, task.partnerId);
     }
-    const channels = this.#channels(partnerId, home.id);
+    const channels = this.#channels(partnerId, partner.revision, home);
     const sessions = [...ids].flatMap(id => {
       const session = store.findSession(id)?.descriptor;
       if (!session || id === home.id || session.deletedAt !== undefined || session.hidden || isCollaborationWorkerSession(store, id)) return [];
@@ -220,6 +224,7 @@ export class PartnerAutonomyManager {
         const last = store.listEvents({ sessionId: session.id, activeNativeTimeline: true, order: "desc", limit: 1 })[0];
         return { ...this.#row(session, partnerId), title, readOnly: true, interactionId: undefined, question: undefined,
           channel: { connectionKey, bindingKey, displayName, pinned: session.pinned, sessionRevision: String(channel.revision),
+            backendId: session.backendId, projectId: session.projectId, installationId: channel.source.installationId,
             activityAt: last?.emittedAt ?? session.updatedAt } };
       }
       return { ...this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)), group: groups.get(session.id) };

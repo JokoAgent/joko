@@ -4,6 +4,7 @@ import type { OperationalStore } from "@joko/store";
 export interface PartnerChannelSource {
   readonly partnerId: string; readonly sessionId: string; readonly targetId: string; readonly generation: number;
   readonly connectionKey: string; readonly bindingKey: string; readonly displayName: string; readonly title: string;
+  readonly installationId?: string;
   // Never infer user text from a wrapped provider prompt or a native echo.
   readonly userText: (runId: string) => string | undefined;
 }

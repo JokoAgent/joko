@@ -6,9 +6,19 @@ import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
 import { partnerAutonomyMessages, validPartnerChannel, type PartnerAutonomyApi } from "./partner-autonomy.js";
 import { classifyTaskInbox, taskInboxWakeAt, taskSnoozeDeadline } from "./task-inbox.js";
+import { matchesTaskCreator, type TaskCreatorFilter, type TaskPluginFilter } from "./task-list-filters.js";
 
 export const partnerGlanceSections = ["inbox", "working", "silent", "channels", "snoozed", "archived", "recent"] as const;
 export type PartnerGlanceSection = typeof partnerGlanceSections[number];
+export function matchesPartnerChannelFilters(row: PartnerGlanceRow, filters: {
+  hideMessagingTasks?: boolean; creators?: TaskCreatorFilter; taskSource?: TaskPluginFilter;
+}, creatorScope?: string, pluginScope = creatorScope) {
+  if (!row.channel || filters.hideMessagingTasks || !matchesTaskCreator(filters.creators, creatorScope, { partnerId: row.creatorPartnerId })) return false;
+  const { installationId } = row.channel, source = filters.taskSource;
+  if (source === undefined) return true;
+  if (source === "ordinary") return !installationId;
+  return !!installationId && (source === "plugins" || source.some(item => item.profileScope === pluginScope && item.installationId === installationId));
+}
 interface GlanceTask {
   readonly row: PartnerGlanceRow;
   readonly deadline: number;
@@ -68,10 +78,12 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
     }
   }
   grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
-  grouped.channels.sort((a, b) => timestampMs(b.row.channel!.activityAt!) - timestampMs(a.row.channel!.activityAt!));
+  const channelActivity = (a: GlanceTask, b: GlanceTask) => timestampMs(b.row.channel!.activityAt!) - timestampMs(a.row.channel!.activityAt!);
+  const channelTasks = [...grouped.inbox, ...grouped.working, ...grouped.channels].filter(task => task.row.channel).sort(channelActivity);
+  grouped.channels.sort(channelActivity);
   // A room may combine multiple owners' pages. Rank before truncating the sidebar preview.
   const sidebar = active.sort((a, b) => a.rank - b.rank || b.activityAt - a.activityAt).map(item => item.row);
-  return { grouped, matched, sidebar, nextWake: Number.isFinite(nextWake) ? nextWake : undefined };
+  return { grouped, channelTasks, matched, sidebar, nextWake: Number.isFinite(nextWake) ? nextWake : undefined };
 }
 
 export function partnerGlanceTaskGroups(section: PartnerGlanceSection, tasks: readonly GlanceTask[]) {

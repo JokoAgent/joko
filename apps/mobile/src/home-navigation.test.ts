@@ -49,6 +49,25 @@ const snapshot = create(SnapshotSchema, {
 const labels = { dialogue: "Dialogue", project: "Project", pinned: "Pinned" } as const;
 
 describe("mobile Home presentation", () => {
+  it("filters hidden Partner channels on their declared source, project, time, Backend and original creator", () => {
+    const channel = create(PartnerGlanceRowSchema, { sessionId: "room", targetId: "guest", creatorPartnerId: "ada", online: true,
+      readOnly: true, generation: 1n, channel: { pinned: true, installationId: "original", activityAt: timestampFromMs(100),
+        backendId: "pi", bindingKey: "binding", connectionKey: "connection", displayName: "chat", sessionRevision: { value: 1n } } });
+    const data = create(SnapshotSchema);
+    const visible = (filter: Partial<MobileHomeContentFilters>) => mobilePartnerTasks([channel], data, 90_000_000,
+      { ...DEFAULT_MOBILE_HOME_DISPLAY, ...filter }, "device").sidebar;
+    expect(visible({ backendId: "pi", hideScheduledTasks: true, lastActivity: "3d", projectFilter: ["dialogue"],
+      creators: [{ profileScope: "device", partnerId: "ada" }], taskSource: [{ profileScope: "device", installationId: "original" }] })).toEqual([channel]);
+    expect(visible({ hideMessagingTasks: true })).toEqual([]);
+    expect(visible({ taskSource: "ordinary" })).toEqual([]);
+    expect(visible({ taskSource: [{ profileScope: "other", installationId: "original" }] })).toEqual([]);
+    expect(visible({ lastActivity: "1d" })).toEqual([]);
+    expect(visible({ creators: "none" })).toEqual([]);
+    expect(visible({ backendId: "other" })).toEqual([]);
+    expect(visible({ projectFilter: ["project:other"] })).toEqual([]);
+    data.sessions.push(create(SessionSchema, { sessionId: "room" }));
+    expect(visible({})).toEqual([]);
+  });
   it("keeps actionable children in owner and offline content filters and drops acknowledged receipts", () => {
     const child = (sessionId: string, state = SessionState.IDLE) => create(SessionSchema, {
       sessionId, state, backendId: "pi", displayName: sessionId, targetId: "dialogue", listOrigin: { createdByTask: true }

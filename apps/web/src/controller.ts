@@ -2992,7 +2992,7 @@ export function useAppController(): AppController {
     const current = () => !signal.aborted && navigationRequestRef.current === request && window.location.hash === location
       && profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey);
     const assistant = row.group?.assistant ? row.group : undefined;
-    if (!profile || !current() || row.creatorPartnerId !== (assistant ? undefined : partnerId)) return;
+    if (row.channel || !profile || !current() || row.creatorPartnerId !== (assistant ? undefined : partnerId)) return;
     const verified = await directory.readTasks(sourceKey, partnerId, revision, signal, assistant);
     if (!current()) return;
     if (!verified.rows.some(candidate => samePartnerGlanceTask(row, candidate))) throw new Error("The original Partner task changed.");
