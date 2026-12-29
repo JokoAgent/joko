@@ -2058,8 +2058,17 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
   await openSettings();
   await tap("Choose photo or video", true);
   await selectAndroidFixturePhoto();
-  const slider = (node: AndroidUiNode) => node.enabled && node.resourceId?.endsWith("settings.wallpaper.visibility") === true;
-  await waitNode(slider, "the visibility control for the copied system photo");
+  const retained = (node: AndroidUiNode) => node.enabled && node.contentDescription === "Remove"
+    && node.resourceId?.endsWith("settings.wallpaper.remove") === true;
+  const slider = (node: AndroidUiNode) => node.enabled && node.resourceId?.endsWith("settings.wallpaper.visibility") === true
+    && node.bounds.y2 - node.bounds.y1 >= Math.floor(44 * density);
+  const captureFailure = async (error: unknown): Promise<never> => {
+    await screenshot("wallpaper-surface-error").catch(() => undefined);
+    throw error;
+  };
+  // The file action appears beside the picker after the private copy commits.
+  // The gallery below it can push the entire slider outside the accessibility viewport.
+  await waitNode(retained, "the copied system photo in wallpaper settings").catch(captureFailure);
 
   for (const [theme, level, image] of [
     ["light", 12, 12], ["light", 90, 90], ["light", 0, 0], ["light", 90, "restored"],
@@ -2067,20 +2076,19 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
   ] as const) {
     const appearance = `${theme === "light" ? "Light" : "Dark"} appearance`;
     await tap(appearance, true);
-    const { bounds } = await scrollToNode(slider, "the native wallpaper visibility track");
+    const { bounds } = await scrollToNode(slider, "the native wallpaper visibility track", "later", undefined, true, true)
+      .catch(captureFailure);
     const inset = 10 * density;
     const x = Math.round(bounds.x1 + inset + (bounds.x2 - bounds.x1 - 2 * inset) * level / 100);
     await interaction("tap", () => adb("shell", "input", "tap", String(x), String(Math.round((bounds.y1 + bounds.y2) / 2))));
     await waitNode(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
-    await waitNode(node => node.enabled && node.contentDescription === "Remove", "the original photo is retained");
+    await scrollToNode(retained, "the original photo is retained", "earlier", undefined, true, true).catch(captureFailure);
     await tap("Back to Joko", true);
     await openFixtureTask(title);
     await waitNode(node => shows(node, title), "the original wallpaper reading task after opening the home row");
     const codeSample = (node: AndroidUiNode) => [node.text, node.contentDescription].some(value => /(?:^|\s)CEDAR(?:\s|$)/u.test(value ?? ""));
-    let code = await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true).catch(async error => {
-      await screenshot("wallpaper-surface-error").catch(() => undefined);
-      throw error;
-    });
+    let code = await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true)
+      .catch(captureFailure);
     if (level === 90) {
       // The WebView reports a visible fragment of CEDAR even when the quote above it has been clipped.
       // Place the original code line high in the timeline, leaving room for the quote above and table and formula below.
