@@ -975,6 +975,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(shared["digest"]?.count, 64)
         wait(consent, "exists == false")
         screenshot("diagnostics-shared")
+        try checkPhoneShortcut(title: title) { phase in _ = try observe(phase) }
         returnToPairedHome(from: title)
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
@@ -1062,6 +1063,74 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'")
         let reply = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/reply"))
         XCTAssertEqual(reply["verified"], "true", "The real node must read back the iOS draft from this task without a Run.")
+    }
+
+    private func checkPhoneShortcut(title: String, observe: (String) throws -> Void) throws {
+        func taskButton(_ label: String) -> XCUIElement {
+            let control = app.buttons[label].firstMatch
+            waitForStableLayout(control, requireButton: true, timeout: 25)
+            return control
+        }
+        func press(_ label: String) { taskButton(label).tap() }
+        let shortcut = "Open lantern · Play"
+        let loading = app.staticTexts["Opening plugin preview…"].firstMatch
+        waitForTaskRead(title, timeout: 25)
+        press("Virtual phone")
+        _ = taskButton("Control screen")
+        XCTAssertFalse(app.buttons["Stop controlling"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Home"].firstMatch.exists)
+        XCTAssertFalse(app.textFields["Type on screen"].firstMatch.exists)
+        try observe("screen-occupied")
+        expectScreenColor(219, 114, 48)
+        screenshot("plugin-screen-preview")
+        press("Control screen")
+        _ = taskButton("Stop controlling")
+        expectScreenColor(219, 114, 48)
+        press("Home")
+        expectScreenColor(36, 93, 173)
+        screenshot("plugin-screen-controlled")
+        press("Done")
+        wait(app.buttons["Stop controlling"].firstMatch, "exists == false")
+        waitForTaskRead(title, timeout: 25)
+        try observe("screen-released")
+
+        let entry = taskButton(shortcut)
+        try observe("shortcut-ready")
+        entry.tap()
+        let game = app.staticTexts["Glow 1"].firstMatch
+        XCTAssertTrue(game.waitForExistence(timeout: 25))
+        XCTAssertTrue(app.staticTexts["Tap the lantern to change its colour."].firstMatch.waitForExistence(timeout: 15))
+        wait(loading, "exists == false", timeout: 25)
+        screenshot("shortcut-guide")
+        press("Start")
+        let blue = app.webViews.buttons["Blue lantern"].firstMatch
+        waitForStableLayout(blue, requireButton: true, timeout: 25)
+        screenshot("shortcut-blue")
+        blue.tap()
+        let gold = app.webViews.buttons["Gold lantern"].firstMatch
+        waitForStableLayout(gold, requireButton: true, timeout: 25)
+        XCTAssertFalse(blue.exists)
+        screenshot("shortcut-gold")
+        press("Minimize")
+        waitForTaskRead(title, timeout: 25)
+        let reopen = taskButton(shortcut)
+        XCTAssertFalse(app.buttons["Minimize"].firstMatch.exists)
+        screenshot("shortcut-minimized")
+        reopen.tap()
+        _ = taskButton("Guide")
+        wait(loading, "exists == false", timeout: 25)
+        waitForStableLayout(gold, requireButton: true, timeout: 25)
+        XCTAssertTrue(game.exists, "Restoring the same game must not invoke its card action again.")
+        XCTAssertFalse(blue.exists)
+        screenshot("shortcut-restored")
+        press("Guide")
+        press("Resume")
+        waitForStableLayout(gold, requireButton: true, timeout: 25)
+        press("Close")
+        wait(app.buttons["Minimize"].firstMatch, "exists == false")
+        waitForTaskRead(title, timeout: 25)
+        _ = taskButton(shortcut)
+        try observe("shortcut-closed")
     }
 
     private func tapModelControl(_ element: XCUIElement, _ name: String,
@@ -1529,7 +1598,7 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("wallpaper-thumbnail-tapped")
     }
 
-    private func fixturePhotoPosition(in image: CGImage) -> CGVector? {
+    private func sampledPixels(in image: CGImage) -> (Int, Int, [UInt8])? {
         let width = 120
         let height = image.height * width / image.width
         let stride = width * 4
@@ -1545,6 +1614,26 @@ final class JokoConnectionUITests: XCTestCase {
             return true
         }
         guard drawn else { return nil }
+        return (width, height, pixels)
+    }
+
+    private func expectScreenColor(_ red: Int, _ green: Int, _ blue: Int) {
+        let frame = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let image = XCUIScreen.main.screenshot().image.cgImage,
+                  let (width, height, pixels) = self.sampledPixels(in: image) else { return false }
+            var matches = 0
+            for offset in stride(from: 0, to: pixels.count, by: 4) {
+                if abs(Int(pixels[offset]) - red) <= 20 && abs(Int(pixels[offset + 1]) - green) <= 20
+                    && abs(Int(pixels[offset + 2]) - blue) <= 20 { matches += 1 }
+            }
+            return matches * 20 > width * height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [frame], timeout: 20), .completed, "Expected the original plugin screen frame.")
+    }
+
+    private func fixturePhotoPosition(in image: CGImage) -> CGVector? {
+        guard let (width, height, pixels) = sampledPixels(in: image) else { return nil }
+        let stride = width * 4
         func matches(_ x: Int, _ y: Int, _ color: (Int, Int, Int)) -> Bool {
             let offset = y * stride + x * 4
             return abs(Int(pixels[offset]) - color.0) <= 24 && abs(Int(pixels[offset + 1]) - color.1) <= 24

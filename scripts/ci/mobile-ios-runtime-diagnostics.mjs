@@ -7,6 +7,18 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+export const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share",
+  "screen-occupied", "screen-released", "shortcut-ready", "shortcut-closed", "invitations", "withdrawn", "member-note"];
+export const computerScreenshots = ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources", "extensions-all", "extension-source",
+  "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide", "shortcut-blue",
+  "shortcut-gold", "shortcut-minimized", "shortcut-restored", "account-invitations", "account-withdrawn", "account-member-note"];
+
+export function computerVerified(observations, widgetUsage, steps) {
+  return widgetUsage?.verified === true && observations.verified.length === computerPhases.length
+    && computerPhases.every(phase => observations.verified.includes(phase)) && /^[a-f0-9]{64}$/u.test(observations.sha256 ?? "")
+    && computerScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"];
 

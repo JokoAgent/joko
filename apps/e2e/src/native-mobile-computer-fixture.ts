@@ -68,8 +68,8 @@ export async function assertMobileUsageComparison(manager: PairedClient) {
 // the usage sample, and the task that can request the phone's diagnostics.
 export async function provisionMobileComputer(platform: "android" | "ios") {
   const helper = "mcp__joko_session_helper__call_tool";
-  const browser = platform === "android" ? process.env.JOKO_BROWSER_EXECUTABLE?.trim() : undefined;
-  if (platform === "android" && !browser) throw new Error("The original screen plugin requires a local Chrome executable.");
+  const browser = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
+  if (!browser) throw new Error("The original screen plugin requires a local Chrome executable.");
   let armed = false;
   let requested = false;
   let publishLantern = false;
@@ -78,7 +78,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
   let rejection: "no-result" | "rejected" | "invalid-result" = "no-result";
   const fixture = await RealPiSystemFixture.start({
     workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
-    ...(browser ? { externalBrowserExecutable: browser } : {}),
+    externalBrowserExecutable: browser,
     providerUsage: { promptTokens: 31, completionTokens: 6 },
     providerResponder: ({ request }) => {
       const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
@@ -111,14 +111,14 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
     const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
     const catalogDirectory = join(fixture.rootDirectory, "catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: platform === "android", phoneShortcut: platform === "android" });
+    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: true, phoneShortcut: true });
     const installed = await installLibraryExtension({ catalogDirectory }, owner);
     const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
     })));
     const generation = BigInt(store.getSession(task).descriptor.binding.generation);
-    const screen = platform === "android" ? await authorizePhoneScreen(owner, installed.extensionId, task, generation) : undefined;
+    const screen = await authorizePhoneScreen(owner, installed.extensionId, task, generation);
     const seed = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(task, generation, "Start a usage sample")));
     const completed = (runId: string) => waitFor(async () => (await owner.clients.run.getRun({ runId })).run?.state,
@@ -189,7 +189,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         }
         // Publish from the next explicit share, preserving the original usage sample
         // and three-turn limit. Viewing the card must never run the model again.
-        publishLantern = platform === "android";
+        publishLantern = true;
       },
       async verifyShare() {
         await waitFor(async () => rows().length, count => count >= 3, "the phone's explicit share", 25_000);
@@ -206,14 +206,14 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         return digest;
       },
       async verifyInitialScreen() {
-        if (!screen || store.listRuns({ sessionId: task }).length !== 1) throw new Error("Missing the approved screen on the seeded task.");
+        if (store.listRuns({ sessionId: task }).length !== 1) throw new Error("Missing the approved screen on the seeded task.");
         await screen("released");
         if (rows().length !== 1 || store.listRuns({ sessionId: task }).length !== 1) throw new Error("Opening the screen dispatched a model turn.");
       },
       async verifyScreen(expected: "occupied" | "released") {
         const current = phone();
         if (expected === "occupied") screenConnection = current.id;
-        if (!screen || screenConnection !== current.id || !connections.taskActivity.hasConnectionTaskView(task, current)) {
+        if (screenConnection !== current.id || !connections.taskActivity.hasConnectionTaskView(task, current)) {
           throw new Error("The phone left the original screen task.");
         }
         await screen(expected);
@@ -225,7 +225,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         const current = phone();
         const shortcuts = fixture.application.extensionCards?.listTaskShortcuts(task, current.id) ?? [];
         const item = shortcuts[0];
-        if (!screen || publishLantern || current.id !== screenConnection || !connections.taskActivity.hasConnectionTaskView(task, current)
+        if (publishLantern || current.id !== screenConnection || !connections.taskActivity.hasConnectionTaskView(task, current)
           || shortcuts.length !== 1 || !item || item.actionId !== "lantern" || item.icon !== "gamepad" || item.pending
           || item.label !== "Open lantern · Play" || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3)
           throw new Error("The paired task no longer owns the installed shortcut.");

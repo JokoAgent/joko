@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
+  computerPhases, computerScreenshots, computerVerified,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
@@ -491,7 +492,6 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const protectedPdfRunPhases = ["before", "after", "revise", "reopened"];
-const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share", "invitations", "withdrawn", "member-note"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -755,8 +755,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
-  const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources", "extensions-all", "extension-source",
-    "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn", "account-member-note"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
@@ -765,7 +763,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
     ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes", ...groupPhotoScreenshots] : []),
-    ...computerScreenshots];
+    ...(verifyWorkspacePdf ? computerScreenshots : [])];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
@@ -1055,8 +1053,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: groupPhotoVerified(groupPhotoObservations, steps) };
     const computerObservations = workspacePdf?.computerObservations();
     const computers = computerObservations && { ...computerObservations, widgetUsage,
-      passed: widgetUsage?.verified === true && computerObservations.verified.length === computerPhases.length && /^[a-f0-9]{64}$/u.test(computerObservations.sha256 ?? "")
-        && computerScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+      passed: computerVerified(computerObservations, widgetUsage, steps) };
     const protectedPdf = protectedPdfRuns === undefined ? undefined : { runs: protectedPdfRuns, share: protectedPdfShare,
       passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };

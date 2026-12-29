@@ -3,9 +3,32 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
+  computerPhases, computerScreenshots, computerVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires every paired iOS observation, plugin screen frame, shortcut transition and original ledger", () => {
+  const receipts = { verified: ["prepare", "pair", "view", "prompt", "request", "record", "share", "screen-occupied", "screen-released",
+    "shortcut-ready", "shortcut-closed", "invitations", "withdrawn", "member-note"], sha256: "a".repeat(64) };
+  const steps = ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources", "extensions-all", "extension-source",
+    "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide",
+    "shortcut-blue", "shortcut-gold", "shortcut-minimized", "shortcut-restored", "account-invitations", "account-withdrawn",
+    "account-member-note"].map(name => ({ name, screenshotExported: true }));
+  const widget = { verified: true };
+  assert.deepEqual(computerPhases, receipts.verified);
+  assert.deepEqual(computerScreenshots, steps.map(item => item.name));
+  assert.equal(computerVerified(receipts, widget, steps), true);
+  assert.equal(computerVerified(receipts, { verified: false }, steps), false);
+  assert.equal(computerVerified({ ...receipts, sha256: "a" }, widget, steps), false);
+  for (const phase of receipts.verified) {
+    const verified = receipts.verified.map(value => value === phase ? "other" : value);
+    assert.equal(computerVerified({ ...receipts, verified }, widget, steps), false);
+  }
+  for (const missing of steps) {
+    assert.equal(computerVerified(receipts, widget, steps.map(step => ({ ...step, screenshotExported: step !== missing }))), false);
+  }
+});
 
 test("requires both original iOS groups, avatar digests, screenshots and verified resets", () => {
   const steps = ["local-group-photo", "network-group-photo"].map(name => ({ name, screenshotExported: true }));

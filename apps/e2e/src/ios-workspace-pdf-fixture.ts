@@ -75,6 +75,10 @@ async function observePdfTask(): Promise<void> {
       else if (phase === "request") await current.verifyRequest();
       else if (phase === "record") await current.verifyRecording();
       else if (phase === "share") return { digest: await current.verifyShare() };
+      else if (phase === "screen-occupied") await current.verifyScreen("occupied");
+      else if (phase === "screen-released") await current.verifyScreen("released");
+      else if (phase === "shortcut-ready") current.verifyShortcut("ready");
+      else if (phase === "shortcut-closed") current.verifyShortcut("closed");
       else if (phase === "invitations") return await current.prepareInvitations();
       else if (phase === "withdrawn") await current.verifyInvitations();
       else if (phase === "member-note") return await current.addNotedMember();
