@@ -147,6 +147,37 @@ it("refreshes only authenticated advertised account-usage routes and rechecks ow
   expect(api.refreshProviderAccountUsage).toHaveBeenCalledTimes(2); expect(api.getUsageHistory).toHaveBeenCalledOnce();
 });
 
+it("groups router usage variants only under their original configured model and preserves an exact separate quote", async () => {
+  const node = actionableSource(), base = node.snapshot.models[0]!;
+  const model = (modelId: string, name: string) => ({ ...base, modelId, name });
+  const local = { ...node, snapshot: { ...node.snapshot, models: [
+    model("auto", "Local automatic"), model("openrouter/auto", "Auto Router"),
+    model("openrouter/auto:online", "Explicit online"), model("openrouter/auto-code", "Auto Code"),
+    { ...model("openrouter/free", "Another provider"), providerId: "another" }
+  ] } };
+  const value = usage();
+  const ids = ["openrouter/auto", "openrouter/auto-fast", "openrouter/auto-high[1m]", "openrouter/auto:online",
+    "openrouter/auto-code:online", "auto", "private/auto-fast", "openrouter/free:online"];
+  const modelDaily = ids.map(modelId => ({ ...value.history.modelDaily[0]!, modelId }));
+  const reading = { ...value, history: { ...value.history, modelDaily }, tasks: [
+    { ...value.tasks[0]!, modelId: "openrouter/auto-fast" },
+    { ...value.tasks[0]!, key: "archived", sessionId: "archived", title: "Archived", modelId: "openrouter/auto-code:online" }
+  ] };
+  const { view } = await projectDesktopMenuBar({ sources: [local], settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now,
+    readings: new Map([[desktopMenuBarSourceKey(local), { value: reading }]]) });
+  for (const period of ["7", "30", "90"] as const) {
+    const models = view.usage.scopes.local.models[period];
+    expect(models).toHaveLength(6);
+    expect(models[0]).toMatchObject({ name: "Auto Router", tokens: 300, money: 6 });
+    expect(models.slice(1).map(row => row.name)).toEqual(["Explicit online", "Auto Code", "Local automatic",
+      "private/auto-fast", "openrouter/free:online"]);
+  }
+  expect(view.tasks.find(row => row.title === "Task")?.meta).toContain("Auto Router");
+  expect(view.tasks.find(row => row.title === "Archived")?.meta).toContain("Auto Code");
+  expect(view.usage.scopes.local.daily.at(-1)?.tokens).toEqual([800, 0, 0]);
+  expect(modelDaily.map(row => row.modelId)).toEqual(ids);
+});
+
 it("maps actual Backend names, opaque node/task identities, quota and local/selected histories without guessing Backend IDs", async () => {
   const first = source(false, "Zulu"), second = source(true, "Alpha"), sources = [first, second];
   const readings = new Map(sources.map(source => [desktopMenuBarSourceKey(source), { value: usage() }]));

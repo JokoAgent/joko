@@ -130,11 +130,37 @@ function codexMenuBarBucket(buckets: NonNullable<NonNullable<ProviderRuntimeView
 const amount = (summary: UsageHistorySummaryView, currency: string): number => summary.currencyTotals
   .filter(total => total.currencyCode === currency).reduce((sum, total) => sum + positive(total.usage.costMicros) / 1_000_000, 0);
 
+// Usage reports may include a per-request tier or context suffix. Only fold
+// public router variants for display, never for billing or route selection.
+const publicRouter = /^(?:openrouter\/(?:auto|auto-beta|auto-code|free|fusion|pareto-code)|typesafe\/jev-router)$/iu;
+const routerTier = /(?:-(?:minimal|low|medium|high|xhigh|max|ultra|ultrafast|fast|spot|thinking|free|batch|promo(?:-\d+)?|discount)|:(?:online|free|thinking|fast|beta|batch|auto|exacto|nitro|floor|extended|discount|promo))$/iu;
+function menuUsageModels(snapshot: AppSnapshot) {
+  const index = new Map(snapshot.models.map(model => [JSON.stringify([model.backendId, model.providerId, model.modelId]), model]));
+  return ({ backendId, providerId, modelId }: { backendId: string; providerId: string; modelId: string }) => {
+    const find = (id: string) => index.get(JSON.stringify([backendId, providerId, id]));
+    let match = find(modelId);
+    if (!match) {
+      let candidate = modelId.replace(/\[\d+[km]\]$/iu, "");
+      for (let i = 0; i <= 3; i++) {
+        if (publicRouter.test(candidate)) {
+          match = find(candidate.toLowerCase());
+          break;
+        }
+        const shorter = candidate.replace(routerTier, "");
+        if (shorter === candidate) break;
+        candidate = shorter;
+      }
+    }
+    return { id: match?.modelId ?? modelId, name: text(match?.name || modelId) };
+  };
+}
+
 /** Pure service-fact mapping apart from stable SHA-256 route identities; no Provider/runtime or credential I/O. */
 export async function projectDesktopMenuBar(input: { readonly sources: readonly DesktopMenuBarSource[]; readonly readings: ReadonlyMap<string, UsageReading>;
   readonly settings: MenubarSettings; readonly locale: string; readonly now: number;
   readonly visibleLocalSessionId?: string }): Promise<DesktopMenuBarProjection> {
   const locale = input.locale === "zh-CN" ? "zh-CN" : "en", messages = MENU_BAR_MESSAGES[locale];
+  const usageModels = new Map(input.sources.map(source => [source, menuUsageModels(source.snapshot)]));
   const backendNames = new Map(input.sources.map(source => {
     const plugins = new Set(source.snapshot.providers.filter(provider => provider.capabilities.has(capabilityNames.providerEngineAccounts))
       .map(provider => provider.backendId));
@@ -192,8 +218,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
             const provider = source.snapshot.providers.find(provider => provider.backendId === entry.backendId && provider.id === entry.providerId);
             if (provider?.kind === "apiKey" && !entry.estimated && entry.costComplete) daily[index]!.paid += value;
           }
-          const name = text(source.snapshot.models.find(model => model.backendId === entry.backendId && model.providerId === entry.providerId && model.modelId === entry.modelId)?.name ?? entry.modelId);
-          const key = JSON.stringify([group, entry.modelId, name]), row = byModel.get(key) ?? { name, harness: group, money: 0, tokens: 0 };
+          const { id, name } = usageModels.get(source)!(entry);
+          const key = JSON.stringify([group, id, name]), row = byModel.get(key) ?? { name, harness: group, money: 0, tokens: 0 };
           row.money += value; row.tokens += positive(entry.usage.totalTokens); byModel.set(key, row);
         }
       }
@@ -333,7 +359,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       const entry = report.get(session.id), id = await desktopMenuBarTaskId(source, session);
       const running = ["running", "waiting", "retrying"].includes(session.state);
       tasks.push({ sessionId: id, title: text(`${session.name}${source.epoch === undefined ? "" : ` · ${source.profile.name}`}`),
-        harness: harness(source, session.backendId), model: text(session.model?.name ?? entry?.modelId ?? ""), tokensToday: positive(entry?.summary.usage.totalTokens),
+        harness: harness(source, session.backendId), model: text(session.model?.name ?? (entry ? usageModels.get(source)!(entry).name : "")), tokensToday: positive(entry?.summary.usage.totalTokens),
         valueToday: entry && currency ? amount(entry.summary, currency) : 0, contextPercent: session.context ? session.context.utilizationRatio * 100 : null,
         running, startedAtMs: session.activeRunStartedAt ?? null, lastActiveAtMs: session.updatedAt });
       routes.set(id, { source, sessionId: session.id, generation: session.generation });
@@ -373,7 +399,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     for (const entry of reading?.tasks ?? []) {
       if (visible.some(session => session.id === entry.sessionId) || source.snapshot.sessions.some(session => session.id === entry.sessionId && session.hidden)) continue;
       const id = await opaque("history-task", [...profileKey(source.profile), source.snapshot.generation.toString(), entry.key]);
-      tasks.push({ sessionId: id, title: text(entry.title), harness: harness(source, entry.backendId), model: text(entry.modelId),
+      tasks.push({ sessionId: id, title: text(entry.title), harness: harness(source, entry.backendId), model: usageModels.get(source)!(entry).name,
         tokensToday: positive(entry.summary.usage.totalTokens), valueToday: currency ? amount(entry.summary, currency) : 0,
         contextPercent: null, running: false, startedAtMs: null, lastActiveAtMs: entry.measuredAt });
     }
