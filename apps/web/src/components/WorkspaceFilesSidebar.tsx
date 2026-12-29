@@ -546,13 +546,17 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
     }
   }, [labels.actionFailed, onSelectFile, pathStyle, workspaceId]);
 
+  const nativePreviewRevision = useCallback(({ entry, parentPath }: WorkspaceVisibleTreeRow) =>
+    entry.kind === "file" && entry.revision?.startsWith("meta:") && tree.directories.get(parentPath)?.status === "loaded"
+      ? entry.revision : undefined, [tree.directories]);
   const handleTreeKey = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, row: WorkspaceVisibleTreeRow): void => {
-    if (systemPreview && row.entry.kind === "file" && row.entry.revision?.startsWith("meta:")
+    const revision = nativePreviewRevision(row);
+    if (systemPreview && revision
       && !event.defaultPrevented && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.shiftKey
       && (systemPreview.shortcut === "Space" ? event.key === " " && !event.altKey : event.code === "KeyP" && event.altKey)) {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) systemPreview.open(row.entry.path, row.entry.revision);
+      if (!event.repeat) systemPreview.open(row.entry.path, revision);
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -565,7 +569,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
       setFocusedPath(action.focusPath);
       rowRefs.current.get(action.focusPath)?.focus({ preventScroll: true });
     }
-  }, [selectFile, systemPreview, tree, visibleRows]);
+  }, [nativePreviewRevision, selectFile, systemPreview, tree, visibleRows]);
 
   const indexedPaths = fileIndex.status === "loaded"
     ? fileIndex.paths
@@ -852,7 +856,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
                 aria-level={row.depth + 1}
                 aria-expanded={row.entry.kind === "directory" ? expanded : undefined}
                 aria-selected={row.entry.kind === "file" ? canonicalSelectedPath === row.entry.path : undefined}
-                aria-keyshortcuts={row.entry.kind === "file" && row.entry.revision?.startsWith("meta:") ? systemPreview?.shortcut : undefined}
+                aria-keyshortcuts={nativePreviewRevision(row) ? systemPreview?.shortcut : undefined}
                 tabIndex={effectiveFocusPath === row.entry.path ? 0 : -1}
                 draggable={allowEntryDrag}
                 className={cx("workspace-files-tree__row", canonicalSelectedPath === row.entry.path && "is-selected")}
@@ -1085,12 +1089,24 @@ function useWorkspaceDirectoryTree(input: {
   }, [load]);
 
   const queueEventRefresh = useCallback((parents: Iterable<string>): void => {
+    const invalidated: string[] = [];
     for (const parent of parents) {
+      if (!pendingEventParents.current.has(parent)) invalidated.push(parent);
       pendingEventParents.current.add(parent);
       if (inflightRequests.current.get(parent)?.phase === "running") {
         requestTokens.current.set(parent, (requestTokens.current.get(parent) ?? 0) + 1);
       }
     }
+    // Keep the rows and focus stable during coalescing, but retire their
+    // observed revisions immediately, including on the first watcher RESYNC.
+    if (invalidated.length) replaceDirectories(current => {
+      const next = new Map(current);
+      for (const path of invalidated) {
+        const directory = current.get(path);
+        if (directory?.status === "loaded") next.set(path, { status: "loading", entries: directory.entries });
+      }
+      return next;
+    });
     if (eventRefreshTimer.current !== undefined) return;
     eventRefreshTimer.current = setTimeout(() => {
       eventRefreshTimer.current = undefined;
@@ -1100,7 +1116,7 @@ function useWorkspaceDirectoryTree(input: {
         if (parent === "" || directoriesRef.current.has(parent) || expandedRef.current.has(parent)) void load(parent, true);
       }
     }, 50);
-  }, [load]);
+  }, [load, replaceDirectories]);
 
   useLayoutEffect(() => () => {
     generationRef.current += 1;

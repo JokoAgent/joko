@@ -7,26 +7,22 @@ import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type TargetView, type WorkspaceFilePreviewView, type WorkspaceView } from "../model.js";
 import { WorkspaceFilesRoute, type WorkspaceFilesRouteProps } from "./WorkspaceFilesRoute.js";
-import type { WorkspaceFilesSidebarProps } from "./WorkspaceFilesSidebar.js";
 import type { WorkspaceFileBodyProps } from "./WorkspaceFileBody.js";
 
 vi.mock("./WorkspaceFileBody.js", () => ({ WorkspaceFileBody: (props: WorkspaceFileBodyProps) => <div data-testid="preview" data-writable={String(props.canWrite)}>
   {props.error ?? props.preview?.text ?? (props.loading ? "loading" : "empty")}
 </div> }));
-vi.mock("./WorkspaceFilesSidebar.js", () => ({ WorkspaceFilesSidebar: ({ systemPreview }: WorkspaceFilesSidebarProps) =>
-  <button data-testid="system-preview" disabled={!systemPreview} onClick={() => systemPreview?.open("other.txt", "meta:file")}>
-    {systemPreview?.shortcut}
-  </button> }));
 
 const roots: Root[] = [];
 beforeEach(() => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
 });
-afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.unstubAllGlobals(); });
+afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("Files route immediate text and background verification", () => {
   it("only offers native preview after watcher startup and retires it at the next resync", async () => {
+    vi.useFakeTimers();
     const open = vi.fn(async (_input: { requestId: string }) => ({ status: "previewed" }));
     const cancel = vi.fn(async () => {});
     vi.stubGlobal("jokoDesktop", { platform: "win32", capabilities: ["files.openWorkspaceSource", "files.systemWorkspacePreview"],
@@ -34,6 +30,11 @@ describe("Files route immediate text and background verification", () => {
     const first = deferred<void>(), next = deferred<void>();
     const controller = owner(1, async () => preview("observed"));
     Object.assign(controller.state, { activeProfile: { managedLocal: true, serverId: "server", id: "local" } });
+    const refreshed = deferred<string>();
+    let reads = 0;
+    controller.listWorkspaceEntries = async (_id, parent) => parent ? [] : [
+      { kind: "file", name: "other.txt", path: "other.txt", generated: false, revision: ++reads === 1 ? "meta:old" : await refreshed.promise }
+    ];
     controller.watchWorkspaceFileChanges = async function* (_scope, signal) {
       for (const [index, gate] of [first, next].entries()) {
         await gate.promise;
@@ -44,14 +45,27 @@ describe("Files route immediate text and background verification", () => {
     const watched = { ...backend, capabilities: new Map(backend.capabilities).set("workspace.files.watch",
       { name: "workspace.files.watch", supported: true, options: [] }) };
     const { host } = await render(controller, watched);
-    const button = () => host.querySelector<HTMLButtonElement>("[data-testid=system-preview]")!;
-    expect(button().disabled).toBe(true);
+    const button = () => host.querySelector<HTMLButtonElement>('[role="treeitem"][data-relative-path="other.txt"]')!;
+    const press = () => act(async () => {
+      button().focus();
+      button().dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", altKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(button().getAttribute("aria-keyshortcuts")).toBeNull();
+    await press();
+    expect(open).not.toHaveBeenCalled();
     await act(async () => first.resolve());
-    expect(button().textContent).toBe("Alt+P");
-    await act(async () => button().click());
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({ action: "preview", path: "other.txt", revision: "meta:file" }));
+    expect(button().getAttribute("aria-keyshortcuts")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(reads).toBe(2);
+    await press();
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => refreshed.resolve("meta:file"));
+    expect(button().getAttribute("aria-keyshortcuts")).toBe("Alt+P");
+    await press();
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: "preview", path: "other.txt", revision: "meta:file" }));
     expect(cancel).not.toHaveBeenCalled();
     await act(async () => next.resolve());
+    expect(button().getAttribute("aria-keyshortcuts")).toBeNull();
     expect(cancel).toHaveBeenCalledExactlyOnceWith(open.mock.calls[0]![0].requestId);
   });
 
@@ -98,7 +112,7 @@ function owner(generation: number, read: () => Promise<WorkspaceFilePreviewView>
   return { state: { ready: true, connectionState: "connected", connectionGeneration: generation, profiles: [], machineCaches: [], machinePresenceByProfile: {},
     discoveredNodes: [], discoveryState: "idle", managedOrchestratorStatus: undefined, automaticConnectionAvailable: false,
     snapshot: emptySnapshot(), route: { kind: "files", sessionId: "preview-task", file: "src/a.ts" }, preferences: DEFAULT_UI_PREFERENCES, extensionNotifications: [] },
-    readWorkspaceFile: vi.fn(read), peekWorkspaceFile: vi.fn(() => cached), navigate: vi.fn(), probeRuntimeActivity: vi.fn(async () => false) } as unknown as AppController;
+    listWorkspaceEntries: async () => [], readWorkspaceFile: vi.fn(read), peekWorkspaceFile: vi.fn(() => cached), navigate: vi.fn(), probeRuntimeActivity: vi.fn(async () => false) } as unknown as AppController;
 }
 const session: SessionView = { id: "preview-task", backendId: "backend", targetId: "target", name: "Preview", state: "idle", pinned: false, archived: false,
   generation: 1n, fastMode: false, permissionMode: "ask", planMode: false, updatedAt: 1 };

@@ -820,13 +820,22 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   await page.evaluate(hash => { location.hash = hash; }, `#/files/${encodeURIComponent(sessionId)}?file=${encodeURIComponent(alternative)}`);
   const row = (name: string) => page.locator(`[role="treeitem"][data-relative-path="${name}"]`);
   const shortcut = process.platform === "win32" ? "Alt+P" : "Space";
-  await expect.poll(() => row(original).getAttribute("aria-keyshortcuts")).toBe(shortcut);
-  await expect.poll(() => row(alternative).getAttribute("aria-selected")).toBe("true");
-  // The tree is interactive before the initial document and watch resync finish.
-  // Exercise the shortcut with the other file already open in the editor.
+  // The original row can be attached before either the editor or the watcher's
+  // first post-RESYNC listing. Require all three before delivering a shortcut.
   const documentLine = page.locator(".workspace-files-route__document .cm-line")
     .filter({ hasText: `Packaged preview fixture for ${alternative}` });
-  await documentLine.waitFor({ state: "visible" });
+  const readyRow = page.locator(`[role="treeitem"][aria-keyshortcuts="${shortcut}"]`);
+  await Promise.all([
+    documentLine.waitFor({ state: "visible" }),
+    row(original).and(readyRow).waitFor({ state: "visible" }),
+    row(alternative).and(readyRow).waitFor({ state: "visible" })
+  ]);
+  await expect.poll(async () => ({
+    editor: await documentLine.isVisible(),
+    selected: await row(alternative).getAttribute("aria-selected"),
+    original: await row(original).getAttribute("aria-keyshortcuts"),
+    alternative: await row(alternative).getAttribute("aria-keyshortcuts")
+  })).toEqual({ editor: true, selected: "true", original: shortcut, alternative: shortcut });
   const nativeWindow = await application.browserWindow(page);
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
