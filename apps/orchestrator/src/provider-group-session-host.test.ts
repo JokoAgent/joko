@@ -20,6 +20,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { registerConnectServices } from "./connect-services.js";
 import { modelRoutingEnabled, writeBackendModelAccess } from "./backend-model-access.js";
+import { writeProviderFastPolicies } from "./provider-fast-policy.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupRuntime, providerGroupDefaultMember, type ProviderGroupRuntimeOptions } from "./provider-group-runtime.js";
 import { SessionHost } from "./session-host.js";
@@ -44,17 +45,25 @@ import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
-async function fixture(taskModels: boolean | "enforceModelAccess" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
+async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
   extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
   sessionRuntimeRecoveryDelayMs?: (attempt: number) => number, readPluginModel?: ProviderGroupRuntimeOptions["readPluginModel"]) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
-  const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability) };
+  const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] }
+    : taskModels === "groupFast" && capability.key === "model.fast_mode" ? { key: capability.key, supported: true } : capability),
+    models: taskModels === "groupFast" ? PI_LIKE_PROFILE.models.map(model => ({ ...model, supportsFastMode: true, supportsUltrafastMode: true })) : PI_LIKE_PROFILE.models };
   const first = new FakeBackendAdapter({ ...profile, id: "group-first" }), second = new FakeBackendAdapter({ ...profile, id: "group-second" });
   const adapters = [first, second];
   if (extraBackendId !== undefined) adapters.push(new FakeBackendAdapter({ ...profile, id: extraBackendId }));
+  if (taskModels === "groupFast") for (const adapter of adapters) {
+    const describe = adapter.describe.bind(adapter);
+    vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await describe(), providers: [{ providerId: "test", displayName: "Original",
+      accessKind: "subscription", accessProduct: "ChatGPT", api: "test", authenticationState: "authenticated", loginMethods: [],
+      supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false }] }));
+  }
   const registry = new BackendInstanceRegistry(store); await registry.provision(adapters.map((adapter, index) => ({
-    instanceId: adapter.id, adapterKind: readPluginModel ? "plugin-acp" : taskModels ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
+    instanceId: adapter.id, adapterKind: readPluginModel ? "plugin-acp" : taskModels && taskModels !== "groupFast" ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
   })));
   const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true,
     ...(taskModels === "enforceModelAccess" ? { modelRoutingEnabled: (backendId: string, providerId: string, modelId: string) =>
@@ -2147,6 +2156,45 @@ it("selects members by the exact requested speed without substituting ordinary F
   expect(fast.member.key).toBe(f.members[0]!.key); expect(fast.profile.fastMode).toBe(true); fast.release();
   statuses[1]!.model.supportsUltrafastMode = false;
   await expect(f.groups.router.pick(input, new AbortController().signal)).rejects.toThrow();
+});
+
+it.each([true, "ultrafast"] as const)("applies group Fast limits to the bound member's next prompt without changing its task preference (%s)", async speed => {
+  const f = await fixture("groupFast");
+  const config = { strategy: "ordered" as const, autoSwitch: true, members: [f.members[1]!, f.members[0]!] };
+  f.groups.store.update(f.key, config, 0n);
+  const start = (id: string) => f.host.createSession({ operationId: id, connection: f.connection, targetId: "target", title: "Grouped task",
+    providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: speed });
+  const sessionId = (await start("fast-task")).value.sessionId;
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.second.id);
+  const sent: unknown[] = [];
+  const send = f.second.send.bind(f.second);
+  vi.spyOn(f.second, "send").mockImplementation(async (prompt, context) => {
+    sent.push((await f.second.inspectSession(f.store.getSession(sessionId).descriptor.binding, context)).fastMode);
+    await send(prompt, context);
+  });
+  const submit = async (id: string) => {
+    const queue = f.send(sessionId, id);
+    await until(() => f.store.getRun(queue.runId).descriptor.state === "completed");
+    expect(f.store.getSession(sessionId).descriptor.fastMode).toBe(speed);
+  };
+  f.groups.store.update(f.key, { ...config, allowFast: false }, 1n);
+  const choices = (backendId: string) => f.host.listSelectableTaskModels(backendId).find(model => model.providerId === "test");
+  expect(choices(f.first.id)).toMatchObject({ supportsFastMode: false, supportsUltrafastMode: false });
+  expect(choices(f.second.id)).toMatchObject({ supportsFastMode: true, supportsUltrafastMode: true });
+  const grouped = f.groups.sharedProvider(f.key.backendId, f.key.providerId)!;
+  expect(grouped.catalog.providers[0]).toMatchObject({ group: { allowFast: false }, models: [{ supportsFastMode: false, supportsUltrafastMode: false }] });
+  const catalog = f.groups.decorateCatalog(message(contract.GetHostedAgentCatalogResponseSchema, { backends: [grouped.catalog] }));
+  expect(catalog.backends[0]?.providers[0]?.group?.allowFast).toBe(false);
+  expect(f.host.sharedTaskModelOptions(f.store.getSession(sessionId)).find(model => model.providerId === "test"))
+    .toMatchObject({ supportsFastMode: false, supportsUltrafastMode: false });
+  await expect(start("blocked-fast")).rejects.toThrow(/Fast Mode/);
+  await submit("restricted");
+  f.groups.store.update(f.key, { ...config, allowFast: true }, 2n);
+  expect(f.groups.sharedProvider(f.key.backendId, f.key.providerId)?.models[0]).toMatchObject({ supportsFastMode: true, supportsUltrafastMode: true });
+  await submit("allowed");
+  writeProviderFastPolicies(f.store, [{ backendId: f.second.id, providerId: "test", allowFast: false }], false);
+  await submit("executor-denied");
+  expect(sent).toEqual([false, speed, false]);
 });
 
 it("selects the actual initial native Backend while preserving the original Target and durable operation", async () => {

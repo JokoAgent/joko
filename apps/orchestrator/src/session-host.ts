@@ -2019,7 +2019,7 @@ export class SessionHost {
     return this.#store.listBackends().flatMap(({ descriptor: backend }) => {
       if (backend.health === "unavailable" || !["installed", "update_available"].includes(backend.installationState)
         || backend.capabilities.get("input.text")?.supported !== true || backend.capabilities.get("model.switch")?.supported !== true) return [];
-      return subscriptionSpeedCatalog(this.#store, backend, backend.models).filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backend.id, model.providerId)
+      return subscriptionSpeedCatalog(this.#store, backend, backend.models, this.#providerGroups?.store).filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backend.id, model.providerId)
         && this.#modelRoutingEnabled(backend.id, model.providerId, model.modelId)).map(model => ({
           id: JSON.stringify([backend.id, model.providerId, model.modelId]), backendId: backend.id, providerId: model.providerId, modelId: model.modelId,
           effort: backend.capabilities.get("model.effort")?.supported === true ? model.thinkingLevels[0] ?? "" : "", fastMode: false,
@@ -2033,12 +2033,12 @@ export class SessionHost {
   }
 
   /** Read only routes accepted by ordinary new-task admission for this Backend. */
-  listSelectableTaskModels(backendId: string, catalog?: readonly ProviderModel[]): readonly ProviderModel[] {
+  listSelectableTaskModels(backendId: string, catalog?: readonly ProviderModel[], sessionId?: string): readonly ProviderModel[] {
     const backend = this.#store.getBackend(backendId).descriptor;
     if (!this.#backendEnabled(backendId) || backend.health === "unavailable"
       || !["installed", "update_available"].includes(backend.installationState)
       || backend.capabilities.get("input.text")?.supported !== true) return [];
-    return subscriptionSpeedCatalog(this.#store, backend, catalog ?? backend.models).filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backendId, model.providerId)
+    return subscriptionSpeedCatalog(this.#store, backend, catalog ?? backend.models, this.#providerGroups?.store, sessionId).filter(model => supportsConversationOutput(model) && this.providerAuthenticationAvailable(backendId, model.providerId)
       && this.#modelRoutingEnabled(backendId, model.providerId, model.modelId));
   }
 
@@ -3557,7 +3557,7 @@ export class SessionHost {
         : snapshot.effective ?? stored.descriptor;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
       const models = input.sharedTaskBackendId === undefined
-        ? subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models)
+        ? subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models, this.#providerGroups?.store, stored.descriptor.id)
         : this.sharedTaskModelOptions(stored);
       const profile = resolveSessionRuntimeProfile({
         baseline: stored.descriptor,
@@ -4009,7 +4009,8 @@ export class SessionHost {
         }
         const baseline = sessionRuntimeBaseline(stored.descriptor)!;
         const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-        const profile = resolveSessionRuntimeProfile({ baseline, current: snapshot.effective ?? baseline, patch, models: subscriptionSpeedCatalog(this.#store, backend, backend.models), adapterKind: backend.adapterKind,
+        const profile = resolveSessionRuntimeProfile({ baseline, current: snapshot.effective ?? baseline, patch,
+          models: subscriptionSpeedCatalog(this.#store, backend, backend.models, this.#providerGroups?.store, stored.descriptor.id), adapterKind: backend.adapterKind,
           fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
         if (!profile) throw new StoreError("The selected model no longer supports the requested settings.");
         if (await this.#requiresNativeProviderHandoff(stored, profile.providerId, assertChoice)) {
@@ -4316,7 +4317,7 @@ export class SessionHost {
       const snapshot = this.#sessionRuntimeControl.snapshot(sessionId, baseline);
       const effective = snapshot.effective ?? baseline;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-      const models = subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models);
+      const models = subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models, this.#providerGroups?.store, stored.descriptor.id);
       const fastModeSupported = backend.capabilities.get("model.fast_mode")?.supported === true;
       const selected = models.find((candidate) =>
         candidate.providerId === effective.providerId && candidate.modelId === effective.modelId);
@@ -8927,7 +8928,8 @@ export class SessionHost {
     const profile = resolveSessionRuntimeProfile({ baseline: targetProfile, current: targetProfile,
       adapterKind: backend.adapterKind,
       patch: { ...patch, ...(selectingBackend && patch.providerId == null ? { providerId: models[0]!.providerId } : {}) },
-      models: subscriptionSpeedCatalog(this.#store, backend, backend.models), fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
+      models: subscriptionSpeedCatalog(this.#store, backend, backend.models, this.#providerGroups?.store, stored.descriptor.id),
+      fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
     if (!profile || !this.#modelRoutingEnabled(backendId, profile.providerId, profile.modelId)) {
       throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The selected Backend model or runtime axes are unavailable.");
     }
@@ -10377,7 +10379,7 @@ export class SessionHost {
     if (!service.owned) {
       if (!this.#sessionRuntimeFallbackEnabled()) return false;
       const context = this.#sessionRuntimeFallbackContext(stored.descriptor.backendId);
-      const allModels = subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models);
+      const allModels = subscriptionSpeedCatalog(this.#store, backend, this.sessionModelOptions(stored) ?? backend.models, this.#providerGroups?.store, stored.descriptor.id);
       const currentApi = allModels.find((model) =>
         model.providerId === snapshot.effective!.providerId && model.modelId === snapshot.effective!.modelId)?.api;
       candidate = pickSessionRuntimeFallback({
@@ -10506,7 +10508,8 @@ export class SessionHost {
       providerId,
       modelId,
       fastMode,
-      "Applying the selected task model"
+      "Applying the selected task model",
+      stored.descriptor.id
     );
     if (fastModeChanged && backend.capabilities.get("model.fast_mode")?.supported !== true) {
       throw turnOverrideError(
@@ -10756,14 +10759,15 @@ export class SessionHost {
         }
       }
     }
-    const effectiveFastMode = overrides.fastMode ?? (effectiveProviderId && !subscriptionFastAllowed(this.#store, backend, effectiveProviderId)
+    const effectiveFastMode = overrides.fastMode ?? (effectiveProviderId && !subscriptionFastAllowed(this.#store, backend, effectiveProviderId, this.#providerGroups?.store, sessionId)
       ? false : stored.descriptor.fastMode);
     this.validateFastSelection(
       stored.descriptor.backendId,
       effectiveProviderId,
       effectiveModelId,
       effectiveFastMode,
-      "Applying the per-turn model policy"
+      "Applying the per-turn model policy",
+      sessionId
     );
     if (
       overrides.fastMode !== undefined &&
@@ -11603,7 +11607,7 @@ export class SessionHost {
     const current = this.#sessionRuntimeControl.snapshot(session.id, sessionRuntimeBaseline(session)).effective ?? session;
     if (!(item.executionOverrides?.fastMode ?? current.fastMode)) return false;
     const provider = item.executionOverrides?.providerId ?? current.providerId;
-    return provider !== undefined && !subscriptionFastAllowed(this.#store, this.#store.getBackend(session.backendId).descriptor, provider);
+    return provider !== undefined && !subscriptionFastAllowed(this.#store, this.#store.getBackend(session.backendId).descriptor, provider, this.#providerGroups?.store, session.id);
   }
 
   private assertTurnSpeedCurrent(item: QueueItemRecord, stored: StoredSession): void {
@@ -18746,7 +18750,7 @@ export class SessionHost {
     ) throw modelAccessUnavailable("The selected model is disabled for new tasks.");
     if (input.fastMode && (
       selectedModel === undefined
-      || !subscriptionFastAllowed(this.#store, backend, selectedModel.providerId)
+      || !subscriptionFastAllowed(this.#store, backend, selectedModel.providerId, this.#providerGroups?.store)
       || backend.capabilities.get("model.fast_mode")?.supported !== true
       || (input.fastMode === "ultrafast" ? selectedModel.supportsUltrafastMode !== true : selectedModel.supportsFastMode !== true)
     )) {
@@ -21798,7 +21802,7 @@ export class SessionHost {
 
   sharedTaskModelOptions(stored: StoredSession): readonly ProviderModel[] {
     const { id, backendId } = stored.descriptor;
-    const models = this.listSelectableTaskModels(backendId, this.sessionModelOptions(stored));
+    const models = this.listSelectableTaskModels(backendId, this.sessionModelOptions(stored), id);
     const partner = this.#partnerSessionPolicy(id);
     if (!partner) return models;
     return models.filter(model => partner.modelChain?.some(route => route.backendId === backendId
@@ -25761,7 +25765,8 @@ export class SessionHost {
     providerId: string | undefined,
     modelId: string | undefined,
     enabled: boolean | "ultrafast",
-    operation: string
+    operation: string,
+    sessionId?: string
   ): void {
     if (!enabled) return;
     if (providerId === undefined || modelId === undefined) {
@@ -25771,7 +25776,7 @@ export class SessionHost {
     const capability = backend.capabilities.get("model.fast_mode");
     const model = backend.models.find((candidate) =>
       candidate.providerId === providerId && candidate.modelId === modelId);
-    if (capability?.supported !== true || !subscriptionFastAllowed(this.#store, backend, providerId)
+    if (capability?.supported !== true || !subscriptionFastAllowed(this.#store, backend, providerId, this.#providerGroups?.store, sessionId)
       || (enabled === "ultrafast" ? model?.supportsUltrafastMode !== true : model?.supportsFastMode !== true)) {
       throw turnOverrideError(
         "FAST_MODE_MODEL_UNSUPPORTED",

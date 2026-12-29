@@ -663,6 +663,7 @@ export interface ConnectServiceDependencies {
   readonly extensionCards?: OrchestratorApplication["extensionCards"];
   readonly extensionHostActions?: OrchestratorApplication["extensionHostActions"];
   readonly hostedAgentSources?: OrchestratorApplication["hostedAgentSources"];
+  readonly providerGroups?: OrchestratorApplication["providerGroups"];
   readonly taskShares?: TaskShareStore;
   readonly connections: ConnectionManager;
   readonly store: OperationalStore;
@@ -1554,6 +1555,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     deviceTerminals: application.deviceTerminals,
     deviceSsh: application.deviceSsh,
     ...(application.hostedAgentSources === undefined ? {} : { hostedAgentSources: application.hostedAgentSources }),
+    ...(application.providerGroups === undefined ? {} : { providerGroups: application.providerGroups }),
     adapters: () => application.adapters,
     restartBackend: application.restartBackend,
     ...(application.localBackendRuntimeSetup === undefined ? {} : { localBackendRuntimeSetup: application.localBackendRuntimeSetup }),
@@ -12307,7 +12309,7 @@ export function backendCatalogModels(
   dependencies: ConnectServiceDependencies,
   backend: BackendDescriptor
 ): readonly ProviderModel[] {
-  return subscriptionSpeedCatalog(dependencies.store, backend, unfilteredBackendModels(dependencies, backend));
+  return subscriptionSpeedCatalog(dependencies.store, backend, unfilteredBackendModels(dependencies, backend), dependencies.providerGroups?.store);
 }
 
 function unfilteredBackendModels(dependencies: ConnectServiceDependencies, backend: BackendDescriptor): readonly ProviderModel[] {

@@ -2,10 +2,11 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ProviderFastPoliciesSchema, type ProviderFastPolicy } from "@joko/contracts";
 import type { BackendDescriptor, ProviderModel } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import type { OperationalStore, ProviderGroupStore } from "@joko/store";
 
 type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
 type ReadStore = Pick<OperationalStore, "findSetting">;
+type GroupPolicies = Pick<ProviderGroupStore, "snapshot" | "binding">;
 const key = "settings.provider_fast_policy";
 export function providerFastPolicyRevision(store: ReadStore) {
   return store.findSetting("service", "orchestrator", key)?.revision ?? 0n;
@@ -37,14 +38,22 @@ function choices(store: ReadStore) {
   return values;
 }
 
-export function subscriptionFastAllowed(store: ReadStore, backend: BackendDescriptor, providerId: string): boolean {
-  if (!supportsSubscriptionFastPolicy(backend, providerId)) return true;
-  try { return choices(store).get(identity({ backendId: backend.id, providerId }))?.allowFast !== false; }
+export function subscriptionFastAllowed(store: ReadStore, backend: BackendDescriptor, providerId: string, groups?: GroupPolicies, sessionId?: string): boolean {
+  const key = { backendId: backend.id, providerId };
+  try {
+    // The logical group and its chosen execution account can be on different computers.
+    // Only the bound route inherits its owner's switch. Other tasks keep their own policy.
+    const binding = sessionId === undefined ? undefined : groups?.binding(sessionId);
+    const group = binding?.backendId === backend.id && binding.providerId === providerId ? binding.group : key;
+    if (groups?.snapshot(group).config?.allowFast === false) return false;
+    return !supportsSubscriptionFastPolicy(backend, providerId) || choices(store).get(identity(key))?.allowFast !== false;
+  }
   catch { return false; }
 }
 
-export function subscriptionSpeedCatalog(store: ReadStore, backend: BackendDescriptor, models: readonly ProviderModel[]) {
-  const restricted = new Set(backend.providers?.filter(row => !subscriptionFastAllowed(store, backend, row.providerId)).map(row => row.providerId));
+export function subscriptionSpeedCatalog(store: ReadStore, backend: BackendDescriptor, models: readonly ProviderModel[], groups?: GroupPolicies, sessionId?: string) {
+  const restricted = new Set([...new Set(models.map(model => model.providerId))]
+    .filter(providerId => !subscriptionFastAllowed(store, backend, providerId, groups, sessionId)));
   return !restricted.size ? models : models.map(model => restricted.has(model.providerId)
     ? { ...model, supportsFastMode: false, supportsUltrafastMode: false } : model);
 }
