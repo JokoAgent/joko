@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { record } from "./projection.js";
+import { pruneUnparsedToolCalls } from "./unparsed-tool-input.js";
 
 type Row = Record<string, unknown>;
 type PendingBatch = { readonly row: number; readonly calls: ToolCall[]; position: number };
@@ -18,7 +19,7 @@ const candidateText = /"(?:id|tool_use_id)"\s*:\s*"[A-Za-z][A-Za-z0-9_-]*_\d+"/u
 
 /** Preserve the original encoding of rows whose fields did not change. */
 export function repairClaudeTranscriptText(text: string): string {
-  if (!candidateText.test(text)) return text;
+  if (!candidateText.test(text) && !text.includes("__unparsedToolInput")) return text;
   const lines = text.split("\n");
   const rows: unknown[] = [];
   let last = lines.length - 1;
@@ -28,16 +29,25 @@ export function repairClaudeTranscriptText(text: string): string {
     try { rows.push(JSON.parse(line)); }
     catch { if (index !== last) return text; rows.push(undefined); }
   }
-  const changed = repairClaudeToolIds(rows);
-  if (changed.size === 0) return text;
-  return lines.map((line, index) => changed.has(index)
-    ? JSON.stringify(rows[index]) + (line.endsWith("\r") ? "\r" : "") : line).join("\n");
+  const { changed, removed } = repairClaudeTranscriptRows(rows);
+  if (changed.size === 0 && removed.size === 0) return text;
+  const output: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    if (removed.has(index)) continue;
+    output.push(changed.has(index) ? JSON.stringify(rows[index]) + (line.endsWith("\r") ? "\r" : "") : line);
+  }
+  return output.join("\n");
 }
 
-/** Rewrite only the CLI's opaque tool identifiers on the decoded transcript. */
-export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<number> {
+export function repairClaudeTranscriptRows(input: readonly unknown[]) {
   const changed = new Set<number>();
   const rows = input.map(record);
+  const removed = pruneUnparsedToolCalls(rows, changed);
+  normalizeToolIds(rows, changed);
+  return { changed, removed };
+}
+
+function normalizeToolIds(rows: readonly (Row | undefined)[], changed: Set<number>): void {
   const used = new Set<string>();
   for (const row of rows) {
     if (!row) continue;
@@ -48,7 +58,7 @@ export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<numb
     }
     for (const id of toolReferenceIds(row)) used.add(id);
   }
-  if (![...used].some(id => minted.test(id))) return changed;
+  if (![...used].some(id => minted.test(id))) return;
   const allocate = (id: string, serial: string): string => {
     for (let revision = 0; ; revision++) {
       const digest = createHash("sha256").update(JSON.stringify([id, serial, revision])).digest("hex");
@@ -196,7 +206,6 @@ export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<numb
       } else update(index, block, "id", isolatedId(id));
     }
   }
-  return changed;
 }
 
 function referenceCall(entries: readonly ToolCall[] | undefined, id: string, row: number, positions: Map<string, number>): string | undefined {

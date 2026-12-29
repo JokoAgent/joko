@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readClaudePortableTranscript, repairClaudeStoredTranscript, stageClaudePortableTranscript } from "./portable-transcript.js";
-import { repairClaudeToolIds } from "./transcript-tool-ids.js";
+import { repairClaudeTranscriptRows, repairClaudeTranscriptText } from "./transcript-tool-ids.js";
 
 async function backupFixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-bak-")));
@@ -26,6 +26,68 @@ async function backupFixture() {
 }
 
 describe("Claude portable transcript project ownership", () => {
+  it("removes unparsed calls and their failed request blobs before resuming, preserving the original bytes and tail", async () => {
+    const f = await backupFixture();
+    try {
+      const call = { type: "tool_use", name: "Read", id: "toolu_cut", input: { __unparsedToolInput: { len: 8 } } };
+      const failure = { type: "tool_result", tool_use_id: call.id, is_error: true,
+        content: [{ type: "text", text: "InputValidationError: Read input" }, { type: "text", text: "could not be parsed as JSON" }] };
+      const keep = '  {"type":"user","uuid":"root","message":{"role":"user","content":"read"}}  ';
+      const raw = [keep,
+        JSON.stringify({ type: "assistant", uuid: "broken", parentUuid: "root", message: { content: [call] } }),
+        JSON.stringify({ type: "user", uuid: "result", parentUuid: "broken", sourceToolAssistantUUID: "broken",
+          message: { content: [failure] } }),
+        JSON.stringify({ type: "api-request-blob", hash: "broken-request", message: { role: "user", content: [failure] } }),
+        JSON.stringify({ type: "api-request-blob", hash: "valid-request", message: { content: [{ type: "text", text: "good" }] } }),
+        JSON.stringify({ type: "assistant", uuid: "retry", parentUuid: "result", message: {
+          role: "assistant", content: [{ ...call, input: { file_path: "log" } }] } }),
+        JSON.stringify({ type: "user", uuid: "success", parentUuid: "retry", message: {
+          role: "user", content: [{ ...failure, is_error: false }] } }),
+        '{"unfinished":'
+      ].join("\r\n");
+      await writeFile(f.path, raw);
+      await repairClaudeStoredTranscript(f.source);
+      const cleaned = await readFile(f.path, "utf8");
+      const lines = cleaned.split("\r\n");
+      expect(lines).toHaveLength(5);
+      expect(lines[0]).toBe(keep);
+      expect(JSON.parse(lines[1]!)).toMatchObject({ hash: "valid-request" });
+      expect(JSON.parse(lines[2]!)).toMatchObject({ uuid: "retry", parentUuid: "root" });
+      expect(JSON.parse(lines[3]!)).toMatchObject({ message: { content: [{ ...failure, is_error: false }] } });
+      expect(lines[4]).toBe('{"unfinished":');
+      const key = createHash("sha256").update(raw).digest("base64url").slice(0, 18);
+      expect(await readFile(f.path + ".bak." + key, "utf8")).toBe(raw);
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path, "utf8")).toBe(cleaned);
+      expect(await readdir(f.directory)).toHaveLength(2);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it("limits unparsed cleanup to the failed child block and its own JSON validation result", () => {
+    const broken = { type: "tool_use", id: "same", name: "Write", input: { __unparsedToolInput: true } };
+    const good = { type: "tool_use", id: "other", name: "Read", input: { file_path: "log" } };
+    const parse = { type: "tool_result", tool_use_id: "same", is_error: true,
+      content: "InputValidationError: Write arguments could not be parsed as JSON" };
+    const schema = { ...parse, content: "InputValidationError: expected a string" };
+    const rows = [
+      { uuid: "child", parent_tool_use_id: "agent", message: { role: "assistant", content: [broken, good] } },
+      { uuid: "mixed", parent_tool_use_id: "agent", sourceToolAssistantUUID: "child",
+        message: { role: "user", content: [parse, schema] }, toolUseResult: "InputValidationError: JSON parse failed" },
+      { uuid: "unrelated", sourceToolAssistantUUID: "other", message: { role: "user", content: [parse] } },
+      { uuid: "different", parent_tool_use_id: "another-agent", message: { role: "user", content: [parse] } }
+    ];
+    const raw = rows.map(row => JSON.stringify(row)).join("\n") + "\n";
+    const cleaned = repairClaudeTranscriptText(raw);
+    expect(cleaned.trimEnd().split("\n").map(line => JSON.parse(line))).toEqual([
+      { uuid: "child", parent_tool_use_id: "agent", message: { role: "assistant", content: [good] } },
+      { uuid: "mixed", parent_tool_use_id: "agent", sourceToolAssistantUUID: "child", message: { role: "user", content: [schema] } },
+      rows[2], rows[3]
+    ]);
+    expect(repairClaudeTranscriptText(cleaned)).toBe(cleaned);
+    const damaged = "{broken\n" + raw;
+    expect(repairClaudeTranscriptText(damaged)).toBe(damaged);
+  });
+
   it("stages Claude subagent and tool results beside the isolated transcript and retires only its owned files", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-sidecars-")));
     try {
@@ -223,7 +285,7 @@ describe("Claude portable transcript project ownership", () => {
       expect(rows[2]!.preceding_tool_use_ids).toEqual(["Read_7"]);
       expect(rows[3]!.preceding_tool_use_ids).toEqual([ids[1], ids[2], ids[3]]);
       expect(rows[4]!.preceding_tool_use_ids).toEqual([ids[2], "unknown", null, ids[2]]);
-      expect(repairClaudeToolIds(rows).size).toBe(0);
+      expect(repairClaudeTranscriptRows(rows)).toEqual({ changed: new Set(), removed: new Set() });
       const key = createHash("sha256").update(raw).digest("base64url").slice(0, 18);
       expect(await readFile(f.path + ".bak." + key, "utf8")).toBe(raw);
       await repairClaudeStoredTranscript(f.source);

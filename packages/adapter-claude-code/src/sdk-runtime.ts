@@ -27,7 +27,7 @@ import {
 } from "./fresh-context-owner.js";
 import type { ClaudeMcpCallResult, ClaudeMcpTool } from "./mcp-bridge.js";
 import { locateClaudeNativeRuntime } from "./native-runtime-locator.js";
-import { repairClaudeToolIds } from "./transcript-tool-ids.js";
+import { repairClaudeTranscriptRows } from "./transcript-tool-ids.js";
 import {
   CLAUDE_SESSION_STORE_LIMITS,
   createClaudeDurableSessionStore,
@@ -1429,8 +1429,9 @@ function claudeSdkSessionStoreBoundary(store: ClaudeDurableSessionStore, resumin
       const entries = await store.load(key);
       // The durable store has already checked each row's identity and digest.
       // Resume presents canonical tool pairs without rewriting those records.
-      if (entries && resuming) repairClaudeToolIds(entries);
-      return entries;
+      if (!entries || !resuming) return entries;
+      const { removed } = repairClaudeTranscriptRows(entries);
+      return removed.size === 0 ? entries : entries.filter((_, index) => !removed.has(index));
     },
     listSessions: async (projectKey) => await store.listSessions(projectKey),
     delete: async (key) => await store.delete(key),

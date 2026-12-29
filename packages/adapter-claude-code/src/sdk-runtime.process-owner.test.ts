@@ -256,16 +256,30 @@ describe("Claude SDK owned custom spawn", () => {
       );
       sealClaudeSessionStoreImport(authority, storedOperation);
       await staging.load({ projectKey: targetProjectKey, sessionId: storedOperation.source.sessionId });
-      await staging.append(
-        { projectKey: targetProjectKey, sessionId: childSessionId },
-        [{ type: "assistant", uuid: randomUUID(), value: "query-owned store" }]
-      );
+      const childKey = { projectKey: targetProjectKey, sessionId: childSessionId };
+      const intact = { type: "assistant", uuid: randomUUID(), value: "query-owned store" };
+      const brokenId = randomUUID();
+      const persisted = [
+        intact,
+        { type: "assistant", uuid: brokenId, message: { role: "assistant", content: [
+          { type: "tool_use", id: "interrupted", input: { __unparsedToolInput: { len: 7 } } }
+        ] } },
+        { type: "user", uuid: randomUUID(), sourceToolAssistantUUID: brokenId, message: { role: "user", content: [
+          { type: "tool_result", tool_use_id: "interrupted", is_error: true,
+            content: "InputValidationError: arguments could not be parsed as JSON" }
+        ] } }
+      ];
+      await staging.append(childKey, persisted);
       const storedAccess = adoptClaudeSessionStoreChild(authority, storedOperation, childSessionId);
       staging.close();
 
-      const first = await runtime.query(queryParams(storedAccess));
+      const params = queryParams(storedAccess);
+      const first = await runtime.query({ ...params, options: { ...params.options, resume: childSessionId } });
       const firstSessionStore = observedSessionStore!;
-      expect(await firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId })).toHaveLength(1);
+      expect(await firstSessionStore.load(childKey)).toEqual([intact]);
+      const original = createClaudeDurableSessionStore(authority, storedAccess);
+      try { expect(await original.load(childKey)).toEqual(persisted); }
+      finally { original.close(); }
       const second = await runtime.query(queryParams());
       await expect(runtime.retireQuery(first, 100)).rejects.toThrow("hard retirement");
       expect(await firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId })).toHaveLength(1);
