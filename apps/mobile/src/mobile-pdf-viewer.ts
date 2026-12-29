@@ -80,7 +80,7 @@ export type MobilePdfViewerCommand =
   | { readonly command: "chunk"; readonly index: number; readonly offset: number; readonly base64: string }
   | { readonly command: "commit" }
   | { readonly command: "dispose" }
-  | { readonly command: "find"; readonly sequence?: number }
+  | { readonly command: "find"; readonly sequence: number; readonly open: boolean }
   | { readonly command: "fit" | "zoom-in" | "zoom-out" | "page-previous" | "page-next" };
 
 export function buildMobilePdfViewerCommand(instanceId: string, command: MobilePdfViewerCommand): string {
@@ -105,14 +105,16 @@ export function buildMobilePdfViewerCommand(instanceId: string, command: MobileP
     return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId,
       command: "chunk", index: command.index, offset: command.offset, base64: command.base64 });
   }
-  if (command.command === "find" && command.sequence !== undefined) {
-    if (!Number.isSafeInteger(command.sequence) || command.sequence <= 0) throw new Error("The PDF search request is invalid.");
+  if (command.command === "find") {
+    if (!Number.isSafeInteger(command.sequence) || command.sequence <= 0 || typeof command.open !== "boolean") {
+      throw new Error("The PDF search request is invalid.");
+    }
     return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId,
-      command: "find", sequence: command.sequence });
+      command: "find", sequence: command.sequence, open: command.open });
   }
   if (command.command !== "commit" && command.command !== "dispose" && command.command !== "fit"
     && command.command !== "zoom-in" && command.command !== "zoom-out"
-    && command.command !== "page-previous" && command.command !== "page-next" && command.command !== "find") {
+    && command.command !== "page-previous" && command.command !== "page-next") {
     throw new Error("The PDF viewer command is invalid.");
   }
   return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId, command: command.command });
@@ -402,11 +404,11 @@ export function buildMobilePdfViewerHtml({
             && Number.isSafeInteger(value.offset) && value.offset >= 0 && typeof value.base64 === 'string'
             && value.base64.length >= 4 && value.base64.length <= Math.ceil(MAX_CHUNK / 3) * 4
             && value.base64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value.base64)) return value;
-          if (value.command === 'find' && exactKeys(value, ['type','instanceId','command','sequence'])
-            && Number.isSafeInteger(value.sequence) && value.sequence > 0) return value;
+          if (value.command === 'find' && exactKeys(value, ['type','instanceId','command','sequence','open'])
+            && typeof value.open === 'boolean' && Number.isSafeInteger(value.sequence) && value.sequence > 0) return value;
           if ((value.command === 'commit' || value.command === 'dispose' || value.command === 'fit'
             || value.command === 'zoom-in' || value.command === 'zoom-out'
-            || value.command === 'page-previous' || value.command === 'page-next' || value.command === 'find')
+            || value.command === 'page-previous' || value.command === 'page-next')
             && exactKeys(value, ['type','instanceId','command'])) return value;
         } catch (_) {}
         return null;
@@ -927,13 +929,14 @@ export function buildMobilePdfViewerHtml({
           if (command.command === 'dispose') { void dispose(); return; }
           if (command.command === 'find') {
             if (textSelectionAllowed && pageCount && currentState !== 'error') {
-              // A repeated bridge delivery must never toggle a second time or
-              // reopen a form the reader already closed.
-              if (!command.sequence || command.sequence > findSequence) {
-                if (command.sequence) findSequence = command.sequence;
-                if (findForm.hidden) { findForm.hidden = false; findText.focus(); } else closeFind();
+              // Preserve the reader's query on repeated open requests. An
+              // old delivery cannot reopen a form the reader already closed.
+              if (command.sequence > findSequence) {
+                findSequence = command.sequence;
+                if (command.open && findForm.hidden) { findForm.hidden = false; findText.focus(); }
+                else if (!command.open && !findForm.hidden) closeFind();
               }
-              if (command.sequence) emit(currentState, null);
+              emit(currentState, null);
             }
             return;
           }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePdfViewer } from "./MobilePdfViewer";
 import { MobileFileNavigation } from "./mobile-file-navigation";
 import { mobilePdfBlockBytes } from "./mobile-pdf-ranges";
@@ -43,6 +43,10 @@ const bridge = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
+  type NativeProps = {
+    children?: import("react").ReactNode; onPress?: () => void; disabled?: boolean;
+    accessibilityLabel?: string; accessibilityRole?: string; accessibilityState?: { selected?: boolean };
+  };
   return {
     AppState: {
       get currentState() { return bridge.appState; },
@@ -51,12 +55,11 @@ vi.mock("react-native", async () => {
         return { remove: () => { bridge.onAppStateChange = () => undefined; } };
       }
     },
-    Pressable: ({ children, onPress, style: _style, ...props }: {
-      children?: import("react").ReactNode; onPress?: () => void; style?: unknown; [key: string]: unknown;
-    }) => createElement("button", { ...props, onClick: onPress }, children),
+    Pressable: (props: NativeProps) => createElement("button", { disabled: props.disabled, onClick: props.onPress,
+      "aria-label": props.accessibilityLabel, "aria-pressed": props.accessibilityState?.selected }, props.children),
     StyleSheet: { create: (value: unknown) => value },
-    Text: "span",
-    View: "div"
+    Text: (props: NativeProps) => createElement("span", { "aria-label": props.accessibilityLabel }, props.children),
+    View: (props: NativeProps) => createElement("div", { "aria-label": props.accessibilityLabel, role: props.accessibilityRole }, props.children)
   };
 });
 
@@ -82,8 +85,10 @@ vi.mock("react-native-webview", async () => {
 
 let root: Root | undefined;
 
+beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
 afterEach(() => {
   act(() => root?.unmount());
+  vi.unstubAllGlobals();
   root = undefined;
   bridge.appState = "active";
   bridge.mounts = 0;
@@ -114,15 +119,19 @@ describe("MobilePdfViewer", () => {
     vi.useFakeTimers();
     try {
       act(() => find.click());
-      expect(lastCommand()).toMatchObject({ instanceId, command: "find", sequence: 1 });
+      expect(lastCommand()).toMatchObject({ instanceId, command: "find", sequence: 1, open: true });
       await message({ ...status, instanceId: "another", findSequence: 1 });
+      expect(find.getAttribute("aria-pressed")).toBe("false");
       act(() => { vi.advanceTimersByTime(1800); });
       expect(sent()).toEqual([1, 1]);
       act(() => find.click());
-      await message({ ...status, findSequence: 2 });
+      expect(lastCommand()).toMatchObject({ instanceId, sequence: 2, open: true });
+      await message({ ...status, findSequence: 2, findOpen: true });
+      expect(find.getAttribute("aria-pressed")).toBe("true");
       act(() => { vi.advanceTimersByTime(1800); });
       expect(sent()).toEqual([1, 1, 2]);
       act(() => find.click());
+      expect(lastCommand()).toMatchObject({ instanceId, sequence: 3, open: false });
       act(() => bridge.onResourcePressure());
       act(() => { vi.advanceTimersByTime(1800); });
       expect(sent()).toEqual([1, 1, 2, 3]);

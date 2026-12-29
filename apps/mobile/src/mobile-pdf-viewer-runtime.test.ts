@@ -111,8 +111,8 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(getPermissions).toHaveBeenCalledOnce();
     expect(streamTextContent).not.toHaveBeenCalled();
     expect(document.querySelector(".page-text")).toBeNull();
-    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find" }));
-    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1 }));
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1, open: true }));
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2, open: false }));
     expect(document.querySelector<HTMLFormElement>("#find-form")?.hidden).toBe(true);
     expect(posted.at(-1)).toMatchObject({ canFind: false });
 
@@ -174,7 +174,7 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(proxies[1]!.cleanup).toHaveBeenCalledOnce();
 
     getPage.mockClear();
-    const find = buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1 });
+    const find = buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1, open: true });
     dispatch(find);
     expect(posted.at(-1)).toMatchObject({ type: "joko-pdf-viewer/status", findSequence: 1, findOpen: true });
     document.querySelector<HTMLInputElement>("#find-text")!.value = "absent";
@@ -191,9 +191,15 @@ describe("offline mobile PDF viewer runtime", () => {
     dispatch(find);
     expect(posted.at(-1)).not.toHaveProperty("findOpen");
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
-    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2 }));
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2, open: true }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
-    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3 }));
+    document.querySelector<HTMLInputElement>("#find-text")!.value = "Quartz";
+    // A second open can arrive under a new ID before native sees the first acknowledgement.
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3, open: true }));
+    expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
+    expect(document.querySelector<HTMLInputElement>("#find-text")!.value).toBe("Quartz");
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 4, open: false }));
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3, open: true }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
     for (const proxy of [proxies[0]!, ...proxies.slice(2)]) expect(proxy.cleanup).not.toHaveBeenCalled();
     finishFirstPageLinks([]);
@@ -208,7 +214,7 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(destroy).toHaveBeenCalledOnce();
     for (const proxy of proxies.slice(6)) expect(proxy.cleanup).toHaveBeenCalledTimes(2);
     expect(posted.some(message => message["state"] === "error")).toBe(false);
-    const readCommand = vi.fn(() => buildMobilePdfViewerCommand("runtime-1", { command: "find" }));
+    const readCommand = vi.fn(() => buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 5, open: true }));
     for (const target of [window, document]) {
       const event = new MessageEvent("message");
       Object.defineProperty(event, "data", { get: readCommand });

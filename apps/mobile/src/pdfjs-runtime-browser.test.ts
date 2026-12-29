@@ -199,7 +199,7 @@ describe("bundled mobile pdf.js browser runtime", () => {
         expect(await page.locator("#password-form").isHidden()).toBe(true);
         expect(await page.locator("#password-text").inputValue()).toBe("");
         await page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })),
-          buildMobilePdfViewerCommand(instanceId, { command: "find" }));
+          buildMobilePdfViewerCommand(instanceId, { command: "find", sequence: 1, open: true }));
         const query = page.getByRole("searchbox", { name: "Find in PDF" });
         await query.fill("no such text"); await query.press("Enter");
         await page.getByText("Matching pages (0)", { exact: true }).waitFor();

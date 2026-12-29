@@ -250,7 +250,9 @@ export function MobilePdfViewer({
     }
     if (!lastStatus.current?.canFind) return;
     const sequence = ++findSequence.current;
-    const message = buildMobilePdfViewerCommand(instanceId, { command, sequence });
+    // Until the reader acknowledges an open, another activation still means
+    // open. Never toggle a search form that native hasn't observed yet.
+    const message = buildMobilePdfViewerCommand(instanceId, { command, sequence, open: !lastStatus.current.findOpen });
     clearTimeout(findRetry.current);
     // Redeliver one unacknowledged request only to the same mounted reader.
     findRetry.current = setTimeout(() => {
