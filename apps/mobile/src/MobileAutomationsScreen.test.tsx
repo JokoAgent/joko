@@ -736,6 +736,33 @@ describe("MobileAutomationsScreen", () => {
     expect(client.saveAutomation).not.toHaveBeenCalled();
   });
 
+  it("retires the original Automation save on close before a queued press reaches the editor", async () => {
+    native.width = 900;
+    const { container, client } = mount(mobileState({}, { owner: authoringOwner() }));
+    act(() => button(container, "Edit").click());
+    const close = [...native.back][0]!;
+    const save = button(container, "Save");
+    await act(async () => {
+      expect(close()).toBe(true);
+      save.click();
+    });
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+    act(() => button(container, "New").click());
+    act(() => changeInput(input(container, "Automation name"), "Discard me"));
+    act(() => button(container, "Close editor").click());
+    const create = button(container, "Create Automation");
+    await act(async () => {
+      native.alert.mock.calls.at(-1)![2][1].onPress();
+      create.click();
+    });
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+    act(() => button(container, "New").click());
+    act(() => { close(); });
+    act(() => changeInput(input(container, "Automation name"), "New draft"));
+    await act(async () => button(container, "Save").click());
+    expect(client.saveAutomation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "New draft" }), undefined);
+  });
+
   it("binds each discard request to one dirty editor confirmation, including the header swipe", () => {
     native.width = 900;
     native.platform = "ios";

@@ -578,7 +578,17 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const [templateParameter, setTemplateParameter] = useState(transfer?.parameter ?? "");
   const switchFlight = useRef<AbortController | undefined>(undefined);
   const [switching, setSwitching] = useState(false);
-  useLayoutEffect(() => () => { switchFlight.current?.abort(); }, []);
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; switchFlight.current?.abort(); };
+  }, []);
+  const finish = useCallback(() => {
+    if (!active.current) return;
+    // A native press may already be queued when Back or Discard closes the editor.
+    active.current = false;
+    onClose();
+  }, [onClose]);
   const computers = state.saved.filter(profile => !["missing", "unreadable", "identity-conflict"].includes(profile.credentialState));
   const computer = computers.find(profile => profile.profileId === state.activeProfileId);
   const computerKey = computer && mobileAutomationComputerKey(computer);
@@ -634,9 +644,9 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const savingRef = useRef(false);
   const confirming = useRef<symbol | undefined>(undefined);
   const close = useCallback(() => {
-    if (savingRef.current || confirming.current) return;
+    if (!active.current || savingRef.current || confirming.current) return;
     if (switchFlight.current) { switchFlight.current.abort(); return; }
-    if (!dirty) { onClose(); return; }
+    if (!dirty) { finish(); return; }
     const request = Symbol();
     confirming.current = request;
     const keep = () => { if (confirming.current === request) confirming.current = undefined; };
@@ -647,10 +657,10 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
         { text: mobileMessage(locale, "common.discard"), style: "destructive", onPress: () => {
           if (confirming.current !== request) return;
           keep();
-          if (!savingRef.current) onClose();
+          if (!savingRef.current) finish();
         } }]
     );
-  }, [dirty, locale, onClose]);
+  }, [dirty, locale, finish]);
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { close(); return true; });
@@ -670,7 +680,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     }
   }), [height]);
   const switchComputer = async (destination: string): Promise<void> => {
-    if (!editable || schedule || !computerKey || destination === computerKey || switchFlight.current || savingRef.current || confirming.current) return;
+    if (!active.current || !editable || schedule || !computerKey || destination === computerKey || switchFlight.current || savingRef.current || confirming.current) return;
     const controller = new AbortController();
     switchFlight.current = controller;
     setSwitching(true);
@@ -813,7 +823,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     catch (cause) { setError(errorText(cause)); }
   };
   const save = async (): Promise<void> => {
-    if (!canSave || savingRef.current || switchFlight.current) return;
+    if (!active.current || !canSave || savingRef.current || switchFlight.current) return;
     savingRef.current = true;
     confirming.current = undefined;
     setError("");
@@ -824,7 +834,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
         setError(mobileMessage(locale, "automation.editor.saveUnknown"));
         return;
       }
-      onClose();
+      finish();
     } catch (cause) { setError(errorText(cause)); }
     finally { savingRef.current = false; setSaving(false); }
   };
