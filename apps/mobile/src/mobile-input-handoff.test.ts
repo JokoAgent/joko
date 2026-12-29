@@ -13,7 +13,7 @@ const step: contract.InputHandoffSnapshot = { kind: "input_handoff", requestId: 
   controls: [{ id: "secret", kind: "text", label: "密码", contentType: "password" }], stepNumber: 1 };
 function ticket(relativeEndpoint = "/private-input/one") { return create(contract.CredentialUploadTicketSchema, { ticketId: "single-ticket", relativeEndpoint,
   maximumBytes: 128_000n, expiresAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 60) } }); }
-function fixture(input: { readonly begin?: () => void; readonly upload?: () => void; readonly endpoint?: string; readonly uncertain?: boolean } = {}) {
+function fixture(input: { readonly begin?: () => void; readonly upload?: () => void; readonly endpoint?: string; readonly uncertain?: boolean; readonly open?: () => void; readonly wrongWindow?: boolean } = {}) {
   const requests: unknown[] = [], lifetime = new AbortController(), uploaded: string[] = [];
   let current = true, bytes: Uint8Array | undefined;
   const send = vi.fn<typeof fetch>(async (_url, init) => { bytes = init!.body as Uint8Array; uploaded.push(new TextDecoder().decode(bytes)); input.upload?.(); return new Response(null, { status: 204 }); });
@@ -25,6 +25,11 @@ function fixture(input: { readonly begin?: () => void; readonly upload?: () => v
     beginInputHandoffSubmission: request => { requests.push(request); input.begin?.(); return { ticket: ticket(input.endpoint) }; },
     submitInputHandoff: request => { requests.push(request); native(); if (input.uncertain) throw new Error("Unknown native outcome"); return { accepted: true }; },
     decideInputHandoff: request => { requests.push(request); return { accepted: true }; },
+    openInputHandoffLiveView: request => {
+      requests.push(request); input.open?.();
+      return { requestId: input.wrongWindow ? "other" : request.requestId, peer: { targetDeviceId: "desktop", relationId: "relation",
+        targetDeviceRevision: { value: 3n, etag: "target" }, relationRevision: { value: 0n, etag: "relation" }, routeGeneration: 7n } };
+    },
     readInputHandoffPicture: request => { requests.push(request); return { jpeg: new Uint8Array([0xff, 0xd8, 0xff]), width: 200, height: 100, qrText: "https://login.example.test/qr", qrUrl: "https://login.example.test/qr" }; }
   }));
   const api = createMobileInputHandoffApi({ credential, transport, fetch: send, scope: { ownerKey: "owner-session-generation", sessionId: "session", deviceId: credential.deviceId, signal: lifetime.signal,
@@ -40,6 +45,23 @@ describe("native mobile private input channel", () => {
       { sessionId: "session", requestId: "request", generation: 8n, stepNumber: 1 }
     ] }) }));
     expect(await readMobileInputHandoffTasks(transport, signal())).toEqual([{ sessionId: "session", requestId: "request", generation: 8n, stepNumber: 1 }]);
+  });
+  it("binds the private input window to this presentation, owner and exact live peer", async () => {
+    const current = fixture(), live = { ...step, liveView: true as const };
+    const window = await current.api.openLiveView(live, signal());
+    expect(window).toMatchObject({ requestId: step.requestId, peer: { targetDeviceId: "desktop", routeGeneration: 7n } });
+    expect(current.requests).toMatchObject([{ requestId: step.requestId, expectedRevision: 3n,
+      presentationSha256: await mobileInputHandoffPresentationDigest(live) }]);
+    expect(window.isCurrent()).toBe(true);
+    current.retire();
+    expect(window.isCurrent()).toBe(false);
+    const late = fixture({ open: () => late.retire() });
+    await expect(late.api.openLiveView(live, signal())).rejects.toThrow();
+    await expect(fixture({ wrongWindow: true }).api.openLiveView(live, signal())).rejects.toThrow();
+    const denied = fixture();
+    await expect(denied.api.openLiveView(step, signal())).rejects.toThrow();
+    await expect(denied.api.openLiveView({ ...live, terminal: true }, signal())).rejects.toThrow();
+    expect(denied.requests).toEqual([]);
   });
   it("uses Expo UTF-8 SHA-256 for the exact shared presentation, including non-ASCII labels", async () => {
     expect(await mobileInputHandoffPresentationDigest(step)).toBe(createHash("sha256").update(JSON.stringify(contract.inputHandoffPresentation(step)), "utf8").digest("hex"));

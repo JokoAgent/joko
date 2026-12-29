@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AdapterContext } from "@joko/core";
-import { inputHandoffPresentation, parseInputHandoffSubmission, type HandoffDriver, type InputHandoffDecision,
+import { inputHandoffHeldElsewhere, inputHandoffPresentation, parseInputHandoffSubmission, type HandoffDriver, type InputHandoffDecision,
   type InputHandoffHolder, type InputHandoffPrivatePicture, type InputHandoffSnapshot, type InputHandoffSubmission } from "@joko/contracts";
 import type { CredentialManager } from "../credential-manager.js";
 import { AskpassHost, type AskpassHostDeps } from "./askpass/host.js";
@@ -61,6 +61,12 @@ export class InputHandoffCoordinator {
         if (value.request) {
           const entry = this.#sessions.get(value.sessionId);
           if (entry && !this.#requests.has(value.request.requestId)) this.#requests.set(value.request.requestId, entry);
+          const request = value.request;
+          if (entry?.liveOwners && request.holder) {
+            for (const deviceId of entry.liveOwners.keys()) {
+              if (inputHandoffHeldElsewhere(request, { deviceId })) this.#releaseLiveOwner(request.requestId, entry, deviceId);
+            }
+          }
         }
         options.publish?.(value.sessionId, value.request);
       },
@@ -186,15 +192,26 @@ export class InputHandoffCoordinator {
     if (step.accountVerification && step.holder && (step.holder.local ? !owner.local : step.holder.deviceId !== owner.deviceId)) return null;
     return this.#service.picture(requestId, revision);
   }
-  authorizeLiveView(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): boolean {
-    owner.assertCurrent(); const entry = this.#request(requestId), step = this.#step(requestId, revision, digest);
-    if (!step.liveView || step.terminal || !entry.native) return false;
+  async authorizeLiveView(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): Promise<boolean> {
+    owner.assertCurrent();
+    const entry = this.#request(requestId);
+    const read = () => this.#service.currentSnapshots(entry.scope.sessionId).find(step => step.requestId === requestId);
+    const step = read();
+    // Live windows can also be opened during the countdown, when field submission has already stopped.
+    if (!entry.native || !step?.liveView || step.terminal || step.revision !== revision || presentationDigest(step) !== digest
+      || inputHandoffHeldElsewhere(step, owner)) return false;
+    if (!step.holder) {
+      if (!await this.decide(requestId, { kind: "input_handoff", action: "claim", expectedRevision: revision }, owner)) return false;
+      owner.assertCurrent();
+      const held = read();
+      if (this.#request(requestId) !== entry || !held?.liveView || held.terminal || !held.holder || inputHandoffHeldElsewhere(held, owner)
+        || held.revision !== revision + 1 || presentationDigest({ ...held, revision }) !== digest) return false;
+    }
     entry.liveOwners ??= new Map(); entry.liveOwners.get(owner.deviceId)?.unlisten?.();
     const live: LiveOwner = { owner }; entry.liveOwners.set(owner.deviceId, live);
     live.unlisten = owner.onRevoked?.(() => {
       if (entry.liveOwners?.get(owner.deviceId) !== live) return;
-      entry.liveOwners.delete(owner.deviceId);
-      this.options.native.retireLiveView?.(requestId, owner.deviceId);
+      this.#releaseLiveOwner(requestId, entry, owner.deviceId);
     });
     try { owner.assertCurrent(); this.#assert(entry.scope); return true; }
     catch (error) { live.unlisten?.(); if (entry.liveOwners.get(owner.deviceId) === live) entry.liveOwners.delete(owner.deviceId); throw error; }
@@ -218,7 +235,10 @@ export class InputHandoffCoordinator {
   isCurrent(requestId: string): boolean { try { this.#request(requestId); return this.#service.isCurrent(requestId); } catch { return false; } }
   liveViewEnded(requestId: string, controllerDeviceId?: string): void {
     const entry = this.#requests.get(requestId);
-    if (controllerDeviceId && !entry?.liveOwners?.has(controllerDeviceId)) return;
+    if (controllerDeviceId) {
+      if (!entry?.liveOwners?.has(controllerDeviceId)) return;
+      this.#releaseLiveOwner(requestId, entry, controllerDeviceId);
+    }
     if (this.isCurrent(requestId)) this.#service.liveViewEnded(requestId);
   }
   cleanupSession(sessionId: string): void {
@@ -247,6 +267,13 @@ export class InputHandoffCoordinator {
   #request(id: string): RequestScope { const entry = this.#requests.get(id); if (!entry) throw new Error("Input handoff is unavailable."); this.#assert(entry.scope); return entry; }
   #assert(scope: InputHandoffTaskScope): void { if (this.#closed) throw new Error("Input handoff has closed."); scope.assertCurrent(); }
   #actor(owner: InputHandoffOwner): InputHandoffHolder { return owner.local ? { local: true } : { deviceId: owner.deviceId }; }
+  #releaseLiveOwner(requestId: string, entry: RequestScope, deviceId: string): void {
+    const live = entry.liveOwners?.get(deviceId);
+    if (!live) return;
+    entry.liveOwners!.delete(deviceId);
+    live.unlisten?.();
+    this.options.native.retireLiveView?.(requestId, deviceId);
+  }
   #releaseLiveOwners(requestId: string, entry: RequestScope | undefined): void {
     for (const live of entry?.liveOwners?.values() ?? []) live.unlisten?.();
     entry?.liveOwners?.clear();

@@ -377,7 +377,7 @@ function RemoteDesktopSession({ transport, preferredDeviceId, settingsLink, rout
     <View style={styles.heading}><Text accessibilityRole="header" style={[styles.panelTitle, { color: colors.ink }]}>
       {panelPage === "display" ? copy.displaySettings : panelPage === "security" ? copy.security
         : panelPage === "permissions" ? copy.permissionsTitle : copy.controls}
-    </Text><Text numberOfLines={1} style={[styles.panelCaption, { color: colors.muted }]}>{snapshot.host?.displayName} · {status}</Text></View>
+    </Text><Text numberOfLines={1} style={[styles.panelCaption, { color: colors.muted }]}>{snapshot.inputWindowApp || snapshot.host?.displayName} · {status}</Text></View>
     <Pressable accessibilityRole="button" accessibilityLabel={copy.panelClose} onPress={() => setPanelPage(null)} style={styles.back}>
       <Text style={[styles.panelCloseText, { color: colors.ink }]}>×</Text>
     </Pressable>
@@ -401,7 +401,7 @@ function RemoteDesktopSession({ transport, preferredDeviceId, settingsLink, rout
       </Pressable>
       <View style={styles.heading}>
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.ink }]}>
-          {snapshot.host?.displayName || copy.title}
+          {snapshot.inputWindowApp || snapshot.host?.displayName || copy.title}
         </Text>
         <Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.caption,
           { color: snapshot.status === "error" || snapshot.status === "revoked" ? colors.negative : colors.muted }]}>

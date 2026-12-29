@@ -42,7 +42,7 @@ const picture: InputHandoffPicture = { mime: "image/jpeg", width: 200, height: 1
 let root: Root, host: HTMLDivElement;
 function api(snapshot = step, ownerKey = "owner-one"): MobileInputHandoffApi {
   return { ownerKey, sessionId: "session", deviceId: "phone", isCurrent: () => true, list: vi.fn(async () => [snapshot]),
-    decide: vi.fn(async () => true), submit: vi.fn(async () => true), picture: vi.fn(async () => picture) };
+    openLiveView: vi.fn<MobileInputHandoffApi["openLiveView"]>(), decide: vi.fn(async () => true), submit: vi.fn(async () => true), picture: vi.fn(async () => picture) };
 }
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active"; native.copy.mockClear(); native.image.mockClear(); native.open.mockClear();
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
@@ -64,6 +64,25 @@ async function type(label: string, value: string) { const target = host.querySel
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value); target.dispatchEvent(new Event("input", { bubbles: true })); }); }
 
 describe("native mobile input handoff owner surface", () => {
+  it("opens only the requested private input window and discards a late owner reply", async () => {
+    const stepWithWindow = { ...step, liveView: true as const };
+    const first = api(stepWithWindow), opened = vi.fn();
+    const target = { requestId: step.requestId, peer: { targetDeviceId: "desk" }, isCurrent: () => true } as Awaited<ReturnType<MobileInputHandoffApi["openLiveView"]>>;
+    vi.mocked(first.openLiveView).mockResolvedValue(target);
+    const display = (owner: MobileInputHandoffApi) => act(async () => root.render(createElement(MobileInputHandoffPanel,
+      { api: owner, colors, locale: "en", onOpenWindow: opened })));
+    await display(first);
+    await click("View input window");
+    expect(first.openLiveView).toHaveBeenCalledWith(stepWithWindow, expect.any(AbortSignal));
+    expect(opened).toHaveBeenCalledExactlyOnceWith(target);
+    let resolve!: (target: Awaited<ReturnType<MobileInputHandoffApi["openLiveView"]>>) => void;
+    vi.mocked(first.openLiveView).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await click("View input window");
+    await display(api(step, "other-owner"));
+    await act(async () => resolve(target));
+    expect(opened).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain("View input window");
+  });
   it("renders a source-only account challenge locally without opening it or allowing private input", async () => {
     const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue="
       + encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");

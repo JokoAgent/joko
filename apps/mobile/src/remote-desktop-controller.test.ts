@@ -482,6 +482,45 @@ describe("Mobile native media and background presentation", () => {
     } finally { completeOld?.(); await controller.close(); }
   });
 
+  it("keeps a private input window confined to one authorized Mac lease and its returned bounds", async () => {
+    const value = fixture(true, true, true, true);
+    value.capabilities.handoffWindow = true;
+    value.capabilities.displays.push(create(RemoteDesktopDisplaySchema, { displayId: "second", width: 2000, height: 1000 }));
+    value.start.mockResolvedValue(create(RemoteDesktopLeaseSchema, { leaseId: value.lease.leaseId, controlling: true, controlGeneration: 1n,
+      inputHandoffRequestId: "request", window: { app: "Task" }, display: { displayId: "second", width: 900, height: 520 } }));
+    const controller = new MobileRemoteDesktopController({ ...value.transport, inputHandoffRequestId: "request" });
+    try {
+      await controller.open();
+      expect(value.start).toHaveBeenCalledOnce();
+      expect(controller.snapshot).toMatchObject({ status: "live", selectedDisplayId: "second", inputWindowApp: "Task",
+        capabilities: { displays: [{ displayId: "second", width: 900, height: 520 }], clipboardText: false, clipboardContent: false,
+          lockOnExit: false, viewerDisplay: false, backgroundViewing: false, systemAudio: false, privacyScreen: false, hostMute: false,
+          nativeCredentials: false, clipboardSync: false, displayModes: false, connectionTakeover: false } });
+      await controller.selectDisplay("display-1");
+      expect(value.start).toHaveBeenCalledOnce();
+      expect(value.listDisplayModes).not.toHaveBeenCalled();
+      expect(await controller.leave()).toBe("closed");
+      expect(value.stop).toHaveBeenCalledOnce();
+      expect(value.stop.mock.calls[0]?.[2].lockScreen).toBe(false);
+    } finally { await controller.close(); }
+  });
+
+  it("never substitutes a regular desktop for a private input window", async () => {
+    for (const offered of [false, true]) {
+      const value = fixture(true, true);
+      value.capabilities.handoffWindow = offered;
+      const controller = new MobileRemoteDesktopController({ ...value.transport, inputHandoffRequestId: "request" });
+      try {
+        await controller.open();
+        expect(controller.snapshot.status).not.toBe("live");
+        expect(value.start).toHaveBeenCalledTimes(offered ? 1 : 0);
+        expect(value.stop).toHaveBeenCalledTimes(offered ? 1 : 0);
+        expect(value.input).not.toHaveBeenCalled();
+        expect(value.frame).not.toHaveBeenCalled();
+      } finally { await controller.close(); }
+    }
+  });
+
   it("requests host input with start when advertised and adopts it without a second control request", async () => {
     const value = fixture(true, true); value.capabilities.autoControl = true;
     const controller = new MobileRemoteDesktopController(value.transport);

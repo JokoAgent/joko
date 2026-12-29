@@ -89,7 +89,7 @@ function InputHandoffStep({ api, snapshot, viewer, t }: { readonly t: Translator
       {actionable && held && <Button onClick={() => void decide("claim")} disabled={busy}>{t("inputHandoff.takeOver")}</Button>}
       {snapshot.phase === "finishing" && <Button onClick={() => void decide("stay")} disabled={busy}>{t("inputHandoff.keepWaiting")}</Button>}
       {!snapshot.terminal && <Button onClick={() => void decide("refresh")} disabled={busy} tone="secondary">{t("inputHandoff.refresh")}</Button>}
-      {snapshot.liveView && api.openInputHandoffLiveView && !snapshot.terminal && <Button tone="secondary" disabled={busy} onClick={() => void act((latest, signal) => api.openInputHandoffLiveView!(latest, signal))}>{t("inputHandoff.viewWindow")}</Button>}
+      {snapshot.liveView && api.openInputHandoffLiveView && !snapshot.terminal && !held && <Button tone="secondary" disabled={busy} onClick={() => void act((latest, signal) => api.openInputHandoffLiveView!(latest, signal))}>{t("inputHandoff.viewWindow")}</Button>}
       {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("done")}>{t(snapshot.accountVerification ? "inputHandoff.checkAccount" : "inputHandoff.done")}</Button>}
       {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("cancel")}>{t("inputHandoff.cancel")}</Button>}
     </div>

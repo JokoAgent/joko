@@ -6,14 +6,14 @@ import * as Clipboard from "expo-clipboard";
 import { MobileQr } from "./MobileQr";
 import { inputHandoffHeldElsewhere, inputHandoffQrLink, inputHandoffStepKey, isInputHandoffDeviceCode,
   type InputHandoffAction, type InputHandoffDecision, type InputHandoffPrivatePicture, type InputHandoffSnapshot, type InputHandoffValues } from "@joko/contracts";
-import type { MobileInputHandoffApi } from "./mobile-input-handoff";
+import type { MobileInputHandoffApi, MobileInputHandoffWindow } from "./mobile-input-handoff";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileInputHandoffText } from "./mobile-input-handoff-text";
 import { MobileInputHandoffFields } from "./MobileInputHandoffFields";
 import { mobileRadius } from "./mobile-surface-style";
 
-interface Props { readonly api: MobileInputHandoffApi; readonly colors: MobileInteractionSheetColors & { readonly dark?: boolean; readonly canvas?: string }; readonly locale: MobileSupportedLocale }
+interface Props { readonly onOpenWindow?: (target: MobileInputHandoffWindow) => void; readonly api: MobileInputHandoffApi; readonly colors: MobileInteractionSheetColors & { readonly dark?: boolean; readonly canvas?: string }; readonly locale: MobileSupportedLocale }
 /** Owner-only transient UI. Closing, backgrounding or changing owner destroys its native fields and pixels. */
 export function MobileInputHandoffPanel(props: Props) {
   const [foreground, setForeground] = useState(AppState.currentState === "active"), [occurrence, setOccurrence] = useState(0);
@@ -39,7 +39,7 @@ function PanelScope(props: Props) {
     const app = AppState.addEventListener("change", state => { if (state !== "active") { active = false; controller.abort(); setSnapshots([]); } });
     return () => { active = false; controller.abort(); clearInterval(timer); app.remove(); };
   }, [props.api.ownerKey]);
-  return <View style={styles.stack}>{snapshots.map(snapshot => <MobileInputHandoffCard key={`${inputHandoffStepKey(snapshot)}:${snapshot.revision}`}
+  return <View style={styles.stack}>{snapshots.map(snapshot => <MobileInputHandoffCard key={inputHandoffStepKey(snapshot)}
     {...props} snapshot={snapshot} />)}{failed && <Text accessibilityLiveRegion="polite"
       style={{ color: props.colors.muted, backgroundColor: props.colors.canvas ? props.colors.surface : undefined }}>{mobileInputHandoffText(props.locale, "unavailable")}</Text>}</View>;
 }
@@ -63,10 +63,11 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
   useEffect(() => { if (!actionable || held) close(); }, [actionable, held]);
   useEffect(() => {
     if (!open || !snapshot.picture || held || !actionable || !current()) return;
-    const owner = live.current, serial = ++owner.serial; setPicture(undefined); setError("");
-    void api.picture(snapshot, owner.abort.signal).then(value => { if (current() && owner.serial === serial) setPicture(value); })
-      .catch(() => { if (current() && owner.serial === serial) setError(t("pictureFailed")); });
-    return () => { if (owner.serial === serial) owner.serial++; };
+    const owner = live.current; let active = true;
+    setPicture(undefined); setError("");
+    void api.picture(snapshot, owner.abort.signal).then(value => { if (active && current() && owner.snapshot.revision === snapshot.revision) setPicture(value); })
+      .catch(() => { if (active && current() && owner.snapshot.revision === snapshot.revision) setError(t("pictureFailed")); });
+    return () => { active = false; };
   }, [open, snapshot.picture, snapshot.revision, held, actionable]);
   const run = async (work: (latest: InputHandoffSnapshot, signal: AbortSignal) => Promise<boolean | void>, erase = true) => {
     const owner = live.current; if (!current() || owner.pending) return;
@@ -76,6 +77,14 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
     finally { if (owner.serial === serial) { owner.pending = false; if (owner.active) { setBusy(false); if (erase) setDraft({}); } } }
   };
   const decide = (action: InputHandoffDecision["action"]) => { void run((latest, signal) => api.decide(latest, action, signal)); };
+  const viewWindow = snapshot.liveView && !snapshot.terminal && !held && props.onOpenWindow
+    ? () => { void run(async (latest, signal) => {
+      const target = await api.openLiveView(latest, signal);
+      if (current() && !signal.aborted && target.isCurrent()) {
+        close();
+        props.onOpenWindow?.(target);
+      }
+    }); } : undefined;
   const submit = (action: InputHandoffAction) => {
     if (!actionable || held || !current() || snapshot.remoteInput !== true) return;
     const values: InputHandoffValues = {};
@@ -106,6 +115,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
     {snapshot.qr === "scanned" && <Text style={{ color: colors.muted }}>{t("scanned")}</Text>}
     <View style={styles.actions}>
       {actionable && !held && hasContent && button(t(snapshot.qr === "scan" ? "qrOpen" : "open"), () => setOpen(true))}
+      {viewWindow && button(t("viewWindow"), viewWindow)}
       {actionable && held && button(t("claim"), () => decide("claim"))}
       {snapshot.phase === "finishing" && button(t("stay"), () => decide("stay"))}
       {!snapshot.terminal && button(t("refresh"), () => decide("refresh"))}
@@ -141,6 +151,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
               <View style={styles.actions}>{snapshot.picture && button(t("fill"), () => submit({ kind: "fill" }), busy || !picture || snapshot.remoteInput !== true)}
                 {button(t(snapshot.picture ? "enter" : "submit"), () => submit({ kind: "submit" }), busy || Boolean(snapshot.picture && !picture) || snapshot.remoteInput !== true)}</View>
             </>}
+            {viewWindow && button(t("viewWindow"), viewWindow)}
             {snapshot.picture && !qr && button(t("form"), () => decide("refresh"))}
             {!snapshot.picture && !code && button(t("picture"), () => decide("picture"))}
             {notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{notice}</Text>}

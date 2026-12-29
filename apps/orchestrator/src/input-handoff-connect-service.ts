@@ -75,14 +75,17 @@ export function createInputHandoffConnectService(options: {
       return create(contract.ReadInputHandoffPictureResponseSchema, { jpeg: Buffer.from(picture.data, "base64"), width: picture.width, height: picture.height,
         ...(picture.qr ? { qrText: picture.qr.text, ...(picture.qr.url ? { qrUrl: picture.qr.url } : {}) } : {}) });
     }),
-    openInputHandoffLiveView: (request, context) => invoke(context, actor => {
+    openInputHandoffLiveView: (request, context) => invoke(context, async actor => {
       const requestId = identity(request.requestId), deviceId = options.native.currentDeviceId();
       if (!deviceId) throw new ConnectError("The original computer is unavailable.", Code.Unavailable);
       const peer = options.peers.listForCapabilities(actor.connection, ["remote_desktop"]).find(value => value.targetDeviceId === deviceId);
-      if (!peer || !options.coordinator.authorizeLiveView(requestId, revision(request.expectedRevision), request.presentationSha256, actor)) {
+      if (!peer) throw new ConnectError("This input window is unavailable.", Code.FailedPrecondition);
+      const route = options.peers.capture(actor.connection, peer, ["remote_desktop"]);
+      const viewer = { ...actor, assertCurrent: () => { actor.assertCurrent(); route.assertCurrent(); } };
+      if (!await options.coordinator.authorizeLiveView(requestId, revision(request.expectedRevision), request.presentationSha256, viewer)) {
         throw new ConnectError("This input window is unavailable.", Code.FailedPrecondition);
       }
-      options.peers.capture(actor.connection, peer, ["remote_desktop"]).assertCurrent();
+      viewer.assertCurrent();
       return create(contract.OpenInputHandoffLiveViewResponseSchema, { requestId, peer: {
         targetDeviceId: peer.targetDeviceId, targetDeviceRevision: toProtoRevision(peer.targetDeviceRevision),
         relationId: peer.relationId, relationRevision: toProtoRevision(peer.relationRevision), routeGeneration: BigInt(peer.routeGeneration)

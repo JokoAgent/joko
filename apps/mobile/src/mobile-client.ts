@@ -285,7 +285,9 @@ import {
   type MobileInteractionSubmission
 } from "./mobile-interactions";
 import type { MobileInteractionDraftIdentity } from "./interaction-draft-store";
-import type { MobileInputHandoffApi, MobileInputHandoffTasksApi } from "./mobile-input-handoff";
+import { bindInputWindow } from "./remote-desktop-input-window";
+import { remoteDesktopPeerKey } from "./remote-desktop-peer";
+import type { MobileInputHandoffApi, MobileInputHandoffTasksApi, MobileInputHandoffWindow } from "./mobile-input-handoff";
 import type {
   MobileComposerDraftIdentity,
   MobileComposerDraftSnapshot,
@@ -4849,7 +4851,9 @@ export class MobileClient {
     return { current, request };
   }
 
-  remoteDesktopTransport(): MobileRemoteDesktopTransport | undefined {
+  remoteDesktopTransport(inputWindow?: MobileInputHandoffWindow): MobileRemoteDesktopTransport | undefined {
+    const inputPeer = remoteDesktopPeerKey(inputWindow?.peer);
+    if (inputWindow && (!inputPeer || !inputWindow.requestId || !inputWindow.isCurrent())) return undefined;
     const credential = this.#credential;
     const ownerKey = this.#remoteDesktopOwnerKey(false);
     if (!credential || !ownerKey || !this.network.listRemoteDesktopHosts || !this.network.getRemoteDesktopCapabilities
@@ -4865,7 +4869,8 @@ export class MobileClient {
       || !this.network.transferRemoteDesktopClipboardContent) return undefined;
     const authoritySame = (): boolean => !this.#disposed && this.#credential === credential
       && this.#remoteDesktopOwnerKey(false) === ownerKey;
-    const current = (): boolean => authoritySame() && this.#foreground && this.#state.status === "connected";
+    const current = (): boolean => authoritySame() && this.#foreground && this.#state.status === "connected"
+      && (!inputWindow || inputWindow.isCurrent());
     const checked = async <T>(operation: () => Promise<T>): Promise<T> => {
       if (!current()) throw new MobileRemoteDesktopAuthorityError();
       const value = await operation();
@@ -4873,14 +4878,13 @@ export class MobileClient {
       return value;
     };
     const route = (host: Parameters<MobileRemoteDesktopTransport["capabilities"]>[0]) => {
-      if (!host.route) throw new Error("The selected Remote Desktop host has no current route.");
+      if (!host.route || (inputWindow && remoteDesktopPeerKey(host.route) !== inputPeer)) throw new MobileRemoteDesktopAuthorityError();
       return host.route;
     };
     const routeKey = (host: Parameters<MobileRemoteDesktopTransport["capabilities"]>[0]): string => {
-      const value = route(host);
-      return JSON.stringify([value.targetDeviceId, value.relationId,
-        value.targetDeviceRevision?.value.toString(10), value.targetDeviceRevision?.etag,
-        value.relationRevision?.value.toString(10), value.relationRevision?.etag, value.routeGeneration.toString(10)]);
+      const key = remoteDesktopPeerKey(route(host));
+      if (!key) throw new MobileRemoteDesktopAuthorityError();
+      return key;
     };
     // Only the captured presentation request can cross a short Home transition.
     // The ordinary current/checked boundary remains foreground-only.
@@ -4907,7 +4911,7 @@ export class MobileClient {
       timer = setTimeout(ticket.close, 4_000);
       return ticket;
     };
-    return {
+    const transport: MobileRemoteDesktopTransport = {
       ownerKey,
       preferenceOwner: Object.freeze({ profileId: credential.profileId, serverId: credential.serverId,
         controllerDeviceId: credential.deviceId }),
@@ -4918,8 +4922,17 @@ export class MobileClient {
       capabilities: (host, signal) => checked(() => this.network.getRemoteDesktopCapabilities!(credential, route(host), signal)),
       permissions: (host, signal) => checked(() => this.network.getRemoteDesktopPermissions!(credential, route(host), signal)),
       showPermissionGuide: (host, signal) => checked(() => this.network.showRemoteDesktopPermissionGuide!(credential, route(host), signal)),
-      start: (host, displayId, mode, signal, control) => checked(() =>
-        this.network.startRemoteDesktop!(credential, route(host), displayId, mode, signal, control)),
+      start: async (host, displayId, mode, signal, control) => {
+        if (!current()) throw new MobileRemoteDesktopAuthorityError();
+        const peer = route(host);
+        const lease = await this.network.startRemoteDesktop!(credential, peer, displayId, mode, signal, control, inputWindow?.requestId);
+        if (!current()) {
+          if (authoritySame()) await this.network.stopRemoteDesktop!(credential, peer, lease.leaseId,
+            { lockScreen: false, controlGeneration: 0n }).catch(() => undefined);
+          throw new MobileRemoteDesktopAuthorityError();
+        }
+        return lease;
+      },
       heartbeat: (host, leaseId, signal) => checked(() =>
         this.network.heartbeatRemoteDesktop!(credential, route(host), leaseId, signal)),
       stop: async (host, leaseId, exit, signal) => {
@@ -5001,6 +5014,7 @@ export class MobileClient {
       clipboardContent: (host, transferValue, signal) => checked(() =>
         this.network.transferRemoteDesktopClipboardContent!(credential, route(host), transferValue, signal))
     };
+    return inputWindow ? bindInputWindow(transport, inputWindow) : transport;
   }
 
   mobilePushLifecycleScope(): MobilePushLifecycleScope {

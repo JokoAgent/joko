@@ -21,6 +21,17 @@ function api(states: readonly InputHandoffSnapshot[] = [snapshot()]) {
 async function mount(value: ReactNode) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root); await act(async () => root.render(value)); return { root, container }; }
 function button(label: string): HTMLButtonElement { const value = [...document.querySelectorAll("button")].find(item => item.textContent === label); if (!value) throw new Error("Missing button " + label); return value; }
 async function enter(input: HTMLInputElement, value: string) { await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); }); }
+it("opens only an available private input window held here and drops the action after takeover", async () => {
+  const openInputHandoffLiveView = vi.fn(async () => {});
+  const value = { ...api().value, openInputHandoffLiveView }, viewer = { deviceId: "owner" };
+  const authorized = snapshot({ liveView: true, holder: { deviceId: "owner" } });
+  const mounted = await mount(<InputHandoffCard t={t} api={value} snapshot={authorized} viewer={viewer} />);
+  await act(async () => button("查看这个窗口").click());
+  expect(openInputHandoffLiveView).toHaveBeenCalledExactlyOnceWith(authorized, expect.any(AbortSignal));
+  await act(async () => mounted.root.render(<InputHandoffCard t={t} api={value}
+    snapshot={snapshot({ revision: 2, liveView: true, holder: { deviceId: "other" } })} viewer={viewer} />));
+  expect(mounted.container.textContent).not.toContain("查看这个窗口");
+});
 it("uses normal password autofill fields, keeps autocomplete when revealed and clears values after private submission", async () => {
   const f = api(); await mount(<InputHandoffCard t={t} api={f.value} snapshot={snapshot()} viewer={{ deviceId: "owner" }} />);
   expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled(); await act(async () => button("在此设备填写").click());

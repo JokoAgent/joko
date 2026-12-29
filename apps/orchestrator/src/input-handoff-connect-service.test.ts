@@ -83,6 +83,47 @@ it("resolves only the committed original Main peer and rejects stale task and ow
   } finally { await f.close(); }
 });
 
+it("claims the private input window for the opener and retires it on an explicit takeover", async () => {
+  const f = await fixture();
+  try {
+    const read = () => {
+      const current = f.step();
+      return { requestId: current.requestId, expectedRevision: BigInt(current.revision), presentationSha256: presentationDigest(current) };
+    };
+    const original = read();
+    await expect(f.client.openInputHandoffLiveView({ ...original, presentationSha256: "0".repeat(64) }, { headers: f.headers })).rejects.toBeDefined();
+    expect(f.step().holder).toBeUndefined();
+    await f.client.openInputHandoffLiveView(original, { headers: f.headers });
+    const phone = f.owner.connection.deviceId;
+    expect(f.step().holder?.deviceId).toBe(phone);
+    await expect(f.client.openInputHandoffLiveView(read(), { headers: f.otherHeaders })).rejects.toBeDefined();
+    const window = await f.coordinator.liveWindow(original.requestId, phone);
+    expect(window).not.toBeNull();
+    expect(f.coordinator.isLiveViewCurrent(original.requestId, phone, window!.windowId, window!.pid)).toBe(true);
+    expect((await f.client.decideInputHandoff({ ...read(), decision: contract.InputHandoffDecisionKind.CLAIM }, { headers: f.otherHeaders })).accepted).toBe(true);
+    expect(f.coordinator.isLiveViewCurrent(original.requestId, phone, window!.windowId, window!.pid)).toBe(false);
+    expect(await f.coordinator.liveWindow(original.requestId, phone)).toBeNull();
+    await expect(f.client.openInputHandoffLiveView(original, { headers: f.headers })).rejects.toBeDefined();
+    await expect(f.client.openInputHandoffLiveView(read(), { headers: f.otherHeaders })).resolves.toMatchObject({ requestId: original.requestId });
+    expect(f.continuation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it("requires a fresh private input window authorization after the native viewer exits", async () => {
+  const f = await fixture();
+  try {
+    const state = f.step(), phone = f.owner.connection.deviceId;
+    await f.client.openInputHandoffLiveView({ requestId: state.requestId, expectedRevision: BigInt(state.revision),
+      presentationSha256: presentationDigest(state) }, { headers: f.headers });
+    const window = (await f.coordinator.liveWindow(state.requestId, phone))!;
+    expect(window).not.toBeNull();
+    f.coordinator.liveViewEnded(state.requestId, phone);
+    expect(f.coordinator.isLiveViewCurrent(state.requestId, phone, window.windowId, window.pid)).toBe(false);
+    expect(await f.coordinator.liveWindow(state.requestId, phone)).toBeNull();
+    expect(f.continuation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
 it("keeps a Google challenge off snapshots and with the current holder until verified by the engine", async () => {
   const f = await fixture();
   try {

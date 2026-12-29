@@ -145,6 +145,7 @@ export interface MobileRemoteDesktopSnapshot {
   readonly permissionGuideStatus: "idle" | "pending" | "opened" | "failed" | "unknown";
   readonly permissionNotice?: "check-failed" | "guide-opened" | "guide-failed" | "guide-unknown";
   readonly selectedDisplayId?: string;
+  readonly inputWindowApp?: string;
   readonly displaySwitchBusy: boolean;
   readonly displaySwitchNotice?: "stop-failed" | "display-missing";
   readonly controlling: boolean;
@@ -218,6 +219,7 @@ export interface MobileRemoteDesktopPresentation {
 }
 
 export interface MobileRemoteDesktopTransport {
+  readonly inputHandoffRequestId?: string;
   beginBackgroundTransition?(host: DevicePeerDescriptor, leaseId: string): { isCurrent(): boolean; close(): void } | undefined;
   lockState?(host: DevicePeerDescriptor, signal?: AbortSignal): Promise<import("@joko/contracts").RemoteDesktopLockState>;
   credentials?(host: DevicePeerDescriptor, request: import("@joko/contracts").RemoteDesktopCredentialRequest,
@@ -735,6 +737,19 @@ export class MobileRemoteDesktopController {
     }
   }
 
+  async #capabilities(host: DevicePeerDescriptor): Promise<RemoteDesktopCapabilities> {
+    const caps = await this.transport.capabilities(host, this.#request.signal);
+    if (!this.transport.inputHandoffRequestId) return caps;
+    if (!validCapabilities(caps) || caps.platform !== "darwin" || !caps.handoffWindow) throw new MobileRemoteDesktopAuthorityError();
+    // Start needs a display id. The host resolves the actual bounds from the approved window.
+    return { ...caps, displays: caps.displays.slice(0, 1), connectionTakeover: false, channelRequests: false,
+      clipboardText: false, clipboardContent: false, clipboardSync: false, clipboardInline: false,
+      systemAudio: false, backgroundViewing: false, displayModes: false, cursorOverlay: true,
+      hostMute: false, lockOnExit: false, hostIdle: false, privacyOnExit: false, privacyScreen: false,
+      nativeCredentials: false, resolutionRestore: false, viewerDisplay: false, viewerDisplayRestore: false,
+      workspaceNavigation: false, systemMenu: false, settingsNodeId: undefined, extendedKeys: false };
+  }
+
   async selectHost(host: DevicePeerDescriptor): Promise<void> {
     if (this.#displaySwitch) return;
     if (!this.#snapshot.hosts.some((candidate) => peerKey(candidate) === peerKey(host))) return;
@@ -761,15 +776,17 @@ export class MobileRemoteDesktopController {
     this.#hostMuteFailedSave = undefined;
     this.#hostMuteSaving = false;
     this.#privacyFailedSave = undefined; this.#privacySaving = false;
-    void this.#loadPrivacyScreen();
-    void this.#loadHostMute();
     this.#lockFailedSave = undefined;
-    void this.#loadLockOnExit();
     this.#clipboardSyncBaseline = { local: "", remote: "" };
     this.#clipboardSyncFailedSave = undefined;
-    void this.#loadClipboardSyncPreference();
+    if (!this.transport.inputHandoffRequestId) {
+      void this.#loadPrivacyScreen();
+      void this.#loadHostMute();
+      void this.#loadLockOnExit();
+      void this.#loadClipboardSyncPreference();
+    }
     try {
-      const capabilities = await this.transport.capabilities(host, this.#request.signal);
+      const capabilities = await this.#capabilities(host);
       if (!this.#ready(generation) || peerKey(this.#snapshot.host) !== peerKey(host)) return;
       if (!validCapabilities(capabilities) || !capabilities.enabled || !this.#settingsHost(capabilities)) {
         this.#set({ ...this.#snapshot, capabilities, status: "unsupported",
@@ -794,6 +811,7 @@ export class MobileRemoteDesktopController {
   }
 
   async selectDisplay(displayId: string): Promise<void> {
+    if (this.transport.inputHandoffRequestId) return;
     const host = this.#snapshot.host;
     if (!host || this.#displaySwitch || this.#displayModeOperation
       || !this.#interactive || !this.#routeFocused || !this.#ready(this.#generation)
@@ -2674,7 +2692,7 @@ export class MobileRemoteDesktopController {
     const requestedDisplayId = displayId;
     if (!host || !this.#ready(generation)) return;
     try {
-      const capabilities = await this.transport.capabilities(host, this.#request.signal);
+      const capabilities = await this.#capabilities(host);
       if (!this.#ready(generation) || peerKey(this.#snapshot.host) !== peerKey(host)
         || this.#snapshot.selectedDisplayId !== requestedDisplayId) return;
       if (!validCapabilities(capabilities)) throw new Error("Invalid Remote Desktop capabilities.");
@@ -2687,7 +2705,7 @@ export class MobileRemoteDesktopController {
         this.#set({ ...this.#snapshot, status: "permission", notice: "screen-permission" });
         return;
       }
-      if (!displayId) {
+      if (!displayId || this.transport.inputHandoffRequestId) {
         displayId = capabilities.displays[0]!.displayId;
         this.#set({ ...this.#snapshot, selectedDisplayId: displayId,
           status: capabilities.displays.length > 1 ? "select-display" : this.#snapshot.status });
@@ -2705,7 +2723,7 @@ export class MobileRemoteDesktopController {
         if (!this.#ready(generation) || peerKey(this.#snapshot.host) !== peerKey(host)
           || this.#snapshot.selectedDisplayId !== displayId) return;
         if (authenticated) {
-          const capabilities = await this.transport.capabilities(host, this.#request.signal);
+          const capabilities = await this.#capabilities(host);
           if (!this.#ready(generation)) return;
           if (!validCapabilities(capabilities) || capabilities.platform !== "linux" || !capabilities.enabled || !this.#settingsHost(capabilities)
             || !screenPermissionReady(capabilities.permissions)
@@ -2732,7 +2750,12 @@ export class MobileRemoteDesktopController {
         retire();
         throw new Error("Invalid Remote Desktop control generation.");
       }
-      if (this.displayModePreferences && mode === RemoteDesktopStartMode.NEW && this.#displayModeReconnect === undefined) {
+      if (lease.inputHandoffRequestId !== this.transport.inputHandoffRequestId
+        || (this.transport.inputHandoffRequestId ? !lease.window?.app || !lease.display : !!lease.window)) {
+        retire();
+        throw new MobileRemoteDesktopAuthorityError();
+      }
+      if (!this.transport.inputHandoffRequestId && this.displayModePreferences && mode === RemoteDesktopStartMode.NEW && this.#displayModeReconnect === undefined) {
         const signal = this.#request.signal;
         signal.addEventListener("abort", retire, { once: true });
         try { lease = await this.#restoreRememberedDisplayMode(host, displayId, lease, current); }
@@ -2770,6 +2793,10 @@ export class MobileRemoteDesktopController {
         return;
       }
       this.#set({ ...this.#snapshot, status: "live", controlling: lease.controlling,
+        ...(lease.window && lease.display && this.#snapshot.capabilities ? {
+          capabilities: { ...this.#snapshot.capabilities, displays: [lease.display] },
+          selectedDisplayId: lease.display.displayId, inputWindowApp: lease.window.app
+        } : {}),
         displaySwitchNotice: undefined,
         viewerDisplayFitted: false,
         wantedControl: lease.controlling, media: "none", hasFrame: false,

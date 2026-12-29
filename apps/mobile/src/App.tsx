@@ -291,6 +291,7 @@ import {
   type MobileQuoteSelectionLease
 } from "./mobile-composer-quote";
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
+import type { MobileInputHandoffWindow } from "./mobile-input-handoff";
 import { MobileInputHandoffPanel } from "./MobileInputHandoffPanel";
 import { MobilePhoneDiagnosticsCard } from "./MobilePhoneDiagnosticsCard";
 import { MobileInputHandoffTasks } from "./MobileInputHandoffTasks";
@@ -555,6 +556,7 @@ interface MobileRemoteDesktopEntry {
   readonly ownerKey: string;
   readonly returnPage: "device" | "task";
   readonly preferredDeviceId?: string;
+  readonly inputWindow?: MobileInputHandoffWindow;
   readonly settingsLink?: string;
   readonly retained?: boolean;
 }
@@ -1166,16 +1168,19 @@ export function App() {
 
   const common = { colors, state, locale: locale.effectiveLocale };
   const connectionRequired = !state.activeProfileId;
-  const remoteDesktopTransport = client.remoteDesktopTransport();
+  const remoteDesktopTransport = client.remoteDesktopTransport(remoteDesktopEntry?.inputWindow);
   useEffect(() => {
     if (remoteDesktopEntry && (updates.forced || !state.activeProfileId
       || remoteDesktopTransport?.ownerKey !== remoteDesktopEntry.ownerKey
-      || (page !== "remote-desktop" && !remoteDesktopEntry.retained))) setRemoteDesktopEntry(undefined);
-  }, [remoteDesktopEntry, remoteDesktopTransport?.ownerKey, updates.forced, state.activeProfileId, page]);
-  const openRemoteDesktop = (returnPage: MobileRemoteDesktopEntry["returnPage"], preferredDeviceId?: string): void => {
-    const transport = client.remoteDesktopTransport();
+      || (page !== "remote-desktop" && !remoteDesktopEntry.retained))) {
+      setRemoteDesktopEntry(undefined);
+      if (remoteDesktopEntry.inputWindow && page === "remote-desktop") setPage(state.selectedId ? "task" : "home");
+    }
+  }, [remoteDesktopEntry, remoteDesktopTransport?.ownerKey, updates.forced, state.activeProfileId, state.selectedId, page]);
+  const openRemoteDesktop = (returnPage: MobileRemoteDesktopEntry["returnPage"], preferredDeviceId?: string, inputWindow?: MobileInputHandoffWindow): void => {
+    const transport = client.remoteDesktopTransport(inputWindow);
     if (!transport || !foreground || state.status !== "connected") return;
-    setRemoteDesktopEntry({ ownerKey: transport.ownerKey, returnPage, ...(preferredDeviceId ? { preferredDeviceId } : {}) });
+    setRemoteDesktopEntry({ ownerKey: transport.ownerKey, returnPage, inputWindow, ...(preferredDeviceId ? { preferredDeviceId } : {}) });
     setPage("remote-desktop");
   };
   const closeRemoteDesktop = (retained = false): void => {
@@ -1377,7 +1382,7 @@ export function App() {
                   }}
                   focusComposer={focusTaskComposer} onComposerFocused={handleComposerFocused}
                   onOpenDerivationOrigin={openDerivationOrigin}
-                  onRemoteDesktop={(targetDeviceId) => openRemoteDesktop("task", targetDeviceId)}
+                  onRemoteDesktop={(targetDeviceId, inputWindow) => openRemoteDesktop("task", targetDeviceId, inputWindow)}
                   onMessageFocusConsumed={(focus) => setNativeIntentMessageFocus((current) => current === focus ? undefined : current)}
                   messageFocus={nativeIntentMessageFocus?.homeSourceKey === undefined || nativeIntentMessageFocus.homeSourceKey === homeSourceKey
                     ? nativeIntentMessageFocus : undefined} /></MobileTaskSettingsLink.Provider> :
@@ -5302,7 +5307,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   voiceSurfaceActive = true, allowScreenPresentation = false }: ScreenProps & {
   onBack: () => void; onHome: () => void; onNew: () => void; onFiles: (source?: MobileFilesComposerSource) => void;
   onOpenPartnerThread: (preview: NonNullable<TimelineRow["partnerPrivatePreview"]>) => void;
-  onRemoteDesktop: (targetDeviceId: string) => void;
+  onRemoteDesktop: (targetDeviceId: string, inputWindow?: MobileInputHandoffWindow) => void;
   onTaskSharing?: () => void;
   focusComposer: boolean; onComposerFocused: () => void;
   messageFocus?: MobileTaskMessageFocus;
@@ -9646,7 +9651,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       <Action label={mobileMessage(locale, "composer.cancelEdit")} colors={colors} compact disabled={state.status !== "connected" || state.busy}
         onPress={cancelQueueEdit} />
     </View>}
-    {inputHandoffApi && !conversationShare.active && <MobileInputHandoffPanel api={inputHandoffApi} colors={colors} locale={locale} />}
+    {inputHandoffApi && !conversationShare.active && <MobileInputHandoffPanel api={inputHandoffApi} colors={colors} locale={locale}
+      onOpenWindow={target => onRemoteDesktop(target.peer.targetDeviceId, target)} />}
     {partnerRead.partner?.lifecycle === "paused" && <Text accessibilityLiveRegion="polite" style={[readingSurface, { color: colors.muted }]}>{partnerResumeMessages(locale).paused}</Text>}
     {partnerRead.partner && partnerWorkingStatus && !conversationShare.active && interactions.length === 0
       && <View style={[styles.partnerWorkingFrame, { backgroundColor: colors.surface }]}>

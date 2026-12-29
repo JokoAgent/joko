@@ -28,7 +28,7 @@ import { ActorKind, JoinedTaskShareSchema, TaskShareMethod, TaskShareSnapshotSch
   EventPayloadSchema, TaskShareAttachmentResultSchema, type TaskSharingApi } from "@joko/contracts";
 import { PartnerGroupSummarySchema, PartnerGroupMemberSchema, ListPartnerGroupsResponseSchema, GetPartnerGroupResponseSchema,
   GetPartnerGroupCreationResponseSchema, RetirePartnerGroupCreationResponseSchema, PartnerGroupMemberStatus, type PartnerGroupApi } from "@joko/contracts";
-import { DevicePeerDescriptorSchema, ProviderDisplayOrderSettingsSchema, RemoteDesktopControlStateSchema, type RemoteDesktopControlState } from "@joko/contracts";
+import { DevicePeerDescriptorSchema, ProviderDisplayOrderSettingsSchema, RemoteDesktopControlStateSchema, RemoteDesktopLeaseSchema, RemoteDesktopStartMode, type RemoteDesktopControlState } from "@joko/contracts";
 import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionTaskPageSchema, ExtensionOAuthFlowSchema, type ExtensionSettingsHost } from "@joko/contracts";
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
@@ -2866,7 +2866,7 @@ describe("native input handoff captured task owner", () => {
     let captured!: import("./mobile-input-handoff").MobileInputHandoffScope;
     network.inputHandoffApi = vi.fn((_credential: PairedCredential, scope: import("./mobile-input-handoff").MobileInputHandoffScope): import("./mobile-input-handoff").MobileInputHandoffApi => { captured = scope; return { ownerKey: scope.ownerKey, sessionId: scope.sessionId, deviceId: scope.deviceId,
       isCurrent: () => { try { scope.assertCurrent(scope.signal); return true; } catch { return false; } }, list: async () => [], decide: async () => true, submit: async () => true,
-      picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) }; });
+      openLiveView: vi.fn(), picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) }; });
     const app = client(network, memoryStorage(credential).storage); await app.start();
     expect(app.taskInputHandoffApi()).toMatchObject({ sessionId: "session", deviceId: credential.deviceId });
     captured.assertCurrent(new AbortController().signal);
@@ -3883,6 +3883,38 @@ describe("Mobile Remote Desktop presentation transition authority", () => {
     });
     return { network, ordinary, presentation, host };
   }
+  it("pins a private input window to the authorized route and removes device-wide controls", async () => {
+    const { network, host, ordinary } = setup(), instance = iosClient(network, memoryStorage(credential).storage);
+    let active = true;
+    const window = { requestId: "task-input", peer: host.route!, isCurrent: () => active };
+    const another = create(DevicePeerDescriptorSchema, { ...host, route: { ...host.route!, routeGeneration: 5n } });
+    network.listRemoteDesktopHosts = vi.fn(async () => [another, host]);
+    await instance.start();
+    const transport = instance.remoteDesktopTransport(window)!;
+    expect(transport.ownerKey).not.toBe(instance.remoteDesktopTransport()!.ownerKey);
+    expect(await transport.listHosts()).toEqual([host]);
+    await expect(transport.start(another, "main", RemoteDesktopStartMode.NEW)).rejects.toThrow();
+    await expect(transport.setHostMute(host, "lease", 1n, true)).rejects.toThrow();
+    await expect(transport.stop(host, "lease", { lockScreen: true, controlGeneration: 1n })).rejects.toThrow();
+    expect(transport.credentials).toBeUndefined();
+    expect(transport.openSettings).toBeUndefined();
+    expect(ordinary).not.toHaveBeenCalled();
+    await expect(transport.start(host, "main", RemoteDesktopStartMode.NEW)).rejects.toThrow("Ordinary request was dispatched.");
+    expect(ordinary).toHaveBeenCalledWith(expect.anything(), host.route, "main", RemoteDesktopStartMode.NEW, undefined, undefined, window.requestId);
+    const stop = vi.fn(async () => {});
+    network.stopRemoteDesktop = stop;
+    network.startRemoteDesktop = async () => {
+      active = false;
+      return create(RemoteDesktopLeaseSchema, { leaseId: "late", inputHandoffRequestId: window.requestId });
+    };
+    await expect(transport.start(host, "main", RemoteDesktopStartMode.NEW)).rejects.toThrow();
+    expect(stop).toHaveBeenCalledExactlyOnceWith(expect.anything(), host.route, "late", { lockScreen: false, controlGeneration: 0n });
+    expect(transport.isCurrent()).toBe(false);
+    expect(instance.remoteDesktopTransport(window)).toBeUndefined();
+    await expect(transport.start(host, "main", RemoteDesktopStartMode.NEW)).rejects.toThrow();
+    expect(ordinary).toHaveBeenCalledOnce();
+    instance.dispose();
+  });
   it("binds task settings navigation to the captured foreground owner and rejects a late settings receipt", async () => {
     const value = setup(), instance = iosClient(value.network, memoryStorage(credential).storage);
     const link = "joko://settings-link/general?device=node";

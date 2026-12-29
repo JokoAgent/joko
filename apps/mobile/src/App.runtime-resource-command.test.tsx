@@ -84,6 +84,8 @@ let objectiveSheet: MobileObjectiveSheetProps;
 let activeObjectiveApi: MobileObjectiveApi | undefined;
 let activeCollaborationApi: MobileCollaborationApi | undefined;
 let activeInputHandoffApi: import("./mobile-input-handoff").MobileInputHandoffApi | undefined;
+const openInputWindow = vi.fn();
+let inputWindowAction: ((target: import("./mobile-input-handoff").MobileInputHandoffWindow) => void) | undefined;
 let pluginScreenSource: MobileTaskLiveScreenSource | undefined;
 let notifyPresentation: ((status: string) => void) | undefined;
 let providerUsage: MobileProviderUsageTransport | undefined;
@@ -276,7 +278,13 @@ beforeAll(async () => {
   }));
   vi.doMock("./MobileRuntimeCommandPalette", () => ({ MobileRuntimeCommandPalette: (_props: ComponentProps<typeof MobileRuntimeCommandPalette>) => { palette = _props; return null; } }));
   vi.doMock("./MobileFilesToolbar", () => ({ MobileFilesToolbar: (props: { onQueryChange(value: string): void }) => { filesToolbar = props; return null; } }));
-  vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: { api: import("./mobile-input-handoff").MobileInputHandoffApi }) => createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff") }));
+  vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: {
+    api: import("./mobile-input-handoff").MobileInputHandoffApi;
+    onOpenWindow: (target: import("./mobile-input-handoff").MobileInputHandoffWindow) => void;
+  }) => {
+    inputWindowAction = props.onOpenWindow;
+    return createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff");
+  } }));
   vi.doMock("./MobilePluginScreenPresentation", () => ({ MobilePluginScreenPresentation: (props: {
     sample: { leaseId: string }; onPresentation(event: { nativeEvent: { leaseId: string; status: string } }): void;
   }) => {
@@ -348,6 +356,7 @@ beforeEach(async () => {
   activePartner = undefined; taskReadFailed = false; renderedState = state; privateDirectory.mockClear(); openPrivateThread.mockClear();
   activeObjectiveApi = undefined;
   pluginScreenSource = undefined; notifyPresentation = undefined;
+  inputWindowAction = undefined; openInputWindow.mockClear();
   activeCollaborationApi = undefined; activeInputHandoffApi = undefined; providerUsage = undefined; taskRole = "ordinary";
   drafts.save(identity, plainTextMobileComposerDraft("/an arguments")); await drafts.flush(identity);
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
@@ -356,7 +365,7 @@ afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); 
 function taskScreen(messageFocus?: ComponentProps<typeof TaskScreen>["messageFocus"],
   onMessageFocusConsumed?: ComponentProps<typeof TaskScreen>["onMessageFocusConsumed"]) {
   return createElement(TaskScreen, { colors, state: renderedState, locale: "en", onBack() {}, onHome() {}, onNew() {}, onFiles() {},
-    onOpenPartnerThread: openPrivateThread, onRemoteDesktop() {}, focusComposer: false, onComposerFocused() {}, onOpenDerivationOrigin: async () => false,
+    onOpenPartnerThread: openPrivateThread, onRemoteDesktop: openInputWindow, focusComposer: false, onComposerFocused() {}, onOpenDerivationOrigin: async () => false,
     messageFocus, onMessageFocusConsumed });
 }
 async function render(assertPalette = true): Promise<void> {
@@ -1949,10 +1958,13 @@ function taskUserInput(eventId: string, operationId: string, sequence: bigint, t
 
 it("mounts owner input handoff above the actual composer and removes it when its task connection retires", async () => {
   activeInputHandoffApi = { ownerKey: "current-native-owner", sessionId: "session", deviceId: "phone", isCurrent: () => current,
-    list: async () => [], decide: async () => true, submit: async () => true, picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) };
+    list: async () => [], decide: async () => true, submit: async () => true, openLiveView: vi.fn(), picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) };
   await render(false);
   const panel = host.querySelector('[data-input-handoff-owner="current-native-owner"]'), composer = host.querySelector('[data-input="composer"]');
   expect(panel).not.toBeNull(); expect(composer).not.toBeNull(); expect(panel!.compareDocumentPosition(composer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const window = { requestId: "input", peer: { targetDeviceId: "mac" }, isCurrent: () => current } as import("./mobile-input-handoff").MobileInputHandoffWindow;
+  inputWindowAction!(window);
+  expect(openInputWindow).toHaveBeenCalledExactlyOnceWith("mac", window);
   renderedState = { ...state, status: "offline" }; await render(false); expect(host.querySelector("[data-input-handoff-owner]")).toBeNull();
   expect(send).not.toHaveBeenCalled();
 });

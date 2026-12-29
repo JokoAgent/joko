@@ -7,6 +7,8 @@ import {
   type CredentialUploadTicket, type InputHandoffDecision, type InputHandoffPrivatePicture,
   type InputHandoffSnapshot, type InputHandoffState, type InputHandoffSubmission
 } from "@joko/contracts";
+import type { DevicePeerRouteIdentity } from "@joko/contracts";
+import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import type { PairedCredential } from "./network";
 
 export interface MobileInputHandoffScope {
@@ -16,6 +18,11 @@ export interface MobileInputHandoffScope {
   readonly signal: AbortSignal;
   readonly assertCurrent: (signal: AbortSignal) => void;
 }
+export interface MobileInputHandoffWindow {
+  readonly requestId: string;
+  readonly peer: DevicePeerRouteIdentity;
+  isCurrent(): boolean;
+}
 export interface MobileInputHandoffApi {
   readonly ownerKey: string;
   readonly sessionId: string;
@@ -24,6 +31,7 @@ export interface MobileInputHandoffApi {
   list(signal: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
   decide(snapshot: InputHandoffSnapshot, action: InputHandoffDecision["action"], signal: AbortSignal): Promise<boolean>;
   submit(snapshot: InputHandoffSnapshot, submission: InputHandoffSubmission, signal: AbortSignal): Promise<boolean>;
+  openLiveView(snapshot: InputHandoffSnapshot, signal: AbortSignal): Promise<MobileInputHandoffWindow>;
   picture(snapshot: InputHandoffSnapshot, signal: AbortSignal): Promise<InputHandoffPrivatePicture>;
 }
 export interface MobileInputHandoffTask {
@@ -65,9 +73,20 @@ export function createMobileInputHandoffApi(options: {
     const current = () => { active.throwIfAborted(); scope.assertCurrent(active); };
     current(); const value = await work(active, current); current(); return value;
   };
+  const isCurrent = () => { try { scope.signal.throwIfAborted(); scope.assertCurrent(scope.signal); return true; } catch { return false; } };
   return {
     ownerKey: scope.ownerKey, sessionId: scope.sessionId, deviceId: scope.deviceId,
-    isCurrent: () => { try { scope.signal.throwIfAborted(); scope.assertCurrent(scope.signal); return true; } catch { return false; } },
+    isCurrent,
+    openLiveView: (snapshot, signal) => invoke(signal, async (active, current) => {
+      if (!snapshot.liveView || snapshot.terminal || !snapshot.requestId) throw new Error("The input window is unavailable.");
+      const presentationSha256 = await mobileInputHandoffPresentationDigest(snapshot);
+      current();
+      const { peer, requestId } = await client.openInputHandoffLiveView({ requestId: snapshot.requestId,
+        expectedRevision: BigInt(snapshot.revision), presentationSha256 }, { signal: active });
+      current();
+      if (requestId !== snapshot.requestId || !peer || !remoteDesktopPeerKey(peer)) throw new Error("The input window changed.");
+      return { peer, requestId, isCurrent };
+    }),
     list: signal => invoke(signal, async active => (await client.listInputHandoffs({ sessionId: scope.sessionId }, { signal: active })).states.map(mobileInputHandoffSnapshot)),
     decide: (snapshot, action, signal) => invoke(signal, async active => (await client.decideInputHandoff({ requestId: snapshot.requestId,
       expectedRevision: BigInt(snapshot.revision), decision: kinds[action] }, { signal: active })).accepted),

@@ -2,7 +2,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 
 const en = {
   verifyAccount: "Verify your Google account to continue this task. Scan the code or open the link, then check the account.",
-  checkAccount: "Check account",
+  checkAccount: "Check account", viewWindow: "View input window",
   title: "Your input is needed", open: "Fill on this device", qrOpen: "View sign-in QR code", close: "Close", cancel: "Cancel input", done: "Already done", openTask: "Open task",
   refresh: "Refresh step", claim: "Take over on this device", stay: "Keep waiting", held: "Another device is filling this step. You can take over.", showPassword: "Show password", hidePassword: "Hide password",
   reading: "Reading window", ready: "Waiting for your input", working: "Entering input", finishing: "Returning control in {seconds}s", succeeded: "Completed",
@@ -21,7 +21,7 @@ const en = {
 };
 const zh: typeof en = {
   verifyAccount: "请扫码或打开链接，完成 Google 账号验证后点“检查账号”以继续任务。",
-  checkAccount: "检查账号",
+  checkAccount: "检查账号", viewWindow: "查看输入窗口",
   title: "需要你代为输入", open: "在此设备填写", qrOpen: "查看登录二维码", close: "关闭", cancel: "取消代填", done: "已完成", openTask: "打开任务",
   refresh: "刷新步骤", claim: "在此设备接管", stay: "继续等待", held: "另一台设备正在填写，你可以接管此步骤。", showPassword: "显示密码", hidePassword: "隐藏密码",
   reading: "正在读取窗口", ready: "等待你填写", working: "正在输入", finishing: "即将交还 · {seconds} 秒", succeeded: "已完成", cancelled: "已取消", failed: "未完成", expired: "已过期",

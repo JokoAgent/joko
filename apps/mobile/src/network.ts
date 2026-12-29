@@ -1,3 +1,4 @@
+import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import { createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
@@ -298,7 +299,7 @@ export interface MobileNetwork {
   showRemoteDesktopPermissionGuide?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
     signal?: AbortSignal): Promise<RemoteDesktopPermissions>;
   startRemoteDesktop?(credential: PairedCredential, peer: DevicePeerRouteIdentity, displayId: string,
-    mode: RemoteDesktopStartMode, signal?: AbortSignal, control?: boolean): Promise<RemoteDesktopLease>;
+    mode: RemoteDesktopStartMode, signal?: AbortSignal, control?: boolean, inputHandoffRequestId?: string): Promise<RemoteDesktopLease>;
   heartbeatRemoteDesktop?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
     signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   stopRemoteDesktop?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
@@ -1689,19 +1690,6 @@ export function parseNodeIdentity(server: {
 
 function options(signal?: AbortSignal): { signal: AbortSignal } | undefined { return signal === undefined ? undefined : { signal }; }
 
-function remoteDesktopPeerKey(peer: DevicePeerRouteIdentity | undefined): string | undefined {
-  const targetRevision = peer?.targetDeviceRevision;
-  const relationRevision = peer?.relationRevision;
-  if (!peer?.targetDeviceId || !peer.relationId || !targetRevision || !relationRevision
-    || targetRevision.value < 1n || relationRevision.value < 0n || peer.routeGeneration < 1n) return undefined;
-  return JSON.stringify([
-    peer.targetDeviceId, peer.relationId,
-    targetRevision.value.toString(10), targetRevision.etag,
-    relationRevision.value.toString(10), relationRevision.etag,
-    peer.routeGeneration.toString(10)
-  ]);
-}
-
 function assertRemoteDesktopPeer(expected: DevicePeerRouteIdentity, actual: DevicePeerRouteIdentity | undefined): void {
   const expectedKey = remoteDesktopPeerKey(expected);
   if (expectedKey === undefined || remoteDesktopPeerKey(actual) !== expectedKey) {
@@ -2080,14 +2068,17 @@ export const mobileNetwork: MobileNetwork = {
     if (!response.permissions) throw new Error("The Joko node returned no Remote Desktop permissions.");
     return response.permissions;
   },
-  async startRemoteDesktop(credential, peer, displayId, mode, signal, control) {
+  async startRemoteDesktop(credential, peer, displayId, mode, signal, control, inputHandoffRequestId) {
     const response = await createClient(RemoteDesktopService, credentialTransport(credential))
-      .startRemoteDesktop({ peer, displayId, mode, control: control === true }, options(signal));
+      .startRemoteDesktop({ peer, displayId, mode, control: control === true, inputHandoffRequestId }, options(signal));
     assertRemoteDesktopPeer(peer, response.peer);
-    if (!response.lease?.leaseId || response.lease.display?.displayId !== displayId) {
+    const lease = response.lease;
+    if (!lease?.leaseId || !lease.display?.displayId || lease.inputHandoffRequestId !== inputHandoffRequestId
+      || (inputHandoffRequestId === undefined ? lease.window !== undefined || lease.display.displayId !== displayId
+        : !inputHandoffRequestId || !lease.window?.app || ![lease.display.width, lease.display.height].every(size => size > 0 && size <= 32_768))) {
       throw new Error("The Joko node returned an invalid Remote Desktop lease.");
     }
-    return response.lease;
+    return lease;
   },
   async heartbeatRemoteDesktop(credential, peer, leaseId, signal) {
     const response = await createClient(RemoteDesktopService, credentialTransport(credential))
