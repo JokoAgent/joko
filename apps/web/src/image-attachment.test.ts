@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
+import { create } from "@bufbuild/protobuf";
+import type { Transport } from "@connectrpc/connect";
+import { GetSnapshotResponseSchema } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentDraft } from "./model.js";
 import { editImageAttachment, materializeImageAttachment } from "./image-attachment.js";
+import { createOrchestratorGateway } from "./gateway.js";
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 const strokes = [{ points: [{ x: 0.25, y: 0.5 }, { x: 0.75, y: 0.6 }] }];
@@ -42,6 +46,40 @@ describe("editable image drafts", () => {
     }
     expect(target.createUrl).not.toHaveBeenCalled();
     expect(target.encode).not.toHaveBeenCalled();
+  });
+
+  it.each(["send", "screenshot", "review"])("blocks every sibling upload when a later crop fails during %s", async mode => {
+    const calls: string[] = [];
+    const transport = {
+      unary: async (method: { localName: string; parent: unknown }) => {
+        calls.push(method.localName);
+        if (method.localName !== "getSnapshot") throw new Error("Unexpected RPC");
+        return { stream: false, service: method.parent, method, header: new Headers(), trailer: new Headers(),
+          message: create(GetSnapshotResponseSchema, { snapshot: { generation: 1n } }) };
+      },
+      stream: () => new Promise<never>(() => {})
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway({ id: "original", deviceId: "device", name: "Browser",
+      origin: "https://orchestrator.example", serverId: "server" }, "secret", {}, () => transport);
+    await gateway.connect();
+    try {
+      const file = new File(["private"], "first.txt", { type: "text/plain" });
+      const read = vi.fn(async () => new ArrayBuffer(7));
+      Object.defineProperty(file, "arrayBuffer", { value: read });
+      const first: AttachmentDraft = { id: "first", kind: "file", file };
+      const last: AttachmentDraft = { id: "second", kind: "image", file: new File(["photo"], "last.png", { type: "image/png" }),
+        annotationStrokes: [{ kind: "crop", points: [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }] }] };
+      const sending = mode === "review" ? gateway.startReview("task", "Check screenshots", [first, last])
+        : gateway.send("task", { text: "Check screenshots", mentions: [], deliveryMode: "prompt",
+          attachments: mode === "send" ? [first, last] : [first],
+          browserComments: mode === "send" ? [] : [{ id: "page", markerNumber: 1, pageUrl: "https://example.test/",
+            target: { kind: "element", point: { x: 3, y: 7 }, viewport: { width: 900, height: 600 } },
+            comment: "Here", screenshot: last }] }, { expectedGeneration: 1n });
+      await expect(sending).rejects.toThrow("annotations are invalid");
+      expect(read).not.toHaveBeenCalled();
+      expect(calls).not.toContain("beginBlobUpload");
+      expect(calls).not.toContain("submitOperation");
+    } finally { gateway.disconnect(); }
   });
 
   it.each(["read", "decode", "dimensions", "canvas", "encode", "full frame"] as const)(

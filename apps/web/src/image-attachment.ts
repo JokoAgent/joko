@@ -19,8 +19,21 @@ export async function materializeImageAttachment(attachment: AttachmentDraft, si
   return (await renderImageInput(attachment, signal, ownerDocument)).file;
 }
 
+/** Snapshot membership before the first await. Finish every burn before the
+ * first upload, releasing each decoded canvas before starting the next one. */
+export async function renderAttachmentBatch(attachments: readonly AttachmentDraft[], signal: AbortSignal) {
+  const prepared = [];
+  for (const attachment of [...attachments]) {
+    const { kind, file: original } = attachment;
+    const result = await renderImageInput(attachment, signal);
+    prepared.push({ kind, displayName: original.name, ...result });
+  }
+  signal.throwIfAborted();
+  return prepared;
+}
+
 /** Burn only the captured send input. The editable draft and original bytes stay intact. */
-export async function renderImageInput(attachment: AttachmentDraft, signal: AbortSignal, ownerDocument?: Document):
+async function renderImageInput(attachment: AttachmentDraft, signal: AbortSignal, ownerDocument?: Document):
 Promise<{ file: File; annotation?: MarkedImage }> {
   signal.throwIfAborted();
   if (attachment.kind !== "image" || !attachment.annotationStrokes?.length) return { file: attachment.file };

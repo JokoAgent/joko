@@ -6,7 +6,7 @@ import { acceptsPluginSetting, readPluginSettingSnapshot, toPluginSetting } from
 import { fromAuxiliaryTextRef, toAuxiliaryTextRef } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
+import { renderAttachmentBatch } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, taskInboxPolicy, retainedInboxCompletion, inboxCompletionView, sameInboxCompletion, type InboxCompletionView, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
@@ -2916,12 +2916,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("The task input has invalid whole-message reference occurrences.");
     }
     if (text.length > 0) parts.push({ content: { case: "text", value: text } });
-    for (const attachment of draft.attachments) {
-      const { file, annotation } = await renderImageInput(attachment, scope.signal);
+    const attachmentCount = draft.attachments.length;
+    const rendered = await renderAttachmentBatch([...draft.attachments, ...browserComments.map(item => item.screenshot)], scope.signal);
+    for (const { kind, displayName, file, annotation } of rendered.slice(0, attachmentCount)) {
       const blob = await this.uploadAttachment(file, scope);
       scope.signal.throwIfAborted();
-      parts.push(attachment.kind === "image"
-        ? { content: { case: "image", value: { blob, altText: attachment.file.name, ...(annotation ? { annotation } : {}) } } }
+      parts.push(kind === "image"
+        ? { content: { case: "image", value: { blob, altText: displayName, ...(annotation ? { annotation } : {}) } } }
         : { content: { case: "file", value: blob } });
     }
     for (const mention of mentions) {
@@ -2964,11 +2965,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         } } });
       }
     }
-    for (const item of browserComments) {
-      const { file, annotation } = await renderImageInput(item.screenshot, scope.signal);
+    for (const { displayName, file, annotation } of rendered.slice(attachmentCount)) {
       const blob = await this.uploadAttachment(file, scope);
       scope.signal.throwIfAborted();
-      parts.push({ content: { case: "image", value: { blob, altText: item.screenshot.file.name, ...(annotation ? { annotation } : {}) } } });
+      parts.push({ content: { case: "image", value: { blob, altText: displayName, ...(annotation ? { annotation } : {}) } } });
     }
     if (parts.length === 0) throw new GatewayError("A task input cannot be empty.");
     const payload: MutationPayload = {
@@ -3161,11 +3161,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope();
     // Snapshot this invocation before the first await. A later edit or file
     // picker action must never change what the accepted /review inspects.
-    const sourceAttachments = [...attachments];
+    const sourceAttachments = await renderAttachmentBatch(attachments, scope.signal);
     const uploaded = await Promise.all(sourceAttachments.map(async (attachment) => ({
       kind: attachment.kind === "image" ? ReviewAttachmentKind.IMAGE : ReviewAttachmentKind.FILE,
-      displayName: attachment.file.name,
-      blob: await this.uploadAttachment(await materializeImageAttachment(attachment, scope.signal), scope)
+      displayName: attachment.displayName,
+      blob: await this.uploadAttachment(attachment.file, scope)
     })));
     scope.signal.throwIfAborted();
     const operation = await this.submit({
@@ -6039,11 +6039,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       }
       const parts = [...input.parts.filter(part => !isQueueAttachmentPart(part)),
         ...attachments.retainedIndices.map(index => acceptedParts[index]!)];
-      for (const attachment of attachments.added) {
-        const { file, annotation } = await renderImageInput(attachment, scope.signal);
+      for (const { kind, displayName, file, annotation } of await renderAttachmentBatch(attachments.added, scope.signal)) {
         const blob = await this.uploadAttachment(file, scope);
-        parts.push(create(InputPartSchema, attachment.kind === "image"
-          ? { content: { case: "image", value: { blob, altText: attachment.file.name, ...(annotation ? { annotation } : {}) } } }
+        parts.push(create(InputPartSchema, kind === "image"
+          ? { content: { case: "image", value: { blob, altText: displayName, ...(annotation ? { annotation } : {}) } } }
           : { content: { case: "file", value: blob } }));
       }
       input = { ...input, parts };
