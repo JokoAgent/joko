@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import Darwin
 import Foundation
 
@@ -16,6 +17,9 @@ struct RemoteKeyboardModifiers {
     return capsLock
   }
 
+  // Temporary forwarding changes the latch only, never the physical down edge.
+  mutating func setTextCapsLock(_ active: Bool) { capsLock = active }
+
   // CGEvent consumers can distinguish the side via the device-dependent bits.
   private static let modifiers: [(CGKeyCode, CGEventFlags, UInt64)] = [
     (55, .maskCommand, 0x08), (54, .maskCommand, 0x10),
@@ -23,6 +27,7 @@ struct RemoteKeyboardModifiers {
     (58, .maskAlternate, 0x20), (61, .maskAlternate, 0x40),
     (59, .maskControl, 0x01), (62, .maskControl, 0x2000)
   ]
+  static let modifierKeys = Set(modifiers.map { $0.0 })
 
   func flags(_ keys: Set<CGKeyCode>, metadata: CGEventFlags = []) -> CGEventFlags {
     var raw = metadata.rawValue & ~CGEventFlags.maskAlphaShift.rawValue
@@ -34,6 +39,84 @@ struct RemoteKeyboardModifiers {
     }
     if capsLock { raw |= CGEventFlags.maskAlphaShift.rawValue }
     return CGEventFlags(rawValue: raw)
+  }
+}
+
+// Screen Sharing forwards hardware keys and ignores Unicode event payloads.
+// Resolve the entire string before releasing any held key. Translating one
+// character at a time during delivery could leave a partial command behind.
+enum RemoteTextSequence {
+  struct Stroke {
+    let key: CGKeyCode
+    let modifiers: Set<CGKeyCode>
+  }
+  enum Action: Equatable {
+    case key(CGKeyCode, Bool)
+    case caps(Bool)
+  }
+
+  static func currentLayout() -> [Character: Stroke]? {
+    CFRunLoopRunInMode(.defaultMode, 0, false)
+    guard let input = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+      let raw = TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+    let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+    let keyboardType = UInt32(LMGetKbdType())
+    var strokes: [Character: Stroke] = [
+      "\t": Stroke(key: 48, modifiers: []), "\n": Stroke(key: 36, modifiers: []),
+      "\r": Stroke(key: 36, modifiers: []), "\r\n": Stroke(key: 36, modifiers: [])
+    ]
+    let combinations: [(Int, Set<CGKeyCode>)] = [
+      (0, []), (shiftKey, [56]), (optionKey, [58]), (shiftKey | optionKey, [56, 58])
+    ]
+    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+      guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+      for (flags, modifiers) in combinations {
+        for code in CGKeyCode(0)...50 where code != 36 && code != 48 {
+          var state: UInt32 = 0
+          var length = 0
+          var buffer = [UniChar](repeating: 0, count: 8)
+          let result = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), UInt32(flags >> 8),
+            keyboardType, 0, &state, 8, &length, &buffer)
+          guard result == noErr, state == 0, length > 0 else { continue }
+          let value = String(decoding: buffer.prefix(length), as: UTF16.self)
+          guard value.count == 1, let character = value.first, strokes[character] == nil,
+            value.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
+          strokes[character] = Stroke(key: code, modifiers: modifiers)
+        }
+      }
+    }
+    return strokes
+  }
+
+  static func plan(_ text: String, layout: [Character: Stroke], held: Set<CGKeyCode>,
+                   capsLock: Bool, budget: inout Int) -> [Action]? {
+    guard !text.isEmpty, text.count <= budget / 2 else { return nil }
+    let modifiers = held.intersection(RemoteKeyboardModifiers.modifierKeys).sorted()
+    var actions = modifiers.map { Action.key($0, false) }
+    if capsLock { actions.append(.caps(false)) }
+    var latched = Set<CGKeyCode>()
+    for character in text {
+      guard let stroke = layout[character], !held.contains(stroke.key) else { return nil }
+      for key in latched.subtracting(stroke.modifiers).sorted() { actions.append(.key(key, false)) }
+      for key in stroke.modifiers.subtracting(latched).sorted() { actions.append(.key(key, true)) }
+      latched = stroke.modifiers
+      actions.append(.key(stroke.key, true))
+      actions.append(.key(stroke.key, false))
+    }
+    for key in latched.sorted() { actions.append(.key(key, false)) }
+    if capsLock { actions.append(.caps(true)) }
+    actions += modifiers.map { Action.key($0, true) }
+    guard actions.count <= budget else { return nil }
+    budget -= actions.count
+    return actions
+  }
+
+  static func deliver(_ actions: [Action], current: () -> Bool, send: (Action) -> Void) -> Bool {
+    for action in actions {
+      guard current() else { return false }
+      send(action)
+    }
+    return true
   }
 }
 

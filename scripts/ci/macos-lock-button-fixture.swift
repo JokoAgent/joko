@@ -34,5 +34,36 @@ struct ConsoleLockButtonFixture {
     precondition(left.rawValue & 0x207f == 0x002b)
     precondition(keyboard.flags([], metadata: left).isEmpty)
     print("Remote left and right modifier flags, stale metadata and Caps Lock edges verified.")
+    let layout: [Character: RemoteTextSequence.Stroke] = [
+      "a": .init(key: 0, modifiers: []), "A": .init(key: 0, modifiers: [56]),
+      "å": .init(key: 0, modifiers: [58]), "\r\n": .init(key: 36, modifiers: [])
+    ]
+    var budget = 18
+    let plan = RemoteTextSequence.plan("AAå\r\n", layout: layout, held: [54, 60], capsLock: true, budget: &budget)
+    let expected: [RemoteTextSequence.Action] = [
+      .key(54, false), .key(60, false), .caps(false), .key(56, true),
+      .key(0, true), .key(0, false), .key(0, true), .key(0, false),
+      .key(56, false), .key(58, true), .key(0, true), .key(0, false),
+      .key(58, false), .key(36, true), .key(36, false), .caps(true), .key(54, true), .key(60, true)
+    ]
+    precondition(plan == expected && budget == 0)
+    precondition(RemoteTextSequence.plan("a", layout: layout, held: [], capsLock: false, budget: &budget) == nil)
+    budget = 500
+    precondition(RemoteTextSequence.plan("a☃", layout: layout, held: [], capsLock: false, budget: &budget) == nil)
+    precondition(RemoteTextSequence.plan("a", layout: layout, held: [0], capsLock: false, budget: &budget) == nil)
+    let full = String(repeating: "a", count: 250)
+    precondition(RemoteTextSequence.plan(full, layout: layout, held: [], capsLock: true, budget: &budget) == nil)
+    precondition(budget == 500)
+    precondition(RemoteTextSequence.plan(full, layout: layout, held: [], capsLock: false, budget: &budget)?.count == 500)
+    precondition(budget == 0)
+    var sent: [RemoteTextSequence.Action] = []
+    let completed = RemoteTextSequence.deliver(expected, current: { sent.count < 4 }, send: { sent.append($0) })
+    precondition(!completed && sent == Array(expected.prefix(4)))
+    precondition(keyboard.updateCapsLock(true) == true)
+    keyboard.setTextCapsLock(false)
+    precondition(!keyboard.flags([]).contains(.maskAlphaShift))
+    keyboard.setTextCapsLock(true)
+    precondition(keyboard.updateCapsLock(true) == nil && keyboard.flags([]).contains(.maskAlphaShift))
+    print("Screen Sharing physical text, complete batch budget, modifier restoration and focus retirement verified.")
   }
 }

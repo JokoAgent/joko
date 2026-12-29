@@ -1226,6 +1226,10 @@ func key(_ code: CGKeyCode, _ down: Bool) {
     guard let active = remoteModifiers.updateCapsLock(down) else { return }
     pressed = active
   } else { pressed = down }
+  postKey(code, pressed)
+}
+
+func postKey(_ code: CGKeyCode, _ pressed: Bool) {
   guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: pressed) else { return }
   let nativeFlags = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: pressed)?.flags ?? []
   event.flags = remoteModifiers.flags(keys, metadata: nativeFlags)
@@ -1328,13 +1332,36 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
   }
 }
 
-func apply(_ event: [String: Any]) {
+func apply(_ event: [String: Any], textBudget: inout Int) {
   if let c = confine, event["kind"] as? String != "release" {
     guard let allowed = confined(event, c) else { return }
-    applyEvent(allowed)
-  } else { applyEvent(event) }
+    applyEvent(allowed, textBudget: &textBudget)
+  } else { applyEvent(event, textBudget: &textBudget) }
 }
-func applyEvent(_ event: [String: Any]) {
+
+func forwardScreenSharingText(_ text: String, target: pid_t, budget: inout Int) {
+  guard let layout = RemoteTextSequence.currentLayout(),
+    let actions = RemoteTextSequence.plan(text, layout: layout, held: keys,
+      capsLock: remoteModifiers.capsLock, budget: &budget) else { releaseAll(); exit(2) }
+  let delivered = RemoteTextSequence.deliver(actions, current: {
+    // Main waits for "ok" before its next batch. During a long send, readable
+    // input therefore signals release or retirement of the original lease.
+    var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    guard poll(&descriptor, 1, 0) == 0, inputCaller.code() != nil, unlockedSession(), AXIsProcessTrusted() else { return false }
+    if let window = confine { return window.pid == target && confineFocusedWindow(window) }
+    return confineFocusedPid() == target
+  }, send: { action in
+    switch action {
+    case let .key(code, down): key(code, down)
+    case let .caps(active):
+      remoteModifiers.setTextCapsLock(active)
+      postKey(57, active)
+    }
+  })
+  if !delivered { releaseAll(); exit(77) }
+}
+
+func applyEvent(_ event: [String: Any], textBudget: inout Int) {
   guard let kind = event["kind"] as? String else { return }
   if kind == "release" { releaseAll(); return }
   if kind == "move" || kind == "button" {
@@ -1361,8 +1388,14 @@ func applyEvent(_ event: [String: Any]) {
     CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
       wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
   } else if kind == "text", let text = event["text"] as? String {
+    if let pid = confine?.pid ?? confineFocusedPid(),
+      NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.ScreenSharing" {
+      forwardScreenSharingText(text, target: pid, budget: &textBudget)
+      return
+    }
     for character in text.prefix(4_096) {
       guard unlockedSession() else { releaseAll(); exit(77) }
+      if let window = confine, !confineFocusedWindow(window) { releaseAll(); exit(77) }
       var units = Array(String(character).utf16)
       for down in [true, false] {
         let unicode = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
@@ -1398,9 +1431,10 @@ while let line = readLine() {
     let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
     events.count <= 64 else { break }
   lock.lock(); lastSeen = Date()
+  var textBudget = 500
   for event in events {
     guard unlockedSession() else { releaseAll(); exit(77) }
-    apply(event)
+    apply(event, textBudget: &textBudget)
   }
   lock.unlock()
   print("ok"); fflush(stdout)
