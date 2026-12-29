@@ -1,10 +1,14 @@
 interface Anchor {
   id: string;
   expires: number;
-  corrections: number;
   animated: boolean;
   correct(offset: number): void;
+  newer?: (truncated: boolean) => boolean;
+  sample?: { target: number; offset: number | undefined; unchanged: number; ready: number };
 }
+
+const TOLERANCE = 2;
+const MAX_SEEK_MS = 10_000;
 
 /** Coordinates are relative to the list, which already excludes the header, composer and keyboard. */
 export class MobileMessageFocus {
@@ -46,7 +50,7 @@ export class MobileMessageFocus {
     return Math.max(0, Math.min(top - this.lead, this.#content - this.#viewport));
   }
 
-  start(key: string, id: string, correct: Anchor["correct"]) {
+  start(key: string, id: string, correct: Anchor["correct"], newer?: Anchor["newer"]) {
     this.cancel();
     if (this.interrupted(key)) return;
     this.#interrupted = undefined;
@@ -54,7 +58,8 @@ export class MobileMessageFocus {
     // Initial, far and unmeasured jumps must not animate across a virtualized history.
     const animated = !this.reducedMotion && this.#offset !== undefined && target !== undefined
       && Math.abs(target - this.#offset) <= 1.5 * this.#viewport;
-    this.#anchor = { id, correct, animated, expires: Date.now() + 1800, corrections: 0 };
+    this.#anchor = { id, correct, animated, expires: Date.now() + MAX_SEEK_MS, ...(newer && { newer }) };
+    this.#reconcile();
     return { animated, viewPosition: 0, viewOffset: this.lead };
   }
 
@@ -72,16 +77,30 @@ export class MobileMessageFocus {
   }
 
   #reconcile() {
-    if (!this.#anchor || this.#anchor.animated || this.#frame !== undefined) return;
+    if (!this.#anchor || this.#frame !== undefined) return;
     this.#frame = requestAnimationFrame(() => {
       this.#frame = undefined;
       const anchor = this.#anchor;
       if (!anchor) return;
-      if (Date.now() > anchor.expires || anchor.corrections >= 20) { this.cancel(); return; }
+      if (Date.now() >= anchor.expires) { this.cancel(); return; }
+      this.#reconcile();
       const target = this.#target(anchor.id);
-      if (target === undefined || this.#offset !== undefined && Math.abs(target - this.#offset) <= 2) return;
-      anchor.corrections++;
-      anchor.correct(target);
+      if (target === undefined) { delete anchor.sample; return; }
+      const offset = this.#offset, previous = anchor.sample;
+      const unchanged = previous && Math.abs(previous.target - target) <= TOLERANCE
+        && (previous.offset === offset || previous.offset !== undefined && offset !== undefined
+          && Math.abs(previous.offset - offset) <= TOLERANCE) ? previous.unchanged + 1 : 0;
+      anchor.sample = { target, offset, unchanged, ready: 0 };
+      // Native movement can end without a momentum event. Leave an active
+      // animation alone until it stops moving, even while the list reflows.
+      if (anchor.animated && unchanged < 30) return;
+      anchor.animated = false;
+      const aligned = offset !== undefined && Math.abs(target - offset) <= TOLERANCE;
+      const waiting = anchor.newer?.(this.cells.get(anchor.id)! - this.lead > target + TOLERANCE);
+      if (this.#anchor !== anchor) return;
+      if (!waiting && previous && unchanged) anchor.sample.ready = previous.ready + 1;
+      if (anchor.sample.ready >= (aligned ? 30 : 60)) { this.cancel(); return; }
+      if (!aligned && unchanged % 8 === 0) anchor.correct(target);
     });
   }
 }

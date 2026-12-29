@@ -5440,6 +5440,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const draftIdentityRef = useRef<MobileComposerDraftIdentity | undefined>(initialDraftIdentity);
   const taskMountedRef = useRef(true);
   const newerHistoryRef = useRef<AbortController | undefined>(undefined);
+  const focusPage = useRef<{ edge: string; load(): void } | undefined>(undefined);
   const copyGenerationRef = useRef(0);
   const copyInFlightRef = useRef(false);
   const timelineListRef = useRef<FlatList<MobileWorkItem<TimelineRow>>>(null);
@@ -5988,6 +5989,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       if (status !== "active") interruptFocus();
     });
     let sought = false;
+    let requestedEdge: string | undefined;
     const frame = requestAnimationFrame(() => {
       const list = timelineListRef.current;
       if (!list || !taskMountedRef.current || AppState.currentState !== "active" || focusLayout.interrupted(messageFocusKey)
@@ -5998,6 +6000,17 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         : focusLayout.start(messageFocusKey, focusedRowId, offset => {
           if (taskMountedRef.current && list === timelineListRef.current && AppState.currentState === "active"
             && client.taskHeaderSourceKey() === headerSourceKey) list.scrollToOffset({ offset, animated: false });
+        }, truncated => {
+          if (!focusPage.current && !newerHistoryRef.current) return false;
+          if (!taskMountedRef.current || list !== timelineListRef.current || AppState.currentState !== "active"
+            || client.taskHeaderSourceKey() !== headerSourceKey) return false;
+          const page = focusPage.current;
+          if (newerHistoryRef.current || client.state.historyBusy) return true;
+          if (truncated && page && page.edge !== requestedEdge && page.edge === client.state.window?.at(-1)?.eventId) {
+            requestedEdge = page.edge;
+            page.load();
+          }
+          return !!newerHistoryRef.current;
         });
       if (!position) return;
       list.scrollToIndex({ index: messageFocusIndex, ...position });
@@ -6299,6 +6312,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       if (newerHistoryRef.current === request) newerHistoryRef.current = undefined;
     });
   };
+  useLayoutEffect(() => {
+    const edge = canLoadNewerHistory && state.status === "connected" && state.window?.at(-1)?.eventId;
+    focusPage.current = edge ? { edge, load: loadTimelineNewer } : undefined;
+  });
   const initialTailAvailable = state.status === "connected" && state.detail !== undefined && state.taskSource?.kind !== "joined" && !useReadingPosition
     && state.window === undefined && !state.historyBusy && !conversationShare.active && partnerIdentity.ready && !partnerIdentity.partner
     && headerRole.role === "ordinary" && headerSourceKey !== undefined && displayRows.length > 0;

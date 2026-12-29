@@ -1405,6 +1405,7 @@ it("anchors a measured message focus near the top and bounds animation and reflo
   vi.advanceTimersToNextFrame();
   expect(focus.lead).toBe(48);
   expect(correct).toHaveBeenLastCalledWith(590);
+  focus.scroll(590, 800, 1_390);
   vi.advanceTimersByTime(1_801);
   focus.measure("a", 420, 50);
   vi.advanceTimersToNextFrame();
@@ -1417,7 +1418,7 @@ it("anchors a measured message focus near the top and bounds animation and reflo
   expect(correct).toHaveBeenCalledTimes(2);
 });
 
-it("limits measured message focus correction to twenty frames, including after native animation settles", () => {
+it("keeps measured message focus across prolonged reflow, then releases after thirty aligned frames", () => {
   vi.useFakeTimers();
   const focus = new MobileMessageFocus(), correct = vi.fn();
   focus.reducedMotion = false;
@@ -1425,16 +1426,64 @@ it("limits measured message focus correction to twenty frames, including after n
   focus.measure("a", 532, 50);
   expect(focus.start("near", "a", correct)?.animated).toBe(true);
   focus.scroll(500, 400, 4_000);
-  for (let frame = 1; frame <= 21; frame++) {
+  for (let frame = 1; frame <= 124; frame++) {
     focus.measure("a", 532 + frame * 10, 50);
     vi.advanceTimersToNextFrame();
   }
-  expect(correct).toHaveBeenCalledTimes(20);
-  expect(correct).toHaveBeenLastCalledWith(700);
+  expect(correct).toHaveBeenCalledTimes(124);
+  expect(correct).toHaveBeenLastCalledWith(1740);
+  focus.scroll(1740, 400, 4_000);
+  for (let frame = 0; frame <= 30; frame++) vi.advanceTimersToNextFrame();
+  focus.measure("a", 1872, 60);
+  vi.advanceTimersToNextFrame();
+  expect(correct).toHaveBeenCalledTimes(124);
   expect(focus.start("next", "a", correct)?.animated).toBe(true);
   focus.settled();
   vi.advanceTimersToNextFrame();
-  expect(correct).toHaveBeenLastCalledWith(710);
+  expect(correct).toHaveBeenLastCalledWith(1840);
+  focus.cancel();
+});
+
+it("retries a rejected measured message focus every eight unchanged frames and releases at sixty", () => {
+  vi.useFakeTimers();
+  const focus = new MobileMessageFocus(), correct = vi.fn();
+  focus.scroll(0, 400, 4_000);
+  focus.measure("a", 532, 50);
+  focus.start("first", "a", correct);
+  for (let frame = 0; frame <= 60; frame++) {
+    vi.advanceTimersToNextFrame();
+    expect(correct).toHaveBeenCalledTimes(1 + Math.floor(frame / 8));
+  }
+  focus.measure("a", 602, 50);
+  vi.advanceTimersToNextFrame();
+  expect(correct).toHaveBeenCalledTimes(8);
+});
+
+it("waits for new history under measured message focus and stops all correction after ten seconds", () => {
+  vi.useFakeTimers();
+  const focus = new MobileMessageFocus(), correct = vi.fn();
+  focus.scroll(0, 400, 600);
+  focus.measure("a", 532, 50);
+  let loading = true;
+  const load = vi.fn(() => loading);
+  focus.start("first", "a", correct, load);
+  vi.advanceTimersToNextFrame();
+  expect(load).toHaveBeenCalledWith(true);
+  expect(correct).toHaveBeenLastCalledWith(200);
+  focus.scroll(200, 400, 600);
+  vi.advanceTimersByTime(2_500);
+  loading = false;
+  focus.content(1_200);
+  vi.advanceTimersToNextFrame();
+  expect(load).toHaveBeenLastCalledWith(false);
+  expect(correct).toHaveBeenLastCalledWith(500);
+  loading = true;
+  focus.content(700);
+  vi.advanceTimersByTime(7_500);
+  correct.mockClear();
+  focus.measure("a", 300, 50);
+  vi.advanceTimersToNextFrame();
+  expect(correct).not.toHaveBeenCalled();
 });
 
 it.each(["drag", "background", "return to foreground", "replace", "retry"] as const)("keeps a measured message focus retry on its original task until %s", async reason => {
@@ -1561,6 +1610,34 @@ it("loads earlier history on an upward drag near the top and keeps native prepen
   expect(timelineList!.maintainVisibleContentPosition).toBeUndefined();
   await act(async () => timelineList!.onScrollBeginDrag!(timelineScrollSample(0, 1_900)));
   expect(loadEarlier).toHaveBeenCalledTimes(2);
+});
+
+it("requests each clipped page once under measured message focus and stops fetching after a drag", async () => {
+  const anchor = taskUserInput("linked", "linked-operation", 4n, "Linked old message");
+  const middle = taskUserInput("middle", "middle-operation", 10n, "Middle reply");
+  const latest = taskUserInput("latest", "latest-operation", 30n, "Latest message");
+  const detail = create(SnapshotSchema, { ...state.detail!, timeline: [latest] });
+  renderedState = { ...state, detail, window: [anchor], windowHasNewer: true, historyEnd: false };
+  const target = { requestId: 1, sessionId: session.sessionId, messageId: anchor.eventId, messageEventId: anchor.eventId };
+  vi.useFakeTimers();
+  const start = vi.spyOn(MobileMessageFocus.prototype, "start");
+  try {
+    await act(async () => root.render(taskScreen(target)));
+    await act(async () => vi.advanceTimersByTimeAsync(30));
+    const layout = start.mock.contexts[0];
+    if (!(layout instanceof MobileMessageFocus)) throw new Error("Missing mounted task focus.");
+    await act(async () => timelineList!.onScroll!(timelineScrollSample(0, 600)));
+    layout.measure(anchor.eventId, 500, 60);
+    await act(async () => vi.advanceTimersByTimeAsync(160));
+    expect(loadNewer).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    expect(scrollTimelineToOffset).toHaveBeenCalledWith({ offset: 200, animated: false });
+    await act(async () => timelineList!.onScrollBeginDrag!());
+    renderedState = { ...renderedState, window: [anchor, middle] };
+    await act(async () => root.render(taskScreen(target)));
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(loadNewer).toHaveBeenCalledTimes(1);
+    expect(returnToLatest).not.toHaveBeenCalled();
+  } finally { start.mockRestore(); }
 });
 
 it("reads newer history at the end of a linked window without returning to latest", async () => {
