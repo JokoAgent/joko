@@ -25,8 +25,7 @@ export function validNewTask(task: TaskControlPeerNewTask) {
     && (selection.case === "direct" ? validDirect(selection.value)
       : selection.case === "groupId" ? usableModelKey(selection.value) : true)
     && (task.effort === undefined || MODEL_REASONING_EFFORTS.some(level => level === task.effort))
-    && (speed.case !== "ultrafast" || speed.value)
-    && (selection.case !== "groupId" || speed.case === undefined && task.effort === undefined);
+    && (speed.case !== "ultrafast" || speed.value);
 }
 
 export function validModelQuery(input: TaskControlPeerModelQuery) {

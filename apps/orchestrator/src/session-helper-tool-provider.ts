@@ -53,6 +53,7 @@ import { HELPER_PROVIDER_TOOLS, type SessionHelperProviderAccess } from "./sessi
 import { isProviderSettingsRead } from "./session-helper-provider-settings.js";
 import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
+import { boundTaskModelGroupId } from "./task-model-groups.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { isCollaborationWorkerSession, WORKER_QUESTION_DENIAL } from "./paired-worker-binding.js";
@@ -961,7 +962,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       provider_device_id: { ...MODEL_LOCATION.provider_device_id,
         description: "Local creation inherits the original model computer. Set only this field to keep the engine and model on another authorized source. For remote creation use the task computer's local source." },
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
-      model_group: { type: "string", minLength: 1, maxLength: 256 },
+      model_group: { type: "string", minLength: 1, maxLength: 256,
+        description: "Use a saved route instead of direct model fields. You may set effort and fast. A local task inherits the original group when no route is specified." },
       target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
       idempotency_key: { type: "string", minLength: 1, maxLength: 160,
         description: "Reuse the same key to retry creation of the same task on this computer or another computer. Existing tasks ignore the key. After CREATED_NOT_DELIVERED or DELIVERY_UNKNOWN, inspect the original task and queue before sending again." },
@@ -4972,8 +4974,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     if (projectPath === null && useWorktree) throw new SessionHelperError("INVALID_ARGS", "Choose a project for a worktree.");
     let providerId = optionalText(input["provider_id"], "provider_id", 256);
-    const modelGroup = optionalText(input["model_group"], "model_group", 256);
-    if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
+    const directRoute = ["agent_kind", "provider_id", "model", "provider_device_id"].some(key => input[key] !== undefined);
+    const inheritedGroup = !directRoute && !targetSessionId && input["model_group"] === undefined && (!location || location.device === "local")
+      ? boundTaskModelGroupId(this.#store, caller.id, caller) : undefined;
+    const modelGroup = optionalText(input["model_group"], "model_group", 256) ?? inheritedGroup;
+    if (modelGroup && directRoute) {
       throw new SessionHelperError("INVALID_ARGS", "Choose either a model group or a direct model configuration.");
     }
     if (location && location.device !== "local" && targetSessionId === undefined) {
@@ -5166,6 +5171,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         : providerId === select.provider_id && modelId === select.model && selectedBackend === select.agent_kind
           && select.provider_device_id === computer);
       if (!choice || !catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the available creation choices and select an enabled source.");
+      if (modelGroup && (effort !== undefined || fastMode) && !catalog.groups?.get(modelGroup)?.routes.length) {
+        throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "No selectable group model is available for this setting.");
+      }
       if (paired) {
         explicitModelSourceKey = catalog.paired?.sources.get(selectedBackend)?.key;
         if (!explicitModelSourceKey || catalog.paired?.deviceId !== computer) {
@@ -5182,6 +5190,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         assistant?.assertCurrent();
         owner?.assertCurrent();
         const latest = this.#requireCaller(context);
+        if (inheritedGroup && boundTaskModelGroupId(this.#store, caller.id, latest) !== inheritedGroup) {
+          throw new SessionHelperError("PRECONDITION_FAILED", "The original model group binding changed.");
+        }
         if (host !== this.#host() || latest.permissionMode !== caller.permissionMode || latest.planMode !== caller.planMode
           || !this.#canSelectModels(latest, context) || this.#store.getTarget(target.id).revision !== ownerRevision) {
           throw new SessionHelperError("PERMISSION_DENIED", "The original task or project changed while selecting its model.");

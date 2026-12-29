@@ -58,7 +58,7 @@ export function reviewPeerCreation(store: OperationalStore, services: PeerCreati
     const savedModelGroupId = task.selection.value;
     if (!catalog.choices.some(({ select }) => "model_group" in select && select.model_group === savedModelGroupId)) throw unavailable();
     assertModel = catalog.captureGroup?.(savedModelGroupId);
-    model = { savedModelGroupId, fastMode: false };
+    model = { savedModelGroupId, effort: task.effort, fastMode: task.speed.case === "ultrafast" ? "ultrafast" : task.speed.value ?? false };
   } else {
     const defaults = task.selection.case === undefined ? services.facts?.defaultModel() : undefined;
     const route = task.selection.case === "direct" ? task.selection.value : defaults;
@@ -130,7 +130,8 @@ export function reviewPeerCreation(store: OperationalStore, services: PeerCreati
       const session = store.getSession(sessionId).descriptor;
       if (created.replayed || created.value.sessionId !== sessionId || session.targetId !== targetId
         || session.archived || session.deletedAt !== undefined || session.permissionMode !== "ask" || session.planMode
-        || !!session.worktree !== task.useWorktree || model.runtimeBackendId && (session.backendId !== model.runtimeBackendId
+        || !!session.worktree !== task.useWorktree || task.effort !== undefined && session.effort !== task.effort
+        || task.speed.case && session.fastMode !== model.fastMode || model.runtimeBackendId && (session.backendId !== model.runtimeBackendId
           || session.providerId !== model.providerId || session.modelId !== model.modelId)) throw stale();
     };
     check();

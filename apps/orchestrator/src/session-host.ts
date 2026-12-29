@@ -2911,7 +2911,7 @@ export class SessionHost {
     }
     if (input.serviceKind === "session_handoff" && (input.runtimeBackendId !== undefined || input.savedModelGroupId !== undefined)) {
       if (!input.assertServiceScope || input.nativeStart || input.catalogImport || (input.savedModelGroupId !== undefined
-        ? !input.savedModelGroupId || input.providerId || input.modelId || input.runtimeBackendId || input.effort || input.fastMode
+        ? !input.savedModelGroupId || input.providerId || input.modelId || input.runtimeBackendId
         : !input.providerId || !input.modelId || !input.runtimeBackendId)) {
         throw new StoreError("A selected handoff route requires one explicit model source and its original owner.");
       }
@@ -2934,7 +2934,7 @@ export class SessionHost {
       throw new StoreError("Messaging task adoption requires a new task and its exact channel owner.");
     }
     const target = this.#store.getTarget(input.targetId);
-    if (input.workerModelGroup === undefined) {
+    if (input.workerModelGroup === undefined && !(input.serviceKind === "session_handoff" && input.savedModelGroupId)) {
       this.validateFastSelection(
         (input.serviceKind === "session_handoff" || input.explicitModelSourceKey) && input.runtimeBackendId
           ? input.runtimeBackendId : target.descriptor.backendId,
@@ -17474,11 +17474,13 @@ export class SessionHost {
             if (workerGroup && (source.backendId !== registeredTarget.descriptor.backendId
               || workerGroup.hasImages && (!model.supportsImages || backend.capabilities.get("input.image")?.supported !== true)
               || input.effort !== undefined && !model.thinkingLevels.includes(input.effort))) return false;
+            if (handoffGroup && input.effort !== undefined && (!model.thinkingLevels.includes(input.effort)
+              || !backend.capabilities.get("model.effort")?.supported)) return false;
             if (input.permissionMode !== "ask" && !supportsPermissionMode(backend, input.permissionMode)) return false;
             if (input.planMode && backend.capabilities.get("plan_mode")?.supported !== true) return false;
             try {
               this.assertBackendCreationReady(source.backendId, { providerId: source.providerId, modelId: model.modelId,
-                fastMode: workerGroup ? input.fastMode : false });
+                fastMode: workerGroup || handoffGroup ? input.fastMode : false });
               return true;
             } catch (error) {
               if (error instanceof JokoError) return false;
@@ -17499,8 +17501,8 @@ export class SessionHost {
       }
       let routedInput = taskModelAssignment === undefined ? this.resolveNewSessionRoute(target.descriptor.backendId, input) : {
         ...input, providerId: taskModelAssignment.profile.providerId, modelId: taskModelAssignment.profile.modelId,
-        effort: workerGroup && input.effort !== undefined ? input.effort : taskModelAssignment.profile.effort,
-        fastMode: workerGroup ? input.fastMode : taskModelAssignment.profile.fastMode
+        effort: (workerGroup || handoffGroup) && input.effort !== undefined ? input.effort : taskModelAssignment.profile.effort,
+        fastMode: workerGroup || handoffGroup ? input.fastMode : taskModelAssignment.profile.fastMode
       };
       const sessionId = stableId("session", input.operationId);
       const initialProfile = routedInput.providerId && routedInput.modelId ? { backendId: target.descriptor.backendId, providerId: routedInput.providerId,

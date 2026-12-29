@@ -268,7 +268,7 @@ it("fences model pages and new task delivery against another source or an invali
   const task = { nonce, workingDirectory: "/project", selection: { case: "direct" as const, value } };
   const send = () => remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, { task, delivery }));
   await expect(remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, {
-    task: { ...task, selection: { case: "groupId", value: "pool" }, speed: { case: "fastMode", value: true } }, delivery
+    task: { ...task, selection: { case: "groupId", value: "pool" }, speed: { case: "ultrafast", value: false } }, delivery
   }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(3);
   const reply = (providerId: string) => f.response.mockImplementation(original =>
@@ -299,9 +299,23 @@ it("fences model pages and new task delivery against another source or an invali
   await expect(branch()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   checkout("refs/remotes/origin/release", false);
   await expect(branch()).resolves.toMatchObject({ worktreeBaseRef: "refs/remotes/origin/release", worktreeBaseFetched: false });
+  const grouped = () => remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, {
+    task: { ...task, selection: { case: "groupId", value: "pool" }, effort: "medium", speed: { case: "fastMode", value: true } }, delivery
+  }));
+  const groupReceipt = (effort: string, fastMode: boolean) => f.response.mockImplementation(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original,
+      result: { case: "created", value: { admission: { sessionId: "new", backendId: "pi", queueItemId: "item" },
+        providerId: "original", modelId: "selected", effort, speed: { case: "fastMode", value: fastMode } } }
+    })));
+  groupReceipt("high", true);
+  await expect(grouped()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  groupReceipt("medium", false);
+  await expect(grouped()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  groupReceipt("medium", true);
+  await expect(grouped()).resolves.toMatchObject({ effort: "medium", speed: { case: "fastMode", value: true } });
   f.revoke();
   await expect(send()).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
-  expect(f.methods.dispatch).toHaveBeenCalledTimes(9);
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(12);
 });
 
 it("accepts exactly one prepared reply from the original authenticated agent, task, queue and route", async () => {

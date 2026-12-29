@@ -40,6 +40,7 @@ import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
 import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
 import { localHelperModels } from "./session-helper-models.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
@@ -47,14 +48,15 @@ import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
-async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
+async function fixture(taskModels: boolean | "enforceModelAccess" | "groupFast" | "taskFast" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
   extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
   sessionRuntimeRecoveryDelayMs?: (attempt: number) => number, readPluginModel?: ProviderGroupRuntimeOptions["readPluginModel"]) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
+  const fast = taskModels === "groupFast" || taskModels === "taskFast";
   const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] }
-    : taskModels === "groupFast" && capability.key === "model.fast_mode" ? { key: capability.key, supported: true } : capability),
-    models: taskModels === "groupFast" ? PI_LIKE_PROFILE.models.map(model => ({ ...model, supportsFastMode: true, supportsUltrafastMode: true })) : PI_LIKE_PROFILE.models };
+    : fast && capability.key === "model.fast_mode" ? { key: capability.key, supported: true } : capability),
+    models: fast ? PI_LIKE_PROFILE.models.map(model => ({ ...model, supportsFastMode: true, supportsUltrafastMode: true })) : PI_LIKE_PROFILE.models };
   const first = new FakeBackendAdapter({ ...profile, id: "group-first" }), second = new FakeBackendAdapter({ ...profile, id: "group-second" });
   const adapters = [first, second];
   if (extraBackendId !== undefined) adapters.push(new FakeBackendAdapter({ ...profile, id: extraBackendId }));
@@ -732,6 +734,33 @@ it("binds an explicit handoff to its local Backend and refuses stale model choic
   await expect(f.host.createServiceSession({ ...base, ...model, operationId: randomUUID() })).rejects.toThrow(/original owner/u);
   expect(start).not.toHaveBeenCalled();
   expect(selected).toHaveBeenCalledTimes(2);
+});
+
+it("binds an explicit handoff group with effort and Fast and inherits the same policy for another task", async () => {
+  const f = await fixture("taskFast"), { store, host, groups } = f;
+  const { group } = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const localModels = () => localHelperModels({ store, providerGroups: groups }, host, groups.taskModels);
+  const helper = new SessionHelperToolBridgeProvider({ store, host: () => host, localModels });
+  const parent = (await f.create(randomUUID())).value.sessionId;
+  const send = async (sessionId: string, args: Record<string, unknown>) => helper.callTool("call_tool", {
+    name: "send_to_session", args: { message: "Verify this selection", ...args }
+  }, undefined, { sessionId, targetId: "target", generation: store.getSession(sessionId).descriptor.binding.generation,
+    assertCurrent: () => {}, localProductScope: true });
+  for (const fields of [{ model: "text" }, { provider_device_id: "local" }, { effort: "xhigh" }]) {
+    expect((await send(parent, { model_group: group.groupId, ...fields })).isError).toBe(true);
+  }
+  expect(store.listSessions({ includeArchived: true })).toHaveLength(1);
+  const selected = await send(parent, { model_group: group.groupId, effort: "medium", fast: "ultrafast" });
+  expect(selected.structuredContent, JSON.stringify(selected.structuredContent)).toMatchObject({
+    ok: true, data: { model_group: group.groupId, model: "text", effort: "medium", fast_mode: "ultrafast" } });
+  const child = (selected.structuredContent!["data"] as { target_session_id: string }).target_session_id;
+  expect(groups.taskModels.binding(child)?.groupId).toBe(group.groupId);
+  const inherited = await send(child, { effort: "high", fast: false });
+  expect(inherited.structuredContent, JSON.stringify(inherited.structuredContent)).toMatchObject({
+    ok: true, data: { model_group: group.groupId, model: "multimodal", effort: "high", fast_mode: false } });
+  const next = (inherited.structuredContent!["data"] as { target_session_id: string }).target_session_id;
+  expect(groups.taskModels.binding(next)?.groupId).toBe(group.groupId);
+  expect(store.getSession(child).descriptor).toMatchObject({ effort: "medium", fastMode: "ultrafast" });
 });
 
 it("binds the selected Worker route before its first assignment through RPC and the Lead tool", async () => {

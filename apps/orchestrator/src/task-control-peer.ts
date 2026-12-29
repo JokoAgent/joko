@@ -247,6 +247,8 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
       && (!route || route.backendId === admission.backendId && route.providerId === providerId && route.modelId === modelId)
       && (worktreePath === undefined ? !task.useWorktree : task.useWorktree && identifier(worktreePath, 4096))
       && validHandoffReceipt(task, result.value)
+      && (task.effort === undefined || task.effort === effort)
+      && (!task.speed.case || task.speed.case === speed.case && task.speed.value === speed.value)
       && (effort === undefined || identifier(effort, 64)) && (speed.case === "fastMode" || speed.case === "ultrafast" && speed.value);
   }
   if (request.change.case === "readRuntime" || request.change.case === "setRuntime") {
