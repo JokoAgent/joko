@@ -483,7 +483,7 @@ export class ExtensionCardRuntime {
           _meta: { ui: ui && Object.hasOwn(ui.tools, tool.name) ? ui.tools[tool.name] : { visibility: ["model"] } }
         }));
         const projectExtension = projectReadRegistration(authority.surface.packageName, authority.runtime);
-        const provider: BridgeToolProvider = { id: providerId, generation, ...(projectExtension && { projectExtension }),
+        const provider: BridgeToolProvider = { id: providerId, generation, activateOnGrant: true, ...(projectExtension && { projectExtension }),
           captureProjectRead: targetId => {
             const check = this.options.projects?.captureForTarget?.(id, targetId);
             return () => { this.#assert(instance); check?.(); };

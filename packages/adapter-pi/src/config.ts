@@ -187,6 +187,8 @@ export interface PiMcpToolDescriptor {
   readonly requiresNativeRoot?: true;
   readonly nativeRootActions?: readonly string[];
   readonly nativeRootRemoteSessionActions?: readonly string[];
+  /** Reintroduce a newly authorized, scoped tool on this Pi generation only. */
+  readonly activateOnGrant?: true;
   /** Hint for Claude Code MCP tool search to load the tool eagerly. */
   readonly alwaysLoad?: true;
 }
@@ -468,6 +470,9 @@ export async function writeMcpDescriptor(path: string, descriptor: PiMcpBridgeDe
       }
     }
     if (tool.requiresNativeRoot !== undefined && tool.requiresNativeRoot !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid native root tool requirement", "provision");
+    if (tool.activateOnGrant !== undefined && (tool.activateOnGrant !== true || tool.runtimeName !== undefined || tool.policySubject !== "mcp")) {
+      throw piError("PI_MCP_INVALID_TOOL", "Invalid activation of a newly approved MCP tool", "provision");
+    }
     if (tool.alwaysLoad !== undefined && tool.alwaysLoad !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid always-load tool hint", "provision");
   }
   await atomicWriteJson(path, descriptor);

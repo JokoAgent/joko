@@ -73,7 +73,7 @@ type PolicySubjectKind = "file_read" | "file_write" | "command" | "network" | "m
 type PolicyRisk = "read_only" | "low" | "medium" | "high" | "critical";
 type PolicyObservation = { subjectKind: PolicySubjectKind; risk: PolicyRisk; workspaceRelativePath?: string; toolProviderId?: string; toolName?: string };
 type PolicyDecisionReply = { decision: "allow" | "deny" | "ask" | "default" | "stale" | "delegated_allow"; ownerUserInstructions: readonly string[] };
-type McpTool = { serverId: string; name: string; runtimeName?: string; policySubject?: PolicySubjectKind; description: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; requiresPermission: boolean; requiresNativeRoot?: true; nativeRootActions?: readonly string[]; nativeRootRemoteSessionActions?: readonly string[] };
+type McpTool = { serverId: string; name: string; activateOnGrant?: true; runtimeName?: string; policySubject?: PolicySubjectKind; description: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; requiresPermission: boolean; requiresNativeRoot?: true; nativeRootActions?: readonly string[]; nativeRootRemoteSessionActions?: readonly string[] };
 type McpDescriptor = { endpoint: string; generation: number; sessionId: string; targetId: string; tools: McpTool[] };
 type McpBridgeErrorCode = "resource_exhausted" | "artifact_unavailable" | "invalid_result";
 type NativeBinding = { opaqueRef: string; nativeSessionId?: string; generation: number };
@@ -826,6 +826,7 @@ function readMcpDescriptor(): McpDescriptor | undefined {
   }
   if (descriptor.tools.some((tool) => !tool || typeof tool.serverId !== "string" || typeof tool.name !== "string" ||
     (tool.runtimeName !== undefined && typeof tool.runtimeName !== "string") ||
+    (tool.activateOnGrant !== undefined && (tool.activateOnGrant !== true || tool.runtimeName !== undefined || tool.policySubject !== "mcp")) ||
     (tool.policySubject !== undefined && !["file_read", "file_write", "command", "network", "mcp", "browser", "resource", "extra_directory"].includes(tool.policySubject)) ||
     typeof tool.description !== "string" || !tool.inputSchema || typeof tool.inputSchema !== "object" ||
     Array.isArray(tool.inputSchema) || (tool.outputSchema !== undefined &&
@@ -1633,6 +1634,16 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
   pi.on("session_start", (_event, ctx) => {
     if (snapshotNames.size) pi.setActiveTools([...snapshotNames]);
     else restoreCheckoutTools(ctx);
+    // Pi restores previously removed tools as inactive. Only an explicit
+    // change in this task's managed grant can add those names again.
+    if (!snapshotNames.size && !hostedExecutor && mcp && readControl().runtimePolicy === "standard") {
+      const active = new Set(pi.getActiveTools());
+      const size = active.size;
+      for (const tool of mcp.tools) {
+        if (tool.activateOnGrant) active.add("mcp__" + tool.serverId + "__" + tool.name);
+      }
+      if (active.size !== size) pi.setActiveTools([...active]);
+    }
     if (hostedExecutor?.trust === "guest") {
       const allowed = new Set([...hostedToolNames, "ask_user_question", "joko_load_tool", "subagent", "subagent_status",
         ...(mcp?.tools.map(tool => tool.runtimeName ?? "mcp__" + tool.serverId + "__" + tool.name) ?? [])]);

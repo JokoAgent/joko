@@ -265,6 +265,8 @@ export interface BridgeToolProvider {
   readonly policySubject?: PolicySubjectKind;
   /** Provider-owned declaration for ordinary user/project availability policy. */
   readonly configurablePolicy?: BridgeToolPolicyDeclaration;
+  /** Model-visible installed plugin tools can be reauthorized on a new local Pi grant. */
+  readonly activateOnGrant?: true;
   /** False omits this Provider only from newly-created Pi snapshots. */
   readonly includeInSnapshot?: boolean;
   /** Optional product-scope gate sampled only when one new Target runtime is frozen. */
@@ -408,6 +410,7 @@ interface BridgeGrant {
   readonly appToolCatalogs: ReadonlyMap<string, AppToolCatalog>;
   readonly audioResultMappings: ReadonlyMap<string, McpAudioResultMapping>;
   readonly publishCompleteOutput: boolean;
+  readonly localPiActivation: boolean;
   readonly expectedPiGeneration?: number;
   readonly workerReferenceScope?: string;
   readonly productScope?: {
@@ -1246,6 +1249,9 @@ export class McpRouter {
     readonly sessionId?: string;
     readonly targetId?: string;
     readonly expectedPiGeneration?: number;
+    /** Used only to compare tool membership. Never reuses its authority. */
+    readonly previousPiSnapshot?: PiMcpBridgeSnapshot;
+    readonly localPiActivation?: boolean;
     readonly ttlMs?: number;
     /** Omit tools that need a native root identity when the protocol cannot attest one. */
     readonly excludeNativeRoot?: boolean;
@@ -1308,6 +1314,12 @@ export class McpRouter {
     const serverGenerations = new Map<string, number>();
     const appToolCatalogs = new Map<string, AppToolCatalog>();
     const references = input.targetId === undefined ? undefined : this.#targetReferences?.(input.targetId, input.sessionId);
+    const previous = input.previousPiSnapshot && this.#snapshotGrants.get(input.previousPiSnapshot);
+    const previousNames = previous?.productScope && previous.productScope.sessionId === input.sessionId
+      && previous.productScope.targetId === input.targetId && previous.expectedPiGeneration !== undefined
+      && previous.expectedPiGeneration + 1 === input.expectedPiGeneration && previous.localPiActivation
+      && input.localPiActivation && !previous.workerReferenceScope && !references?.workerReferenceScope
+      ? new Set(previous.tools.map(tool => JSON.stringify([tool.serverId, tool.name]))) : undefined;
     const tools: PiMcpToolDescriptor[] = [];
     const audioResultMappings = new Map<string, McpAudioResultMapping>();
     for (const server of this.#servers.values()) {
@@ -1372,6 +1384,8 @@ export class McpRouter {
           name: tool.name,
           ...(tool.runtimeName === undefined ? {} : { runtimeName: tool.runtimeName }),
           policySubject: provider.policySubject ?? "mcp",
+          ...(provider.activateOnGrant && previousNames && !previousNames.has(JSON.stringify([tool.serverId, tool.name]))
+            ? { activateOnGrant: true as const } : {}),
           description: tool.description,
           inputSchema: tool.inputSchema,
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
@@ -1418,6 +1432,7 @@ export class McpRouter {
       appToolCatalogs,
       audioResultMappings,
       publishCompleteOutput: productScope !== undefined && input.publishCompleteOutput === true,
+      localPiActivation: productScope !== undefined && input.localPiActivation === true,
       ...(input.expectedPiGeneration === undefined ? {} : { expectedPiGeneration: input.expectedPiGeneration }),
       ...(productScope === undefined ? {} : { productScope }),
       ...(workerReferenceScope === undefined ? {} : { workerReferenceScope }),

@@ -1217,6 +1217,7 @@ export class SessionHost {
   readonly #activeResourceCatalogs = new Map<string, ActiveResourceCatalog>();
   readonly #backendResourceCatalogEpochs = new Map<string, bigint>();
   readonly #targetResourceCatalogEpochs = new Map<string, bigint>();
+  readonly #targetToolCatalogEpochs = new Map<string, bigint>();
   #resourceCatalogEpoch = 0n;
   readonly #backendResourceCatalogFences = new Map<string, Map<symbol, bigint>>();
   readonly #activating = new Map<string, Promise<ActiveSession>>();
@@ -7905,6 +7906,23 @@ export class SessionHost {
     return token;
   }
 
+  /** Reacquire plugin tools only when a local Pi session next crosses a
+   * safe activation boundary. The grant of an in-flight turn stays frozen. */
+  publishExtensionToolCatalogChange(includes: (target: TargetDescriptor) => boolean): void {
+    if (this.#disposed) return;
+    const pi = new Set(this.#store.listBackends().filter(({ descriptor }) => descriptor.adapterKind === "pi")
+      .map(({ descriptor }) => descriptor.id));
+    const epoch = ++this.#resourceCatalogEpoch;
+    for (const target of this.#store.listTargets()) {
+      const row = target.descriptor;
+      if (!pi.has(row.backendId) || row.remoteWorkspace || !row.trusted || isTargetDeleted(target)) continue;
+      // A damaged policy must retire the stale declaration too. Grant creation
+      // still requires an authoritative, readable project policy.
+      try { if (!includes(row)) continue; } catch { /* Recheck when activating. */ }
+      this.#targetToolCatalogEpochs.set(row.id, epoch);
+    }
+  }
+
   /** Codex applies approved Skill configuration when it attaches a native thread. */
   publishCodexSkillCatalogChange(backendId: string, targetId: string | undefined): void {
     if (targetId === undefined) this.nextBackendResourceCatalogEpoch(backendId);
@@ -7918,6 +7936,7 @@ export class SessionHost {
 
   retireDeletedTargetResourceCatalog(backendId: string, targetId: string): void {
     this.#targetResourceCatalogEpochs.delete(targetId);
+    this.#targetToolCatalogEpochs.delete(targetId);
     this.clearBackendResourceCatalogs(backendId, targetId);
   }
 
@@ -16625,6 +16644,7 @@ export class SessionHost {
     this.#preparedRuntimeHandoffPrompts.clear();
     this.#backendResourceCatalogEpochs.clear();
     this.#targetResourceCatalogEpochs.clear();
+    this.#targetToolCatalogEpochs.clear();
     this.#backendResourceCatalogFences.clear();
     this.#activating.clear();
     this.#draining.clear();
@@ -18912,7 +18932,8 @@ export class SessionHost {
       // Adopt published resources by resuming the same native Session once
       // its current owner can be retired safely.
       const backend = this.#store.getBackend(descriptor.backendId).descriptor;
-      const refreshResources = !this.activeResourceCatalogIsCurrent(active)
+      const refreshResources = (!this.activeResourceCatalogIsCurrent(active)
+        || active.resourceCatalogEpoch < (this.#targetToolCatalogEpochs.get(active.targetId) ?? 0n))
         && (this.#backendResourceCatalogFences.get(descriptor.backendId)?.size ?? 0) === 0
         && (backend.adapterKind === "pi" && this.isOrdinaryLocalSession(stored)
           || backend.adapterKind === "codex" && !this.isReviewReadOnlySession(sessionId));

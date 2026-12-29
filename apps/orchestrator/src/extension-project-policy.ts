@@ -43,7 +43,7 @@ export function extensionProjectForTarget(target: TargetDescriptor): ExtensionPr
 /** Durable disable-only exceptions. Uninstall never deletes a project's choices. */
 export class ExtensionProjectPolicies {
   readonly #browsed = new Map<string, Map<string, ExtensionProject>>();
-  constructor(private readonly store: OperationalStore) {}
+  constructor(private readonly store: OperationalStore, private readonly toolsChanged?: (projectId: string) => void) {}
 
   list(): readonly ExtensionProject[] {
     const projects = new Map<string, ExtensionProject>();
@@ -106,9 +106,11 @@ export class ExtensionProjectPolicies {
     if (state.revision !== expectedRevision) throw new Error("Project plugin settings changed concurrently.");
     if (enabled && !extension.enabled) throw new Error("Enable this plugin globally before enabling it for a project.");
     const ids = new Set(state.ids);
+    const wasEnabled = !ids.has(extension.id);
     if (enabled) ids.delete(extension.id); else ids.add(extension.id);
     if (ids.size > 4096) throw new Error("Project plugin settings exceed their limit.");
     this.store.setSetting("service", SCOPE, id, { format: 1, disabledExtensionIds: [...ids].sort() });
+    if (extension.runtime?.tools.length && wasEnabled !== enabled) this.toolsChanged?.(id);
   }
 
   enabledForTarget(extensionId: string, targetId: string): boolean {

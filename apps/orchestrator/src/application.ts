@@ -186,7 +186,7 @@ import { ExtensionAcpEngines } from "./extension-acp-engines.js";
 import { ExtensionAcpAdapter } from "./extension-acp-adapter.js";
 import { defaultAcpGlobalSkillDirs } from "./extension-acp-skills.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
-import { ExtensionProjectPolicies } from "./extension-project-policy.js";
+import { ExtensionProjectPolicies, extensionProjectForTarget } from "./extension-project-policy.js";
 import { ExtensionLibraryManager } from "./extension-library-manager.js";
 import { PluginViewRetention } from "./plugin-view-retention.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
@@ -1418,7 +1418,8 @@ export async function createOrchestratorApplication(
   const setupPluginCredentials = new SetupPluginCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials,
     catalog: extensionCatalog, resources: () => piResources.list(), sources: () => extensionSources.snapshot().sources });
   await setupPluginCredentials.initialize();
-  const extensionProjects = new ExtensionProjectPolicies(store);
+  const extensionProjects = new ExtensionProjectPolicies(store, projectId =>
+    sessionHostForPi?.publishExtensionToolCatalogChange(target => extensionProjectForTarget(target).id === projectId));
   const extensionConnections = new ExtensionNetworkConnections({ store, credentials });
   const extensionNetwork = new ExtensionNetworkSettings({ catalog: extensionCatalog, connections: extensionConnections, credentials });
   await extensionNetwork.initialize();
@@ -3923,7 +3924,13 @@ export async function createOrchestratorApplication(
       },
       captureOrigin: (id, input) => sessionHost.captureOwnerInputConnection(id, input) }),
     vault: credentialVault, surfaces: extensionMainViews, cards: extensionCards, tasks: extensionTasks, targets: extensionTargets, text: { oneshot: (...args) => extensionText!.oneshot(...args) }, media: extensionCardMedia, oauthCards: extensionOAuthCards, workspaces, extraDirectories: sessionHost.extraDirectories, remoteFiles: (binding, signal) => remoteExecution.files(binding, signal), connections: extensionConnections, oauth: extensionOAuthAccounts,
-    registerProvider: provider => mcpRouter.registerBridgeToolProvider(provider), redact: value => credentials.redactText(value),
+    registerProvider: provider => {
+      const unregister = mcpRouter.registerBridgeToolProvider(provider);
+      const changed = () => sessionHost.publishExtensionToolCatalogChange(target => provider.includeForTarget?.(target.id) !== false);
+      changed();
+      return () => { unregister(); changed(); };
+    },
+    redact: value => credentials.redactText(value),
     locale: () => persistedLocale(store),
     imageModels: listExtensionImageModels,
     fetch: extensionFetch,
@@ -5938,13 +5945,16 @@ function createTargetAwarePiBridgeGeneration(
         try { existing.snapshot.assertCurrent(); return existing.snapshot.mcpBridge; }
         catch { existing.release(); scoped.delete(key); }
       }
+      const localPiActivation = context.target.remoteWorkspace === undefined && context.hostedExecution === undefined
+        && context.runtimePolicy !== "review_read_only";
       const lease = retainPiMcpBridge(router.createPiBridgeSnapshot({
         endpoint,
         sessionId: context.sessionId,
         targetId: context.target.id,
         expectedPiGeneration: context.generation,
-        publishCompleteOutput: context.target.remoteWorkspace === undefined && context.hostedExecution === undefined
-          && context.runtimePolicy !== "review_read_only",
+        previousPiSnapshot: scoped.get(`${context.sessionId}\u0000${context.target.id}\u0000${context.generation - 1}`)?.snapshot,
+        localPiActivation,
+        publishCompleteOutput: localPiActivation,
         nativeAuthLease,
         includeToolPolicy: (policyId) => toolPolicyEnabled(context, policyId),
         includeBridgeProvider: (providerId) => includeBridgeProvider(context, providerId)

@@ -56,6 +56,24 @@ it("persists disable-only project exceptions across restart and keeps unknown/un
   expect(projects.enabledForTarget(entry.id, "one")).toBe(true);
 });
 
+it("publishes tool changes only for the committed project and an actual permission transition", async () => {
+  const f = await fixture(), changed = vi.fn();
+  const projects = new ExtensionProjectPolicies(f.store, changed);
+  const first = projects.list().find(project => project.name === "one")!, connection = "original";
+  const entry = { ...plugin(), runtime: { html: "runtime.html", extensionEntry: "main.js",
+    tools: [{ name: "publish_card", description: "Publish", readOnly: true, inputSchema: { type: "object" } }] } };
+  const set = (enabled: boolean) => projects.setEnabled(first.id, connection, entry, enabled, projects.state(first.id, connection).revision);
+  set(false);
+  expect(changed.mock.calls).toEqual([[first.id]]);
+  expect(projects.enabledForTarget(entry.id, "two")).toBe(true);
+  set(false);
+  expect(() => projects.setEnabled(first.id, connection, entry, true, 0n)).toThrow("concurrently");
+  expect(changed.mock.calls).toEqual([[first.id]]);
+  set(true);
+  projects.setEnabled(first.id, connection, plugin("no-tools"), false, projects.state(first.id, connection).revision);
+  expect(changed.mock.calls).toEqual([[first.id], [first.id]]);
+});
+
 it("normalizes remote paths without filesystem reads and isolates equal paths on different hosts", () => {
   expect(normalizeExtensionProjectPath("C:/Projects/One/../TWO/")).toBe("c:\\projects\\two");
   expect(normalizeExtensionProjectPath("/srv/One/../TWO/")).toBe("/srv/TWO");

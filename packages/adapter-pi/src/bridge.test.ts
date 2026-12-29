@@ -18,6 +18,30 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("adds only newly granted Pi tools without reactivating a user's other choices", () => {
+    const start = MANAGED_BRIDGE_SOURCE.indexOf("if (!snapshotNames.size && !hostedExecutor && mcp && readControl().runtimePolicy");
+    const end = MANAGED_BRIDGE_SOURCE.indexOf('if (hostedExecutor?.trust === "guest")', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const output = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2023 }
+    }).outputText;
+    const run = new Function("snapshotNames", "hostedExecutor", "mcp", "readControl", "pi", output);
+    const updates: string[][] = [];
+    let active = ["read", "selected"];
+    const pi = { getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; updates.push(names); } };
+    const mcp = { tools: [{ serverId: "old", name: "same" }, { serverId: "new", name: "same", activateOnGrant: true }] };
+    const standard = () => ({ runtimePolicy: "standard" });
+    run(new Set(["read"]), undefined, mcp, standard, pi);
+    run(new Set(), { trust: "owner" }, mcp, standard, pi);
+    run(new Set(), undefined, mcp, () => ({ runtimePolicy: "review_read_only" }), pi);
+    run(new Set(), undefined, undefined, standard, pi);
+    expect(updates).toEqual([]);
+    run(new Set(), undefined, mcp, standard, pi);
+    run(new Set(), undefined, mcp, standard, pi);
+    expect(updates).toEqual([["read", "selected", "mcp__new__same"]]);
+  });
+
   it("only cancels an automatic length retry that would summarize the sole user message", () => {
     const start = MANAGED_BRIDGE_SOURCE.indexOf("let compactionParent");
     const end = MANAGED_BRIDGE_SOURCE.indexOf('pi.on("session_compact_failed"', start);

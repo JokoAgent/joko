@@ -15,7 +15,7 @@ export const diagnosticsTask = "Phone recording check";
 export const diagnosticsPrompt = "Check my connection";
 export const diagnosticsPurpose = "Check the connection on this phone.";
 
-async function authorizePhoneScreen(owner: PairedClient, extensionId: string, sessionId: string, generation: bigint) {
+async function authorizePhoneScreen(owner: PairedClient, extensionId: string, sessionId: string) {
   const api = owner.clients.extension;
   const get = async () => (await api.getExtension({ extensionId })).extension!;
   const setup = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
@@ -37,8 +37,8 @@ async function authorizePhoneScreen(owner: PairedClient, extensionId: string, se
   const [screen] = screens;
   if (screens.length !== 1 || !screen || screen.extensionId !== extensionId || screen.screenId !== "phone"
     || screen.extensionRevision?.value !== expectedRevision?.value || screen.name !== "Virtual phone") throw new Error("Unexpected screen source.");
-  const request = { sessionId, extensionId, expectedRevision, expectedSessionGeneration: generation, screenId: screen.screenId, control: false };
-  return async (expected: "occupied" | "released") => {
+  return async (expected: "occupied" | "released", expectedSessionGeneration: bigint) => {
+    const request = { sessionId, extensionId, expectedRevision, expectedSessionGeneration, screenId: screen.screenId, control: false };
     let response;
     try { response = await api.openExtensionLiveScreen(request); }
     catch (error) {
@@ -73,6 +73,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
   let armed = false;
   let requested = false;
   let publishLantern = false;
+  const declarations = new Set<boolean>();
   const callId = "phone-" + randomUUID();
   let requestId: string | undefined;
   let rejection: "no-result" | "rejected" | "invalid-result" = "no-result";
@@ -82,8 +83,9 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     providerUsage: { promptTokens: 31, completionTokens: 6 },
     providerResponder: ({ request }) => {
       const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
+      const name = tools?.find(tool => tool.function?.name?.endsWith("publish_card"))?.function?.name;
+      declarations.add(!!name);
       if (publishLantern) {
-        const name = tools?.find(tool => tool.function?.name?.endsWith("publish_card"))?.function?.name;
         if (!name) throw new Error("Missing the approved card tool on the diagnostic task.");
         publishLantern = false;
         return { kind: "tool", name, arguments: {}, callId: "publish-lantern-card" };
@@ -117,13 +119,18 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
     })));
-    const generation = BigInt(store.getSession(task).descriptor.binding.generation);
-    const screen = await authorizePhoneScreen(owner, installed.extensionId, task, generation);
+    const binding = () => BigInt(store.getSession(task).descriptor.binding.generation);
+    const original = binding();
+    const checkScreen = await authorizePhoneScreen(owner, installed.extensionId, task);
     const seed = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-      sendInputMutation(task, generation, "Start a usage sample")));
+      sendInputMutation(task, original, "Start a usage sample")));
     const completed = (runId: string) => waitFor(async () => (await owner.clients.run.getRun({ runId })).run?.state,
       state => state === RunState.SUCCEEDED, "the second computer's completed Pi turn", 45_000);
     await completed(seed);
+    // Pin the tool grant acquired on this same task's first post-approval turn.
+    const generation = binding();
+    if (generation <= original) throw new Error("Pi did not renew the original task's tool grant after approval.");
+    const screen = (expected: "occupied" | "released") => checkScreen(expected, generation);
     const usage = await owner.clients.backend.getUsageHistory({ days: 1 });
     const day = usage.history?.days.find(row => row.day === new Date().toISOString().slice(0, 10));
     if (day?.usage?.totalTokens !== 37n) throw new Error("The original computer did not record the exact token sample.");
@@ -207,8 +214,51 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       },
       async verifyInitialScreen() {
         if (store.listRuns({ sessionId: task }).length !== 1) throw new Error("Missing the approved screen on the seeded task.");
+        let denied = false;
+        try { await checkScreen("released", original); }
+        catch (error) {
+          if (!(error instanceof ConnectError) || error.code !== Code.FailedPrecondition) throw error;
+          denied = true;
+        }
+        if (!denied) throw new Error("The pre-approval task generation retained access to the plugin screen.");
         await screen("released");
         if (rows().length !== 1 || store.listRuns({ sessionId: task }).length !== 1) throw new Error("Opening the screen dispatched a model turn.");
+        // Exercise the same installed script and Pi tool as the later, explicit
+        // phone share. The emulator additionally proves who owns that share.
+        publishLantern = true;
+        const published = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+          sendInputMutation(task, generation, "Publish the installed lantern")));
+        await completed(published);
+        const shortcuts = fixture.application.extensionCards?.listTaskShortcuts(task, owner.connectionId) ?? [];
+        if (publishLantern || shortcuts.length !== 1 || shortcuts[0]?.actionId !== "lantern"
+          || shortcuts[0]?.label !== "Open lantern · Play" || shortcuts[0]?.pending || shortcuts[0]?.icon !== "gamepad"
+          || rows().length !== 2 || store.listRuns({ sessionId: task }).length !== 2) {
+          throw new Error("The installed screen plugin did not publish its task shortcut.");
+        }
+        const api = owner.clients.extension, extensionId = installed.extensionId;
+        const projectId = (await api.resolveExtensionProject({ path: fixture.workspaceDirectory })).project?.projectId;
+        if (!projectId) throw new Error("Missing the original project for the installed plugin.");
+        let current = generation;
+        for (const enabled of [false, true]) {
+          const project = (await api.getExtensionProjectState({ projectId })).state!;
+          const expectedRevision = (await api.getExtension({ extensionId })).extension!.revision;
+          const changed = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+            payload: { case: "setExtensionEnabled", value: { enabled, extensionId, expectedRevision,
+              project: { projectId, expectedRevision: project.revision } } }
+          }));
+          if (changed.state !== OperationState.SUCCEEDED || binding() !== current) throw new Error("The project decision changed an idle task.");
+          declarations.clear();
+          const turn = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+            sendInputMutation(task, current, "Check the project plugin")));
+          await completed(turn);
+          if (binding() <= current || declarations.size !== 1 || !declarations.has(enabled)) {
+            throw new Error("The original task did not adopt its project plugin decision. " + JSON.stringify({
+              enabled, renewed: binding() > current, declarations: [...declarations],
+              scoped: fixture.application.extensionProjects!.enabledForTarget(extensionId, store.getSession(task).descriptor.targetId)
+            }));
+          }
+          current = binding();
+        }
       },
       async verifyScreen(expected: "occupied" | "released") {
         const current = phone();

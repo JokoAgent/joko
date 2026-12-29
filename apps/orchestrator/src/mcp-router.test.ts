@@ -527,6 +527,40 @@ describe("McpRouter", () => {
     } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
   });
 
+  it("activates only a newly approved plugin declaration on the same local Pi task", async () => {
+    const f = await fixture();
+    const scope = { endpoint: "http://127.0.0.1:4318/internal/mcp", localPiActivation: true,
+      sessionId: "session-1", targetId: "target-1" };
+    let allowed = false;
+    const callTool = vi.fn(async () => ({ content: [], isError: false }));
+    const register = (id: string, version: number, dynamic: boolean, enabled: () => boolean) =>
+      f.router.registerBridgeToolProvider({ id, generation: version, available: true, includeForSession: enabled,
+        ...(dynamic && { activateOnGrant: true as const }), callTool,
+        tools: [{ serverId: id, name: "same", description: "same", inputSchema: { type: "object" }, requiresPermission: false }] });
+    try {
+      register("unchanged", 1, true, () => true);
+      const unregister = register("new-plugin", 1, true, () => allowed);
+      register("unrelated", 1, false, () => allowed);
+      const old = f.router.createPiBridgeSnapshot({ ...scope, expectedPiGeneration: 1 });
+      expect(old.mcpBridge.tools.map(tool => tool.serverId)).toEqual(["unchanged"]);
+      allowed = true;
+      const next = { ...scope, expectedPiGeneration: 2, previousPiSnapshot: old };
+      const added = f.router.createPiBridgeSnapshot(next);
+      expect(added.mcpBridge.tools.filter(tool => tool.activateOnGrant).map(tool => tool.serverId)).toEqual(["new-plugin"]);
+      expect(old.mcpBridge.tools.map(tool => tool.serverId)).toEqual(["unchanged"]);
+      for (const other of [{ sessionId: "session-2" }, { targetId: "target-remote" }, { expectedPiGeneration: 3 },
+        { localPiActivation: false }]) {
+        expect(f.router.createPiBridgeSnapshot({ ...next, ...other }).mcpBridge.tools.some(tool => tool.activateOnGrant)).toBe(false);
+      }
+      unregister();
+      expect(() => added.assertCurrent()).toThrow();
+      register("new-plugin", 2, true, () => true);
+      const replaced = f.router.createPiBridgeSnapshot({ ...scope, expectedPiGeneration: 3, previousPiSnapshot: added });
+      expect(replaced.mcpBridge.tools.some(tool => tool.activateOnGrant)).toBe(false);
+      expect(callTool).not.toHaveBeenCalled();
+    } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it("captures only the declared plugin tool on the original Pi grant and reopens its stored card without repeating the tool", async () => {
     let apps: McpAppsManager;
     const f = await fixture({ onAppToolCall: input => apps.capture(input) });
