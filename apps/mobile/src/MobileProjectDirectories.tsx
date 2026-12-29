@@ -29,6 +29,7 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
   };
   useEffect(() => { void show(""); return () => controller.current?.abort(); }, []);
   const duplicate = page && blocked.some(value => projectPathKey(value) === projectPathKey(page.path));
+  const padded = !!page && !projectRoot && page.path.trim() !== page.path;
   const requested = path === page?.path ? path : path.trim();
   return <View style={s.section}>
     <Text style={[s.heading, ink]}>{hostId ? "SSH · " + hostId : t("On the paired computer", "已配对电脑上的目录")}</Text>
@@ -44,8 +45,11 @@ export function MobileProjectDirectoryPicker({ colors, locale, browse, blocked, 
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{t("Cannot read this directory. Check its path and permissions.", "无法读取目录，请检查路径和权限。")}</Text>}
     {page && path === page.path && <>
       <Text selectable style={ink}>{projectDirectoryLabel(page.path)}</Text>
+      {padded && <Text accessibilityRole="alert" style={{ color: colors.negative }}>
+        {t("Additional directory paths cannot have leading or trailing spaces.", "附加目录的路径首尾不能有空格。")}
+      </Text>}
       <ProjectButton primary colors={colors} label={duplicate ? t("Already selected", "该目录已选") : t("Choose this directory", "选择此目录")}
-        disabled={!!duplicate || !projectRoot && page.path.trim() !== page.path} onPress={() => onChoose(page.path)} />
+        disabled={!!duplicate || padded} onPress={() => onChoose(page.path)} />
       {page.truncated && <Text style={muted}>{t("Only part of this directory is shown. Enter a path to go directly.", "仅展示部分目录，可直接输入路径。")}</Text>}
       {!page.directories.length && !page.truncated && <Text style={muted}>{t("No subdirectories", "没有子目录")}</Text>}
       {page.directories.map(child => <ProjectButton key={child.path} colors={colors} label={projectDirectoryLabel(child.name)} onPress={() => void show(child.path)} />)}

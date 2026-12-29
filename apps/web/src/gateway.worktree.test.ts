@@ -17,6 +17,29 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("isolated-workspace gateway", () => {
+  it("rejects ambiguous extra-directory approval before dispatch and preserves the exact service root", async () => {
+    const submits: unknown[] = [];
+    const transport = transportWithSnapshot(async (method, input) => {
+      if (method.localName !== "submitOperation") throw new Error(method.localName);
+      submits.push(input.mutation?.payload);
+      return response(method, create(SubmitOperationResponseSchema, {
+        operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "acknowledgement", value: { accepted: true } } } }
+      }));
+    });
+    const gateway = createOrchestratorGateway(profile("grant"), "secret", {}, () => transport);
+    await gateway.connect();
+    for (const path of ["/work ", " /work", "/data/../work", "D:\\work ", "D:\\work \\other", "/work\u202e"])
+      await expect(gateway.addExtraDirectory("workspace-1", path, "readOnly")).rejects.toThrow("directory path");
+    expect(submits).toHaveLength(0);
+    for (const path of ["/work/\\notes", "D:/My Work"]) {
+      await gateway.addExtraDirectory("workspace-1", path, "readOnly");
+      expect(submits.at(-1)).toMatchObject({ case: "addExtraDirectory", value: { workspaceId: "workspace-1", serverPath: path } });
+    }
+    expect(submits).toHaveLength(2);
+    gateway.disconnect();
+  });
+
   it("maps private Help replies and replayable drafts while discarding arbitrary navigation actions", async () => {
     let section = "providers";
     const drafts: unknown[] = [];

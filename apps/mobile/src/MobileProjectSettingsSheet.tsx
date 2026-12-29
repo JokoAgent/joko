@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
-import { ExtraDirectoryAccess, projectInitialsIcon } from "@joko/contracts";
+import { ExtraDirectoryAccess, projectDirectoryLabel, projectInitialsIcon } from "@joko/contracts";
 import { mobileRadius } from "./mobile-surface-style";
 import { projectPathKey, type MobileProjectApi, type MobileProjectDirectory, type MobileProjectReview } from "./mobile-projects";
 import { MobileProjectArtwork, MobileProjectIcon, useMobileProjectArtwork } from "./MobileProjectIcon";
@@ -186,7 +186,7 @@ function ProjectForm({ api, colors, locale, onClose, onRefresh, reset }: Setting
               autoCorrect={false} style={[s.field, ink, { borderColor: colors.border }]} />
             {!valid && <Text style={{ color: colors.negative }}>{t("Enter a name of up to 80 characters.", "请输入不超过 80 个字符的名称。")}</Text>}
             {!!directory && <View style={s.row}>
-              <Text selectable style={[s.detail, s.fill, muted]}>{ssh && "SSH · " + ssh.hostId + " · "}{directory}</Text>
+              <Text selectable style={[s.detail, s.fill, muted]}>{ssh && "SSH · " + ssh.hostId + " · "}{projectDirectoryLabel(directory)}</Text>
               <ProjectButton colors={colors} label={t("Copy path", "复制路径")} disabled={disabled} onPress={() => copyPath(directory)} />
             </View>}
             {copy && <Text accessibilityLiveRegion="polite" style={muted}>{copy === "done" ? t("Path copied", "路径已复制") : t("Could not copy path", "无法复制路径")}</Text>}

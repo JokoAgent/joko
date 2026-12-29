@@ -163,6 +163,24 @@ describe("ExtraDirectoryManager", () => {
     await expect(manager.add({ workspaceId: "workspace-one", serverPath: join(fixture.root, "missing"), access: "read_write" }))
       .rejects.toMatchObject({ publicError: { code: "EXTRA_DIRECTORY_UNAVAILABLE" } });
   });
+
+  it("never redirects an extra-directory approval to a sibling by trimming or resolving an alias", async () => {
+    const { store, root } = createFixture();
+    const manager = new ExtraDirectoryManager(store);
+    const directory = join(root, "docs");
+    mkdirSync(directory);
+    if (process.platform !== "win32") mkdirSync(directory + " ");
+    const changed = vi.fn();
+    const grant = (serverPath: string) => manager.add({ workspaceId: "workspace-one", serverPath, access: "read_only" }, changed);
+    for (const raw of [directory + " ", " " + directory, directory + "\n", directory + " /", directory + "/sub/.."]) {
+      await expect(grant(raw)).rejects.toMatchObject({ publicError: { code: "EXTRA_DIRECTORY_ALIAS_DENIED" } });
+    }
+    expect(changed).not.toHaveBeenCalled();
+    expect(manager.list()).toEqual([]);
+    expect((await grant(directory)).path).toBe(directory);
+    expect(manager.list()).toHaveLength(1);
+    expect(changed).toHaveBeenCalledOnce();
+  });
 });
 
 function sshFixture() {

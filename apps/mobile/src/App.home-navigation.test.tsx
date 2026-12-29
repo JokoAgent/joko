@@ -697,13 +697,13 @@ it("resumes a mobile project import from Home, blocks retry while Git exit is un
   expect(submit).not.toHaveBeenCalled();
 });
 
-async function renderProjectSettings(empty = false, remote = false) {
+async function renderProjectSettings(empty = false, remote = false, root = "/original") {
   const target = create(TargetSchema, { targetId: "project", backendId: "backend", workspaceId: "work", state: TargetState.ACTIVE,
     displayName: "Project", projectNotificationsMuted: false, projectDirectoryReviewAvailable: true, projectArtworkAvailable: true,
     location: { kind: { case: "serviceNode", value: {} } },
     version: { revision: { value: 31n } } });
   const workspace = create(WorkspaceDescriptorSchema, { targetId: target.targetId, workspaceId: "work", displayName: "Project",
-    kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/original", trusted: true });
+    kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: root, trusted: true });
   const ssh = { hostId: "builder", hostTargetId: "origin", workspaceRoot: "/remote" };
   if (remote) {
     target.projectDirectoryReviewAvailable = false;
@@ -722,7 +722,7 @@ async function renderProjectSettings(empty = false, remote = false) {
   const api: MobileProjectApi = { ownerKey: "connection-one", target, workspace, pending: false, save, artwork,
     review: async () => prior,
     browse: async path => create(ListProjectDirectoriesResponseSchema, { path: path || "/host", parentPath: path ? "/host" : "/",
-      directories: path ? [] : [{ name: "work", path: "/host/work" }] }) };
+      directories: path ? [] : [{ name: "work", path: "/host/work" }, { name: "work ", path: "/host/work " }] }) };
   projectApi.mockImplementation(id => id === target.targetId ? api : undefined);
   projectPresentationKey.mockImplementation(id => id === target.targetId ? "original" : undefined);
   await render({ state: { ...state, owner, detail: owner }, host: "home" });
@@ -730,6 +730,19 @@ async function renderProjectSettings(empty = false, remote = false) {
   await press("Project settings for Project");
   return { save, artwork, prior, api };
 }
+
+it("keeps a padded project root visible and refuses padded additional directories without choosing their sibling", async () => {
+  const { save } = await renderProjectSettings(false, false, "/original ");
+  expect(host.textContent).toContain('"/original "');
+  await press("Add directory");
+  await press('"work "');
+  expect(host.textContent).toContain('"/host/work "');
+  expect(button("Choose this directory").disabled).toBe(true);
+  expect(host.textContent).toContain("trailing spaces");
+  await press("Cancel");
+  expect(button("Save").disabled).toBe(true);
+  expect(save).not.toHaveBeenCalled();
+});
 
 it("keeps the SSH Host and its path visible while choosing and confirming mobile project directories", async () => {
   const { save, prior } = await renderProjectSettings(false, true);

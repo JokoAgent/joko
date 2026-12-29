@@ -389,7 +389,21 @@ export class ExtraDirectoryManager {
 }
 
 async function canonicalDirectory(rawPath: string): Promise<string> {
-  const candidate = rawPath.trim();
+  const windows = process.platform === "win32";
+  const candidate = windows ? rawPath.replaceAll("/", "\\") : rawPath;
+  const normalized = resolve(candidate);
+  // An extra-directory grant belongs to the reviewed spelling. Normalizing a
+  // padded name or a parent component could silently grant a different tree.
+  if (candidate !== candidate.trim() || candidate.length > 4096 || /[\p{C}\p{Zl}\p{Zp}]/u.test(candidate)
+    || isAbsolute(candidate) && (candidate !== normalized || (windows ? win32 : posix).dirname(normalized) === normalized)
+    || windows && isAbsolute(candidate) && (!/^[a-z]:\\/iu.test(candidate) || candidate.slice(2).includes(":")
+      || candidate.split("\\").some(part => part.trimEnd() !== part))) {
+    throw directoryError(
+      "EXTRA_DIRECTORY_ALIAS_DENIED",
+      "This path does not identify a canonical extra directory.",
+      "Choose the exact absolute directory path without leading or trailing whitespace."
+    );
+  }
   if (!isAbsolute(candidate)) {
     throw directoryError(
       "EXTRA_DIRECTORY_PATH_NOT_ABSOLUTE",
@@ -397,7 +411,6 @@ async function canonicalDirectory(rawPath: string): Promise<string> {
       "Choose the directory on the service node and retry with its absolute path."
     );
   }
-  const normalized = resolve(candidate);
   let info;
   try {
     info = await lstat(normalized);

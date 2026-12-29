@@ -124,6 +124,23 @@ it("discovers registered remote project resources through the existing trust and
   expect(discoverProjectResources.mock.calls).toEqual([[target.id], [target.id], [target.id]]);
 });
 
+it("keeps the original padded project visible while reviewing trust", async () => {
+  const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES } } as unknown as AppController;
+  const target: TargetView = { id: "project", backendId: "pi", name: "Project", workspaceId: "workspace", revision: 1n,
+    workspaceName: "Workspace", trusted: false, pinned: false, archived: false };
+  const snapshot = { ...emptySnapshot(), targets: [target], workspaces: [{
+    id: target.workspaceId, targetId: target.id, name: "Workspace", kind: "userProject" as const,
+    serverPath: "/project ", trusted: false, dirty: false, entries: [] }] };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host); roots.push(root);
+  await act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
+    t={(key, values) => translate("en", key, values)} onOpenNavigation={() => undefined}
+    runAction={vi.fn()} prepareSessionRemoval={async () => undefined} />));
+  expect(host.querySelector(".project-card header")?.textContent).toContain('"/project "');
+  await act(async () => button(host, "Review trust").click());
+  expect(host.querySelector("[role='dialog']")?.textContent).toContain('"/project "');
+});
+
 it("requires explicit read-write selection and preserves removal of an unavailable approval", async () => {
   const addExtraDirectory = vi.fn(async () => undefined);
   const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, addExtraDirectory } as unknown as AppController;
@@ -158,6 +175,20 @@ it("requires explicit read-write selection and preserves removal of an unavailab
   expect(options.map(option => option.textContent)).toEqual(["Choose access", "Read and write"]);
   await act(async () => {
     required(options[1] ?? null).click();
+  });
+  for (const path of ["/new-directory ", " /new-directory", "/new-directory/../other", "D:\\work "]) {
+    await act(async () => {
+      setNativeValue(field, path);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(required(dialog.querySelector("[role='alert']")).textContent).toContain("absolute path");
+    expect(button(dialog, "Add").disabled).toBe(true);
+    await act(async () => { required(dialog.querySelector("form")).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(addExtraDirectory).not.toHaveBeenCalled();
+  }
+  await act(async () => {
+    setNativeValue(field, "/new-directory");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => button(dialog, "Add").click());
   expect(addExtraDirectory).toHaveBeenCalledExactlyOnceWith(target.workspaceId, "/new-directory", "readWrite");

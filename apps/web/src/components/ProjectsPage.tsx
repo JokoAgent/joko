@@ -7,11 +7,11 @@ import type { AppSnapshot, ExtraDirectoryView, SessionView, TargetDraft, TargetV
 import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
 import { sidebarOwnerLayoutFor } from "../sidebar-layout.js";
 import { projectSupportsResourceDiscovery } from "../resource-capabilities.js";
-import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
+import { extraDirectoryAccessChoices, validExtraDirectoryPath } from "../extra-directory-access.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, StatusDot, cx, CheckboxControl, SelectControl } from "./ui.js";
 import { WorktreeRemovalWarnings } from "./SessionDialogs.js";
-import type { ProjectCreationDraft } from "@joko/contracts";
+import { projectDirectoryLabel, type ProjectCreationDraft } from "@joko/contracts";
 import { ProjectEditor } from "./ProjectEditor.js";
 import { ProjectImports } from "./ProjectImports.js";
 import { ProjectArtwork, projectArtworkSource } from "./ProjectArtwork.js";
@@ -251,7 +251,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
       const resourceDiscoverySupported = target.trusted && projectSupportsResourceDiscovery(backend, target.remoteWorkspace);
       const importProject = nativeImportProject(target, workspace, backend, controller.externalSessionImport !== undefined);
       return <article ref={(node) => { if (node === null) projectRefs.current.delete(target.id); else projectRefs.current.set(target.id, node); }} tabIndex={-1} className={cx("project-card", target.archived && "is-archived", focusProjectId === target.id && "is-focused")} key={target.id}>
-        <header><span className="project-card__icon"><ProjectArtwork target={target} source={projectArtworkSource(controller)} fallback={<FolderKanban aria-hidden="true" />} /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath || workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
+        <header><span className="project-card__icon"><ProjectArtwork target={target} source={projectArtworkSource(controller)} fallback={<FolderKanban aria-hidden="true" />} /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath ? projectDirectoryLabel(workspace.serverPath) : workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
         <dl><div><dt>{t("controls.backend")}</dt><dd>{backend?.name ?? target.backendId}</dd></div><div><dt>{t("projects.workspaceType")}</dt><dd>{workspace?.kind === "managedDialogue" ? t("projects.managed") : t("projects.userProject")}</dd></div><div><dt>{t("projects.tasks")}</dt><dd>{taskCount}</dd></div></dl>
         {target.error !== undefined && <p className="project-card__error" role="alert">{target.error}</p>}
         {target.remoteWorkspace?.kind === "ssh" && <p className="muted">{t("resource.sourceRemoteProject")}{awaitingApproval > 0 ? ` · ${t("projects.resourcesAwaitingApproval", { count: awaitingApproval })}` : ""}</p>}
@@ -262,9 +262,9 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
             : directoryAccess.length > 0 &&
             <Button tone="ghost" onClick={() => setExtraWorkspace(workspace)}><Plus aria-hidden="true" />{t("common.add")}</Button>}</header>
           {directories.length === 0 ? <p className="muted">{t("projects.noExtraDirectories")}</p> : directories.map((directory) => <div key={directory.id}>
-            <span><strong>{directory.serverPath}</strong><small>{directory.access === "readWrite" ? t("projects.readWrite") : t("projects.readOnly")} · {
+            <span><strong>{projectDirectoryLabel(directory.serverPath)}</strong><small>{directory.access === "readWrite" ? t("projects.readWrite") : t("projects.readOnly")} · {
               directoryAccess.includes(directory.access) ? (directory.trusted ? t("projects.trusted") : t("projects.untrusted")) : t("projects.directoryAccessUnavailable")}</small></span>
-            {!target.remoteWorkspace && <IconButton label={`${t("common.remove")} ${directory.serverPath}`} onClick={() => setRemoveExtra(directory)}><Trash2 aria-hidden="true" /></IconButton>}
+            {!target.remoteWorkspace && <IconButton label={`${t("common.remove")} ${projectDirectoryLabel(directory.serverPath)}`} onClick={() => setRemoveExtra(directory)}><Trash2 aria-hidden="true" /></IconButton>}
           </div>)}
         </section>}
         <footer><Button onClick={() => runAction(`project-pin:${target.id}`, () => controller.updateTarget(target.id, { pinned: !target.pinned }, target.revision))}><Pin aria-hidden="true" />{target.pinned ? t("projects.unpin") : t("projects.pin")}</Button><Button onClick={() => openEditor(target)}><Pencil aria-hidden="true" />{t("common.edit")}</Button>
@@ -312,13 +312,13 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
         setExtraWorkspace(undefined);
         runAction(`extra-directory:${extraWorkspace.id}`, () => controller.addExtraDirectory(extraWorkspace.id, path, access));
       }} />}
-    <Modal danger open={removeExtra !== undefined} title={t("projects.removeDirectory")} description={removeExtra?.serverPath} size="small" onClose={() => setRemoveExtra(undefined)}><p>{t("projects.removeDirectoryBody")}</p><div className="modal__actions"><Button onClick={() => setRemoveExtra(undefined)}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => { const directory = removeExtra; setRemoveExtra(undefined); if (directory !== undefined) runAction(`extra-remove:${directory.id}`, () => controller.removeExtraDirectory(directory.id)); }}>{t("common.remove")}</Button></div></Modal>
+    <Modal danger open={removeExtra !== undefined} title={t("projects.removeDirectory")} description={removeExtra && projectDirectoryLabel(removeExtra.serverPath)} size="small" onClose={() => setRemoveExtra(undefined)}><p>{t("projects.removeDirectoryBody")}</p><div className="modal__actions"><Button onClick={() => setRemoveExtra(undefined)}>{t("common.cancel")}</Button><Button tone="danger" onClick={() => { const directory = removeExtra; setRemoveExtra(undefined); if (directory !== undefined) runAction(`extra-remove:${directory.id}`, () => controller.removeExtraDirectory(directory.id)); }}>{t("common.remove")}</Button></div></Modal>
   </main>;
 }
 
 function TrustDialog({ workspace, t, onClose, onConfirm }: { readonly workspace?: WorkspaceView; readonly t: Translator; readonly onClose: () => void; readonly onConfirm: () => void }): JSX.Element {
   const granting = workspace?.trusted === false;
-  return <Modal open={workspace !== undefined} title={granting ? t("projects.trustTitle") : t("projects.revokeTrustTitle")} description={workspace?.serverPath} size="small" onClose={onClose}><div className="trust-dialog"><ShieldAlert aria-hidden="true" /><p>{granting ? t("projects.trustWarning") : t("projects.revokeTrustWarning")}</p></div><div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone={granting ? "danger" : "secondary"} onClick={onConfirm}>{granting ? t("projects.trustConfirm") : t("projects.revokeTrust")}</Button></div></Modal>;
+  return <Modal open={workspace !== undefined} title={granting ? t("projects.trustTitle") : t("projects.revokeTrustTitle")} description={workspace && projectDirectoryLabel(workspace.serverPath)} size="small" onClose={onClose}><div className="trust-dialog"><ShieldAlert aria-hidden="true" /><p>{granting ? t("projects.trustWarning") : t("projects.revokeTrustWarning")}</p></div><div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone={granting ? "danger" : "secondary"} onClick={onConfirm}>{granting ? t("projects.trustConfirm") : t("projects.revokeTrust")}</Button></div></Modal>;
 }
 
 function DeleteProjectDialog({ target, workspace, sessions, prepareSessionRemoval, t, onClose, onDelete }: {
@@ -398,13 +398,16 @@ function ExtraDirectoryDialog({ accessChoices, t, onClose, onSave }: { readonly 
   const [path, setPath] = useState("");
   const [access, setAccess] = useState<ExtraDirectoryView["access"] | undefined>(() => accessChoices.includes("readOnly") ? "readOnly" : undefined);
   const selectedAccess = access !== undefined && accessChoices.includes(access) ? access : undefined;
+  const valid = validExtraDirectoryPath(path);
   return <Modal open title={t("projects.addDirectory")} description={t("projects.addDirectoryBody")} size="medium" onClose={onClose}>
     <form className="settings-form" onSubmit={(event) => {
       event.preventDefault();
-      if (path.trim() && selectedAccess !== undefined) onSave(path.trim(), selectedAccess);
+      if (valid && selectedAccess !== undefined) onSave(path, selectedAccess);
     }}>
       <label className="field"><span>{t("projects.serverPath")}</span>
-        <input required value={path} onChange={(event) => setPath(event.target.value)} placeholder={t("projects.serverPathPlaceholder")} />
+        <input required value={path} aria-invalid={!!path && !valid}
+          onChange={(event) => setPath(event.target.value)} placeholder={t("projects.serverPathPlaceholder")} />
+        {path && !valid && <small role="alert">{t("projectCreation.extraPathInvalid")}</small>}
         <small>{t("projects.serverPathHelp")}</small>
       </label>
       <label className="field"><span>{t("projects.access")}</span><SelectControl disabled={accessChoices.length === 0} value={selectedAccess ?? ""}
@@ -413,7 +416,7 @@ function ExtraDirectoryDialog({ accessChoices, t, onClose, onSave }: { readonly 
         {accessChoices.map(choice => <option key={choice} value={choice}>{t(choice === "readOnly" ? "projects.readOnly" : "projects.readWrite")}</option>)}
       </SelectControl></label>
       <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button>
-        <Button type="submit" tone="primary" disabled={path.trim().length === 0 || selectedAccess === undefined}>{t("common.add")}</Button>
+        <Button type="submit" tone="primary" disabled={!valid || selectedAccess === undefined}>{t("common.add")}</Button>
       </div>
     </form>
   </Modal>;

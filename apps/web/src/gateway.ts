@@ -1114,6 +1114,7 @@ import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.
 import { equalQueueItemTextEdit, queueItemEditProjection } from "./queue-item-edit.js";
 import { formatBrowserCommentsForSend, normalizeBrowserCommentTarget } from "./browser-comment-draft.js";
 import { normalizeResourceDraft } from "./resource-draft.js";
+import { validExtraDirectoryPath } from "./extra-directory-access.js";
 import { isInsecureLanOrigin, isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
 import { scheduleEpochFromLocalDateTime } from "./schedule-time.js";
 import { randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
@@ -4105,9 +4106,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async addExtraDirectory(workspaceId: string, serverPath: string, access: ExtraDirectoryView["access"]): Promise<void> {
-    const path = serverPath.trim();
-    if (path.length === 0) throw new GatewayError("A service-node directory path is required.");
-    await this.submit({ case: "addExtraDirectory", value: { workspaceId, serverPath: path, access: access === "readWrite" ? ExtraDirectoryAccess.READ_WRITE : ExtraDirectoryAccess.READ_ONLY } }, true);
+    if (!validExtraDirectoryPath(serverPath)) throw new GatewayError("Use the exact absolute service-node directory path.");
+    await this.submit({ case: "addExtraDirectory", value: { workspaceId, serverPath, access: access === "readWrite" ? ExtraDirectoryAccess.READ_WRITE : ExtraDirectoryAccess.READ_ONLY } }, true);
   }
 
   async removeExtraDirectory(extraDirectoryId: string): Promise<void> {
