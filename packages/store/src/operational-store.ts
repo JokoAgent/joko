@@ -12104,6 +12104,11 @@ export class OperationalStore {
     this.setSetting("session", sessionId, "turn.notification:" + runId, policy);
   }
 
+  private wasQuietTurn(sessionId: string, runId: string) {
+    const owner = this.findSetting<{ runId: string; inboxPolicy: string }>("session", sessionId, "task.activity")?.value;
+    return owner?.runId === runId && owner.inboxPolicy === "silent";
+  }
+
   private consumeRunNotification(sessionId: string, runId: string, completed: boolean) {
     const key = "turn.notification:" + runId;
     const policy = this.findSetting("session", sessionId, key)?.value;
@@ -13967,9 +13972,13 @@ export class OperationalStore {
           at: event.emittedAt
         });
       } else if (event.payload.type === "done") {
-        const scheduleOwnedSuccess = event.payload.outcome === "completed" && event.runId !== undefined &&
-          this.findRun(event.runId)?.descriptor.source === "schedule";
-        if (!scheduleOwnedSuccess) {
+        // A native done can precede the terminal run transition. Only that
+        // transition knows whether the quiet turn actually finished successfully.
+        const ownedSuccess = event.payload.outcome === "completed" && event.runId !== undefined && (
+          this.findRun(event.runId)?.descriptor.source === "schedule"
+          || this.findSetting("session", event.sessionId, "turn.notification:" + event.runId)?.value === "silent"
+          || this.wasQuietTurn(event.sessionId, event.runId));
+        if (!ownedSuccess) {
           this.recordTerminalSessionAttention(
             session,
             event,

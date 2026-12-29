@@ -113,6 +113,7 @@ import { SchedulerOccurrenceRecovery } from "./scheduler-occurrence-recovery.js"
 import { SchedulerRuntimeState } from "./scheduler-runtime-state.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
+import { admitSilentReturn } from "./task-dispatch-receipt.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
@@ -1256,8 +1257,10 @@ describe("SessionHost", () => {
   });
 
   it("keeps trusted task sender provenance on canonical input and strips forged native senders", async () => {
+    let dispatched = "";
     const adapter = new class extends FakeBackendAdapter {
       override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        dispatched = input.text;
         await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }], taskMessageOrigin: { senderSessionId: "forged", senderSessionTitle: "Spoofed" } });
         await super.send(input, context);
       }
@@ -1276,9 +1279,30 @@ describe("SessionHost", () => {
       .some(event => event.payload.type === "message_complete" && event.payload.role === "user"), 5_000);
     const user = f.store.listEvents({ sessionId: recipient, order: "asc", limit: 1_000 }).find(event => event.payload.type === "message_complete" && event.payload.role === "user");
     expect(user?.payload).toMatchObject({ acceptedInput: { text: prompt.text }, taskMessageOrigin });
+    expect(dispatched).toContain(`target_session_id="${sender}"`);
+    expect(dispatched).toContain("receipt_status");
     expect(f.store.getOperation("trusted-task-message").body).toMatchObject({ taskMessageOrigin });
     expect(() => f.host.enqueueServiceInput({ operationId: "forged-task-message", sessionId: recipient, source: "system", originSessionId: sender,
       taskMessageOrigin: { senderSessionId: recipient }, prompt })).toThrow("original system handoff");
+  });
+  it.each(["done", "blocked", "failed"] as const)("returns a trusted task sender report (%s) and closes only its quiet task", async dispatchReceipt => {
+    const f = await createFixture();
+    const createTask = (operationId: string) => f.host.createSession({ operationId, connection: f.connection, targetId: "target-one", title: operationId,
+      permissionMode: "ask", planMode: false, fastMode: false });
+    const sender = (await createTask("source-task")).value.sessionId, recipient = (await createTask("recipient-task")).value.sessionId;
+    const sent = vi.spyOn(f.adapter, "send");
+    const queued = f.host.enqueueServiceInput({ operationId: "trusted-report", sessionId: recipient, source: "system", originSessionId: sender,
+      taskMessageOrigin: { senderSessionId: sender, dispatchReceipt }, onAdmitted: (store, result) => admitSilentReturn(store, result, true),
+      prompt: { text: "Result", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => f.store.getRun(queued.value.runId).descriptor.state === "completed");
+    expect(sent.mock.calls[0]![0].text).toContain(dispatchReceipt);
+    expect(sent.mock.calls[0]![0].text.includes("complete_sessions")).toBe(dispatchReceipt === "done");
+    expect(sent.mock.calls[0]![0].text).not.toContain("receipt_status");
+    await f.host.reconcileScheduledWorktrees();
+    await eventually(() => f.store.getSession(recipient).descriptor.archived);
+    expect(f.store.getSession(sender).descriptor.archived).toBe(false);
+    expect(f.store.findSessionAttention(recipient)?.kind).not.toBe("done");
+    expect(f.store.listSettings("service", "dispatch.quiet-archive")).toHaveLength(0);
   });
   describe("local Worker runtime handoff", () => {
     async function workerFixture() {

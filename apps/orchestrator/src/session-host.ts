@@ -215,7 +215,7 @@ import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
-import { finishDispatchReturns } from "./task-dispatch-receipt.js";
+import { finishDispatchReturns, localDispatchHint } from "./task-dispatch-receipt.js";
 import {
   claimWorktreeMergedRefreshNotice,
   consumeWorktreeMergedRefreshNotice,
@@ -4515,7 +4515,17 @@ export class SessionHost {
   }
 
   private async reconcileScheduledWorktreesOnce(): Promise<void> {
-    try { await finishDispatchReturns(this.#store, this); }
+    try { await finishDispatchReturns(this.#store, {
+      prepareHelperTaskArchive: async (task, assertCurrent) => {
+        const { id } = task.descriptor;
+        if (!this.hasDurableSessionWork(id)) await this.#drainSettlements.get(id);
+        if (this.#disposed) return;
+        return this.prepareIdleTaskArchive(this.#store.getSession(id), current => {
+          assertCurrent();
+          return this.isOwnerInboxToolTask(current);
+        });
+      }
+    }); }
     catch (error) { this.recordFailure("dispatch_return_archive", error); }
     for (const candidate of this.#store.listSettings("service", QUIET_SCHEDULE_ARCHIVE_SCOPE)) {
       try { await this.reconcileQuietScheduleArchive(candidate.key); }
@@ -21065,10 +21075,10 @@ export class SessionHost {
         dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
       } else if (source) {
         const zh = persistedLocale(this.#store) === "zh-CN";
-        const note = source.dispatchReceipt
-          ? zh ? `这是一条派单回执（${source.dispatchReceipt}），不能作为新的派单再次自动回传。`
-            : `This is a task report (${source.dispatchReceipt}), not a new dispatch. Do not send an automatic reply.`
-          : this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, zh);
+        const sender = this.#store.findSession(source.senderSessionId);
+        const note = this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, zh)
+          ?? (sender && this.isOwnerInboxToolTask(sender) && this.isOwnerInboxToolTask(stored)
+            ? localDispatchHint(source, zh) : undefined);
         if (note) dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
       }
       if (item.body.todoQuote) {

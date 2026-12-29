@@ -213,13 +213,16 @@ describe("proto mapper", () => {
     expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
   });
   it("round-trips typed task senders while rejecting unaccepted or incomplete provenance", () => {
-    const taskMessageOrigin = { senderSessionId: "source", senderSessionTitle: "Original title", senderPartnerId: "partner", senderPartnerName: "Partner name" };
+    const taskMessageOrigin = { senderSessionId: "source", senderSessionTitle: "Original title", senderPartnerId: "partner", senderPartnerName: "Partner name", dispatchReceipt: "done" as const };
     const event: PersistedEvent = { id: "handoff", sequence: 1n, globalCursor: 9n, revision: 1n, emittedAt: 1_000,
       backendId: "backend", targetId: "target", sessionId: "recipient", generation: 1, traceId: "handoff", runId: "run",
       payload: { type: "message_complete", role: "user", blocks: [], acceptedInput: { text: "Literal user body", images: [], files: [], mentions: [], disposition: "prompt" }, taskMessageOrigin } };
     const proto = toProtoEvent(event);
     expect(fromProtoEvent(fromBinary(EventSchema, toBinary(EventSchema, proto))).payload).toMatchObject({ taskMessageOrigin, acceptedInput: { text: "Literal user body" } });
     if (proto.payload?.kind.case === "messageStarted") {
+      proto.payload.kind.value.taskMessageOrigin!.dispatchReceipt = "invented";
+      expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
+      proto.payload.kind.value.taskMessageOrigin!.dispatchReceipt = "done";
       proto.payload.kind.value.userInputAccepted = false; expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
       proto.payload.kind.value.userInputAccepted = true; proto.payload.kind.value.taskMessageOrigin!.senderPartnerName = undefined;
       expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
@@ -237,7 +240,7 @@ describe("proto mapper", () => {
     const permitted = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: false };
     proto.payload.kind.value.taskMessageOrigin = { ...source, ...permitted, groupReplyUnavailable: undefined };
     expect(fromProtoEvent(fromBinary(EventSchema, toBinary(EventSchema, proto))).payload).toMatchObject({ taskMessageOrigin: permitted });
-    for (const extra of [{ senderDeviceId: "local" }, { senderDeviceId: "peer::other" }, { senderSessionId: "other::task" },
+    for (const extra of [{ dispatchReceipt: "done" }, { senderDeviceId: "local" }, { senderDeviceId: "peer::other" }, { senderSessionId: "other::task" },
       { senderPartnerId: "partner", senderPartnerName: "Local partner" }, { senderSessionTitle: "Local task" }, { replyUnavailable: false }]) {
       proto.payload.kind.value.taskMessageOrigin = { ...source, ...extra };
       expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);

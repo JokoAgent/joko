@@ -41,6 +41,20 @@ function binding(store: OperationalStore, row: StoredSession) {
     opaqueRef: native.opaqueRef, nativeSessionId: native.nativeSessionId ?? null });
 }
 
+export function localDispatchHint(source: TaskMessageOrigin, zh: boolean): string {
+  const sender = JSON.stringify(source.senderSessionId);
+  const status = source.dispatchReceipt;
+  if (!status) return zh
+    ? `仅在有结果或确实需要回复时，使用 send_to_session 向 target_session_id=${sender} 回传，可附 receipt_status="done"、"failed" 或 "blocked"。发起方能查看进度。不要只回复收到，也不要自动重试。`
+    : `If a reply is needed, use send_to_session with target_session_id=${sender} and optional receipt_status="done", "failed" or "blocked". The dispatcher can already see progress. Do not send acknowledgements or automatically retry.`;
+  const report = zh ? `这是一条派单回执（${status}）。不要自动回复。`
+    : `This task report has status ${status}. Do not send an automatic reply.`;
+  if (status === "blocked" || status === "failed") return report;
+  return report + (zh
+    ? `核实结果并确认无需跟进后，可调用 complete_sessions 标记子任务完成，session_ids=[${sender}]。`
+    : ` After verifying the result and confirming no further work is needed, you can mark the task complete with complete_sessions and session_ids=[${sender}].`);
+}
+
 export function supportsQuietTurn(store: OperationalStore, sessionId: string) {
   const task = store.getSession(sessionId).descriptor;
   return !task.remoteWorkspace && !store.getTarget(task.targetId).descriptor.remoteWorkspace
