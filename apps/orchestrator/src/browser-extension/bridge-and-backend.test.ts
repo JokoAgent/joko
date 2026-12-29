@@ -207,6 +207,42 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(bridge.connectedClients()).toHaveLength(0);
   });
 
+  it("allows five seconds for automatic authentication in passive status without restarting the browser", async () => {
+    const { bridge, extensionId, nativeToken, getPageControl } = testControl();
+    await connectExtension(bridge, { extensionId, nativeToken });
+    const status = await bridge.status();
+    if (!status.ok) throw new Error(status.message);
+    const pending = { ...status, extension_connected: false, clients: status.clients.map(client => ({
+      ...client, connected: false, trusted: false, authenticationPending: true
+    })) };
+    const startBrowser = vi.fn(async () => {});
+    const backend = new UserBrowserBackend({ getPageControl, startBrowser, getDeviceName: () => "workstation" });
+    const poll = vi.spyOn(bridge, "status").mockResolvedValue(pending);
+    vi.useFakeTimers();
+    try {
+      const ready = backend.call({ action: "doctor" });
+      await vi.advanceTimersByTimeAsync(3_000);
+      poll.mockResolvedValue(status);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(ready).resolves.toMatchObject({ ok: true, data: { ready: true, connected: true } });
+      poll.mockResolvedValue(pending);
+      const started = Date.now();
+      const stalled = backend.call({ action: "status" });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stalled).resolves.toMatchObject({ data: {
+        ready: false, reason: "authenticating", message: expect.stringMatching(/workstation.*authentication timed out/iu)
+      } });
+      expect(Date.now() - started).toBe(5_000);
+      const capped = new UserBrowserBackend({ getPageControl, startBrowser, reconnectWaitMs: 125 });
+      const early = capped.call({ action: "status" });
+      await vi.advanceTimersByTimeAsync(125);
+      await expect(early).resolves.toMatchObject({ data: { ready: false, reason: "authenticating" } });
+      expect(startBrowser).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); poll.mockRestore(); }
+  });
+
   it("waits for the initial native binding in actions and diagnosis without starting a second browser", async () => {
     const { bridge, extensionId, nativeToken, getPageControl } = testControl();
     const startBrowser = vi.fn(async () => {});

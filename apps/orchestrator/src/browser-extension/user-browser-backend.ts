@@ -161,7 +161,8 @@ const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
 const UNPAIRED_MESSAGE =
   "The browser extension reached Joko, but pairing or native binding is not complete yet.";
 
-const AUTHENTICATING_MESSAGE = "The extension is completing authentication. Check the browser extension status if this persists.";
+const AUTHENTICATING_MESSAGE = "The browser extension reached Joko but authentication timed out. Check the extension status and try again.";
+const STATUS_AUTHENTICATION_WAIT_MS = 5_000;
 
 function connectionState(clients: readonly BrowserExtensionClientInfo[]) {
   if (clients.some(client => client.connected)) return "connected";
@@ -373,7 +374,11 @@ export class UserBrowserBackend {
 
   async #connection(control: UserBrowserPageControl, current: () => boolean, waitMs: number, forStatus = false) {
     const now = this.#options.now ?? Date.now;
-    const deadline = now() + waitMs;
+    const started = now();
+    const deadline = started + waitMs;
+    const authDeadline = forStatus
+      ? started + Math.min(this.#options.reconnectWaitMs ?? STATUS_AUTHENTICATION_WAIT_MS, STATUS_AUTHENTICATION_WAIT_MS)
+      : deadline;
     for (;;) {
       if (!current()) return;
       const status = await control.bridge.status();
@@ -381,7 +386,7 @@ export class UserBrowserBackend {
       if (!status.ok) return { status, state: "unavailable" } as const;
       const state = connectionState(status.clients);
       if (state === "connected") this.#observeClients(status.clients.filter(client => client.connected));
-      const remaining = deadline - now();
+      const remaining = (state === "authenticating" ? authDeadline : deadline) - now();
       const waiting = state === "authenticating" || (forStatus && state === "disconnected" && this.#preparing);
       if (!waiting || remaining <= 0) return { status, state };
       await sleep(Math.min(250, remaining));
