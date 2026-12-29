@@ -408,6 +408,7 @@ import { mobilePartnerWorkingStatus } from "./mobile-partner-working";
 import { mobilePartnerConversationRows, mobilePartnerTimeGroups, mobilePublicConversationInputs } from "./mobile-partner-presentation";
 import { useMobileHiddenHistory } from "./use-mobile-hidden-history";
 import { MobilePartnerProfileSheet } from "./MobilePartnerProfileSheet";
+import { MobilePartnerGlancePreferences } from "./mobile-partner-glance-preferences";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
 import { MobilePartnerHomeSheet } from "./MobilePartnerHomeSheet";
 import type { MobilePartnerProfileSnapshot, MobilePartnerProfileTransport } from "./mobile-partner-profile";
@@ -514,6 +515,7 @@ const saveEditedTaskDraft = (identity: MobileComposerDraftIdentity, draft: Mobil
 };
 const readOnlyDictionary = new MobileVoiceDictionaryReadOnlyController(mobileReadOnlyDictionaryCache,
   (profileId, signal) => client.voiceDictionaryReadOnlyTransport(profileId, signal));
+const partnerGlancePreferences = new MobilePartnerGlancePreferences(mobilePlainStorage);
 const partnerRoster = new MobilePartnerRoster(mobilePlainStorage,
   (profileId, signal) => client.partnerRosterSourceTransport(profileId, signal));
 const partnerGroupRoster = new MobilePartnerGroupRoster(mobilePlainStorage,
@@ -10093,7 +10095,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       workspaceOwner={session && session.sessionId === partnerIdentity.partner.canonicalSessionId && session.targetId === partnerIdentity.partner.homeTargetId
         && session.nativeBinding?.runtimeGeneration ? { partnerId: partnerIdentity.partner.partnerId, profileVersion: partnerIdentity.partner.profileVersion,
           sessionId: session.sessionId, sessionGeneration: session.nativeBinding.runtimeGeneration, targetId: session.targetId } : undefined}
-      homeApi={partnerGlanceHomeApi}
+      homeApi={partnerGlanceHomeApi} preferences={partnerGlancePreferences}
+      preferenceOwner={state.saved.some(profile => profile.profileId === state.activeProfileId) ? mobileHomeSourceKey(state) : undefined}
       memoryFactory={partnerRead.ready && partnerRead.partner?.partnerId === partnerIdentity.partner.partnerId
         && partnerProfileTransport?.ownerKey === partnerGlanceApi.ownerKey ? () => {
           const partner = partnerRead.partner;

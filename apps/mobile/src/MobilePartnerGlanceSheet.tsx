@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { MobilePartnerGlancePreferences, type MobileGlanceSection } from "./mobile-partner-glance-preferences";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,7 +16,9 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
 import { MobilePartnerChannelDetail } from "./MobilePartnerChannelDetail";
 
-export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, memoryFactory, onManageMemory, colors, locale, onClose, onOpenTask, onHomeSettings }: {
+interface GlanceSheetProps {
+  readonly preferences: MobilePartnerGlancePreferences;
+  readonly preferenceOwner?: string;
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
   readonly homeApi?: PartnerHomeApi;
   readonly workspaceOwner?: PartnerGlanceOwner;
@@ -23,12 +26,20 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   readonly onManageMemory?: () => void;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly onClose: () => void;
   readonly onOpenTask: (sessionId: string) => void; readonly onHomeSettings: () => void;
-}) {
+}
+
+export function MobilePartnerGlanceSheet(props: GlanceSheetProps) {
+  return <GlancePage key={JSON.stringify([props.api.ownerKey, props.preferenceOwner, props.partnerId])} {...props} />;
+}
+
+function GlancePage({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, memoryFactory, onManageMemory, colors, locale,
+  onClose, onOpenTask, onHomeSettings, preferences, preferenceOwner }: GlanceSheetProps) {
+  const [temporaryPreferences] = useState(() => new MobilePartnerGlancePreferences());
   const m = partnerAutonomyMessages(locale), alive = useRef(true), flights = useRef(new Set<AbortController>());
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [page, setPage] = useState<{ api: PartnerAutonomyApi; partnerId: string; value: GetPartnerGlanceResponse }>();
   const [failed, setFailed] = useState(false), [linkFailed, setLinkFailed] = useState(false);
-  const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection, boolean>>>({});
+  const [expanded, setExpanded] = useState<Partial<Record<PartnerGlanceSection | "active", boolean>>>({});
   const [channel, setChannel] = useState<string>();
   const [channelsOnly, setChannelsOnly] = useState(false);
   const [taskNow, setTaskNow] = useState(Date.now);
@@ -110,7 +121,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       }
     }
   };
-  const { grouped, matched, nextWake, channelTasks } = mobilePartnerTasks(rows, snapshot, taskNow);
+  const { grouped, matched, nextWake, channelTasks, sidebar } = mobilePartnerTasks(rows, snapshot, taskNow);
   const browsingChannels = channelsOnly && !!channelTasks.length;
   useLayoutEffect(() => {
     // Native dismissal may arrive after the same sheet has already reopened.
@@ -167,6 +178,33 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
     confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
     return source.sessionId;
   }, () => setOutputFailed(true));
+  const store = preferenceOwner ? preferences : temporaryPreferences;
+  const sectionProps = { preferences: store, owner: preferenceOwner ?? api.ownerKey, colors, locale,
+    active: visible && foreground, onCollapse: () => { taskFlight.current?.abort(); setChannel(undefined); } };
+  const taskRows = (section: PartnerGlanceSection, tasks: typeof grouped.inbox) =>
+    partnerGlanceTaskGroups(section, tasks).map(group =>
+      <View key={group.key}>{!!group.title && <Text accessibilityRole="header" style={{ color: colors.muted }}>{group.title}</Text>}
+        {group.tasks.map(({ row, unread, canOpen }) =>
+          <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
+            {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}
+            {browsingChannels && row.channel?.pinned && <Text style={{ color: colors.muted }}>{m.pinned}</Text>}
+            {row.channel && section !== "channels" && <Text style={{ color: colors.muted }}>{row.channel.displayName}{row.channel.pinned && ` · ${m.pinned}`}</Text>}
+            {visible && foreground && canOpen && row.channel && channel === row.channel.bindingKey && observation?.partnerRevision &&
+              <MobilePartnerChannelDetail api={api} partnerId={partnerId} revision={observation.partnerRevision.value} row={row} locale={locale} colors={colors}
+                onChanged={() => { setChannel(undefined); setRefresh(value => value + 1); }} />}
+          </View>)}
+      </View>);
+  const pageButton = (section: PartnerGlanceSection | "active", title: string) => {
+    const open = expanded[section] === true, toggle = open ? m.less : m.more;
+    return <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${toggle}`} accessibilityState={{ expanded: open }}
+      onPress={() => setExpanded(current => ({ ...current, [section]: !current[section] }))}
+      style={[styles.action, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{toggle}</Text></Pressable>;
+  };
+  const activeTitle = locale === "zh-CN" ? "活跃任务" : "Active tasks";
+  const activeCount = grouped.inbox.length + grouped.working.length;
+  const activeRows = new Set(sidebar);
+  for (const task of [...grouped.inbox, ...grouped.working]) activeRows.add(task.row);
+  const preview = new Set([...activeRows].slice(0, 5));
   return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={close}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, close)}</View>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -219,46 +257,76 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
           {!!channelTasks.length && action(browsingChannels ? m.backToTasks : m.allChannels, () => {
             taskFlight.current?.abort(); setChannel(undefined); setChannelsOnly(!browsingChannels);
           })}
+          {!browsingChannels && activeCount > 0 && <GlanceSection {...sectionProps} id="active" label={activeTitle} count={activeCount}>
+            <Text style={{ color: colors.muted }}>{locale === "zh-CN" ? "查看结果不会将任务标为完成。" : "Viewing a result leaves the task open."}</Text>
+            {(["inbox", "working"] as const).map(section => {
+              const tasks = grouped[section].filter(task => expanded.active || preview.has(task.row));
+              return tasks.length > 0 && <View key={section} style={styles.section}>
+                <Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>
+                {taskRows(section, tasks)}
+              </View>;
+            })}
+            {activeCount > 5 && pageButton("active", activeTitle)}
+          </GlanceSection>}
           {partnerGlanceSections.map(section => {
-            if (browsingChannels && section !== "channels") return null;
+            if (section === "inbox" || section === "working" || browsingChannels && section !== "channels") return null;
             const tasks = browsingChannels ? channelTasks : grouped[section];
             if (!tasks.length) return null;
-            const foldable = !browsingChannels && section !== "inbox" && section !== "working" && tasks.length > 5;
-            const open = expanded[section] === true;
-            const toggle = open ? m.less : m.more;
-            return <View key={section} style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>
-              {partnerGlanceTaskGroups(section, foldable && !open ? tasks.slice(0, 5) : tasks).map(group =>
-                <View key={group.key}>{!!group.title && <Text accessibilityRole="header" style={{ color: colors.muted }}>{group.title}</Text>}
-                  {group.tasks.map(({ row, unread, canOpen }) =>
-                    <View key={row.sessionId}>{action(row.title, () => void openTask(row), !canOpen)}
-                      {unread && <Text style={{ color: colors.muted }}>{m.unread}</Text>}
-                      {browsingChannels && row.channel?.pinned && <Text style={{ color: colors.muted }}>{m.pinned}</Text>}
-                      {row.channel && section !== "channels" && <Text style={{ color: colors.muted }}>{row.channel.displayName}{row.channel.pinned && ` · ${m.pinned}`}</Text>}
-                      {visible && foreground && canOpen && row.channel && channel === row.channel.bindingKey && observation?.partnerRevision &&
-                        <MobilePartnerChannelDetail api={api} partnerId={partnerId} revision={observation.partnerRevision.value} row={row} locale={locale} colors={colors}
-                          onChanged={() => { setChannel(undefined); setRefresh(value => value + 1); }} />}
-                    </View>)}
-                </View>)}
-              {foldable && <Pressable accessibilityRole="button" accessibilityLabel={`${headings[section]} · ${toggle}`} accessibilityState={{ expanded: open }}
-                onPress={() => setExpanded(current => ({ ...current, [section]: !current[section] }))}
-                style={[styles.action, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{toggle}</Text></Pressable>}
-            </View>;
+            const foldable = !browsingChannels && tasks.length > 5;
+            const body = <>{taskRows(section, foldable && !expanded[section] ? tasks.slice(0, 5) : tasks)}
+              {foldable && pageButton(section, headings[section])}</>;
+            return browsingChannels || section === "silent" || section === "recent"
+              ? <View key={section} style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{headings[section]}</Text>{body}</View>
+              : <GlanceSection key={section} {...sectionProps} id={section} label={headings[section]} count={tasks.length}>{body}</GlanceSection>;
           })}
-          {unique.size > 0 && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.requests}</Text>
-            {[...unique.values()].map(({ ref, title }) => <View key={ref.referenceKey}>{action(title || `${ref.repositoryOwner}/${ref.repositoryName} ${ref.webUrl.includes("/-/merge_requests/") ? "!" : "#"}${ref.number}`,
-              () => { setLinkFailed(false); void Linking.openURL(ref.webUrl).catch(() => { if (alive.current) setLinkFailed(true); }); })}</View>)}
-            {linkFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.openFailed}</Text>}</View>}
-          {(files.length > 0 || outputFailed) && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.outputs}</Text>
-            {outputFailed && action(`${m.failed} ${m.refresh}`, () => setRefresh(value => value + 1))}
-            {(all ? files : files.slice(0, 3)).map(({ output, file }) => {
-              const fileName = file.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? file.path;
-              return <View key={JSON.stringify([output.sourceKind, output.sourceId, file.path])}>{action(`${fileName} · ${output.title}`, () => void openOutput(output, file.path))}</View>;
-            })}
-            {files.length > 3 && action(`${all ? m.less : m.more} (${files.length})`, () => setAll(value => !value))}</View>}
+          {(files.length + unique.size > 0 || outputFailed) && <GlanceSection {...sectionProps} id="outputs" label={m.outputs} count={files.length + unique.size}>
+            {unique.size > 0 && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.requests}</Text>
+              {[...unique.values()].map(({ ref, title }) => <View key={ref.referenceKey}>{action(title || `${ref.repositoryOwner}/${ref.repositoryName} ${ref.webUrl.includes("/-/merge_requests/") ? "!" : "#"}${ref.number}`,
+                () => { setLinkFailed(false); void Linking.openURL(ref.webUrl).catch(() => { if (alive.current) setLinkFailed(true); }); })}</View>)}
+              {linkFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.openFailed}</Text>}</View>}
+            {(files.length > 0 || outputFailed) && <View style={styles.section}>
+              {outputFailed && action(`${m.failed} ${m.refresh}`, () => setRefresh(value => value + 1))}
+              {(all ? files : files.slice(0, 3)).map(({ output, file }) => {
+                const fileName = file.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? file.path;
+                return <View key={JSON.stringify([output.sourceKind, output.sourceId, file.path])}>{action(`${fileName} · ${output.title}`, () => void openOutput(output, file.path))}</View>;
+              })}
+              {files.length > 3 && action(`${all ? m.less : m.more} (${files.length})`, () => setAll(value => !value))}</View>}
+          </GlanceSection>}
         </ScrollView>
       </SafeAreaView>
     </Modal>;
 }
+function GlanceSection({ preferences, owner, id, label, count, children, colors, locale, active, onCollapse }: {
+  preferences: MobilePartnerGlancePreferences; owner: string; id: MobileGlanceSection;
+  label: string; count: number; children: ReactNode; colors: MobilePartnersColors; locale: MobileSupportedLocale;
+  active: boolean; onCollapse: () => void;
+}) {
+  const section = preferences.section(owner, id);
+  const { expanded, failure } = useSyncExternalStore(section.subscribe, section.snapshot);
+  const current = useRef(false);
+  useLayoutEffect(() => { current.current = active; return () => { current.current = false; }; }, [active, section]);
+  useEffect(() => { if (active) void section.hydrate(); }, [active, section]);
+  const zh = locale === "zh-CN";
+  const toggle = () => {
+    if (!current.current || AppState.currentState !== "active") return;
+    const wasOpen = section.snapshot().expanded;
+    if (wasOpen) onCollapse();
+    void section.set(!wasOpen);
+  };
+  return <View style={styles.section}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityValue={{ text: String(count) }}
+      accessibilityLabel={(zh ? expanded ? "收起" : "展开" : expanded ? "Collapse " : "Expand ") + label}
+      style={[styles.automationRow, styles.heading, { borderColor: colors.border }]} onPress={toggle}>
+      <Text accessibilityRole="header" style={[styles.automationLabel, { color: colors.ink }]}>{label}</Text>
+      <Text style={{ color: colors.muted }}>{count} {expanded ? "▾" : "▸"}</Text>
+    </Pressable>
+    {failure && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{failure === "read"
+      ? zh ? "无法读取此分区的显示偏好。" : "This section’s display preference could not be read."
+      : zh ? "此分区的显示偏好未保存。" : "This section’s display preference was not saved."}</Text>}
+    {expanded && children}
+  </View>;
+}
+
 type GlanceMemoryProps = {
   colors: MobilePartnersColors; locale: MobileSupportedLocale; manage?: () => void;
 };
@@ -317,6 +385,7 @@ function GlanceMemoryReader({ colors, locale, editor, manage }: GlanceMemoryProp
 }
 
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, gap: 10 },
+  heading: { borderBottomWidth: StyleSheet.hairlineWidth },
   content: { padding: 16, gap: 16, paddingBottom: 30 }, section: { gap: 10 },
   automationRow: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12 }, automationLabel: { flex: 1 },
   action: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 } });

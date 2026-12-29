@@ -8,6 +8,7 @@ import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerMemoryEditor
   PartnerTaskOutputReadiness, PartnerTaskOutputSchema, PartnerTaskOutputSourceKind, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
   type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MobilePartnerGlancePreferences } from "./mobile-partner-glance-preferences";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
 
 const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(value: string) => void>(), alert: vi.fn(), dismiss: undefined as (() => void) | undefined }));
@@ -32,10 +33,11 @@ beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlo
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
   page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }),
-  snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"], memoryFactory?: () => PartnerMemoryEditor, onManageMemory?: () => void) {
+  snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"], memoryFactory?: () => PartnerMemoryEditor, onManageMemory?: () => void,
+  preferences = new MobilePartnerGlancePreferences(), saved = true) {
   const api: PartnerAutonomyApi = { readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey: "original-owner", routines, glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
+  const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} preferences={preferences} preferenceOwner={saved ? source.ownerKey : undefined} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
     workspaceOwner={{ partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" }}
     memoryFactory={memoryFactory} onManageMemory={onManageMemory} onClose={close} onOpenTask={openTask} onHomeSettings={homeSettings} />); }); };
@@ -46,10 +48,14 @@ function observed(sessionId: string, phase: PartnerGlancePhase, online = true) {
   return create(PartnerGlanceRowSchema, { sessionId, generation: 7n, targetId: "original", title: "Observed " + sessionId,
     online, phase, phaseSince: timestampFromMs(1) });
 }
+async function expand(...titles: string[]) {
+  for (const title of titles) await act(async () => button("Expand " + title).click());
+}
 function section(title: string) {
   const heading = Array.from(document.querySelectorAll('[role="header"]')).find(el => el.textContent === title);
   expect(heading).toBeDefined();
-  return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
+  const toggle = heading!.closest("button");
+  return Array.from((toggle ?? heading!).parentElement!.querySelectorAll("button")).filter(item => item !== toggle).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
   it("opens a hidden channel at its own connection and drops late text on suspension without selecting a public session", async () => {
@@ -60,6 +66,7 @@ describe("native Partner glance", () => {
     const page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n }, rows: [
       channel("older", "one", 1), channel("other", "two", 2), channel("newest", "one", 3), channel("pinned", "one", 4)] });
     const f = await fixture(undefined, [], page);
+    await expand("Active tasks", "Channel tasks");
     expect(section("Channel tasks")).toEqual(["Observed newest", "Observed older", "Observed other"]);
     expect(section("IM one")).toEqual(["Observed newest", "Observed older"]);
     await act(async () => button("All channel tasks").click());
@@ -92,6 +99,100 @@ describe("native Partner glance", () => {
     readiness: PartnerTaskOutputReadiness.READY, runIds: ["run-1"], files: [{ path: "out/result.pdf" }]
   };
   const report = create(PartnerTaskOutputSchema, reportInput);
+  it("keeps glance sections folded by default and isolates the original owner across a late first read", async () => {
+    let finish!: (value: string) => void;
+    const getItem = vi.fn(async () => new Promise<string>(resolve => { finish = resolve; }));
+    const setItem = vi.fn(async () => undefined);
+    const preferences = new MobilePartnerGlancePreferences({ getItem, setItem });
+    const f = await fixture(undefined, [report], undefined, undefined, undefined, undefined, undefined, preferences);
+    expect(document.body.textContent).not.toContain("result.pdf");
+    await expand("Outputs");
+    expect(section("Outputs")).toEqual(["result.pdf · Report"]);
+    await act(async () => finish("collapsed"));
+    expect(section("Outputs")).toEqual(["result.pdf · Report"]);
+    expect(setItem).toHaveBeenCalledExactlyOnceWith("joko.mobile.partner-glance.v1:original-owner:outputs", "expanded");
+    await f.render(false);
+    await f.render(true);
+    expect(section("Outputs")).toEqual(["result.pdf · Report"]);
+    const next = { ...f.api, ownerKey: "replacement-owner" };
+    await f.render(true, next);
+    expect(document.body.textContent).not.toContain("result.pdf");
+    await act(async () => finish("collapsed"));
+    expect(document.body.textContent).not.toContain("result.pdf");
+    await f.render();
+    expect(section("Outputs")).toEqual(["result.pdf · Report"]);
+    expect(getItem).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes rapid preference writes, reports only the last failure and restores a cold owner", async () => {
+    const saved = new Map<string, string>();
+    let resume!: () => void;
+    const storage = { getItem: vi.fn(async (key: string) => saved.get(key) ?? null),
+      setItem: vi.fn(async (key: string, value: string) => { saved.set(key, value); }) };
+    storage.setItem.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { resume = resolve; });
+      throw new Error("storage busy");
+    });
+    const preferences = new MobilePartnerGlancePreferences(storage);
+    const section = preferences.section("saved", "channels");
+    void section.set(true);
+    const closing = section.set(false);
+    await Promise.resolve();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    resume();
+    await closing;
+    expect(section.snapshot()).toEqual({ expanded: false });
+    expect(saved.get("joko.mobile.partner-glance.v1:saved:channels")).toBe("collapsed");
+    storage.setItem.mockRejectedValueOnce(new Error("storage full"));
+    await section.set(true);
+    expect(section.snapshot()).toEqual({ expanded: true, failure: "write" });
+    await section.set(true);
+    const cold = new MobilePartnerGlancePreferences(storage);
+    await cold.section("saved", "channels").hydrate();
+    expect(cold.section("saved", "channels").snapshot()).toEqual({ expanded: true });
+    expect(cold.section("saved", "outputs").snapshot().expanded).toBe(false);
+    expect(cold.section("other", "channels").snapshot().expanded).toBe(false);
+  });
+
+  it("keeps an unsaved glance choice local and ignores the retired owner", async () => {
+    const driver = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) };
+    const f = await fixture(undefined, [report], undefined, undefined, undefined, undefined, undefined,
+      new MobilePartnerGlancePreferences(driver), false);
+    await expand("Outputs");
+    expect(section("Outputs")).toEqual(["result.pdf · Report"]);
+    await f.render(true, { ...f.api, ownerKey: "new" });
+    expect(document.body.textContent).not.toContain("result.pdf");
+    expect(driver.getItem).not.toHaveBeenCalled();
+    expect(driver.setItem).not.toHaveBeenCalled();
+  });
+
+  it("allows another read after storage recovers without overwriting the original choice", async () => {
+    const driver = { getItem: vi.fn(async () => "expanded"), setItem: vi.fn(async () => undefined) };
+    driver.getItem.mockRejectedValueOnce(new Error("storage busy"));
+    const section = new MobilePartnerGlancePreferences(driver).section("saved", "snoozed");
+    await section.hydrate();
+    expect(section.snapshot()).toEqual({ expanded: false, failure: "read" });
+    await section.hydrate();
+    expect(section.snapshot()).toEqual({ expanded: true });
+    expect(driver.setItem).not.toHaveBeenCalled();
+  });
+
+  it("retires an outstanding output open when its section collapses", async () => {
+    const f = await fixture(undefined, [report]);
+    await expand("Outputs");
+    let release!: () => void;
+    vi.mocked(f.api.outputs).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return [report];
+    });
+    await act(async () => button("result.pdf · Report").click());
+    const request = vi.mocked(f.api.outputs).mock.calls.at(-1)![1];
+    await act(async () => { button("Collapse Outputs").click(); release(); });
+    expect(request.aborted).toBe(true);
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.openTask).not.toHaveBeenCalled();
+  });
+
   it("counts only the latest thirty completed deliverables and previews the first three", async () => {
     const older = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "older", completedAt: timestampFromMs(900),
       files: Array.from({ length: 32 }, (_, id) => ({ path: "batch/" + id + ".XLSX" })) });
@@ -99,6 +200,7 @@ describe("native Partner glance", () => {
       files: ["Previews/a.pdf", "work\\.tmp\\b.png", "work/script.js", "preview.html", "index.xhtml", "site/report.HTML"].map(path => ({ path })) });
     const unverified = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "legacy", completedAt: undefined, files: [{ path: "unverified.pdf" }] });
     await fixture(undefined, [older, unverified, report, newest]);
+    await expand("Outputs");
     expect(section("Outputs")).toEqual(["report.HTML · Report", "result.pdf · Report", "0.XLSX · Report", "Show more (30)"]);
     await act(async () => button("Show more (30)").click());
     expect(section("Outputs")).toHaveLength(31);
@@ -108,6 +210,7 @@ describe("native Partner glance", () => {
     { sourceRevision: { value: 5n } }, { runIds: ["other"] }, { parentSessionId: "other" }])(
     "keeps the sheet open if the original output changes on recheck (%#)", async change => {
       const f = await fixture(undefined, [report]);
+      await expand("Outputs");
       vi.mocked(f.api.outputs).mockResolvedValue([create(PartnerTaskOutputSchema, { ...reportInput, ...change })]);
       await act(async () => button("result.pdf · Report").click());
       expect(f.close).not.toHaveBeenCalled();
@@ -116,6 +219,7 @@ describe("native Partner glance", () => {
   it.each(["close and reopen", "open a task", "open another output"])("retires output verification on %s", async change => {
     const other = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "next", sessionId: "next-source", title: "Next" });
     const f = await fixture(undefined, [report, other]);
+    await expand("Outputs");
     let release!: () => void;
     vi.mocked(f.api.outputs).mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { release = resolve; });
@@ -139,6 +243,7 @@ describe("native Partner glance", () => {
   });
   it("does not deliver an earlier selection on a later native dismissal", async () => {
     const f = await fixture(undefined, [report]);
+    await expand("Outputs");
     await act(async () => button("result.pdf · Report").click());
     await f.render(false);
     await f.render(true);
@@ -285,6 +390,7 @@ describe("native Partner glance", () => {
         taskActivity: { runId: "current", inboxPolicy: sessionId === "explicit" ? TaskInboxPolicy.NOTIFY : TaskInboxPolicy.SILENT }
       })) });
     await fixture(undefined, [], page, snapshot);
+    await expand("Active tasks", "Archived", "Snoozed");
     expect(section("Silent tasks")).toEqual(["Observed handled", "Observed new"]);
     expect(section("Inbox")).toEqual(["Observed pending", "Observed explicit"]);
     expect(section("Recent tasks")).toEqual(["Observed muted", "Observed pinned", "Observed routine"]);
@@ -308,6 +414,9 @@ describe("native Partner glance", () => {
         until: timestampFromMs(now + (6 - Number(row.sessionId.at(-1))) * 60_000) } : undefined
     })) });
     const f = await fixture(undefined, [], page, snapshot);
+    await expand("Active tasks", "Archived", "Snoozed");
+    expect(document.body.textContent).not.toContain("Observed live5");
+    await act(async () => button("Active tasks · Show more").click());
     expect(section("Inbox")).toEqual(page.rows.slice(18).map(row => row.title));
     expect(section("Working")).toEqual(page.rows.slice(12, 18).map(row => row.title));
     expect(section("Snoozed")).toEqual(["Observed later5", "Observed later4", "Observed later3", "Observed later2", "Observed later1", "Show more"]);
@@ -339,6 +448,7 @@ describe("native Partner glance", () => {
       .map(sessionId => ({ sessionId, targetId: sessionId === "moved" ? "other" : "original", displayName: "Snapshot only",
         nativeBinding: { runtimeGeneration: sessionId === "old" ? 8n : 7n }, archived: true })) });
     const f = await fixture(undefined, [], page, snapshot);
+    await expand("Archived");
     expect(section("Recent tasks")).toEqual(page.rows.slice(0, 4).map(row => row.title));
     for (const id of ["moved", "old", "duplicate"]) expect(button("Observed " + id).disabled).toBe(true);
     expect(section("Archived")).toEqual(["Observed current"]);
@@ -387,6 +497,7 @@ describe("native Partner glance", () => {
       const snapshot = create(SnapshotSchema, { sessions: [{ sessionId: "next", targetId: "original", nativeBinding: { runtimeGeneration: 7n },
         inboxSnoozeAllowed: true, inboxAutoRunHoldUntil: timestampFromMs(now + 1_000) }] });
       const f = await fixture(undefined, [], page, snapshot);
+      await expand("Active tasks");
       await act(async () => { vi.advanceTimersByTime(999); });
       expect(section("Working")).toEqual(["Observed next"]);
       await act(async () => { vi.advanceTimersByTime(1); });
@@ -403,8 +514,10 @@ describe("native Partner glance", () => {
       const snapshot = create(SnapshotSchema, { sessions: [{ sessionId: "later", targetId: "original", nativeBinding: { runtimeGeneration: 7n },
         inboxSnoozeAllowed: false, snooze: { setAt: timestampFromMs(now), until: timestampFromMs(now + 1_000) } }] });
       const f = await fixture(undefined, [], page, snapshot);
+      await expand("Snoozed");
       expect(section("Snoozed")).toEqual(["Observed later"]);
       await act(async () => { vi.advanceTimersByTime(1_000); });
+      await expand("Active tasks");
       expect(section("Inbox")).toEqual(["Observed later"]);
       expect(document.body.textContent).not.toContain("Snoozed");
       expect(f.api.glance).toHaveBeenCalledOnce();
@@ -456,6 +569,7 @@ describe("native Partner glance", () => {
       files: [{ path: "C:\\workspace\\reports\\summary.pdf" }]
     })];
     await fixture(homeApi, outputs);
+    await expand("Outputs");
     expect(document.body.textContent).toContain("Main desktop");
     expect(document.body.textContent).toContain("Studio laptop");
     expect(document.body.textContent).toContain("Offline");
