@@ -3789,8 +3789,13 @@ describe("public computer automation surface", () => {
         } }
       } : tool);
       const connection = new FakeConnection({ listTools: async () => ({ tools }), callTool });
-      const runtime = new ComputerRuntime({ platform: "darwin" });
-      vi.spyOn(runtime, "enrichWindows").mockImplementation(async value => value);
+      const runtime = new ComputerRuntime({ platform: "darwin", runner: { run: async () => ({
+        stdout: [
+          "8 1 /Applications/Simulator.app/Contents/MacOS/Simulator --token secret",
+          "10 1 /Applications/Browser.app/Contents/MacOS/Browser"
+        ].join("\n"),
+        stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 0, signal: null
+      }) } });
       const provider = new UndecoratedComputerToolProvider({
         runtime, allowedPids: [], isScreenLocked, connectionFactory: connectionHarness([connection]).factory
       });
@@ -3835,11 +3840,11 @@ describe("public computer automation surface", () => {
         if (name === "launch_app") throw new Error("No installed macOS app found with name Simulator");
         if (name === "list_apps") return { structuredContent: { apps: [installed, installed] } };
         if (name === "list_windows") return { structuredContent: { windows: [
-          { pid: 8, window_id: 1, title: "Phone", process: { name: "simulator", command: "secret" },
+          { pid: 8, window_id: 1, title: "Phone", process: { name: "obsolete", command: "secret" },
             identity: { kind: "ios-simulator", hints: ["secret"], workspace_root: "secret" } },
           { pid: count === 1 ? 8 : 9, window_id: 2, app_name: " SIMULATOR " },
-          { pid: 10, window_id: 3, title: "Simulator", app_name: "Simulator", process: { name: "Browser" } },
-          { pid: 11, window_id: 4, title: "Simulator" }, { pid: 0, app_name: "Simulator" }
+          { pid: 10, window_id: 3, title: "Simulator", app_name: "Simulator", process: { name: "Simulator" } },
+          { pid: 11, window_id: 4, title: "Simulator", process: { name: "Simulator" } }, { pid: 0, app_name: "Simulator" }
         ] } };
         return { structuredContent: { ok: true } };
       });
@@ -3899,7 +3904,7 @@ describe("public computer automation surface", () => {
       const { provider, fence, calls } = await setUp(async name => {
         if (name === "list_apps") return { structuredContent: { apps: [{ name: "Simulator" }] } };
         if (name === "list_windows") return { structuredContent: { windows:
-          Array.from({ length: 65 }, (_, i) => ({ pid: i === 64 ? 10 : 9, app_name: "Simulator", window_id: i + 1 })) } };
+          Array.from({ length: 65 }, (_, i) => ({ pid: i === 64 ? 8 : 9, app_name: "Simulator", window_id: i + 1 })) } };
         return missing;
       });
       try {
