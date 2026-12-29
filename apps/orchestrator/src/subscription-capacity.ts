@@ -3,6 +3,7 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, SubscriptionCapacityEstimate } from "@joko/core";
 import type { OperationalStore, UsageObservationResult } from "@joko/store";
+import { engineWindowApplies } from "./extension-engine-account-routing.js";
 import { toProtoTimestamp } from "./proto-mapper.js";
 import { selectedModelBucket } from "./provider-group-quota.js";
 import { bookCapacity, estimateCapacity, observeCapacity, type CapacityWindow } from "./subscription-capacity-estimate.js";
@@ -23,6 +24,12 @@ interface Options {
   capture(backendId: string, providerId: string, signal?: AbortSignal): Promise<Proof | undefined>;
   running(backendId: string, providerId: string): boolean;
 }
+interface EngineObservation {
+  backendId: string; providerId: string; accountId: string; identity: string; authority: string;
+  plan?: string; at: number;
+  windows: readonly { label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: number; models?: readonly string[] }[];
+}
+const engineSlot = (row: EngineObservation["windows"][number]) => [row.label, row.windowMinutes, row.models];
 
 export function toCapacityEstimate(value: SubscriptionCapacityEstimate | undefined) {
   return value && create(contract.SubscriptionCapacityEstimateSchema, { ...value, updatedAt: toProtoTimestamp(value.updatedAt) });
@@ -115,17 +122,29 @@ export class SubscriptionCapacity {
       modelWindows: snapshot.modelWindows?.map(row => ({ ...row, window: map(row.window, "model", undefined, row.modelId)! })) };
   }
 
-  engine(input: { backendId: string; providerId: string; accountId: string; identity: string; authority: string;
-    plan?: string; at: number; running: boolean; assertCurrent(): void;
-    windows: readonly { label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: number; models?: readonly string[] }[] }) {
+  /** Read an already observed window without binding a receiver or teaching
+   * it from an inspection of the account cache. */
+  peekEngine(input: EngineObservation) {
+    const receiver = this.#current(hash([input.backendId, input.providerId, input.accountId]));
+    if (!receiver || receiver.latestAt !== input.at ||
+        receiver.proof.fingerprint !== hash([input.authority, input.identity, input.plan])) return [];
+    return input.windows.map(row => {
+      const key = hash([receiver.id, ...engineSlot(row)]);
+      if (!receiver.slots.has(key)) return;
+      const window = this.options.store.findSetting<CapacityWindow>("service", scope, key)?.value;
+      if (window?.observedAt === input.at) return estimateCapacity(window, 100 - row.remainingPercent, Date.now());
+    });
+  }
+
+  engine(input: EngineObservation & { running: boolean; assertCurrent(): void }) {
     const route = hash([input.backendId, input.providerId, input.accountId]);
     const receiver = this.#bind(route, { fingerprint: hash([input.authority, input.identity, input.plan]), assertCurrent: input.assertCurrent });
     if (!Number.isSafeInteger(input.at) || input.at < receiver.latestAt || input.at > Date.now() + 60_000) return [];
     receiver.latestAt = input.at;
     receiver.slots.clear();
-    return input.windows.map(row => this.#observe(receiver, [row.label, row.windowMinutes, row.models], {
+    return input.windows.map(row => this.#observe(receiver, engineSlot(row), {
       usedPercent: 100 - row.remainingPercent, windowMinutes: row.windowMinutes, resetAt: row.resetsAt
-    }, input.at, input.running, false, model => !row.models || row.models.includes(model)));
+    }, input.at, input.running, false, model => engineWindowApplies(row, model)));
   }
 
   record(input: { backendId: string; providerId: string; modelId: string; accountId?: string; measuredAt: number;

@@ -1,5 +1,6 @@
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, SessionDescriptor } from "@joko/core";
 import { z } from "zod";
+import type { EngineProviderInfo } from "./extension-engine-accounts.js";
 import type { ProviderAccountBalanceProvider } from "./provider-account-balance.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { PROVIDER_GROUP_QUOTA_MAX_AGE_MS, selectedModelBucket } from "./provider-group-quota.js";
@@ -25,6 +26,7 @@ export interface ProviderInfoServices {
   };
   readonly home: Pick<ProviderSharingHome, "insights">;
   readonly peekBalance: ProviderAccountBalanceProvider["peek"];
+  peekEngine(backendId: string, providerId: string, modelId?: string, sessionId?: string): EngineProviderInfo | undefined;
   quotaTask(id: string): SessionDescriptor | undefined;
 }
 
@@ -128,7 +130,7 @@ function planOf(name: string | undefined, agentKind: string) {
 interface MonetaryBalance { readonly currency: string; readonly amount: string }
 
 function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: string | undefined, now: number,
-  amounts?: readonly MonetaryBalance[], expired = false) {
+  amounts?: readonly MonetaryBalance[], expired = false, engineWindows?: EngineProviderInfo["windows"]) {
   const bucket = model ? selectedModelBucket(snapshot?.buckets, model, now) : undefined;
   const account = bucket ?? snapshot;
   const credits = account?.credits ?? snapshot?.credits;
@@ -149,6 +151,7 @@ function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: st
   };
   append("primary", account?.primaryWindow); append("secondary", account?.secondaryWindow);
   for (const row of snapshot?.modelWindows ?? []) if (!model || row.modelId === model) append("scoped", row.window);
+  for (const row of engineWindows ?? []) append(row.scoped ? "scoped" : "session", row);
   windows.sort((a, b) => Number(!!a.scoped) - Number(!!b.scoped) || a.windowMinutes - b.windowMinutes);
   const balance = credits?.balance;
   const balances = (amounts ?? []).flatMap(({ currency, amount }) => {
@@ -170,6 +173,7 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   const identity = { ok: true, providerId: query.providerId, topology: route.topology, connected: route.connected };
   const source = route.source;
   if (!source) return { ...identity, at: new Date().toISOString(), accessKind: "unknown", billingMode: "unknown", plan: null, quota: null };
+  const engine = source.kind === "local" ? services.peekEngine(source.backendId, source.providerId, route.selected, query.sessionId) : undefined;
   let snapshot: ProviderAccountUsageSnapshot | undefined, unlimited = false;
   let amounts: readonly MonetaryBalance[] | undefined, expired = false;
   if (source.kind === "share") {
@@ -191,6 +195,10 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
       primaryWindow: account.primaryWindow, secondaryWindow: account.secondaryWindow,
       modelWindows: account.modelWindows.flatMap(row => row.window ? [{ modelId: row.modelId, displayName: "", window: row.window }] : [])
     };
+  } else if (engine) {
+    snapshot = { providerId: source.providerId, observedAt: engine.observedAt ?? 0, planType: engine.plan };
+    amounts = engine.balances;
+    expired = !!engine.stale;
   } else if (source.kind === "local" && (source.accessKind === "apiKey" || source.accessKind === "customEndpoint")) {
     const cached = services.peekBalance(source.backendId, source.providerId);
     if (cached) {
@@ -208,12 +216,14 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   }
   source.assertCurrent();
   if (resolve(query, services, context).key !== route.key) return denied();
-  const now = Date.now(), quota = usageView(snapshot, route.selected, now, amounts, expired);
+  const now = Date.now(), quota = usageView(snapshot, route.selected, now, amounts, expired, engine?.windows);
   const shared = source.kind === "share";
   const accessKind = shared ? quota.balances ? "managed" : quota.windows.length ? "subscription" : "unknown"
+    : engine ? engine.plan ? "subscription" : "unknown"
     : source.accessKind === "subscription" ? "subscription" : source.accessKind === "managed" ? "managed"
     : source.accessKind === "apiKey" || source.accessKind === "customEndpoint" ? "api" : "unknown";
-  const billingMode = shared || accessKind === "managed" ? "quota" : accessKind === "subscription" ? "subscription"
+  const billingMode = engine ? engine.reportsUsage || engine.observedAt ? "quota" : "unknown"
+    : shared || accessKind === "managed" ? "quota" : accessKind === "subscription" ? "subscription"
     : accessKind === "api" ? "metered" : quota.status === "unavailable" ? "unknown" : "quota";
   return { ...identity, at: new Date(now).toISOString(), accessKind, billingMode,
     plan: shared ? null : planOf(snapshot?.planType, source.agentKind),

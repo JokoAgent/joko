@@ -66,6 +66,11 @@ export function scopedLabelAppliesToModel(
   );
 }
 
+export function engineWindowApplies(row: { readonly label: string; readonly models?: readonly string[] }, model?: string, displayName?: string) {
+  if (row.models !== undefined) return row.models.length > 0 && (model === undefined || row.models.includes(model));
+  return model === undefined || !labelHasModelScope(row.label) || scopedLabelAppliesToModel(row.label, { id: model, displayName });
+}
+
 export function engineAccountQuota(
   quota: EngineQuota | undefined,
   model: string | undefined,
@@ -75,11 +80,7 @@ export function engineAccountQuota(
 ) {
   const live = (quota?.windows ?? []).filter(row => {
     if (row.resetsAt !== undefined && row.resetsAt <= now) return false;
-    if (row.models !== undefined) return row.models.length > 0 && (model === undefined || row.models.includes(model));
-    if (model !== undefined && labelHasModelScope(row.label)) {
-      return scopedLabelAppliesToModel(row.label, { id: model, ...(modelDisplayName === undefined ? {} : { displayName: modelDisplayName }) });
-    }
-    return true;
+    return engineWindowApplies(row, model, modelDisplayName);
   });
   const timed = live.filter(row => row.windowMinutes !== undefined);
   const long = timed.filter(row => row.windowMinutes! > 300), paced = long.length ? long : timed;

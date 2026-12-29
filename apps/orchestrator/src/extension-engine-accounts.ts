@@ -3,13 +3,14 @@ import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import type { ProviderAccountUsageWindow } from "@joko/core";
 import type { AcpAccountFailure } from "@joko/adapter-codex";
 import type { HostedEngineAccountState } from "@joko/adapter-hosted";
 import type { OperationalStore } from "@joko/store";
 import type { CredentialManager } from "./credential-manager.js";
 import type { ExtensionEngineAccountWorker as Declaration } from "./extension-surface-manifest.js";
 import { ExtensionEngineAccountWorker, readEngineQuota, readEngineStatus, type EngineQuota, type EngineStatus } from "./extension-engine-account-worker.js";
-import { accountStrategy, eligibleEngineAccount, engineAccountQuota, EngineAccountRouting, providerStrategy, savedEngineProvider, separateProviderId, type EnginePoolLayout } from "./extension-engine-account-routing.js";
+import { accountStrategy, eligibleEngineAccount, engineAccountQuota, EngineAccountRouting, engineWindowApplies, labelHasModelScope, providerStrategy, savedEngineProvider, separateProviderId, type EnginePoolLayout } from "./extension-engine-account-routing.js";
 import { toProtoTimestamp } from "./proto-mapper.js";
 import { finishEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { EngineAccountIdentities } from "./extension-engine-account-identity.js";
@@ -77,6 +78,15 @@ export function taskEngineAccountBinding(store: OperationalStore, backendId: str
   if (!saved) return undefined;
   if (saved.backendId !== backendId || !accountId.safeParse(saved.accountId).success) throw new Error("The native task's account binding changed.");
   return saved.accountId;
+}
+
+export interface EngineProviderInfo {
+  readonly reportsUsage: boolean;
+  readonly observedAt?: number;
+  readonly plan?: string;
+  readonly windows?: readonly (ProviderAccountUsageWindow & { readonly scoped: boolean })[];
+  readonly balances?: EngineQuota["balances"];
+  readonly stale?: boolean;
 }
 
 export class ExtensionEngineAccountPool {
@@ -359,10 +369,9 @@ export class ExtensionEngineAccountPool {
     this.changed("usage");
   }
 
-  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string, refreshAccountId?: string,
-    read?: AccountViewRead) {
+  private selection(sessionId?: string, requestedProvider?: string) {
     this.assertCurrent();
-    const { store, backendId, authority, declaration } = this.options;
+    const { store, backendId, declaration } = this.options;
     const session = sessionId ? store.getSession(sessionId).descriptor : undefined;
     if (session && session.backendId !== backendId) throw new Error("The task belongs to another Backend.");
     const saved = this.settings();
@@ -374,6 +383,39 @@ export class ExtensionEngineAccountPool {
     const boundAccountId = sessionId ? taskEngineAccountBinding(store, backendId, sessionId) ?? (session?.binding.nativeSessionId ? "default" : undefined) : undefined;
     if (!declaration.methods?.length && boundAccountId && boundAccountId !== "default") throw new EngineAccountUnavailable();
     const selected = original.accounts.filter(account => session ? account.id === boundAccountId : (account.providerId ?? backendId) === providerId);
+    return { selected, session, providerId, original, strategy, binding, boundAccountId };
+  }
+
+  /** Inspection never dispatches a worker, binds a task or advances rotation. */
+  peekProviderInfo(providerId: string, modelId?: string, sessionId?: string): EngineProviderInfo {
+    const { selected, original } = this.selection(sessionId, providerId);
+    const { backendId, authority, declaration } = this.options;
+    const base = { reportsUsage: declaration.reportsUsage === true };
+    const available = sessionId ? selected : this.members(selected, original.accounts, modelId, Date.now(), false)
+      .filter(eligibleEngineAccount);
+    if (available.length !== 1) return base;
+    const account = selected.find(row => row.id === available[0]!.id);
+    if (!account || [...this.logins.values()].some(login => login.accountId === account.id)) return base;
+    const observation = this.observations.get(account.id);
+    if (!observation) return base;
+    const state = this.state(account, observation);
+    if (state !== "signed-in" && !(state === "unknown" && account.id === "default" && !declaration.methods)) return base;
+    const { status, quota } = observation;
+    if (modelId && modelId !== "default" && status?.models && !status.models.includes(modelId)) return base;
+    const identity = status?.fingerprint ?? status?.identity ?? this.identities.read(account.id).confirmed;
+    const estimates = identity && quota?.windows ? this.options.capacity?.peekEngine({ backendId, providerId,
+      accountId: account.id, authority, identity, plan: status?.plan, at: quota.updatedAt, windows: quota.windows }) : undefined;
+    return { ...base, plan: status?.plan, observedAt: quota?.updatedAt, balances: quota?.balances, stale: observation.quotaReadFailed,
+      windows: quota?.windows?.flatMap((row, index) => !engineWindowApplies(row, modelId) ? [] : [{
+        windowMinutes: row.windowMinutes, resetAt: row.resetsAt, usedPercent: 100 - row.remainingPercent,
+        scoped: !!row.models || labelHasModelScope(row.label), capacity: estimates?.[index]
+      }]) };
+  }
+
+  async view(refresh: boolean, sessionId: string | undefined, signal: AbortSignal, requestedProvider?: string, refreshAccountId?: string,
+    read?: AccountViewRead) {
+    const { store, backendId, authority, declaration } = this.options;
+    const { selected, session, providerId, original, strategy, binding, boundAccountId } = this.selection(sessionId, requestedProvider);
     if (refreshAccountId !== undefined && !selected.some(account => account.id === refreshAccountId)) throw new Error("The selected engine account changed.");
     const assertSelection = () => {
       this.assertCurrent(); signal.throwIfAborted();

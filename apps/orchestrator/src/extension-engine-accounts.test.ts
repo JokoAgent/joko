@@ -212,7 +212,8 @@ it("keeps a learned plugin quota on the same account and out of shared usage", a
   const signal = new AbortController().signal;
   let used = 10, id = "first";
   request.mockImplementation(async method => method === "usage"
-    ? { updatedAt: Date.now() + used, windows: [{ label: "Plan", windowMinutes: 300, remainingPercent: 100 - used }] }
+    ? { updatedAt: Date.now() + used, windows: [{ label: "Plan", windowMinutes: 300, remainingPercent: 100 - used },
+      { label: "Opus", windowMinutes: 300, remainingPercent: 100 - used }] }
     : status(id));
   const view = async () => (await pool.view(true, undefined, signal)).accounts[0]!.quota!.windows![0]!;
   try {
@@ -223,9 +224,55 @@ it("keeps a learned plugin quota on the same account and out of shared usage", a
         cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 20, day: "2026-12-29", costMicros: 1_000_000, costComplete: true, estimated: true } });
     used = 30;
     expect((await view()).capacity).toMatchObject({ status: "ready", fullUsd: 5, remainingUsd: 3.5 });
+    expect(pool.peekProviderInfo(backendId, "alpha")?.windows?.[0]?.capacity).toMatchObject({ status: "ready", fullUsd: 5, remainingUsd: 3.5 });
+    expect(pool.peekProviderInfo(backendId, "opus")?.windows?.[1]?.capacity).toMatchObject({ status: "warming", sampleCount: 0 });
     expect((await readSharedEngineQuota(pool, backendId, signal))[0]?.usage?.primaryWindow?.capacity).toBeUndefined();
     id = "replacement";
     expect((await view()).capacity?.fullUsd).toBeUndefined();
+    expect(pool.peekProviderInfo(backendId, "alpha")?.windows?.[0]?.capacity?.fullUsd).toBeUndefined();
+  } finally { await close(); }
+});
+
+it("inspects only the bound or unique engine account's cached quota without starting a worker or rotating a selection", async () => {
+  const { pool, request, store, backendId, close } = probeFixture();
+  const chosen = "account-" + "7".repeat(32);
+  const accounts = [{ id: "default", paused: false }, { id: chosen, paused: false }];
+  const at = Date.now();
+  try {
+    pool.save(accounts);
+    store.upsertBackend({ id: backendId, displayName: "Engine", version: "test", health: "healthy", adapterKind: "fixture", instanceGeneration: 0,
+      installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "project", backendId, displayName: "Project", workspaceRoot: process.cwd(), managed: false, trusted: true });
+    store.createSession({ id: "task", backendId, targetId: "project", title: "task", binding: { opaqueRef: "task", generation: 1 },
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    store.setSetting("session", "task", "plugin-acp.account-binding.v1", { backendId, accountId: chosen });
+    request.mockImplementation(async (method, params): ReturnType<RpcTransport["request"]> => {
+      const selected = typeof params === "object" && params !== null && "accountDir" in params && params.accountDir === chosen;
+      if (method !== "usage") return { ...status(selected ? "private-selected" : "private-original"), plan: selected ? "plus" : "free" };
+      return { updatedAt: at, windows: [
+        { label: "private-name", remainingPercent: selected ? 60 : 90, windowMinutes: 300 },
+        { label: "private-model", models: ["alpha"], remainingPercent: 50, windowMinutes: 10_080 },
+        { label: "private-other", models: ["beta"], remainingPercent: 40, windowMinutes: 10_080 },
+        { label: "Opus", remainingPercent: 40, windowMinutes: 10_080 }
+      ] };
+    });
+    expect(pool.peekProviderInfo(backendId, "alpha", "task")).toEqual({ reportsUsage: true });
+    expect(request).not.toHaveBeenCalled();
+    await pool.view(false, undefined, new AbortController().signal);
+    request.mockClear();
+    expect(pool.peekProviderInfo(backendId, "alpha")).toEqual({ reportsUsage: true });
+    const info = pool.peekProviderInfo(backendId, "alpha", "task");
+    expect(info).toMatchObject({ plan: "plus", observedAt: at, windows: [
+      { usedPercent: 40, windowMinutes: 300, scoped: false },
+      { usedPercent: 50, windowMinutes: 10_080, scoped: true }
+    ] });
+    expect(JSON.stringify(info)).not.toMatch(/private-|account-|fingerprint|identity/u);
+    pool.save(accounts.map(account => ({ ...account, paused: account.id === chosen })));
+    expect(pool.peekProviderInfo(backendId, "alpha")?.plan).toBe("free");
+    expect(pool.peekProviderInfo(backendId, "alpha", "task")?.plan).toBe("plus");
+    pool.invalidate(chosen);
+    expect(pool.peekProviderInfo(backendId, "alpha", "task")).toEqual({ reportsUsage: true });
+    expect(request).not.toHaveBeenCalled();
   } finally { await close(); }
 });
 

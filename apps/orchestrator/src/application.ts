@@ -3897,6 +3897,11 @@ export async function createOrchestratorApplication(
     deviceSync: extensionDeviceSync,
     providerUsage: new ExtensionProviderUsage({ groups: providerGroups, home: providerSharing.home,
       peekBalance: (backendId, providerId) => providerAccountBalance.peek(backendId, providerId),
+      peekEngine: (backendId, providerId, modelId, sessionId) => {
+        const adapter = backendInstances.adapter(backendId);
+        if (!(adapter instanceof ExtensionAcpAdapter)) return;
+        return adapter.engineAccountPool?.peekProviderInfo(providerId, modelId, sessionId) ?? { reportsUsage: false };
+      },
       priceOverrides: backendId => {
         const backend = store.getBackend(backendId).descriptor;
         if (backend.adapterKind === "hosted") return [];
