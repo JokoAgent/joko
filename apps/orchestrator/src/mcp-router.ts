@@ -519,6 +519,8 @@ export interface PiMcpBridgeSnapshot {
 
 export interface McpRouterOptions {
   readonly store: OperationalStore;
+  /** In-process services admitted by this host. Configured MCP servers have their own grants. */
+  readonly bridgeProviderIds?: readonly string[];
   readonly credentials: CredentialManager;
   readonly onAppToolCall?: (input: McpAppCaptureInput) => Promise<McpAppCapture | undefined>;
   readonly onAppConnectionOpen?: (connection: AppConnection) => void;
@@ -682,6 +684,7 @@ export class McpRouter {
   readonly #nativeAuthProviderRoutes = new Map<string, NativeAuthProviderRouteState>();
   readonly #remoteAttestationNonces = new Map<string, number>();
   readonly #bridgeToolProviders = new Map<string, BridgeToolProvider>();
+  readonly #bridgeProviderIds: ReadonlySet<string> | undefined;
   #nativeToolAdmission?: NativeToolAdmission;
   #localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean;
   readonly #targetReferences: McpRouterOptions["targetReferences"];
@@ -698,6 +701,7 @@ export class McpRouter {
   #tail: Promise<void> = Promise.resolve();
 
   constructor(options: McpRouterOptions) {
+    this.#bridgeProviderIds = options.bridgeProviderIds && new Set(options.bridgeProviderIds);
     this.#targetReferences = options.targetReferences;
     this.#isGroupSession = options.isGroupSession;
     this.#capturePartnerLearningSave = options.capturePartnerLearningSave;
@@ -849,7 +853,14 @@ export class McpRouter {
     return this.#localCodexApproval?.(sessionId, targetId, serverId, toolName) === true;
   }
 
+  // Keep registrations for ID reservation and native policy declarations.
+  // Only admitted providers may issue tools to a task.
+  #admitsBridgeProvider(id: string): boolean {
+    return this.#bridgeProviderIds === undefined || this.#bridgeProviderIds.has(id);
+  }
+
   hasBridgeToolsForSession(providerId: string, sessionId: string, targetId: string): boolean {
+    if (!this.#admitsBridgeProvider(providerId)) return false;
     const provider = this.#bridgeToolProviders.get(providerId);
     if (!provider?.available || provider.includeInSnapshot === false) return false;
     if (provider.includeForSession ? !provider.includeForSession(sessionId, targetId) : provider.includeForTarget?.(targetId) === false) return false;
@@ -919,6 +930,7 @@ export class McpRouter {
     this.#assertInitialized();
     const entries = new Map<string, { id: string; name: string; available: boolean; providers: Array<{ id: string; generation: number; available: boolean; included: boolean }> }>();
     for (const provider of this.#bridgeToolProviders.values()) {
+      if (!this.#admitsBridgeProvider(provider.id)) continue;
       const policy = provider.configurablePolicy; if (!policy) continue;
       const previous = entries.get(policy.id);
       entries.set(policy.id, { id: policy.id, name: previous?.name ?? policy.displayName,
@@ -1039,6 +1051,7 @@ export class McpRouter {
   appServerConfig(serverId: string, sessionId?: string): AppServerConfig | undefined {
     const provider = this.#bridgeToolProviders.get(serverId);
     if (provider) {
+      if (!this.#admitsBridgeProvider(serverId)) return;
       if (!sessionId || !provider.available || !provider.appConfig) return;
       try {
         const config = provider.appConfig(sessionId);
@@ -1129,7 +1142,7 @@ export class McpRouter {
     const { serverId, toolName } = call;
     const args = structuredClone(call.args);
     const provider = this.#bridgeToolProviders.get(serverId);
-    if (!provider || provider.canonicalPartnerOnly || provider.includeInSnapshot === false) {
+    if (!provider || !this.#admitsBridgeProvider(serverId) || provider.canonicalPartnerOnly || provider.includeInSnapshot === false) {
       throw new Error("The requested project tool is unavailable.");
     }
     const providerGeneration = provider.generation;
@@ -1320,6 +1333,7 @@ export class McpRouter {
       }
     }
     for (const provider of this.#bridgeToolProviders.values()) {
+      if (!this.#admitsBridgeProvider(provider.id)) continue;
       if (!provider.available || provider.includeInSnapshot === false) continue;
       if (input.includeBridgeProvider?.(provider.id) === false) continue;
       if (provider.canonicalPartnerOnly === true && input.sessionId !== undefined && this.#isGroupSession?.(input.sessionId) === true) continue;

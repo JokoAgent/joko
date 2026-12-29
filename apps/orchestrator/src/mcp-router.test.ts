@@ -116,7 +116,7 @@ class FakeMcpFactory implements McpClientFactory {
   }
 }
 
-interface FixtureOptions extends Partial<Pick<McpRouterOptions, "now" | "bridgeGrantTtlMs" | "nativeAuthLeaseTtlMs" | "nativeAuth" | "nativeAuthRecovery" | "trustedManagedRunnerScriptSha256" | "toolDiscoveryPolicy" | "targetReferences" | "capturePartnerLearningSave" | "onAppToolCall">> {
+interface FixtureOptions extends Partial<Pick<McpRouterOptions, "now" | "bridgeProviderIds" | "bridgeGrantTtlMs" | "nativeAuthLeaseTtlMs" | "nativeAuth" | "nativeAuthRecovery" | "trustedManagedRunnerScriptSha256" | "toolDiscoveryPolicy" | "targetReferences" | "capturePartnerLearningSave" | "onAppToolCall">> {
   readonly clientFactory?: McpClientFactory;
   readonly maximumBlobBytes?: number;
   readonly audioResultDownloader?: McpAudioResultDownloader;
@@ -235,6 +235,7 @@ async function fixture(options: FixtureOptions = {}) {
     store,
     credentials,
     clientFactory: options.clientFactory ?? factory,
+    ...(options.bridgeProviderIds === undefined ? {} : { bridgeProviderIds: options.bridgeProviderIds }),
     resultArtifacts: artifacts,
     ...(options.audioResultDownloader === undefined ? {} : { audioResultDownloader: options.audioResultDownloader }),
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -600,6 +601,39 @@ describe("McpRouter", () => {
       expect(recorded).toHaveBeenCalledOnce();
     } finally { bridge.revoke(); }
   });
+  it("limits standalone grants to admitted services and independently configured MCP servers", async () => {
+    const bridgeProviderIds = ["memory"];
+    const { root, store, router } = await fixture({ bridgeProviderIds });
+    const callTool = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }], isError: false }));
+    try {
+      bridgeProviderIds.push("desktop");
+      for (const id of ["memory", "desktop"]) {
+        router.registerBridgeToolProvider({ id, generation: 1, available: true, callTool, tools: [
+          { serverId: id, name: "probe", description: "Probe", inputSchema: { type: "object" }, requiresPermission: false }
+        ], ...(id === "desktop" ? { configurablePolicy: {
+          id: "desktop-policy", displayName: "Desktop", description: "Desktop tools", productDefaultEnabled: true
+        } } : {}) });
+      }
+      await router.upsert({ id: "external", displayName: "External", enabled: true, transport: "streamable_http",
+        endpoint: "http://127.0.0.1:4321/mcp", credentialBindings: [] });
+      const endpoint = "http://127.0.0.1:4318/internal/mcp", sessionId = "session-1", targetId = "target-1";
+      expect(router.hasBridgeToolsForSession("desktop", sessionId, targetId)).toBe(false);
+      expect(router.toolPolicyDeclarations().map(policy => policy.id)).toEqual(["desktop-policy"]);
+      expect(router.toolsetCatalog()).toEqual([]);
+      const base = router.createPiBridgeSnapshot({ endpoint });
+      const scoped = router.createPiBridgeSnapshot({ endpoint, targetId, sessionId, expectedPiGeneration: 1,
+        includeBridgeProvider: () => true });
+      for (const grant of [base, scoped]) {
+        expect(grant.mcpBridge.tools.map(tool => tool.serverId).sort()).toEqual(["external", "memory"]);
+      }
+      const request = { authorization: `Bearer ${scoped.mcpBridge.token}`, generation: 1, sessionId, targetId, toolName: "probe" };
+      await expect(router.executeBridgeCall({ ...request, serverId: "desktop", requestId: "blocked" })).rejects.toThrow("not present");
+      expect(callTool).not.toHaveBeenCalled();
+      await expect(router.executeBridgeCall({ ...request, serverId: "memory", requestId: "granted" })).resolves.toMatchObject({ isError: false });
+      expect(callTool).toHaveBeenCalledOnce();
+    } finally { await router.dispose(); store.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("freezes Partner connection selections, preserves essential tools and leaves ordinary scopes unchanged", async () => {
     let selected = { mcpIds: new Set(["selected"]), toolsetIds: new Set(["optional-policy"]) };
     const { root, store, router } = await fixture({ targetReferences: targetId => targetId === "target-1" ? selected : undefined });

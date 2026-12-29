@@ -1349,6 +1349,9 @@ export async function createOrchestratorApplication(
   const mcpRouter = new McpRouter({
     store,
     credentials,
+    // A standalone deployment owns its private memory and the MCP servers
+    // declared in its profile. Desktop services do not belong to this task.
+    ...(dependencies.standaloneRuntimeHome === undefined ? {} : { bridgeProviderIds: [MAKER_MEMORY_PROVIDER_ID] }),
     clientFactory: dependencies.mcpClientFactory,
     onAppToolCall: async input => mcpApps?.capture(input),
     onAppConnectionOpen: connection => { mcpApps?.host.registerConnection(connection); },

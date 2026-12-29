@@ -12,6 +12,16 @@ import { standaloneCliEntry } from "./standalone-web-cli-fixture.js";
 const providerId = "standalone-keyless-pi";
 const text = "Answer this request using the chosen local model.";
 
+function expectPrivatePiTools(request: CapturedProviderRequest, makerMemory: boolean) {
+  const tools = request.body.tools as { function: { name: string } }[];
+  const names = tools.map(tool => tool.function.name);
+  expect(names).toContain("read");
+  expect(names.includes("mcp__joko_memory__memory_list")).toBe(makerMemory);
+  expect(names.filter(name => name.startsWith("mcp__") && !name.startsWith("mcp__joko_memory__"))).toEqual([]);
+  expect(names).not.toContain("schedule_create");
+  expect(names).not.toContain("interactive_card");
+}
+
 it("runs the explicit standalone keyless Pi Provider through its original owner without uploading an inference credential", { timeout: 100_000 }, async () => {
   const { readStandaloneProfile, standaloneApiKey } = await import(new URL("../../orchestrator/src/standalone-profile.ts", import.meta.url).href);
   const { executeStandaloneTask } = await import(new URL("../../orchestrator/src/standalone-task.ts", import.meta.url).href);
@@ -53,6 +63,7 @@ it("runs the explicit standalone keyless Pi Provider through its original owner 
     expect(fixture.application.credentials?.list({ providerId })).toEqual([]);
     expect(fixture.providerRequests).toHaveLength(2);
     for (const request of fixture.providerRequests) {
+      expectPrivatePiTools(request, false);
       expect(request).toMatchObject({ url: "/v1/chat/completions", body: { model: REAL_PI_MODEL_ID } });
       expect(request.headers.authorization).toBe("Bearer joko-local-provider");
       expect(request.headers["x-api-key"]).toBeUndefined();
@@ -136,6 +147,7 @@ it.skipIf(process.env.JOKO_STANDALONE_WEB_CLI !== "1" || process.platform !== "l
       expect(result.sessionId).not.toBe(waiting.sessionId);
       for (const id of ["joko_memory", "memory_list", result.sessionId, result.turns[0].attemptId]) expect(prompt).toContain(id);
       expect(JSON.parse(await readFile(join(root, "approved", "result.json"), "utf8"))).toEqual(result);
+      for (const request of requests) expectPrivatePiTools(request, true);
       const messages = requests.flatMap(req => req.body.messages as { role: string; content?: string }[]);
       expect(messages.find(message => message.role === "tool")?.content).toContain('"entries"');
       await expect(stat(join(root, "regular-service"))).rejects.toMatchObject({ code: "ENOENT" });
