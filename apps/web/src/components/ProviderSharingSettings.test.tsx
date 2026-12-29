@@ -788,7 +788,7 @@ it("shows each anonymous quota window and its balance in the accepted Provider's
       providerId: "shared-provider", observedAt: { seconds: 100n }, primaryWindow: { usedPercent: 70 },
       buckets: [{ id: "window-1", displayName: "Weekly", primaryWindow: { usedPercent: 70, windowMinutes: 10080 } },
         { id: "window-2", displayName: "Fast", primaryWindow: { usedPercent: 2.5 } }],
-      credits: { balance: "4.50 CNY" }
+      credits: { balance: "4.50", currencyCode: "CNY" }
     } }, { state: "ready", usage: { providerId: "shared-provider", observedAt: { seconds: 100n }, primaryWindow: { usedPercent: 45 } } }]
   } }));
   const { container } = await mount(f);

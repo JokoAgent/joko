@@ -36,8 +36,8 @@ export async function exerciseSharedAcpQuota(model: RealPiSystemFixture, modelOw
     await home.refreshProviderSharing({});
     const shown = await read();
     expect(shown).toMatchObject({ quotaStatus: "ready", usageStatus: "disabled", quotaPartial: false,
-      accounts: [{ state: "ready", usage: { providerId: "shared-provider", credits: { balance: "12.0000 USD" } } },
-        { state: "ready", usage: { providerId: "shared-provider", credits: { balance: "12.0000 USD" } } }] });
+      accounts: [{ state: "ready", usage: { providerId: "shared-provider", credits: { balance: "12.0000", currencyCode: "USD" } } },
+        { state: "ready", usage: { providerId: "shared-provider", credits: { balance: "12.0000", currencyCode: "USD" } } }] });
     expect(shown.accounts.map(row => row.usage?.buckets.map(bucket => [bucket.displayName, bucket.primaryWindow?.usedPercent])))
       .toEqual([[["All models", 100], ["Restricted model", 100]], [["All models", 36.5], ["Restricted model", 100]]]);
     const publicView = JSON.stringify(shown, (_, value) => typeof value === "bigint" ? value.toString() : value);
