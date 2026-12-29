@@ -1022,6 +1022,48 @@ describe("ProviderSettings model visibility", () => {
     expect(deleteProvider).not.toHaveBeenCalled();
   });
 
+  it.each(["Delete", "Remove"])("checks active Codex tasks before %s and submits only the reviewed action", async label => {
+    const base = emptySnapshot();
+    const editable = provider("local-image", "Local image", { runtimes: [runtimeConfiguration({
+      keyless: false, credentialId: "local-key", compatibility: "openaiResponses", supportsImageGeneration: true,
+      models: [configuredModel("local-model", "Local model")]
+    })] });
+    const snapshot = { ...base, settings: { ...base.settings, providers: [editable] },
+      providers: [providerRuntime(editable, { supportsLogout: true, compatibility: "openaiResponses", authenticationState: "authenticated" })] };
+    const deleteProvider = vi.fn(async () => undefined), logoutProvider = vi.fn(async () => undefined);
+    let release!: () => void;
+    const reviewProviderRemoval = vi.fn(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { busyCount: 2, interruptionReviewId: "approved-" + label };
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings
+      controller={{ ...controllerFor(snapshot), deleteProvider, logoutProvider, reviewProviderRemoval } as unknown as AppController}
+      snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)}
+    />));
+    const open = required(container.querySelector<HTMLButtonElement>('[aria-label="' + label + ' Local image"]'));
+    await act(async () => open.click());
+    const confirm = required(document.body.querySelector<HTMLButtonElement>(".modal .button--danger"));
+    expect(confirm.disabled).toBe(true);
+    const backendId = "backend-provider-catalog";
+    expect(reviewProviderRemoval).toHaveBeenCalledWith("local-image", label === "Remove" ? backendId : undefined, expect.any(AbortSignal));
+    await act(async () => release());
+    expect(document.body.textContent).toContain("interrupt the active Codex tasks using this connection (2)");
+    expect(deleteProvider).not.toHaveBeenCalled();
+    expect(logoutProvider).not.toHaveBeenCalled();
+    await act(async () => confirm.click());
+    if (label === "Delete") {
+      expect(deleteProvider).toHaveBeenCalledExactlyOnceWith("local-image", "approved-Delete");
+      expect(logoutProvider).not.toHaveBeenCalled();
+    } else {
+      expect(logoutProvider).toHaveBeenCalledExactlyOnceWith(backendId, "local-image", "approved-Remove");
+      expect(deleteProvider).not.toHaveBeenCalled();
+    }
+  });
+
   it("confirms before deleting an editable persisted provider through the controller", async () => {
     const base = emptySnapshot();
     const removable = provider("removable", "Removable provider", {

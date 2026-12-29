@@ -998,6 +998,7 @@ export interface ManagedProviderEntry {
   readonly backendId: string;
   readonly provider: PiManagedProvider;
   readonly supportsDeferredTools?: boolean;
+  readonly supportsImageGeneration?: boolean;
   readonly requestPath?: string;
   readonly modelsEndpoint?: string;
   readonly upstreamListing?: { readonly source: string; readonly modelIds: readonly string[] };
@@ -1244,6 +1245,7 @@ export interface ManagedProviderRuntimeInput {
   readonly backendId: string;
   readonly provider: PiManagedProvider;
   readonly supportsDeferredTools?: boolean;
+  readonly supportsImageGeneration?: boolean;
   readonly credentialBindings: Readonly<Record<string, string>>;
   readonly credentialOrigin: string;
   readonly requestPath?: string;
@@ -1847,6 +1849,8 @@ export class ProviderCatalogManager {
     readonly geminiImageBackendId?: string;
   }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void;
     readonly preview?: { readonly owner: PreviewOwner; readonly selections: readonly PreviewSelection[] };
+    /** After route, credential and revision checks, before publishing any catalog change. */
+    readonly prepareRouteChange?: () => Promise<() => void> | undefined;
     readonly importedCredentialReferences?: readonly string[] } = {}): Promise<void> {
     this.#assertInitialized();
     validateProviderConfiguration(input, this.#now(), id => this.#catalogBackendKind(id));
@@ -1933,6 +1937,13 @@ export class ProviderCatalogManager {
           glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined };
       });
       if (selected) validateProviderConfiguration({ ...input, runtimes }, updatedAt, id => this.#catalogBackendKind(id));
+      const preparing = options.prepareRouteChange?.();
+      if (preparing) {
+        const assertPrepared = await preparing;
+        if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
+        if (preview) this.#selectedDraftModels(input.runtimes, revision, preview.owner, preview.selections);
+        assertPrepared();
+      }
       for (const [key] of existing) { this.#entries.delete(key); this.#modelDiscoveries.delete(key); }
       for (const runtime of runtimes) {
         this.#entries.set(managedProviderKey(runtime.backendId, input.providerId), {
@@ -2566,7 +2577,8 @@ export class ProviderCatalogManager {
     ])).digest("hex");
   }
 
-  async delete(providerId: string, options: { readonly stillActive?: () => boolean; readonly expectedVersion?: bigint } = {}): Promise<boolean> {
+  async delete(providerId: string, options: { readonly stillActive?: () => boolean; readonly expectedVersion?: bigint;
+    readonly prepareRouteChange?: () => Promise<() => void> | undefined } = {}): Promise<boolean> {
     this.#assertInitialized();
     return this.#mutate(async () => {
       if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
@@ -2574,6 +2586,12 @@ export class ProviderCatalogManager {
       const revision = existing.reduce((maximum, [, entry]) => entry.version > maximum ? entry.version : maximum, 0n);
       if (options.expectedVersion !== undefined && revision !== options.expectedVersion) throw new Error("Provider configuration changed concurrently.");
       if (existing.length === 0) return false;
+      const preparing = options.prepareRouteChange?.();
+      if (preparing) {
+        const assertPrepared = await preparing;
+        if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
+        assertPrepared();
+      }
       const previousImageConnection = this.#geminiImageConnection;
       if (previousImageConnection?.providerId === providerId) this.#geminiImageConnection = null;
       for (const [key] of existing) this.#entries.delete(key);
@@ -3050,7 +3068,9 @@ export class ProviderCatalogManager {
    * Disconnects credential bindings for a managed/custom provider on any
    * backend while retaining its endpoint, headers, and model configuration.
    */
-  async logoutManaged(backendId: string, providerId: string): Promise<ProviderDescriptor> {
+  async logoutManaged(backendId: string, providerId: string, options: {
+    readonly prepareRouteChange?: () => Promise<() => void> | undefined;
+  } = {}): Promise<ProviderDescriptor> {
     this.#assertInitialized();
     const key = managedProviderKey(backendId, providerId);
     const currentEntry = this.#entries.get(key);
@@ -3058,6 +3078,8 @@ export class ProviderCatalogManager {
     if (Object.keys(currentEntry.credentialBindings).length > 0) {
       await this.#mutate(async () => {
         const current = this.#require(backendId, providerId);
+        const preparing = options.prepareRouteChange?.();
+        if (preparing) (await preparing)();
         const updated: ManagedProviderEntry = {
           ...current,
           credentialBindings: {},
@@ -4131,6 +4153,13 @@ function validateProviderEntry(entry: ManagedProviderEntry, backendKind: string)
   if (typeof entry.enabled !== "boolean" || typeof entry.version !== "bigint" || entry.version < 1n
     || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt < 0) throw new Error("Provider configuration metadata is malformed.");
   if (!isRecord(entry.provider)) throw new Error("Provider configuration must be an object.");
+  if (entry.supportsImageGeneration !== undefined && typeof entry.supportsImageGeneration !== "boolean") {
+    throw new Error("Provider supportsImageGeneration must be a boolean.");
+  }
+  if (entry.supportsImageGeneration && (backendKind !== "codex" || entry.kind === "managed" || !entry.provider.baseUrl
+    || !entry.provider.models.some(model => (model.api ?? entry.provider.api) === "openai-responses" && isManagedChatModel(model)))) {
+    throw new Error("Native image generation requires a custom Codex Responses route.");
+  }
   if (entry.supportsDeferredTools !== undefined && typeof entry.supportsDeferredTools !== "boolean") {
     throw new Error("Provider supportsDeferredTools must be a boolean.");
   }

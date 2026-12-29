@@ -4319,12 +4319,14 @@ export interface ProviderConfigurationView {
 
 export type ProviderCompatibilityView = "anthropic" | "openaiResponses" | "openaiChat" | "openaiCompletions" | "native" | "google";
 export type ProviderConfigurationFieldView = "requestPath" | "modelsEndpoint" | "headers" | "keyless" | "authHeader" | "deferredTools"
+  | "imageGeneration"
   | "modelLimits" | "modelCosts" | "modelInputModalities" | "modelThinkingLevels" | "modelSampling" | "modelCompatibility" | "modelFastMode" | "modelEndpoint";
 
 export interface ProviderRuntimeConfigurationView {
   readonly backendId: string;
   readonly catalogPresetId?: string;
   readonly supportsDeferredTools?: boolean;
+  readonly supportsImageGeneration?: boolean;
   readonly compatibility: ProviderCompatibilityView;
   readonly endpoint: string;
   readonly credentialId: string;
@@ -5898,6 +5900,7 @@ export interface ProviderConnectionTestView {
 }
 
 export interface ProviderDraft {
+  readonly interruptReviewId?: string;
   readonly id: string;
   readonly name: string;
   readonly kind: ProviderConfigurationView["kind"];
@@ -7634,11 +7637,13 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   authorizeNewDevice?(options?: import("@joko/connection-transport/trust").NewDeviceAuthorizationOptions): Promise<import("@joko/connection-transport/trust").NodePairingInvitation>;
   cancelDevicePairing?(invitation: import("@joko/connection-transport/trust").NodePairingInvitation): Promise<void>;
   saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void>;
+  reviewProviderUpdate?(draft: ProviderDraft, signal: AbortSignal): Promise<{ busyCount: number; interruptionReviewId: string }>;
+  reviewProviderRemoval?(providerId: string, logoutBackendId: string | undefined, signal: AbortSignal): Promise<{ busyCount: number; interruptionReviewId: string }>;
   previewProviderModels?(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal): Promise<readonly ProviderModelConfigurationView[]>;
   testProviderDraftConnection?(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal): Promise<ProviderConnectionTestView>;
   testProviderConnection?(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal): Promise<ProviderConnectionTestView>;
   localProviderImport?: LocalProviderImportApi;
-  deleteProvider(providerId: string): Promise<void>;
+  deleteProvider(providerId: string, interruptReviewId?: string): Promise<void>;
   refreshProviderModels(backendId: string, providerId?: string, automatic?: boolean): Promise<ProviderModelWithdrawalReview | void>;
   confirmProviderModelWithdrawals(review: ProviderModelWithdrawalReview, modelIds: readonly string[], operationId: string): Promise<void>;
   refreshManagedModelRuntimes(signal?: AbortSignal): Promise<readonly ManagedModelRuntimeView[]>;
@@ -7671,7 +7676,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   submitProviderLoginInput(flow: ProviderLoginFlowView, value: string): Promise<ProviderLoginFlowView>;
   cancelProviderLogin(loginFlowId: string): Promise<ProviderLoginFlowView>;
   refreshProviderCredential(backendId: string, providerId: string): Promise<void>;
-  logoutProvider(backendId: string, providerId: string): Promise<void>;
+  logoutProvider(backendId: string, providerId: string, interruptReviewId?: string): Promise<void>;
   saveProviderCredentialSurface(backendId: string, providerId: string, surfaceId: string, secret: string): Promise<void>;
   clearProviderCredentialSurface(backendId: string, providerId: string, surfaceId: string): Promise<void>;
   saveCredential(draft: CredentialDraft, signal?: AbortSignal): Promise<void>;

@@ -5073,7 +5073,8 @@ const providerConfigurationFields = {
   model_compatibility: ProviderConfigurationField.MODEL_COMPATIBILITY,
   model_fast_mode: ProviderConfigurationField.MODEL_FAST_MODE,
   model_endpoint: ProviderConfigurationField.MODEL_ENDPOINT,
-  deferred_tools: ProviderConfigurationField.DEFERRED_TOOLS
+  deferred_tools: ProviderConfigurationField.DEFERRED_TOOLS,
+  image_generation: ProviderConfigurationField.IMAGE_GENERATION
 } satisfies Record<NonNullable<BackendDescriptor["providerRuntimeSupport"]>["fields"][number], ProviderConfigurationField>;
 
 function providerApi(api: ProviderModel["api"]): ProviderApiCompatibility {

@@ -3,7 +3,7 @@ import { CirclePlus, Trash2 } from "lucide-react";
 import { capabilityNames, isGeminiChatEndpoint, isProviderLoopbackHost } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderDraftRuntime, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
-import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, hasUnverifiedProviderContext, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
+import { deferredToolsRouteEligible, nativeImageRouteEligible, emptyProviderModel, emptyProviderRuntime, hasUnverifiedProviderContext, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
 import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { contextTokens } from "./context-token-input.js";
 import { randomUuid } from "../web-crypto.js";
@@ -19,12 +19,13 @@ interface ProviderEditorProps {
   readonly credentials: AppSnapshot["settings"]["credentials"]; readonly providerIds: readonly string[];
   readonly saveCredential: AppController["saveCredential"]; readonly saveProvider: AppController["saveProvider"];
   readonly previewProviderModels?: AppController["previewProviderModels"];
+  readonly reviewProviderUpdate?: AppController["reviewProviderUpdate"];
   readonly testProviderDraftConnection?: AppController["testProviderDraftConnection"];
   readonly t: Translator; readonly onClose: () => void; readonly onBack?: () => void; readonly onSaved: () => void;
 }
 
 export function ProviderEditor({ open, provider, preset, backends, credentials, providerIds, saveCredential, saveProvider,
-  previewProviderModels, testProviderDraftConnection, t, onClose, onBack, onSaved }: ProviderEditorProps): JSX.Element {
+  previewProviderModels, reviewProviderUpdate, testProviderDraftConnection, t, onClose, onBack, onSaved }: ProviderEditorProps): JSX.Element {
   const [freshSeeds] = useState(() => new WeakSet<ProviderModelConfigurationView>());
   const newRuntime = (backend: BackendView): ProviderRuntimeConfigurationView | undefined =>
     preset === undefined ? emptyProviderRuntime(backend) : providerPresetRuntime(preset.definition, backend, provider ? undefined : freshSeeds);
@@ -50,14 +51,22 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
   const [saving, setSaving] = useState(false);
   const [retired, setRetired] = useState(false);
   const [saveError, setSaveError] = useState<string>();
+  const [reload, setReload] = useState<{ draft: ProviderDraft; secrets: Readonly<Record<string, string>>; revision: bigint;
+    descriptorKey: string; busyCount: number; interruptionReviewId: string; plannedKeys: ReadonlyMap<string, string> }>();
   const [transfer, setTransfer] = useState<{ readonly draft: ProviderDraft; readonly backendId: string;
     readonly descriptorKey: string; readonly secrets: Readonly<Record<string, string>>; readonly savedRevision: bigint | undefined }>();
   const descriptorKey = JSON.stringify(available.map((item) => [item.id, item.instanceGeneration, item.version, item.providerRuntimeSupport]));
+  const reviewInputs = useRef({ descriptorKey, revision: provider?.revision, draft, secrets });
+  useEffect(() => { reviewInputs.current = { descriptorKey, revision: provider?.revision, draft, secrets }; },
+    [descriptorKey, provider?.revision, draft, secrets]);
+  const reloadCurrent = reload !== undefined && reload.draft === draft && reload.secrets === secrets
+    && reload.revision === provider?.revision && reload.descriptorKey === descriptorKey;
+  useEffect(() => { if (reload && !reloadCurrent) setReload(undefined); }, [reload, reloadCurrent]);
   const transferCurrent = transfer !== undefined && transfer.draft === draft && transfer.backendId === activeId
     && transfer.descriptorKey === descriptorKey && transfer.secrets === secrets && transfer.savedRevision === provider?.revision;
   useEffect(() => { if (transfer !== undefined && !transferCurrent) setTransfer(undefined); }, [transfer, transferCurrent]);
   const scope = useRef<{ readonly abort: AbortController; pending: boolean } | undefined>(undefined);
-  const api = useMemo(() => ({ saveCredential, saveProvider }), [saveCredential, saveProvider]);
+  const api = useMemo(() => ({ saveCredential, saveProvider, reviewProviderUpdate }), [saveCredential, saveProvider, reviewProviderUpdate]);
   const previousApi = useRef(api);
   useEffect(() => {
     const owner = { abort: new AbortController(), pending: false };
@@ -91,6 +100,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     const origin = providerEndpointOrigin(value.endpoint);
     return owner !== undefined && owner.providerRuntimeSupport!.protocols.includes(value.compatibility)
       && (value.supportsDeferredTools !== true || supportsProviderField(owner, "deferredTools") && value.compatibility === "anthropic")
+      && (value.supportsImageGeneration !== true || supportsProviderField(owner, "imageGeneration") && nativeImageRouteEligible(value))
       && origin !== undefined && providerRequestPathValid(value.requestPath) && providerCatalogEndpointValid(value.endpoint, value.modelsEndpoint)
       && value.models.length > 0 && new Set(value.models.map((model) => model.modelId.trim())).size === value.models.length
       && value.models.every((model) => model.modelId.trim() && model.name.trim() && model.inputModalities.length > 0
@@ -110,8 +120,9 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     && runtime?.models.some(model => model.modelId.trim() && modelUsesTokenLimits(model));
   const invalidContext = draft.runtimes.some(item => item.models.some(invalidContextInput));
   const valid = !invalidContext && draft.id.trim() !== "" && draft.name.trim() !== "" && preparedRuntimes.length > 0 && preparedRuntimes.every(runtimeValid);
-  const submit = async (): Promise<void> => {
+  const submit = async (confirmation?: typeof reload): Promise<void> => {
     const owner = scope.current;
+    if (confirmation && (!reloadCurrent || confirmation !== reload)) return;
     if (!valid || retired || owner === undefined || owner.pending || owner.abort.signal.aborted) return;
     owner.pending = true; setSaving(true); setSaveError(undefined); setTransfer(undefined);
     const current = (): boolean => scope.current === owner && !owner.abort.signal.aborted;
@@ -123,17 +134,43 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     };
     let credentialSaved = false;
     try {
+      const plannedKeys = confirmation?.plannedKeys ?? new Map(prepared.runtimes
+        .filter(item => !item.keyless && secrets[item.backendId]?.trim())
+        .map(item => [item.backendId, providerCredentialId(prepared.id)]));
+      if (provider && [...provider.runtimes, ...prepared.runtimes].some(item => item.supportsImageGeneration)) {
+        if (!api.reviewProviderUpdate || provider.revision !== draft.revision) throw new Error("The Provider review is no longer available.");
+        const proposed = prepared.runtimes.map(item => {
+          const credentialId = plannedKeys.get(item.backendId);
+          return credentialId ? { ...item, credentialId, credentialOrigin: providerEndpointOrigin(item.endpoint)!,
+            environmentName: item.environmentName.trim() || providerCredentialEnvironment(prepared.id) } : item;
+        });
+        const review = await api.reviewProviderUpdate({ ...prepared, runtimes: proposed }, owner.abort.signal);
+        if (!current()) return;
+        const latest = reviewInputs.current;
+        if (latest.descriptorKey !== descriptorKey || latest.revision !== provider.revision || latest.draft !== draft || latest.secrets !== secrets) {
+          throw new Error("The Provider changed during review.");
+        }
+        if (review.busyCount > 0) {
+          if (!review.interruptionReviewId) throw new Error("The active Codex tasks cannot be confirmed.");
+          if (confirmation?.interruptionReviewId !== review.interruptionReviewId) {
+            setReload({ ...review, draft, secrets, plannedKeys, descriptorKey, revision: provider.revision });
+            return;
+          }
+          prepared = { ...prepared, interruptReviewId: review.interruptionReviewId };
+        }
+      }
+      setReload(undefined);
       for (const value of prepared.runtimes) {
         const secret = secrets[value.backendId]?.trim();
         if (value.keyless || !secret) continue;
-        const credentialId = providerCredentialId(prepared.id);
+        const credentialId = plannedKeys.get(value.backendId)!;
         const environmentName = value.environmentName.trim() || providerCredentialEnvironment(prepared.id);
         await api.saveCredential({ id: credentialId, name: prepared.name + " API key", kind: "apiKey", providerId: "", secret }, owner.abort.signal);
         if (!current()) return;
         credentialSaved = true;
         prepared = { ...prepared, runtimes: prepared.runtimes.map((item) => item.backendId === value.backendId
           ? { ...item, credentialId, environmentName, credentialOrigin: providerEndpointOrigin(item.endpoint)! } : item) };
-        setDraft(prepared); setSecrets((values) => ({ ...values, [value.backendId]: "" }));
+        setDraft({ ...prepared, interruptReviewId: undefined }); setSecrets((values) => ({ ...values, [value.backendId]: "" }));
       }
       if (!current()) return;
       // Keep raw text and host facts in the retry draft. Only send declarations,
@@ -147,7 +184,12 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
       });
       await api.saveProvider({ ...prepared, runtimes }, owner.abort.signal);
       if (current()) { setSecrets({}); onSaved(); }
-    } catch { if (current()) setSaveError(t(credentialSaved ? "settings.customProvider.credentialSaved" : "settings.customProvider.saveFailed")); }
+    } catch {
+      if (current()) {
+        setReload(undefined);
+        setSaveError(t(credentialSaved ? "settings.customProvider.credentialSaved" : "settings.customProvider.saveFailed"));
+      }
+    }
     finally { if (current()) { owner.pending = false; setSaving(false); } }
   };
   const unavailable = draft.runtimes.filter((value) => !available.some((item) => item.id === value.backendId));
@@ -196,6 +238,10 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
                 <SwitchControl aria-label={t("settings.runtimeEditor.deferredTools")} checked={runtime.supportsDeferredTools === true}
                   disabled={!runtime.supportsDeferredTools && !deferredToolsRouteEligible(prepareRuntime(runtime))}
                   onChange={event => updateRuntime(value => ({ ...prepareRuntime(value), supportsDeferredTools: event.target.checked }))} /></label>}
+            {supportsProviderField(backend, "imageGeneration") && nativeImageRouteEligible(runtime) &&
+              <label className="setting-row"><span>{t("settings.runtimeEditor.nativeImages")}<small>{t("settings.runtimeEditor.nativeImagesHelp")}</small></span>
+                <SwitchControl aria-label={t("settings.runtimeEditor.nativeImages")} checked={runtime.supportsImageGeneration === true}
+                  onChange={event => updateRuntime(value => ({ ...value, supportsImageGeneration: event.target.checked }))} /></label>}
             <div className="provider-editor__segments" role="group" aria-label={t("settings.customProvider.authentication")}>
               <button type="button" aria-pressed={!runtime.keyless} className={cx(!runtime.keyless && "is-active")} onClick={() => updateRuntime((value) => ({ ...value, keyless: false, authHeader: supportsProviderField(backend, "authHeader") && value.compatibility !== "anthropic" }))}>{t("settings.apiKey")}</button>
               {supportsProviderField(backend, "keyless") && <button type="button" aria-pressed={runtime.keyless} className={cx(runtime.keyless && "is-active")} onClick={() => { updateRuntime((value) => ({ ...value, keyless: true, authHeader: false, credentialId: "", environmentName: "", credentialOrigin: "", headers: [] })); setSecret(""); }}>{t("settings.customProvider.noAuthentication")}</button>}
@@ -238,6 +284,14 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
         </ProviderFlowFooter>
       </form>
     </Modal>
+    {open && !retired && reloadCurrent && <Modal open title={t("settings.runtimeEditor.reloadTitle")}
+      onClose={() => { if (!saving) setReload(undefined); }}>
+      <p>{t("settings.runtimeEditor.reloadBody", { count: reload.busyCount })}</p>
+      <ProviderFlowFooter>
+        <Button disabled={saving} onClick={() => setReload(undefined)}>{t("common.cancel")}</Button>
+        <Button tone="danger" disabled={saving} onClick={() => { void submit(reload); }}>{t("settings.runtimeEditor.interruptSave")}</Button>
+      </ProviderFlowFooter>
+    </Modal>}
     {open && transferCurrent && backend !== undefined && runtime !== undefined && !retired && <ProviderRuntimeTransferDialog source={runtime} sourceBackend={backend} sourceHasSecret={!!secrets[activeId]?.trim()}
       targets={available.filter((item) => item.id !== activeId).map((item) => ({ backend: item, draft: draft.runtimes.find((value) => value.backendId === item.id) ?? emptyProviderRuntime(item), hasSecret: !!secrets[item.id]?.trim() }))}
       t={t} onClose={() => setTransfer(undefined)} onApply={(changes) => {

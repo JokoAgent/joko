@@ -304,6 +304,7 @@ export interface CodexRemoteRuntimePort {
 export const CODEX_MANAGED_PROVIDER_SUPPORT: ProviderRuntimeSupport = Object.freeze<ProviderRuntimeSupport>({
   protocols: ["openai-responses", "openai-completions"],
   fields: [
+    "image_generation",
     "request_path",
     "models_endpoint",
     "headers",
@@ -4560,6 +4561,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (route.providerId !== providerId || route.model.providerId !== providerId || route.model.modelId !== modelId
         || route.model.api !== route.protocol || !CODEX_MANAGED_PROVIDER_SUPPORT.protocols.includes(route.protocol)) throw managedRouteUnavailable();
       route.assertCurrent();
+      if (route.supportsImageGeneration && (route.protocol !== "openai-responses" || this.#hosted
+        || context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only")) {
+        return { ...route, supportsImageGeneration: undefined };
+      }
       return route;
     } catch (error) {
       route.dispose();
@@ -4681,6 +4686,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           base_url: route.baseUrl,
           wire_api: "responses",
           env_key: route.apiKeyEnvironment,
+          ...(route.supportsImageGeneration ? { http_headers: { "x-openai-actor-authorization": "local-image-extension" } } : {}),
           requires_openai_auth: false,
           supports_websockets: false,
           request_max_retries: 0,
@@ -5127,6 +5133,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       // Follow-up requests may also contain earlier audio from the root history.
       const lease = await route.activate({ operationId: operation.id, signal, assertCurrent,
+        ...(runtime.managedRoute?.supportsImageGeneration && runtime.runtimePolicy === "standard" && !runtime.remote
+          && !this.#hosted && !context.hostedExecution && !context.target.remoteWorkspace ? { allowImageGeneration: true as const } : {}),
         ...(this.#acceptsPromptAudio(runtime, context) ? { allowPromptAudio: true as const } : {}) });
       try { assertCurrent(); } catch (error) { lease.release(); throw error; }
       operation.lease = lease;

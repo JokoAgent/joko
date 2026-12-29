@@ -97,6 +97,8 @@ export function setupProviderRuntimeSupported(runtime: ProviderRuntimeConfigurat
   return protocols.includes(runtime.apiCompatibility)
     && (runtime.supportsDeferredTools !== true || runtime.apiCompatibility === ProviderApiCompatibility.ANTHROPIC_MESSAGES
       && fields.includes(field.DEFERRED_TOOLS))
+    && (!runtime.supportsImageGeneration || fields.includes(field.IMAGE_GENERATION)
+      && runtime.models.some(model => (model.apiCompatibility ?? runtime.apiCompatibility) === ProviderApiCompatibility.OPENAI_RESPONSES))
     && supported(field.REQUEST_PATH, runtime.requestPath !== undefined)
     && supported(field.MODELS_ENDPOINT, runtime.modelsEndpoint !== undefined)
     && supported(field.KEYLESS, runtime.keyless)

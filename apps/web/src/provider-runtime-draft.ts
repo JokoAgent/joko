@@ -75,7 +75,16 @@ export function retainDeferredToolsOnSameRoute(previous: ProviderRuntimeConfigur
   return { ...next, supportsDeferredTools: false };
 }
 
+export function nativeImageRouteEligible(runtime: ProviderRuntimeConfigurationView): boolean {
+  return runtime.models.some(model => (model.compatibility ?? runtime.compatibility) === "openaiResponses"
+    && (model.mode === undefined || model.mode === "chat" || model.mode === "responses"));
+}
+
 export function retainCatalogInterfacesForProviderRoute(previous: ProviderRuntimeConfigurationView, next: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView {
+  if (next.supportsImageGeneration && (!nativeImageRouteEligible(next)
+    || previous.supportsImageGeneration && providerEndpointOrigin(previous.endpoint) !== providerEndpointOrigin(next.endpoint))) {
+    next = { ...next, supportsImageGeneration: false };
+  }
   const sameCatalog = previous.backendId === next.backendId && previous.compatibility === next.compatibility
     && comparableEndpoint(previous.endpoint) === comparableEndpoint(next.endpoint) && previous.modelsEndpoint === next.modelsEndpoint
     && previous.keyless === next.keyless && JSON.stringify(previous.headers) === JSON.stringify(next.headers);

@@ -585,6 +585,29 @@ describe("mounted Provider configuration", () => {
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
+  mountedIt("opts a local Codex Responses connection into native image requests and revokes it after reopening", { timeout: 90_000 }, async () => {
+    const { page, inspector, providers, errors } = await openPresets("codex", "Native image route", async catalog => {
+      await catalog.upsertConfiguration({ providerId: "local", displayName: "Local Responses", kind: "local_keyless", expectedVersion: 0n, enabled: true,
+        runtimes: [{ backendId: "codex", credentialOrigin: "", credentialBindings: {}, provider: { id: "local", baseUrl: "http://127.0.0.1:11434/v1",
+          api: "openai-responses", keyless: true, models: [{ id: "original", name: "Original" }] } }] });
+    });
+    const editor = page.locator(".provider-editor-modal");
+    const toggle = editor.getByRole("switch", { name: "Allow native Codex image generation and editing", exact: true });
+    for (const enabled of [true, false]) {
+      await page.locator(".provider-master-row", { hasText: "Local Responses" }).dblclick();
+      await toggle.waitFor({ state: "visible" });
+      expect(await toggle.getAttribute("aria-checked")).toBe(String(!enabled));
+      await toggle.click();
+      expect(await toggle.getAttribute("aria-checked")).toBe(String(enabled));
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await editor.waitFor({ state: "hidden" });
+      const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.providerId === "local")!;
+      expect(saved.runtimes).toMatchObject([{ backendId: "codex", supportsImageGeneration: enabled, models: [{ modelId: "original" }] }]);
+      expect(providers.get("codex", "local").supportsImageGeneration === true).toBe(enabled);
+    }
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("identifies a new Pi-only chat connection on Save and reopens its original runtime", { timeout: 90_000 }, async () => {
     const { page, inspector, errors } = await openPresets("pi", "Pi custom connection");
     await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();

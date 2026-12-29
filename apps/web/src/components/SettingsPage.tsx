@@ -4427,6 +4427,30 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     readonly entry: ProviderSettingsEntry;
     readonly kind: "configuration" | "authorization";
   }>();
+  const [removalReview, setRemovalReview] = useState<{ target: typeof providerRemovalTarget;
+    result?: { busyCount: number; interruptionReviewId: string } }>();
+  const needsRemovalReview = providerRemovalTarget?.entry.provider.runtimes.some(runtime => runtime.supportsImageGeneration
+    && (providerRemovalTarget.kind === "configuration" || runtime.backendId === providerRemovalTarget.entry.runtime?.backendId));
+  const removal = removalReview?.target === providerRemovalTarget ? removalReview : undefined;
+  const revisionChanged = needsRemovalReview && snapshot.settings.providers.find(item => item.id === providerRemovalTarget?.entry.provider.id)
+    ?.revision !== providerRemovalTarget?.entry.provider.revision;
+  useEffect(() => {
+    if (!needsRemovalReview || !providerRemovalTarget || revisionChanged) return;
+    const owner = new AbortController();
+    const { entry, kind } = providerRemovalTarget;
+    const review = async () => {
+      try {
+        const result = await controller.reviewProviderRemoval?.(entry.provider.id,
+          kind === "authorization" ? entry.runtime!.backendId : undefined, owner.signal);
+        if (!owner.signal.aborted) setRemovalReview({ target: providerRemovalTarget,
+          result: result && (!result.busyCount || result.interruptionReviewId) ? result : undefined });
+      } catch {
+        if (!owner.signal.aborted) setRemovalReview({ target: providerRemovalTarget });
+      }
+    };
+    void review();
+    return () => owner.abort();
+  }, [providerRemovalTarget, needsRemovalReview, revisionChanged, controller.reviewProviderRemoval]);
   const [testingProviderKey, setTestingProviderKey] = useState<string>();
   const [connectionTestFeedback, setConnectionTestFeedback] = useState<{
     readonly providerKey: string;
@@ -4905,6 +4929,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     <ProviderEditor open={editor !== undefined} provider={configurationEditor} preset={presetEditor}
       credentials={snapshot.settings.credentials} providerIds={[...providers.map(item => item.id), ...snapshot.providers.map(item => item.id)]}
       backends={snapshot.backends} saveCredential={controller.saveCredential} saveProvider={controller.saveProvider} previewProviderModels={controller.previewProviderModels}
+      reviewProviderUpdate={controller.reviewProviderUpdate}
       testProviderDraftConnection={controller.testProviderDraftConnection} t={t}
       onClose={() => setEditor(undefined)} onBack={configurationEditor === undefined ? () => { setEditor(undefined); setAddWizardOpen(true); } : undefined}
       onSaved={() => setEditor(undefined)} />
@@ -4917,7 +4942,26 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       headerLeading={<ProviderFlowBackButton onBack={() => { setRuntimeOnboardingId(undefined); setAddWizardOpen(true); }} t={t} />}
       headerTrailing={<ProviderWizardProgress activeStep={2} t={t} />}
     ><div className="provider-runtime-onboarding">{snapshot.managedModelRuntimes?.find((runtime) => runtime.id === runtimeOnboardingId) !== undefined && <ManagedModelRuntimeSettings controller={controller} runtimes={[snapshot.managedModelRuntimes!.find((runtime) => runtime.id === runtimeOnboardingId)!]} runAction={runAction} />}</div></Modal>
-    <Modal danger open={providerRemovalTarget !== undefined} title={providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationTitle", { name: providerRemovalTarget.entry.provider.name }) : t("settings.deleteProviderTitle", { name: providerRemovalTarget?.entry.provider.name ?? "" })} description={providerRemovalTarget?.kind === "authorization" ? (providerConfigurationEditable(providerRemovalTarget.entry.provider) ? t("settings.clearProviderCredentialsBody") : t("settings.removeProviderAuthorizationBody")) : t("settings.deleteProviderBody")} size="small" onClose={() => setProviderRemovalTarget(undefined)} headerLeading={<ModalBackButton label={t("common.back")} onClick={() => setProviderRemovalTarget(undefined)} />}><div className="modal__actions"><Button tone="danger" onClick={() => { const target = providerRemovalTarget; if (target === undefined) return; setProviderRemovalTarget(undefined); if (target.kind === "authorization") { const runtime = target.entry.runtime; if (runtime !== undefined) runAction(`remove-provider-authorization:${target.entry.id}`, () => controller.logoutProvider(runtime.backendId, target.entry.provider.id)); } else runAction(`delete-provider:${target.entry.provider.id}`, () => controller.deleteProvider(target.entry.provider.id)); }}>{providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationConfirm") : t("common.delete")}</Button></div></Modal>
+    <Modal danger open={providerRemovalTarget !== undefined} title={providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationTitle", { name: providerRemovalTarget.entry.provider.name }) : t("settings.deleteProviderTitle", { name: providerRemovalTarget?.entry.provider.name ?? "" })} description={providerRemovalTarget?.kind === "authorization" ? (providerConfigurationEditable(providerRemovalTarget.entry.provider) ? t("settings.clearProviderCredentialsBody") : t("settings.removeProviderAuthorizationBody")) : t("settings.deleteProviderBody")} size="small" onClose={() => setProviderRemovalTarget(undefined)} headerLeading={<ModalBackButton label={t("common.back")} onClick={() => setProviderRemovalTarget(undefined)} />}>
+      {needsRemovalReview && (revisionChanged || removal && !removal.result
+        ? <p role="alert">{t("settings.runtimeEditor.removalReviewFailed")}</p>
+        : removal === undefined ? <p role="status">{t("common.loading")}</p>
+          : removal.result?.busyCount ? <p role="alert">{t("settings.runtimeEditor.removalInterrupt", { count: removal.result.busyCount })}</p> : null)}
+      <div className="modal__actions">
+        <Button tone="danger" disabled={needsRemovalReview && (revisionChanged || !removal?.result)} onClick={() => {
+          const target = providerRemovalTarget;
+          if (!target || needsRemovalReview && (revisionChanged || !removal?.result)) return;
+          const confirmation = removal?.result?.interruptionReviewId;
+          setProviderRemovalTarget(undefined);
+          const { provider, runtime } = target.entry;
+          if (target.kind === "authorization") {
+            if (runtime) runAction(`remove-provider-authorization:${target.entry.id}`, () => confirmation
+              ? controller.logoutProvider(runtime.backendId, provider.id, confirmation) : controller.logoutProvider(runtime.backendId, provider.id));
+          } else runAction(`delete-provider:${provider.id}`, () => confirmation
+            ? controller.deleteProvider(provider.id, confirmation) : controller.deleteProvider(provider.id));
+        }}>{providerRemovalTarget?.kind === "authorization" ? t("settings.removeProviderAuthorizationConfirm") : t("common.delete")}</Button>
+      </div>
+    </Modal>
     <CredentialEditor open={credentialEditorOpen} initialProviderId={selectedProvider?.id} providers={snapshot.settings.providers} t={t} onClose={() => setCredentialEditorOpen(false)} onSave={(draft) => { setCredentialEditorOpen(false); runAction(`save-credential:${draft.id}`, () => controller.saveCredential(draft)); }} />
     {controller.localProviderImport !== undefined && <LocalProviderImportModal
       open={localImportOpen}

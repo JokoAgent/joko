@@ -1535,6 +1535,8 @@ message UpsertProviderMutation {
   bool create_only = 3;
   // Selections from the open draft only. Discovery metadata stays on the host.
   repeated ProviderPreviewSelection preview_selections = 4;
+  // Sent only when the owner explicitly agrees to interrupt the reviewed Codex runs.
+  optional string interrupt_review_id = 5;
 }
 
 message ProviderPreviewSelection {
@@ -1545,6 +1547,7 @@ message ProviderPreviewSelection {
 
 message DeleteProviderMutation {
   string provider_id = 1;
+  optional string interrupt_review_id = 2;
 }
 
 message RefreshProviderModelsMutation {
@@ -1590,6 +1593,7 @@ message RefreshProviderCredentialMutation {
 message LogoutProviderMutation {
   string backend_id = 1;
   string provider_id = 2;
+  optional string interrupt_review_id = 3;
 }
 
 message CommitProviderCredentialSurfaceMutation {

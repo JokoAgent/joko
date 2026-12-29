@@ -5997,6 +5997,21 @@ export function createConnectServices(application: OrchestratorApplication, proj
         default: throw invalidArgument("Choose the original credential transfer kind.");
       }
     },
+    reviewProviderUpdate: (request, context) => {
+      const connection = authenticate(context);
+      if (!request.target.case || !dependencies.providers) throw invalidArgument("A Provider change is required.");
+      const target = request.target;
+      if (target.case === "provider") {
+        const entry = providerEntryFromProto(target.value);
+        assertProviderRuntimeSupport(dependencies, entry);
+        validateProviderConfiguration(entry, Date.now(), id => dependencies.store.getBackend(id).descriptor.adapterKind);
+      } else {
+        nonBlankRequest(target.value.providerId, "provider_id");
+        if (target.case === "logoutProvider") nonBlankRequest(target.value.backendId, "backend_id");
+      }
+      const plan = providerImageReload(dependencies, connection, target);
+      return { busyCount: plan?.runs.length ?? 0, interruptionReviewId: plan?.reviewId ?? "" };
+    },
     previewProviderModels: async ({ draft: request }, context) => {
       const connection = authenticate(context);
       if (!request) throw invalidArgument("A Provider draft is required.");
@@ -13095,6 +13110,7 @@ function mapProviderRuntimeConfiguration(item: NativeProviderDescriptor): contra
     backendId: item.backendId,
     catalogPresetId: provider.catalogPresetId,
     supportsDeferredTools: item.supportsDeferredTools,
+    supportsImageGeneration: item.supportsImageGeneration === true,
     apiCompatibility: protoProviderApi(provider.api),
     endpoint: provider.baseUrl ?? "",
     credentialReferenceId: provider.apiKeyEnv === undefined ? "" : bindings[provider.apiKeyEnv] ?? "",
@@ -13199,6 +13215,7 @@ function setupProviderCatalog(dependencies: ConnectServiceDependencies, provider
         return createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
           backendId: runtime.backendId, apiCompatibility: protoProviderApi(runtime.provider.api), endpoint,
           supportsDeferredTools: runtime.supportsDeferredTools === true && baseUrl && new URL(baseUrl).href === endpoint ? true : undefined,
+          supportsImageGeneration: runtime.supportsImageGeneration === true && !!baseUrl && new URL(baseUrl).href === endpoint,
           keyless: runtime.provider.keyless ?? false, authHeader: runtime.provider.authHeader ?? false,
           catalogPresetId: runtime.provider.catalogPresetId, requestPath: runtime.requestPath,
           modelsEndpoint: runtime.modelsEndpoint && clean(runtime.modelsEndpoint),
@@ -13339,6 +13356,10 @@ export function assertProviderRuntimeFields(runtime: ManagedProviderRuntimeInput
   };
   requireField("request_path", runtime.requestPath !== undefined);
   requireField("deferred_tools", runtime.supportsDeferredTools === true);
+  requireField("image_generation", runtime.supportsImageGeneration === true);
+  if (runtime.supportsImageGeneration && !runtime.provider.models.some(model => (model.api ?? runtime.provider.api) === "openai-responses" && isManagedChatModel(model))) {
+    throw invalidArgument("Native image generation requires a Codex Responses model.");
+  }
   if (runtime.supportsDeferredTools === true && runtime.provider.api !== "anthropic-messages") {
     throw invalidArgument("Deferred tools require an Anthropic Messages endpoint.");
   }
@@ -13358,6 +13379,93 @@ export function assertProviderRuntimeFields(runtime: ManagedProviderRuntimeInput
     requireField("model_fast_mode", model.supportsFastMode === true);
     requireField("model_endpoint", model.baseUrl !== undefined);
   }
+}
+
+function imageRouteSignature(enabled: boolean, runtime?: contract.ProviderRuntimeConfiguration): string | undefined {
+  if (!enabled || !runtime?.supportsImageGeneration) return undefined;
+  const models = runtime.models.filter(model =>
+    (model.apiCompatibility ?? runtime.apiCompatibility) === contract.ProviderApiCompatibility.OPENAI_RESPONSES
+  ).map(model => [model.modelId, model.endpoint || runtime.endpoint, model.catalogInterfaceId, model.reasoning,
+    model.thinkingLevels.map(level => [level.effortId, level.nativeLevel]).sort(), model.defaultEffort]).sort();
+  return JSON.stringify([runtime.endpoint, runtime.requestPath, runtime.apiCompatibility, runtime.keyless, runtime.authHeader,
+    runtime.credentialReferenceId, runtime.apiKeyEnvironment, runtime.credentialOrigin,
+    runtime.headers.map(header => [header.headerName, header.environmentName, header.credentialReferenceId]).sort(), models]);
+}
+
+type ProviderChange = Exclude<contract.ReviewProviderUpdateRequest["target"], { case: undefined }>;
+
+/** Joko owns a route per Session. Only running attempts using the changed local
+ * Codex Provider need an interruption. Idle threads rebind on their next dispatch. */
+function providerImageReload(dependencies: ConnectServiceDependencies, connection: ConnectionRecord, target: ProviderChange) {
+  const { providers, store, sessionHost } = dependencies;
+  const { providerId } = target.value;
+  const provider = target.case === "provider" ? target.value : undefined;
+  const original = providers!.listConfigurations().find(item => item.providerId === providerId);
+  if (!original) return undefined;
+  const changes = original.runtimes.flatMap(runtime => {
+    if (target.case === "logoutProvider" && target.value.backendId !== runtime.backendId) return [];
+    const next = provider?.runtimes.find(item => item.backendId === runtime.backendId);
+    if (!runtime.supportsImageGeneration && !next?.supportsImageGeneration) return [];
+    const saved = mapProviderRuntimeConfiguration(runtime);
+    const previous = imageRouteSignature(original.enabled, saved);
+    const proposed = imageRouteSignature(provider?.enabled === true, next);
+    if (target.case === "logoutProvider" && !saved.credentialReferenceId && !saved.headers.some(header => header.credentialReferenceId)) return [];
+    if (previous === proposed) return [];
+    const backend = store.getBackend(runtime.backendId).descriptor;
+    if (backend.adapterKind !== "codex") throw invalidArgument("Native image generation requires Codex.");
+    const credentials = [saved.credentialReferenceId, ...saved.headers.map(header => header.credentialReferenceId)]
+      .filter(Boolean).sort().map(id => [id, dependencies.credentials?.find(id)?.generation]);
+    return [{ backendId: backend.id, generation: backend.instanceGeneration, credentials, previous, proposed }];
+  });
+  if (!changes.length) return undefined;
+  if (provider && provider.version?.revision?.value !== original.version) throw new ConnectError("The Provider changed. Reopen its settings.", Code.Aborted);
+  const runs = [];
+  for (let offset = 0;; offset += 500) {
+    const page = store.listRuns({ activeOnly: true, limit: 500, offset });
+    for (const { descriptor: run } of page) {
+      if (run.activeAttemptId === undefined || run.state === "dispatch_unknown"
+        || run.state === "queued" && store.findQueueItemByRunId(run.sessionId, run.id)?.state !== "dispatching") continue;
+      const session = store.getSession(run.sessionId).descriptor;
+      const change = changes.find(item => item.backendId === session.backendId);
+      if (!change || session.remoteWorkspace || session.deletedAt !== undefined) continue;
+      const current = sessionHost.getSessionRuntimeControl(session.id).effective;
+      if ((current?.providerId ?? session.providerId) !== providerId) continue;
+      const attempt = store.getAttempt(run.activeAttemptId).descriptor;
+      if (attempt.endedAt !== undefined || attempt.generation !== session.binding.generation
+        || attempt.backendInstanceGeneration !== change.generation) continue;
+      assertPersonalDevelopmentSessionAccess(dependencies, () => connection, session.id, true);
+      runs.push({ sessionId: session.id, generation: session.binding.generation, runId: run.id, attemptId: attempt.id });
+    }
+    if (page.length < 500) break;
+  }
+  const scope = JSON.stringify([connection.id, connection.authKeyDigest,
+    target.case, providerId, original.version.toString(), changes]);
+  const reviewId = runs.length ? createHash("sha256").update(JSON.stringify([scope, runs])).digest("hex") : "";
+  return { reviewId, runs, scope };
+}
+
+function prepareImageReload(dependencies: ConnectServiceDependencies, connection: ConnectionRecord, target: ProviderChange,
+  confirmation: string | undefined): Promise<() => void> | undefined {
+  dependencies.connections.fence(connection);
+  const review = () => providerImageReload(dependencies, connection, target);
+  const plan = review();
+  if (!plan?.runs.length) return undefined;
+  const changed = () => new ConnectError("Review the current Codex tasks before interrupting them to change this Provider.", Code.FailedPrecondition);
+  if (plan.reviewId !== confirmation) throw changed();
+  const assertCurrent = () => {
+    dependencies.connections.fence(connection);
+    const current = review();
+    if (current?.scope !== plan.scope || current.runs.some(run => !plan.runs.some(item => item.runId === run.runId && item.sessionId === run.sessionId
+      && item.generation === run.generation && item.attemptId === run.attemptId))) throw changed();
+    return current.runs;
+  };
+  return (async () => {
+    for (const item of plan.runs) {
+      if (!assertCurrent().some(run => run.attemptId === item.attemptId)) continue;
+      await dependencies.sessionHost.abort(item.sessionId, item.runId, assertCurrent);
+    }
+    return assertCurrent;
+  })();
 }
 
 async function refreshManagedProviderBackends(dependencies: ConnectServiceDependencies, backendIds: ReadonlySet<string>): Promise<void> {
@@ -13424,6 +13532,7 @@ function providerRuntimeFromProto(input: contract.ProviderRuntimeConfiguration, 
     credentialBindings,
     credentialOrigin: input.credentialOrigin,
     ...(input.supportsDeferredTools === undefined ? {} : { supportsDeferredTools: input.supportsDeferredTools }),
+    ...(input.supportsImageGeneration ? { supportsImageGeneration: true } : {}),
     ...(input.requestPath === undefined ? {} : { requestPath: input.requestPath }),
     ...(catalog === undefined ? {} : { modelsEndpoint: catalog.toString() })
   };
@@ -25417,6 +25526,7 @@ async function dispatchMutation(
         dependencies.providers!.upsertConfiguration({ ...entry, geminiImageBackendId: payload.value.geminiImageBackendId }, {
           createOnly: payload.value.createOnly, commitCatalog,
           ...(payload.value.previewSelections.length ? { preview: { owner: connection, selections: payload.value.previewSelections } } : {}),
+          prepareRouteChange: () => prepareImageReload(dependencies, connection, { case: "provider", value: payload.value.provider! }, payload.value.interruptReviewId),
           stillActive: () => {
             dependencies.connections.fence(connection);
             reserveAllProviderCredentialSurfaces(dependencies);
@@ -25460,7 +25570,9 @@ async function dispatchMutation(
         resultCase: "acknowledgement"
       }, async () => {
         const managedRemoved = await dependencies.removeManagedModelProvider?.(payload.value.providerId);
-        if (!(managedRemoved ?? await dependencies.providers!.delete(payload.value.providerId))) throw new ConnectError("Provider not found.", Code.NotFound);
+        if (!(managedRemoved ?? await dependencies.providers!.delete(payload.value.providerId, {
+          prepareRouteChange: () => prepareImageReload(dependencies, connection, payload, payload.value.interruptReviewId)
+        }))) throw new ConnectError("Provider not found.", Code.NotFound);
         clearManagedProviderRateLimit(dependencies, payload.value.providerId);
         await refreshManagedProviderBackends(dependencies, changedBackends);
         dependencies.messageSearch?.reconcileAvailability();
@@ -25937,7 +26049,9 @@ async function dispatchMutation(
             resultCase: "provider",
             entityId: providerId
           }, async () => {
-            await dependencies.providers!.logoutManaged(backendId, providerId);
+            await dependencies.providers!.logoutManaged(backendId, providerId, {
+              prepareRouteChange: () => prepareImageReload(dependencies, connection, payload, payload.value.interruptReviewId)
+            });
             clearManagedProviderRateLimit(dependencies, providerId);
             await refreshManagedProviderBackends(dependencies, new Set([backendId]));
             dependencies.messageSearch?.reconcileAvailability();

@@ -183,6 +183,8 @@ message ProviderRuntimeConfiguration {
   // Owner declaration for this Backend's exact Anthropic Messages route.
   // Explicit false clears it. An omitted value can retain an unchanged route.
   optional bool supports_deferred_tools = 14;
+  // Owner opt-in to native generation and edits on this Codex Responses route.
+  bool supports_image_generation = 15;
 }
 
 message ProviderHeaderConfiguration {

@@ -103,6 +103,8 @@ export interface ManagedProviderRouteBinding {
   readonly protocol: ProviderRuntimeProtocol;
   /** The upstream accepts Anthropic's deferred MCP tool protocol. */
   readonly supportsDeferredMcpTools?: boolean;
+  /** Explicit owner consent for the local Codex Responses image endpoints. */
+  readonly supportsImageGeneration?: true;
   readonly revision: string;
   readonly baseUrl: string;
   readonly apiKeyEnvironment: string;
@@ -113,6 +115,7 @@ export interface ManagedProviderRouteBinding {
     readonly operationId: string;
     /** Only for an admitted local Codex root whose exact model accepts audio. */
     readonly allowPromptAudio?: true;
+    readonly allowImageGeneration?: true;
     readonly signal: AbortSignal;
     /** Synchronous Adapter owner check, repeated at every HTTP dispatch. */
     readonly assertCurrent: () => void;

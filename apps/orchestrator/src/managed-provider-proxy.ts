@@ -64,6 +64,7 @@ interface ActiveOperation {
   readonly operationId: string;
   readonly responses: ManagedResponsesAttempts;
   readonly allowPromptAudio: boolean;
+  readonly allowImageGeneration: boolean;
   readonly route: ProviderInferenceRoute;
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
@@ -284,8 +285,11 @@ export class ManagedProviderProxy {
           const current = this.#providers.describeInferenceRoute(owner.backendId, owner.providerId, owner.modelId, { sessionId: owner.sessionId });
           if (current?.generationId !== state.revision) throw unavailable();
         };
+        const supportsImageGeneration = protocol === "openai-responses" && !runtime.clientProtocol
+          && input.support.fields.includes("image_generation") && entry.supportsImageGeneration === true;
         const binding: ManagedProviderRouteBinding = {
           providerId: owner.providerId, model: projectModel(entry, model), protocol,
+          ...(supportsImageGeneration ? { supportsImageGeneration: true } : {}),
           ...(protocol === "anthropic-messages" && runtime.clientProtocol === "anthropic-messages" && (
             isOfficialAnthropicMessages(model.baseUrl ?? entry.provider.baseUrl, entry.requestPath)
             || input.support.fields.includes("deferred_tools") && entry.supportsDeferredTools === true
@@ -311,6 +315,7 @@ export class ManagedProviderProxy {
               abort.abort();
             };
             const active: ActiveOperation = {
+              allowImageGeneration: supportsImageGeneration && operation.allowImageGeneration === true,
               allowPromptAudio: operation.allowPromptAudio === true && runtime.clientProtocol === undefined && route.supportsPromptAudio === true,
               claudeUsage: new ManagedClaudeChildUsage(), operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
               assertCurrent: operation.assertCurrent, release, subtasks: new Map(),
@@ -832,7 +837,11 @@ export class ManagedProviderProxy {
       || (match![3] !== undefined && state.runtime.clientProtocol !== "anthropic-messages")) return fail(response, 403);
     const operation = state.active;
     if (operation === undefined || request.headers["content-encoding"] !== undefined) return fail(response, 409);
-    const suffix = requestSuffix(state.runtime.clientProtocol ?? state.protocol, match![2]!);
+    const path = match![2]!;
+    const image = path === "/images/generations" || path === "/images/edits";
+    if (image && (!operation.allowImageGeneration || singleHeader(request, "x-openai-subagent")
+      || singleHeader(request, "x-codex-parent-thread-id"))) return fail(response, 403);
+    const suffix = image ? path : requestSuffix(state.runtime.clientProtocol ?? state.protocol, path);
     if (suffix === undefined) return fail(response, 404);
     const abort = new AbortController();
     const close = () => abort.abort();
@@ -843,7 +852,7 @@ export class ManagedProviderProxy {
     let attempt: ResponsesAttempt | undefined;
     try {
       this.#assertOperation(state, operation);
-      const audioRoot = operation.allowPromptAudio && singleHeader(request, "x-openai-subagent") === ""
+      const audioRoot = !image && operation.allowPromptAudio && singleHeader(request, "x-openai-subagent") === ""
         && singleHeader(request, "x-codex-parent-thread-id") === "";
       const wireLimit = BODY_LIMIT + (audioRoot ? AUDIO_ENCODED_LIMIT : 0);
       const chunks: Buffer[] = []; let size = 0;
@@ -854,6 +863,10 @@ export class ManagedProviderProxy {
         chunks.push(bytes);
       }
       const body = Buffer.concat(chunks);
+      if (image) {
+        await this.#handleNativeImage(state, operation, request, response, path, body, signal);
+        return;
+      }
       let parsed: unknown;
       try { parsed = JSON.parse(body.toString("utf8")); } catch { fail(response, 400); return; }
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)
@@ -971,6 +984,47 @@ export class ManagedProviderProxy {
       request.off("aborted", close);
       response.off("close", close);
     }
+  }
+
+  async #handleNativeImage(state: BindingState, operation: ActiveOperation, request: IncomingMessage, response: ServerResponse,
+    path: "/images/generations" | "/images/edits", body: Buffer<ArrayBuffer>, signal: AbortSignal): Promise<void> {
+    const contentType = singleHeader(request, "content-type");
+    const json = /^application\/json(?:\s*;\s*charset=utf-8)?$/iu.test(contentType);
+    const multipart = path === "/images/edits" && /^multipart\/form-data\s*;\s*boundary=(?:"[^"\r\n]+"|[^;\s]+)$/iu.test(contentType);
+    if (!body.length || !json && !multipart) { fail(response, 400); return; }
+    if (json) {
+      try { if (!isPlainRecord(JSON.parse(body.toString("utf8")))) { fail(response, 400); return; } }
+      catch { fail(response, 400); return; }
+    }
+    const { route } = operation;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      this.#assertOperation(state, operation);
+      if (this.#providers.describeInferenceRoute(route.backendId, route.providerId, route.modelId,
+        { sessionId: state.owner.sessionId })?.generationId !== state.revision) throw unavailable();
+    };
+    assertCurrent();
+    // Image models are native tool parameters. The credential and base belong to the
+    // admitted chat route. Never reuse the Responses path or forward local actor headers.
+    const provider = this.#providers.get(route.backendId, route.providerId);
+    if (!provider.supportsImageGeneration || route.api !== "openai-responses" || !provider.provider.baseUrl) throw unavailable();
+    const base = new URL(provider.provider.baseUrl);
+    if (base.origin !== new URL(route.baseUrl).origin) throw unavailable();
+    base.pathname = base.pathname.replace(/\/+$/u, "") + path;
+    const headers = new Headers({ accept: "application/json, text/event-stream" });
+    for (const [name, value] of Object.entries(route.headers)) {
+      if (name.toLowerCase() !== SMART_TOKEN_HEADER) headers.set(name, value);
+    }
+    headers.set("content-type", contentType);
+    if (route.authorization !== undefined) headers.set("authorization", route.authorization);
+    const upstream = await (this.#fetchForRoute?.(route) ?? this.#fetch)(base, {
+      method: "POST", headers, body, redirect: "manual", signal
+    });
+    assertCurrent();
+    if (!upstream.ok || !upstream.body) return writeUpstreamFailure(upstream, base, response, signal, assertCurrent);
+    response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
+    await relayUpstreamBody({ body: upstream.body, response, signal, assertCurrent, repair: undefined });
+    response.end();
   }
 
   #anthropicToolHistory(state: BindingState, route: ProviderInferenceRoute): ManagedAnthropicToolIds {

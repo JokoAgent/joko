@@ -852,7 +852,8 @@ export type ProviderConfigurationField =
   | "model_compatibility"
   | "model_fast_mode"
   | "model_endpoint"
-  | "deferred_tools";
+  | "deferred_tools"
+  | "image_generation";
 
 export interface ProviderRuntimeSupport {
   readonly protocols: readonly ProviderRuntimeProtocol[];

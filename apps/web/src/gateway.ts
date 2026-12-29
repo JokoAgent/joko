@@ -10747,8 +10747,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     );
   }
 
-  async saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void> {
-    const scope = this.captureActionScope(signal);
+  private providerConfiguration(draft: ProviderDraft): ProviderConfiguration {
     if (draft.runtimes.length === 0 || new Set(draft.runtimes.map((runtime) => runtime.backendId)).size !== draft.runtimes.length) {
       throw new GatewayError("A provider must configure distinct runtime identities.");
     }
@@ -10806,6 +10805,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       backendId: runtime.backendId,
       catalogPresetId: runtime.catalogPresetId,
       supportsDeferredTools: runtime.supportsDeferredTools,
+      supportsImageGeneration: runtime.supportsImageGeneration === true,
       apiCompatibility: protoProviderCompatibility(runtime.compatibility),
       endpoint: canonicalProviderEndpoint(runtime.endpoint, preserveMessagesPath),
       credentialReferenceId: runtime.credentialId,
@@ -10824,7 +10824,32 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       enabled: draft.enabled, version: { revision: { value: draft.revision } }, runtimes
     });
     if (provider.providerId.length === 0 || provider.displayName.length === 0) throw new GatewayError("Provider ID and name are required.");
+    return provider;
+  }
+
+  async reviewProviderUpdate(draft: ProviderDraft, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const { busyCount, interruptionReviewId } = await createClient(SettingsService, scope.transport).reviewProviderUpdate(
+      { target: { case: "provider", value: this.providerConfiguration(draft) } }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return { busyCount, interruptionReviewId };
+  }
+
+  async reviewProviderRemoval(providerId: string, logoutBackendId: string | undefined, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const { busyCount, interruptionReviewId } = await createClient(SettingsService, scope.transport).reviewProviderUpdate({
+      target: logoutBackendId === undefined ? { case: "deleteProvider", value: { providerId } }
+        : { case: "logoutProvider", value: { providerId, backendId: logoutBackendId } }
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return { busyCount, interruptionReviewId };
+  }
+
+  async saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void> {
+    const scope = this.captureActionScope(signal);
+    const provider = this.providerConfiguration(draft);
     await this.submit({ case: "upsertProvider", value: { provider,
+      interruptReviewId: draft.interruptReviewId,
       previewSelections: draft.runtimes.flatMap(runtime => runtime.models.flatMap(model => model.previewId
         ? [{ backendId: runtime.backendId, modelId: model.modelId.trim(), previewId: model.previewId }] : [])),
       ...(draft.geminiImageBackendSelection === undefined ? {} : { geminiImageBackendId: draft.geminiImageBackendSelection }) } }, true, [], scope.signal);
@@ -10835,8 +10860,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.refresh();
   }
 
-  async deleteProvider(providerId: string): Promise<void> {
-    await this.submit({ case: "deleteProvider", value: { providerId } }, true);
+  async deleteProvider(providerId: string, interruptReviewId?: string): Promise<void> {
+    await this.submit({ case: "deleteProvider", value: { providerId, interruptReviewId } }, true);
   }
 
   async refreshProviderModels(backendId: string, providerId?: string, automatic = false): Promise<ProviderModelWithdrawalReview | undefined> {
@@ -11153,8 +11178,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "refreshProviderCredential", value: { backendId, providerId } }, true);
   }
 
-  async logoutProvider(backendId: string, providerId: string): Promise<void> {
-    await this.submit({ case: "logoutProvider", value: { backendId, providerId } }, true);
+  async logoutProvider(backendId: string, providerId: string, interruptReviewId?: string): Promise<void> {
+    await this.submit({ case: "logoutProvider", value: { backendId, providerId, interruptReviewId } }, true);
   }
 
   async saveProviderCredentialSurface(
@@ -24206,6 +24231,7 @@ function mapProviderRuntimeConfiguration(provider: ProviderRuntimeConfiguration)
     backendId: provider.backendId,
     ...(provider.catalogPresetId === undefined ? {} : { catalogPresetId: provider.catalogPresetId }),
     ...(provider.supportsDeferredTools === undefined ? {} : { supportsDeferredTools: provider.supportsDeferredTools }),
+    ...(provider.supportsImageGeneration ? { supportsImageGeneration: true } : {}),
     compatibility: providerCompatibility(provider.apiCompatibility),
     endpoint: provider.endpoint,
     credentialId: provider.credentialReferenceId,
@@ -28610,6 +28636,7 @@ function providerConfigurationField(value: ProviderConfigurationField): NonNulla
   switch (value) {
     case ProviderConfigurationField.REQUEST_PATH: return "requestPath";
     case ProviderConfigurationField.DEFERRED_TOOLS: return "deferredTools";
+    case ProviderConfigurationField.IMAGE_GENERATION: return "imageGeneration";
     case ProviderConfigurationField.MODELS_ENDPOINT: return "modelsEndpoint";
     case ProviderConfigurationField.HEADERS: return "headers";
     case ProviderConfigurationField.KEYLESS: return "keyless";

@@ -341,6 +341,7 @@ service SettingsService {
   rpc ApplySetupPluginCredentialTransfer(ApplySetupPluginCredentialTransferRequest) returns (ApplySetupPluginCredentialTransferResponse);
   rpc ResumeSetupCredentialTransfer(ResumeSetupCredentialTransferRequest) returns (ResumeSetupCredentialTransferResponse);
   rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
+  rpc ReviewProviderUpdate(ReviewProviderUpdateRequest) returns (ReviewProviderUpdateResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
   rpc ScanLocalProviderConfigs(ScanLocalProviderConfigsRequest) returns (ScanLocalProviderConfigsResponse);
   rpc EditLocalProviderImport(EditLocalProviderImportRequest) returns (EditLocalProviderImportResponse);
@@ -3113,6 +3114,20 @@ message PreviewProviderModelsResponse {
   repeated ProviderModelConfiguration models = 1;
   // References the host's discovery facts for this connection and catalog.
   string preview_id = 2;
+}
+
+message ReviewProviderUpdateRequest {
+  oneof target {
+    ProviderConfiguration provider = 1;
+    DeleteProviderMutation delete_provider = 2;
+    LogoutProviderMutation logout_provider = 3;
+  }
+}
+
+message ReviewProviderUpdateResponse {
+  uint32 busy_count = 1;
+  // Identifies the reviewed change and the exact running attempts. Never a credential.
+  string interruption_review_id = 2;
 }
 
 message ListToolProvidersRequest {

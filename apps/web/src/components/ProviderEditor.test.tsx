@@ -25,15 +25,16 @@ async function render(configuration: ProviderConfigurationView) {
   const saveCredential = vi.fn(async () => undefined); const saveProvider = vi.fn(async (_configuration: ProviderConfigurationView) => undefined);
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const previewProviderModels = vi.fn(async (): Promise<ProviderDraftRuntime["models"]> => []);
+  const reviewProviderUpdate = vi.fn(async (_draft: ProviderConfigurationView) => ({ busyCount: 0, interruptionReviewId: "" }));
   const testProviderDraftConnection = vi.fn(async (_runtime: ProviderDraftRuntime, _key: string, modelId: string,
     _signal: AbortSignal): Promise<ProviderConnectionTestView> => ({
     ok: true, modelId, code: "ok", detail: "", httpStatus: 200, latencyMs: 42
   }));
   const updateBackends = async (available: readonly BackendView[]) => act(async () => root.render(<ProviderEditor open provider={configuration} backends={available} credentials={credentials} providerIds={[configuration.id]}
-    previewProviderModels={previewProviderModels} testProviderDraftConnection={testProviderDraftConnection}
+    previewProviderModels={previewProviderModels} testProviderDraftConnection={testProviderDraftConnection} reviewProviderUpdate={reviewProviderUpdate}
     saveCredential={saveCredential} saveProvider={saveProvider} onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
   await updateBackends(backends);
-  return { saveCredential, saveProvider, updateBackends, previewProviderModels, testProviderDraftConnection };
+  return { saveCredential, saveProvider, updateBackends, previewProviderModels, testProviderDraftConnection, reviewProviderUpdate };
 }
 function button(label: string): HTMLButtonElement {
   const result = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
@@ -52,6 +53,56 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it("discards a late image review after the Backend changes without saving the draft or its key", async () => {
+    const { saveProvider, saveCredential, updateBackends, reviewProviderUpdate } = await render(provider());
+    const supported = backends.map(backend => ({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
+      fields: [...backend.providerRuntimeSupport!.fields, "imageGeneration" as const] } }));
+    await updateBackends(supported);
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Allow native Codex image generation and editing"]')!.click());
+    await fill(document.querySelector<HTMLInputElement>('input[type="password"]')!, "pending-local-secret");
+    let release!: () => void;
+    reviewProviderUpdate.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { busyCount: 0, interruptionReviewId: "" };
+    });
+    await act(async () => button("Save").click());
+    await updateBackends(supported.map(backend => ({ ...backend, version: "2" })));
+    await act(async () => release());
+    expect(saveProvider).not.toHaveBeenCalled();
+    expect(saveCredential).not.toHaveBeenCalled();
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("reviews native image interruptions before storing an edited key and asks again for a different Codex attempt", async () => {
+    const { saveProvider, saveCredential, updateBackends, reviewProviderUpdate } = await render(provider());
+    const toggle = () => document.querySelector<HTMLElement>('[aria-label="Allow native Codex image generation and editing"]');
+    expect(toggle()).toBeNull();
+    await updateBackends(backends.map(backend => ({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
+      fields: [...backend.providerRuntimeSupport!.fields, "imageGeneration"] } })));
+    await act(async () => toggle()!.click());
+    await fill(document.querySelector<HTMLInputElement>('input[type="password"]')!, "new-local-secret");
+    reviewProviderUpdate.mockResolvedValue({ busyCount: 2, interruptionReviewId: "first" });
+    await act(async () => button("Save").click());
+    expect(document.body.textContent).toContain("using this connection (2)");
+    expect(JSON.stringify(reviewProviderUpdate.mock.calls, (_, value) => typeof value === "bigint" ? String(value) : value))
+      .not.toContain("new-local-secret");
+    await act(async () => button("Cancel").click());
+    expect(saveProvider).not.toHaveBeenCalled();
+    expect(saveCredential).not.toHaveBeenCalled();
+    await act(async () => button("Save").click());
+    reviewProviderUpdate.mockResolvedValue({ busyCount: 3, interruptionReviewId: "changed" });
+    await act(async () => button("Interrupt and save").click());
+    expect(document.body.textContent).toContain("using this connection (3)");
+    expect(saveProvider).not.toHaveBeenCalled();
+    expect(saveCredential).not.toHaveBeenCalled();
+    await act(async () => button("Interrupt and save").click());
+    expect(saveCredential).toHaveBeenCalledOnce();
+    expect(saveProvider).toHaveBeenCalledOnce();
+    const reviewed = reviewProviderUpdate.mock.calls.at(-1)![0]!.runtimes[0]!;
+    expect(saveProvider.mock.calls[0]![0]).toMatchObject({ interruptReviewId: "changed",
+      runtimes: [{ supportsImageGeneration: true, credentialId: reviewed.credentialId }, { backendId: "beta" }] });
+  });
+
   it("keeps a catalog selection across a key edit and drops the host reference on a different catalog or model", async () => {
     const initial = provider();
     const { saveProvider, previewProviderModels } = await render(initial);

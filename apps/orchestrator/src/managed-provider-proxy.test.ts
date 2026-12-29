@@ -1,4 +1,5 @@
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { channel } from "node:diagnostics_channel";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -20,7 +21,7 @@ import { mkdtemp } from "./test-paths.js";
 type FixtureBody = string | ((turnMetadata: string | undefined) => string);
 
 async function fixture(
-  nativeProbe: false | "environment" | "image" | "audio" = false,
+  nativeProbe: false | "environment" | "image" | "audio" | "generation" = false,
   protocol: "openai-responses" | "openai-completions" | "anthropic-messages" = "openai-responses",
   providerId = "provider",
   configuredPath?: string | null,
@@ -29,6 +30,11 @@ async function fixture(
 ) {
   const directory = await mkdtemp(join(tmpdir(), "joko-provider-proxy-"));
   const store = new OperationalStore(join(directory, "store.db"));
+  if (nativeProbe === "generation") store.upsertBackend({
+    id: "runtime", adapterKind: "codex", instanceGeneration: 3, displayName: "Codex", version: "1",
+    health: "healthy", installationState: "installed", authenticationState: "not_required",
+    models: [], tools: [], capabilities: new Map(), diagnostics: []
+  });
   const credentials = new CredentialManager({ vault: await CredentialVault.open(join(directory, "vault.key")), storagePath: join(directory, "credentials.json") });
   await credentials.initialize();
   const disabledModels = new Set<string>();
@@ -36,7 +42,9 @@ async function fixture(
   providers.initialize();
   const received: { path: string; model: string; authorization: string | undefined }[] = [];
   const receivedBodies: Record<string, unknown>[] = [];
+  const imageRequests: { path: string; contentType?: string; authorization?: string; actor?: string; body: Buffer }[] = [];
   const forwardedProxyTokens: Array<string | undefined> = [];
+  const forwardedActors: Array<string | undefined> = [];
   const forwardedFedrampHeaders: Array<string | undefined> = [];
   const forwardedClaudeKeys: Array<string | undefined> = [];
   const nativeReceived: {
@@ -64,10 +72,19 @@ async function fixture(
       return;
     }
     const bytes: Buffer[] = []; for await (const chunk of request) bytes.push(Buffer.from(chunk));
+    if (request.url?.includes("/images/")) {
+      imageRequests.push({ path: request.url, contentType: request.headers["content-type"], authorization: request.headers.authorization,
+        actor: request.headers["x-openai-actor-authorization"] as string | undefined, body: Buffer.concat(bytes) });
+      if (beforeHeaders !== undefined) await beforeHeaders;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: [{ b64_json: "YWJj" }] }));
+      return;
+    }
     const body = JSON.parse(Buffer.concat(bytes).toString());
     receivedBodies.push(body);
     received.push({ path: request.url!, model: body.model, authorization: request.headers.authorization });
     forwardedProxyTokens.push(request.headers["x-joko-provider-proxy-token"] as string | undefined);
+    forwardedActors.push(request.headers["x-openai-actor-authorization"] as string | undefined);
     forwardedFedrampHeaders.push(request.headers["x-openai-fedramp"] as string | undefined);
     forwardedClaudeKeys.push(request.headers["x-api-key"] as string | undefined);
     if (beforeHeaders !== undefined) await beforeHeaders;
@@ -83,7 +100,7 @@ async function fixture(
       return;
     }
     response.writeHead(200, { "content-type": fixtureResponseContentType });
-    if (nativeProbe === "environment" || nativeProbe === "audio") {
+    if (nativeProbe === "environment" || nativeProbe === "audio" || nativeProbe === "generation") {
       const index = received.length;
       const toolOutput = protocol === "openai-completions" && Array.isArray(body.messages)
         ? body.messages.find((item: Record<string, unknown>) => item.role === "tool" && item.tool_call_id === "check-tool-environment")?.content
@@ -162,7 +179,8 @@ async function fixture(
     }
   });
   await proxy.start();
-  const port = proxy.createRuntime({ backendId: "runtime", generation: 3, support: { protocols: [protocol], fields: [] }, clientProtocol,
+  const port = proxy.createRuntime({ backendId: "runtime", generation: 3,
+    support: { protocols: [protocol], fields: nativeProbe === "generation" ? ["image_generation"] : [] }, clientProtocol,
     assertCurrent: () => { if (!ownerCurrent) throw new Error("Runtime changed"); } });
   const owner = { backendId: "runtime", backendInstanceGeneration: 3, targetId: "target", sessionId: "session", sessionGeneration: 4, providerId, modelId: officialRoute?.modelId ?? "model" };
   const requestPath = configuredPath === null ? undefined : configuredPath ?? (protocol === "anthropic-messages" ? "/custom/messages"
@@ -179,7 +197,8 @@ async function fixture(
     const ticket = credentials.createUploadTicket(); credentials.upload(ticket.credentialUploadTicketId, secret);
     await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, credentialReferenceId: reference, displayName: "Provider credential", kind: "api_key" });
     await providers.upsertConfiguration({ providerId, displayName: "Provider", kind: "custom_endpoint", enabled: true, expectedVersion: revision,
-      runtimes: [{ backendId: "runtime", provider: { id: providerId, api: protocol, baseUrl, apiKeyEnv: "PROVIDER_KEY",
+      runtimes: [{ backendId: "runtime", ...(nativeProbe === "generation" && revision === 0n ? { supportsImageGeneration: true } : {}),
+        provider: { id: providerId, api: protocol, baseUrl, apiKeyEnv: "PROVIDER_KEY",
         ...(officialRoute?.accountKey ? {} : { headers: { "X-Joko-Provider-Proxy-Token": { env: "PROVIDER_KEY" } } }),
         models: modelEndpoint === undefined ? catalogModels : catalogModels.map(model => model.id === owner.modelId ? { ...model, baseUrl: modelEndpoint } : model) },
         credentialBindings: { PROVIDER_KEY: reference }, credentialOrigin: new URL(baseUrl).origin, requestPath }] });
@@ -212,7 +231,7 @@ async function fixture(
   return { directory, store, credentials, providers, proxy, port, owner, received, receivedBodies, nativeReceived, forwardedProxyTokens, forwardedFedrampHeaders, forwardedClaudeKeys,
     disableModel: (modelId: string) => disabledModels.add(modelId),
     checkOwnerWith: (check: (owner: ManagedProviderRouteOwner) => void) => { checkOwner = check; },
-    write, markProviderUnavailable, requestPath,
+    write, markProviderUnavailable, requestPath, imageRequests, forwardedActors,
     token: port.environment[port.secretEnvironmentNames[0]!]!, toolOutcome: () => toolOutcome,
     hold: () => { hold = true; }, reject: (status = 302, body?: string, retry?: string) => { retryAfter = retry; rejection = { status, ...(body === undefined ? {} : { body }) }; },
     delayHeadersUntil: (gate: Promise<void>) => { beforeHeaders = gate; },
@@ -236,6 +255,61 @@ function responsesEvents(body: string): Record<string, unknown>[] {
 }
 
 describe("Managed Provider native proxy", () => {
+  it("admits native Codex image generation and binary edits only on the opted-in live Responses root", async () => {
+    const f = await fixture("generation", "openai-responses", "provider", "/tenant/responses/");
+    try {
+      const reopened = new ProviderCatalogManager({ store: f.store, credentials: f.credentials, nativeBackendId: "native-owner" });
+      reopened.initialize();
+      expect(reopened.get("runtime", "provider").supportsImageGeneration).toBe(true);
+      const binding = await f.port.prepare(f.owner);
+      expect(binding.supportsImageGeneration).toBe(true);
+      const generation = "/images/generations";
+      const png = Buffer.from([0, 255, 13, 10, 0, 1]);
+      const edit = Buffer.concat([Buffer.from('--part\r\nContent-Disposition: form-data; name="image"; filename="in.png"\r\n\r\n'), png, Buffer.from("\r\n--part--\r\n")]);
+      const body = JSON.stringify({ model: "image-model", prompt: "Draw a leaf" });
+      const post = (path: string, input: string | Buffer<ArrayBuffer> = body, headers: Record<string, string> = {}) => fetch(binding.baseUrl + path, {
+        method: "POST", headers: { authorization: "Bearer " + f.token, "content-type": "application/json",
+          "x-openai-actor-authorization": "local-image-extension", ...headers }, body: input });
+      const operation = { operationId: "image-turn", signal: new AbortController().signal, assertCurrent: () => undefined };
+      expect((await post(generation)).status).toBe(409);
+      const restricted = await binding.activate(operation);
+      expect((await post(generation)).status).toBe(403);
+      restricted.release();
+      const lease = await binding.activate({ ...operation, allowImageGeneration: true });
+      expect((await post(generation, body, { authorization: "Bearer wrong" })).status).toBe(403);
+      expect((await post(generation, body, { "x-openai-subagent": "child" })).status).toBe(403);
+      expect((await post("/images/variations")).status).toBe(404);
+      expect((await post(generation + "?other=1")).status).toBe(403);
+      expect((await post(generation, edit, { "content-type": "multipart/form-data; boundary=part" })).status).toBe(400);
+      expect(f.imageRequests).toEqual([]);
+      for (const result of [await post(generation), await post("/images/edits", edit, { "content-type": "multipart/form-data; boundary=part" })]) {
+        expect(result.status).toBe(200);
+        expect(await result.json()).toEqual({ data: [{ b64_json: "YWJj" }] });
+      }
+      const original = { actor: undefined, authorization: "Bearer first-private-provider-credential" };
+      expect(f.imageRequests).toEqual([
+        { ...original, path: generation, contentType: "application/json", body: Buffer.from(body) },
+        { ...original, path: "/images/edits", contentType: "multipart/form-data; boundary=part", body: edit }
+      ]);
+      let release!: () => void;
+      f.delayHeadersUntil(new Promise<void>(resolve => { release = resolve; }));
+      const pending = post(generation);
+      await vi.waitFor(() => expect(f.imageRequests).toHaveLength(3));
+      await f.write(f.providers.get("runtime", "provider").version, "replacement-key");
+      release();
+      const late = await pending;
+      expect(late.ok).toBe(false);
+      expect(await late.text()).not.toContain("YWJj");
+      lease.release(); binding.dispose();
+      const replacement = await f.port.prepare(f.owner);
+      expect(replacement.supportsImageGeneration).toBeUndefined();
+      const next = await replacement.activate({ ...operation, allowImageGeneration: true });
+      expect((await fetch(replacement.baseUrl + generation, { method: "POST", headers: { authorization: "Bearer " + f.token }, body })).status).toBe(403);
+      expect(f.imageRequests).toHaveLength(3);
+      next.release(); replacement.dispose();
+    } finally { await f.dispose(); }
+  });
+
   it.each([
     { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: false },
     { protocol: "anthropic-messages", modelId: "claude-opus-4-7", path: "/zen/v1/messages", legacy: true },
@@ -1437,6 +1511,45 @@ describe("Managed Provider native proxy", () => {
       expect(JSON.stringify(events)).not.toContain("private account details");
       expect(f.received).toHaveLength(1);
     } finally { await adapter.dispose(); await f.dispose(); }
+  }, 60_000);
+
+  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server with an image actor only until the original thread loses its opt-in", async () => {
+    const f = await fixture("generation");
+    const { adapter, target } = await installedCodex(f);
+    const events: EventPayload[] = [];
+    const actors: Array<string | undefined> = [];
+    const incoming = channel("http.server.request.start");
+    const capture = (message: unknown) => {
+      const { request } = message as { request: IncomingMessage };
+      if (request.url?.startsWith("/managed/") && request.url.endsWith("/responses")
+        && request.headers.authorization === "Bearer " + f.token) {
+        actors.push(request.headers["x-openai-actor-authorization"] as string | undefined);
+      }
+    };
+    const selection = { providerId: f.owner.providerId, modelId: f.owner.modelId };
+    const context: AdapterContext = {
+      sessionId: f.owner.sessionId, generation: f.owner.sessionGeneration, backendInstanceGeneration: 3, target,
+      modelSelection: selection, operationId: "create", signal: new AbortController().signal,
+      emit: async event => { events.push(event); }, requestInteraction: async () => ({ kind: "cancelled" }),
+      artifactCapacityBytes: 16_384, storeArtifact: async () => { throw new Error("Unexpected output artifact."); }
+    };
+    incoming.subscribe(capture);
+    try {
+      const binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context);
+      for (const [index, operationId] of ["opted-in", "revoked"].entries()) {
+        if (index) await f.write(f.providers.get("runtime", "provider").version, "replacement-key");
+        await adapter.send({ disposition: "prompt", text: "Return the local response.", images: [], files: [], mentions: [] },
+          { ...context, binding, operationId });
+        await vi.waitFor(() => expect(events.filter(event => event.type === "done")).toHaveLength(index + 1), { timeout: 20_000 });
+        expect(events.at(-1)).toEqual({ type: "done", outcome: "completed" });
+      }
+      expect(await adapter.inspectSession(binding, { ...context, binding, operationId: "inspect" }))
+        .toMatchObject({ binding: { nativeSessionId: binding.nativeSessionId }, providerId: selection.providerId });
+      expect(actors).toEqual(["local-image-extension", undefined]);
+      expect(f.forwardedActors).toEqual([undefined, undefined]);
+      expect(f.received.map(item => item.authorization)).toEqual(["Bearer first-private-provider-credential", "Bearer replacement-key"]);
+      expect(f.imageRequests).toEqual([]);
+    } finally { incoming.unsubscribe(capture); await adapter.dispose(); await f.dispose(); }
   }, 60_000);
 
   it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server with local audio on the declared Responses model", async () => {

@@ -445,6 +445,110 @@ describe("Connect typed feature boundaries", () => {
     } finally { vi.unstubAllGlobals(); store.close(); }
   });
 
+  it("confirms active Codex image route changes only for the reviewed connection, route and current attempts", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-image-review-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const store = new OperationalStore(":memory:");
+    const backendId = "codex", targetId = "workspace";
+    store.upsertBackend({ id: backendId, adapterKind: "codex", instanceGeneration: 1, displayName: "Codex", version: "1", health: "healthy",
+      installationState: "installed", authenticationState: "not_required", models: [], tools: [], diagnostics: [],
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      providerRuntimeSupport: { protocols: ["openai-responses", "openai-completions"], fields: ["keyless", "models_endpoint", "image_generation"] } });
+    store.upsertTarget({ id: targetId, backendId, displayName: "Target", workspaceRoot: tmpdir(), managed: false, trusted: true });
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
+    const { credentialUploadTicketId } = credentials.createUploadTicket({ kind: "api_key" });
+    credentials.upload(credentialUploadTicketId, "isolated-codex-key");
+    const { credentialReferenceId } = await credentials.commitUpload({ credentialUploadTicketId, kind: "api_key", displayName: "Local credential" });
+    await providers.upsertConfiguration({ providerId: "local", displayName: "Local", kind: "custom_endpoint", expectedVersion: 0n, enabled: true,
+      runtimes: [{ backendId, credentialOrigin: "http://127.0.0.1:11434", credentialBindings: { LOCAL_KEY: credentialReferenceId },
+        provider: { id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-responses", apiKeyEnv: "LOCAL_KEY", models: [{ id: "manual" }] } }] });
+    for (const id of ["selected", "different"]) {
+      store.createSession({ id, backendId, targetId, title: id, binding: { opaqueRef: id, generation: 1 }, providerId: "local",
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+      store.createRun({ id: "run-" + id, sessionId: id, source: "user", state: "running", createdAt: 2 });
+      store.createAttempt({ id: "first-" + id, runId: "run-" + id, ordinal: 1, generation: 1, backendInstanceGeneration: 1, startedAt: 2 });
+    }
+    let active = connection, sequence = 0;
+    const abort = vi.fn(async (_sessionId: string, _runId: string, check: () => void) => { check(); });
+    const services = createConnectServices(stubApplication({ store, credentials, providers, connections: {
+      authenticate: () => active, fence: (owner: typeof connection) => {
+        if (owner.id !== active.id || owner.authKeyDigest !== active.authKeyDigest) throw new Error("retired connection");
+        return active;
+      }
+    }, sessionHost: immediateHost(store, { abort, getSessionRuntimeControl: (id: string) => ({
+      effective: { providerId: id === "selected" ? "local" : "other" } }) }) }));
+    const read = async () => {
+      const { settings } = await invoke<{ settings: contract.SettingsSnapshot }>(services.settings.getSettings, {});
+      return fromBinary(contract.SettingsSnapshotSchema, toBinary(contract.SettingsSnapshotSchema, settings)).providers.find(p => p.providerId === "local")!;
+    };
+    try {
+      let provider = await read();
+      const review = () => invoke<contract.ReviewProviderUpdateResponse>(services.settings.reviewProviderUpdate,
+        create(contract.ReviewProviderUpdateRequestSchema, { target: { case: "provider", value: provider } }));
+      const save = (interruptReviewId?: string) => invoke(services.operation.submitOperation, create(contract.SubmitOperationRequestSchema, {
+        operationId: "save-image-route-" + ++sequence, connectionId: active.id, mutation: { payload: { case: "upsertProvider",
+          value: { provider, interruptReviewId } } } }));
+      expect(provider.runtimes[0]!.supportsImageGeneration).toBe(false);
+      provider.runtimes[0]!.supportsImageGeneration = true;
+      provider.runtimes[0]!.apiCompatibility = contract.ProviderApiCompatibility.OPENAI_COMPLETIONS;
+      await expect(review()).rejects.toThrow(/Responses/);
+      provider.runtimes[0]!.apiCompatibility = contract.ProviderApiCompatibility.OPENAI_RESPONSES;
+      const first = await review();
+      expect(first.busyCount).toBe(1);
+      await expect(save()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      active = { ...connection, authKeyDigest: "new" };
+      await expect(save(first.interruptionReviewId)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      active = connection;
+      provider.runtimes[0]!.endpoint += "/other";
+      await expect(save(first.interruptionReviewId)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      provider.runtimes[0]!.endpoint = "http://127.0.0.1:11434/v1";
+      store.createAttempt({ id: "new", runId: "run-selected", ordinal: 2, generation: 1, backendInstanceGeneration: 1, startedAt: 3 });
+      await expect(save(first.interruptionReviewId)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(abort).not.toHaveBeenCalled();
+      expect(providers.get(backendId, "local").supportsImageGeneration).toBeFalsy();
+      await save((await review()).interruptionReviewId);
+      expect(abort).toHaveBeenCalledExactlyOnceWith("selected", "run-selected", expect.any(Function));
+      provider = await read();
+      expect(provider.runtimes[0]!.supportsImageGeneration).toBe(true);
+      provider.displayName = "Renamed";
+      provider.runtimes[0]!.modelsEndpoint = "/inventory";
+      expect((await review()).busyCount).toBe(0);
+      await save();
+      provider = await read();
+      const removal = (clear: boolean, interruptReviewId?: string) => clear
+        ? { case: "logoutProvider" as const, value: { providerId: provider.providerId, backendId, interruptReviewId } }
+        : { case: "deleteProvider" as const, value: { providerId: provider.providerId, interruptReviewId } };
+      const reviewRemoval = (clear: boolean) => invoke<contract.ReviewProviderUpdateResponse>(services.settings.reviewProviderUpdate,
+        create(contract.ReviewProviderUpdateRequestSchema, { target: removal(clear) }));
+      const remove = (clear: boolean, interruptReviewId?: string) => invoke(services.operation.submitOperation,
+        create(contract.SubmitOperationRequestSchema, { operationId: "remove-image-route-" + ++sequence, connectionId: active.id,
+          mutation: { payload: removal(clear, interruptReviewId) } }));
+      const deleting = await reviewRemoval(false), clearing = await reviewRemoval(true);
+      expect([deleting.busyCount, clearing.busyCount]).toEqual([1, 1]);
+      await expect(remove(false)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(remove(false, clearing.interruptionReviewId)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(remove(true, deleting.interruptionReviewId)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await read()).runtimes[0]!.credentialReferenceId).toBe(credentialReferenceId);
+      provider.runtimes[0]!.supportsImageGeneration = false;
+      expect((await review()).busyCount).toBe(1);
+      store.updateRunState({ runId: "run-selected", state: "completed", endedAt: 4, traceId: "finished" });
+      await save();
+      expect(abort).toHaveBeenCalledOnce();
+      expect((await read()).runtimes[0]!.supportsImageGeneration).toBe(false);
+      provider = await read();
+      provider.runtimes[0]!.supportsImageGeneration = true;
+      await save();
+      store.createRun({ id: "new-turn", sessionId: "selected", source: "user", state: "running", createdAt: 5 });
+      store.createAttempt({ id: "last-attempt", runId: "new-turn", ordinal: 1, generation: 1, backendInstanceGeneration: 1, startedAt: 5 });
+      await remove(true, (await reviewRemoval(true)).interruptionReviewId);
+      expect(abort).toHaveBeenLastCalledWith("selected", "new-turn", expect.any(Function));
+      expect((await read()).runtimes[0]!.credentialReferenceId).toBe("");
+      await remove(false, (await reviewRemoval(false)).interruptionReviewId);
+      expect(providers.listManaged(backendId)).toEqual([]);
+    } finally { store.close(); }
+  });
+
   it("saves a discovered model from its original draft preview and keeps only edited fields fixed across refresh", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-provider-draft-selection-")); cleanupPaths.push(root);
     const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
