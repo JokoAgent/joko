@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { createRouterTransport } from "@connectrpc/connect";
 import {
-  AuthenticationState, BackendService, CapabilitySupport, EventService, ProviderAccountUsageSnapshotSchema,
+  AuthenticationState, BackendService, CapabilitySupport, EventService, ProviderAccountUsageSnapshotSchema, ProviderKind,
   SnapshotSchema, WorkspaceService, capabilityNames, type Snapshot
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
@@ -31,6 +31,35 @@ function owner(accountUsage: ReturnType<typeof quota> | undefined, {
       location: { kind: { case: "serviceNode", value: {} } } }] : []
   });
 }
+
+it("keeps learned capacity on the exact authorized window and drops invalid estimates without losing reported quota", async () => {
+  const valid = { status: "ready" as const, fullUsd: 200, remainingUsd: 0, fullTokens: 40_000_000, remainingTokens: 0,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: { seconds: 2n } };
+  const snapshot = owner(create(ProviderAccountUsageSnapshotSchema, { providerId,
+    primaryWindow: { usedPercent: 100, windowMinutes: 300, capacity: valid },
+    secondaryWindow: { usedPercent: 10, windowMinutes: 10_080, capacity: { ...valid, cacheReadRatio: 1.1 } },
+    buckets: [{ id: "codex", primaryWindow: { usedPercent: 42, windowMinutes: 300, capacity: { ...valid, fullUsd: -2 } } }],
+    modelWindows: [{ modelId: "narrow", displayName: "Narrow", window: { usedPercent: 0, windowMinutes: 10_080, capacity: {
+      status: "warming", sampleCount: 0, observedDeltaPercent: 0, requiredDeltaPercent: 10, updatedAt: { seconds: 3n } } } }]
+  }));
+  const current = snapshot.providers[0]!;
+  current.kind = ProviderKind.SUBSCRIPTION;
+  const f = fixture();
+  try {
+    f.setSnapshot(snapshot); await f.gateway.connect({ snapshotOnly: true });
+    const details = () => f.published.at(-1)?.providers[0]?.accountUsage;
+    expect(details()?.primaryWindow?.capacity).toMatchObject({ ...valid, updatedAt: 2000 });
+    expect(details()?.secondaryWindow).toMatchObject({ usedPercent: 10 });
+    expect(details()?.secondaryWindow?.capacity).toBeUndefined();
+    expect(details()?.buckets?.[0]?.primaryWindow?.capacity).toBeUndefined();
+    expect(details()?.modelWindows?.[0]?.window.capacity).toMatchObject({ status: "warming", sampleCount: 0 });
+    current.authenticationState = AuthenticationState.SIGNED_OUT;
+    snapshot.resumeCursor!.sequence++;
+    await f.gateway.refresh();
+    expect(details()?.primaryWindow?.capacity).toBeUndefined();
+  } finally { f.close(); }
+});
 
 function pending() {
   let resolve!: () => void;

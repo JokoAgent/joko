@@ -181,6 +181,13 @@ export function parseMenubarSnapshot(value: unknown): DesktopMenubarSnapshot {
       seen.add(entry["id"]);
     }
   }
+  const subscriptions = new Set((view["sources"] as MenubarView["sources"]).filter(source => source.kind === "subscription").map(source => source.id));
+  const visible = new Set((view["manage"] as MenubarView["manage"]).filter(row => !row.hidden).map(row => row.id));
+  for (const plan of view["usage"]["plans"] as MenubarView["usage"]["plans"]) {
+    if (view["gate"] || !subscriptions.has(plan.sourceId) || !visible.has(plan.sourceId) || !view["details"][plan.sourceId]) {
+      throw new TypeError("Invalid menu bar plan source.");
+    }
+  }
   const taskIds = new Set<string>();
   for (const task of view["tasks"]) {
     if (!record(task) || !identity(task["sessionId"], 1024) || taskIds.has(task["sessionId"]) || !display(task["title"], 4096)) {
@@ -249,11 +256,13 @@ const menuCell = menuObject({ id: menuString, kind: menuChoice("subscription", "
   name: menuString, value: menuNullable(menuString), valueUnit: menuNullable(menuString), valueLabel: menuNullable(menuString),
   level: menuLevel, fill: menuNullable(menuFraction), reserve: menuBoolean, emphasized: menuBoolean, active: menuBoolean,
   when: menuString, whenLevel: menuLevel, accessibilityLabel: menuString });
+const menuFact: MenuField = value => record(value) && keys(value, ["label", "value", "sub"], ["detail"])
+  && Object.values(value).every(menuString);
 const menuDetail = menuObject({ id: menuString, logoSvg: menuString, title: menuString, plan: menuString,
   rings: menuArray(menuObject({ fraction: menuFraction, color: menuColor })), bigValue: menuString,
   bigUnit: menuNullable(menuString), bigColor: menuNullable(menuColor), bigCompact: menuBoolean, bigCaption: menuString,
   legend: menuArray(menuObject({ label: menuString, color: menuColor })), sayPrimary: menuString, saySecondary: menuNullable(menuString),
-  facts: menuArray(menuObject({ label: menuString, value: menuString, sub: menuString })), actionLabel: menuString, action: menuAction });
+  facts: menuArray(menuFact), actionLabel: menuString, action: menuAction });
 const menuTask = menuObject({ sessionId: menuString, title: menuString, harness: menuHarness, logoSvg: menuString,
   value: menuNumber, tokens: menuNumber, running: menuBoolean, startedAtMs: menuNullable(timestamp), idleStatus: menuString, meta: menuString });
 const menuTaskActivity = menuObject({ sessionId: value => identity(value, 1024), title: value => display(value, 160),
@@ -262,8 +271,9 @@ const menuModel = menuObject({ name: menuString, harness: menuHarness, money: me
 const menuTriple: MenuField = value => Array.isArray(value) && value.length === 3 && value.every(menuNumber);
 const menuUsageScope = menuObject({ daily: menuArray(menuObject({ money: menuTriple, paid: menuNumber, tokens: menuTriple })),
   models: menuObject({ "7": menuArray(menuModel), "30": menuArray(menuModel), "90": menuArray(menuModel) }), note: menuString });
+const menuPlan = menuObject({ sourceId: menuString, name: menuString, label: menuString, value: menuString, sub: menuString, fraction: menuFraction });
 const menuUsage: MenuField = value => {
-  if (!record(value) || Object.keys(value).length !== 2 || !Array.isArray(value["days"])
+  if (!record(value) || !keys(value, ["days", "scopes", "plans"]) || !menuArray(menuPlan)(value["plans"]) || !Array.isArray(value["days"])
     || !value["days"].every(day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(day))) return false;
   const count = value["days"].length;
   const scope: MenuField = value => menuUsageScope(value) && record(value) && Array.isArray(value["daily"]) && value["daily"].length === count;

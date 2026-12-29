@@ -79,6 +79,11 @@ export function projectProviderSharingInsights(input: ProviderSharingInsights): 
   if (value.quotaStatus !== "ready") value.accounts = [];
   else if (!value.accounts.length || value.accounts.some(row => !["ready", "unavailable", "offline", "unsupported", "unlimited"].includes(row.state)
     || row.state === "ready" && (!row.usage || !account(row.usage)) || row.state !== "ready" && row.usage)) throw new Error("Provider sharing quota is invalid.");
+  for (const { usage } of value.accounts) if (usage) {
+    // Sharing reported quota never grants the owner's locally learned spend.
+    for (const row of [usage.primaryWindow, usage.secondaryWindow, ...usage.modelWindows.map(item => item.window),
+      ...usage.buckets.flatMap(item => [item.primaryWindow, item.secondaryWindow])]) if (row) delete row.capacity;
+  }
   if (value.usageStatus !== "ready") { value.days = []; value.coverageStart = ""; }
   else if (value.coverageStart && !day(value.coverageStart) || value.days.some(row => !day(row.day) || !row.modelId || row.modelId.length > 512
     || /[\0\r\n]/u.test(row.modelId) || ![row.turns, row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.costMicros].every(count => count >= 0n && count <= MAX_COUNT)

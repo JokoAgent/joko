@@ -318,6 +318,7 @@ import {
   type ProviderAccountUsageProvider,
   type ProviderAccountUsageSnapshot as NativeProviderAccountUsageSnapshot
 } from "./provider-account-usage.js";
+import { toCapacityEstimate } from "./subscription-capacity.js";
 import type { ProviderAccountBalanceProvider, AccountBalanceResult } from "./provider-account-balance.js";
 import { AccountResetError, type ProviderAccountResets, type AccountResetResult, type AccountResetRequest } from "./provider-account-resets.js";
 import { accountResetResultFromRecord, toProtoAccountResetResult, toProtoAccountResetState, unavailableAccountResetState } from "./provider-account-resets-wire.js";
@@ -12574,19 +12575,24 @@ async function providerAccountUsageSnapshot(
   signal?.throwIfAborted();
   if (dependencies.providerAccountUsage === undefined
       || provider.capabilities?.has(PROVIDER_ACCOUNT_USAGE_CAPABILITY) !== true) return undefined;
-  const snapshot = await dependencies.providerAccountUsage.get(provider.provider.id, signal);
-  return snapshot === undefined ? undefined : mapProviderAccountUsageSnapshot(snapshot);
+  const capacity = dependencies.sessionHost.subscriptionCapacity;
+  const read = () => dependencies.providerAccountUsage!.get(provider.provider.id, signal);
+  const snapshot = capacity ? await capacity.read(provider.backendId, provider.provider.id, signal, read) : await read();
+  return snapshot === undefined ? undefined : mapProviderAccountUsageSnapshot(snapshot, !!capacity);
 }
 
 function peekProviderAccountUsageSnapshot(
   dependencies: ConnectServiceDependencies,
-  provider: NativeProviderDescriptor
+  provider: NativeProviderDescriptor,
+  owner: boolean
 ): contract.ProviderAccountUsageSnapshot | undefined {
   if (dependencies.providerAccountUsage === undefined
       || provider.capabilities?.has(PROVIDER_ACCOUNT_USAGE_CAPABILITY) !== true) return undefined;
   const snapshot = dependencies.providerAccountUsage.peek(provider.provider.id);
-  void dependencies.providerAccountUsage.get(provider.provider.id).catch(() => undefined);
-  return snapshot === undefined ? undefined : mapProviderAccountUsageSnapshot(snapshot);
+  const capacity = owner ? dependencies.sessionHost.subscriptionCapacity : undefined;
+  const read = () => dependencies.providerAccountUsage!.get(provider.provider.id);
+  void (capacity ? capacity.read(provider.backendId, provider.provider.id, undefined, read) : read()).catch(() => undefined);
+  return snapshot === undefined ? undefined : mapProviderAccountUsageSnapshot(capacity ? capacity.peek(provider.backendId, snapshot) : snapshot, !!capacity);
 }
 
 function backendProviderAccountUsageAvailable(
@@ -12607,7 +12613,8 @@ async function backendProviderAccountUsageSnapshot(
   descriptor: BackendDescriptor,
   providerId: string,
   signal?: AbortSignal,
-  source?: "background"
+  source?: "background",
+  owner = true
 ): Promise<contract.ProviderAccountUsageSnapshot | undefined> {
   signal?.throwIfAborted();
   if (!backendProviderAccountUsageAvailable(dependencies, descriptor, providerId)) return undefined;
@@ -12620,14 +12627,16 @@ async function backendProviderAccountUsageSnapshot(
         "provider.account_usage",
         adapter
       );
-      const snapshot = source === "background" && descriptor.adapterKind === "claude-agent-sdk-stdio"
-        ? await operations.readAccountUsage!(providerId, signal, source)
-        : await operations.readAccountUsage!(providerId, signal);
+      const read = () => source === "background" && descriptor.adapterKind === "claude-agent-sdk-stdio"
+        ? operations.readAccountUsage!(providerId, signal, source)
+        : operations.readAccountUsage!(providerId, signal);
+      const capacity = owner && descriptor.adapterKind !== "hosted" ? dependencies.sessionHost.subscriptionCapacity : undefined;
+      const snapshot = capacity ? await capacity.read(descriptor.id, providerId, signal, read) : await read();
       if (signal?.aborted === true) {
         throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
       }
       if (snapshot === null || typeof snapshot !== "object" || snapshot.providerId !== providerId) return undefined;
-      return mapProviderAccountUsageSnapshot(snapshot);
+      return mapProviderAccountUsageSnapshot(snapshot, !!capacity);
     });
   } catch (error) {
     if (signal?.aborted === true) throw signal.reason ?? error;
@@ -12642,10 +12651,13 @@ function peekBackendProviderAccountUsageSnapshot(
   descriptor: BackendDescriptor,
   providerId: string,
   adapter: BackendAdapter & BackendProviderAccountOperations,
-  refreshIfMissing: boolean
+  refreshIfMissing: boolean,
+  owner: boolean
 ): contract.ProviderAccountUsageSnapshot | undefined {
   const snapshot = adapter.peekAccountUsage?.(providerId);
-  if (snapshot?.providerId === providerId) return mapProviderAccountUsageSnapshot(snapshot);
+  const capacity = owner ? dependencies.sessionHost.subscriptionCapacity : undefined;
+  if (snapshot?.providerId === providerId) return mapProviderAccountUsageSnapshot(
+    capacity ? capacity.peek(descriptor.id, snapshot) : snapshot, !!capacity);
   if (!refreshIfMissing) return undefined;
 
   const now = Date.now();
@@ -12657,7 +12669,7 @@ function peekBackendProviderAccountUsageSnapshot(
     reads.set(providerId, pending);
     // The original RPC may finish before this service-owned observation.
     // The Adapter and Host still fence the native account on completion.
-    void backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, undefined, "background")
+    void backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, undefined, "background", owner)
       .catch(() => undefined).finally(() => { pending.reading = false; });
   }
   return undefined;
@@ -12670,7 +12682,8 @@ async function backendProviderDescriptorWithAccountUsage(
   revision: bigint,
   provider: contract.ProviderDescriptor,
   signal?: AbortSignal,
-  snapshotUsage?: "refresh-in-background" | "cached-only"
+  snapshotUsage?: "refresh-in-background" | "cached-only",
+  owner = true
 ): Promise<contract.ProviderDescriptor> {
   provider = configureProviderCredentialSurfaces(dependencies, descriptor, provider);
   if (descriptor.capabilities.get("provider.engine_accounts")?.supported && descriptor.providers?.some(item => item.providerId === providerId)) {
@@ -12696,10 +12709,10 @@ async function backendProviderDescriptorWithAccountUsage(
     const adapter = snapshotUsage === undefined ? undefined : dependencies.adapters().find(candidate => candidate.id === descriptor.id) as
       (BackendAdapter & BackendProviderAccountOperations) | undefined;
     if (adapter?.peekAccountUsage !== undefined) {
-      accountUsage = peekBackendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, adapter, snapshotUsage === "refresh-in-background");
+      accountUsage = peekBackendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, adapter, snapshotUsage === "refresh-in-background", owner);
     } else if (snapshotUsage !== "cached-only") {
       accountUsage = await backendProviderAccountUsageSnapshot(dependencies, descriptor, providerId, signal,
-        snapshotUsage === "refresh-in-background" ? "background" : undefined);
+        snapshotUsage === "refresh-in-background" ? "background" : undefined, owner);
     }
   }
   const capabilities = [
@@ -12745,11 +12758,13 @@ function mapLocalBackendRuntime(runtime: LocalBackendRuntimeSnapshot): contract.
 }
 
 function mapProviderAccountUsageSnapshot(
-  snapshot: NativeProviderAccountUsageSnapshot
+  snapshot: NativeProviderAccountUsageSnapshot,
+  owner: boolean
 ): contract.ProviderAccountUsageSnapshot {
   const mapWindow = (window: NativeProviderAccountUsageSnapshot["primaryWindow"]): contract.ProviderAccountUsageWindow | undefined =>
     window === undefined ? undefined : create(contract.ProviderAccountUsageWindowSchema, {
       usedPercent: window.usedPercent,
+      capacity: owner ? toCapacityEstimate(window.capacity) : undefined,
       windowMinutes: window.windowMinutes,
       severity: window.severity,
       resetAt: window.resetAt === undefined ? undefined : toProtoTimestamp(window.resetAt)
@@ -18383,7 +18398,7 @@ async function enrichSnapshot(
       record.revision,
       provider,
       signal,
-      readingCatalogHistory && record.descriptor.adapterKind === "codex" ? "cached-only" : "refresh-in-background"
+      readingCatalogHistory && record.descriptor.adapterKind === "codex" ? "cached-only" : "refresh-in-background", owner
     ));
   }));
   if (providerRecords !== undefined) {
@@ -18397,7 +18412,7 @@ async function enrichSnapshot(
           provider,
           providerUsageSummary(dependencies, provider.provider.id, backendId),
           providerRateLimit(dependencies, backendId, provider.provider.id),
-          peekProviderAccountUsageSnapshot(dependencies, provider)
+          peekProviderAccountUsageSnapshot(dependencies, provider, owner)
         ));
       }
     }

@@ -149,7 +149,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const { nodeId: _nodeId, ...member } = value.member;
       const snapshot = member.quotaReadable ? value.snapshot : undefined;
       return create(contract.GetTaskProviderGroupUsageResponseSchema, { member,
-        ...(snapshot ? { accountUsage: toGroupAccountUsage(snapshot), quota: providerGroupQuota(snapshot, member.providerId, member.modelId, options.now?.() ?? Date.now()) } : {}) });
+        ...(snapshot ? { accountUsage: toGroupAccountUsage(snapshot, true), quota: providerGroupQuota(snapshot, member.providerId, member.modelId, options.now?.() ?? Date.now()) } : {}) });
     }),
     getTaskProviderGroupRebalance: (request, context) => invoke(context, true, async () => {
       identity(request.sessionId);
@@ -254,7 +254,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       if (!options.memberAccountUsage) throw new ConnectError("Member account usage is unavailable.", Code.Unimplemented);
       const value = await options.memberAccountUsage(key(request.key, principal), request.expectedRevision, request.memberKey, context.signal);
       return create(contract.GetProviderGroupMemberAccountUsageResponseSchema, { revision: request.expectedRevision, memberKey: request.memberKey,
-        state: value.state, ...(value.accountUsage ? { accountUsage: toGroupAccountUsage(value.accountUsage) } : {}) });
+        state: value.state, ...(value.accountUsage ? { accountUsage: toGroupAccountUsage(value.accountUsage, true) } : {}) });
     }),
     getProviderSchedulingState: (request, context) => invoke(context, false, async principal => {
       if (request.includePluginModel) identity(request.modelId);

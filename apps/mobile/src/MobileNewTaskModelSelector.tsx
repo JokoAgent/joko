@@ -134,7 +134,8 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
       {route && choice && <>
         <Text style={{ color: colors.ink }}>{route.displayName}</Text>
         {providerUsageTransport?.providers.some(provider => provider.backendId === route.backendId && provider.providerId === route.providerId)
-          && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} modelId={route.modelId} providerName={route.providerName}
+          && <MobileAccountUsageSummary capacity={route.source?.kind === ModelSourceKind.LOCAL ? "task" : undefined}
+            snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} modelId={route.modelId} providerName={route.providerName}
             reset={mobileAccountResetControls(providerUsageTransport, route.backendId, route.providerId, route.source?.kind)}
             loading={accountUsage.loading} failed={accountUsage.failed} now={accountUsage.now} colors={colors} locale={locale} />}
         {route.canSetEffort && <View style={styles.options}>{route.efforts.map(effort => <Pressable key={effort.id} disabled={busy || disabled}

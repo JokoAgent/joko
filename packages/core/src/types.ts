@@ -670,6 +670,25 @@ export interface ProviderAccountUsageWindow {
   readonly windowMinutes?: number;
   readonly resetAt?: number;
   readonly severity?: string;
+  readonly capacity?: SubscriptionCapacityEstimate;
+}
+
+/** Owner-only estimate. Never used as an observed quota or a charge. */
+export interface SubscriptionCapacityEstimate {
+  readonly status: "warming" | "ready";
+  readonly sampleCount: number;
+  readonly observedDeltaPercent: number;
+  readonly requiredDeltaPercent: number;
+  readonly currentWindowUsd: number;
+  readonly currentWindowTokens: number;
+  readonly fullUsd?: number;
+  readonly remainingUsd?: number;
+  readonly fullTokens?: number;
+  readonly remainingTokens?: number;
+  readonly fullWeightedTokens?: number;
+  readonly remainingWeightedTokens?: number;
+  readonly cacheReadRatio?: number;
+  readonly updatedAt: number;
 }
 
 export interface ProviderAccountCreditsSnapshot {

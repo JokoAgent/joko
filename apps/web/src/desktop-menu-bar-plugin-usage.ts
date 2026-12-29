@@ -1,6 +1,6 @@
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { capabilityNames, type MenubarSubscriptionInput, type PluginEngineAccountPool, type PluginEngineAccountsApi } from "@joko/contracts";
+import { capabilityNames, readSubscriptionCapacity, type MenubarSubscriptionInput, type PluginEngineAccountPool, type PluginEngineAccountsApi } from "@joko/contracts";
 import type { ProviderRuntimeView } from "./model.js";
 
 type Quota = Pick<MenubarSubscriptionInput, "account" | "plan" | "windows" | "balances" | "updatedAtMs" | "consuming"> & { readonly id: string };
@@ -20,6 +20,7 @@ function publicQuotas(pool: PluginEngineAccountPool, remote: boolean): ProviderQ
     if (!row.quota || row.paused || (managed ? !["signed-in", "limited"].includes(row.state) : !row.original)) return [];
     const windows = row.quota.windows.map(window => ({ kind: "custom" as const, label: window.label,
       models: window.models?.ids,
+      ...(window.capacity ? { capacity: readSubscriptionCapacity(window.capacity) } : {}),
       usedPercent: 100 - window.remainingPercent, resetsAtMs: window.resetsAt ? timestampMs(window.resetsAt) : null,
       windowMinutes: window.windowMinutes ?? 0 }));
     const balances = row.quota.balances.flatMap(row => {

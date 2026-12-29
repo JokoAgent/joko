@@ -228,6 +228,7 @@ export * from "./gen/joko/v1/partner_identity_pb.js";
 export * from "./partner-identity.js";
 export * from "./partner-identity-messages.js";
 export * from "./partner-network-failure.js";
+export * from "./subscription-capacity.js";
 export * from "./desktop-menu-bar.js";
 export * from "./desktop-menu-bar-setup.js";
 export * from "./desktop-window-behavior-setup.js";

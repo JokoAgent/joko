@@ -15,6 +15,7 @@ export const providerGroupSettingsMessageKeys = ["title", "body", "provider", "l
 export type ProviderGroupSettingsMessage = typeof providerGroupSettingsMessageKeys[number];
 export type ProviderGroupSettingsTranslator = (key: `settings.providerGroups.${ProviderGroupSettingsMessage}`, values?: Readonly<Record<string, string | number>>) => string;
 export interface ProviderGroupSettingsProps {
+  readonly locale: string;
   readonly api: ProviderGroupSettingsApi; readonly nodeName: string; readonly t: ProviderGroupSettingsTranslator;
   readonly providers: readonly { readonly backendId: string; readonly providerId: string; readonly displayName: string }[];
 }
@@ -27,7 +28,7 @@ const retiredStrategies: Partial<Record<contract.ProviderGroupStrategy, Provider
 };
 interface Owner { readonly api: ProviderGroupSettingsApi; readonly key: string; readonly abort: AbortController; dirty: boolean; writing: boolean; }
 
-export function ProviderGroupSettings({ api, nodeName, providers, t }: ProviderGroupSettingsProps): JSX.Element | null {
+export function ProviderGroupSettings({ api, nodeName, providers, locale, t }: ProviderGroupSettingsProps): JSX.Element | null {
   const [selected, setSelected] = useState<string>("");
   const available = providers.some(provider => keyOf(provider) === selected) ? selected : providers[0] ? keyOf(providers[0]) : "";
   const provider = providers.find(provider => keyOf(provider) === available);
@@ -37,7 +38,7 @@ export function ProviderGroupSettings({ api, nodeName, providers, t }: ProviderG
     <label className="setting-row"><span className="setting-row__copy"><strong>{t("settings.providerGroups.provider")}</strong></span><select value={available} onChange={event => setSelected(event.target.value)}>
       {providers.map(provider => <option key={keyOf(provider)} value={keyOf(provider)}>{provider.displayName}</option>)}
     </select></label>
-    {provider && <GroupPanel key={available} api={api} provider={provider} t={t} />}
+    {provider && <GroupPanel key={available} api={api} provider={provider} locale={locale} t={t} />}
     {provider && api.localOpenAiPool && <LocalOpenAiPoolPanel key={available + ":accounts"} api={api.localOpenAiPool} provider={provider} t={t} />}
   </section>;
 }
@@ -73,7 +74,7 @@ function LocalOpenAiPoolPanel({ api, provider, t }: { readonly api: NonNullable<
       <Button onClick={() => setReload(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button></>}
   </fieldset>;
 }
-function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsApi; readonly provider: { readonly backendId: string; readonly providerId: string }; readonly t: ProviderGroupSettingsTranslator }): JSX.Element {
+function GroupPanel({ api, provider, locale, t }: { readonly locale: string; readonly api: ProviderGroupSettingsApi; readonly provider: { readonly backendId: string; readonly providerId: string }; readonly t: ProviderGroupSettingsTranslator }): JSX.Element {
   const [snapshot, setSnapshot] = useState<contract.ProviderGroupSnapshot>();
   const [candidates, setCandidates] = useState<readonly contract.ProviderGroupCandidate[]>([]);
   const [draft, setDraft] = useState<Draft>();
@@ -160,7 +161,7 @@ function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
             {member.kind === contract.ProviderGroupMemberKind.LOCAL && <p className="muted">{t("settings.providerGroups.localPause")}</p>}
           </div>}
           {snapshot?.config?.members.some(row => row.key === member.key) && <ProviderGroupMemberQuota key={`${member.key}:${snapshot.revision}`} api={api}
-            group={provider} revision={snapshot.revision} member={member} available={candidate.available} t={t} />}
+            group={provider} locale={locale} revision={snapshot.revision} member={member} available={candidate.available} t={t} />}
         </div>;
       })}
       {!config && <p role="alert">{t("settings.providerGroups.invalidNumbers")}</p>}

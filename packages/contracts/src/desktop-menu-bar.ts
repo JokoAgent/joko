@@ -110,6 +110,7 @@ export interface MenubarRing {
 }
 
 export interface MenubarFact {
+  detail?: string;
   label: string;
   value: string;
   sub: string;
@@ -191,7 +192,17 @@ export interface MenubarUsageScopeData {
   note: string;
 }
 
+export interface MenubarPlan {
+  sourceId: string;
+  name: string;
+  label: string;
+  value: string;
+  sub: string;
+  fraction: number;
+}
+
 export interface MenubarUsage {
+  plans: MenubarPlan[];
   /** ISO dates (YYYY-MM-DD), oldest first, ending today. */
   days: string[];
   scopes: Record<MenubarUsageScope, MenubarUsageScopeData>;

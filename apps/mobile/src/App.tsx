@@ -9146,7 +9146,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       quickSwitch={homeLayout.mode === "drawer" ? { label: mobileMessage(locale, "task.openList"), ref: drawerMenuRef,
         onOpen: () => { if (!taskHomeNavigator.busy) setDrawerOpen(true); } } : undefined}
       disabled={session === undefined} colors={colors} locale={locale} onMenuVisibilityChange={setTaskActionsVisible}
-      menuHeader={usageProvider && <MobileAccountUsageSummary snapshot={taskAccountUsage.snapshots[mobileUsageProviderKey(usageProvider)]}
+      menuHeader={usageProvider && <MobileAccountUsageSummary capacity={usageModelSource?.kind === ModelSourceKind.LOCAL ? "task" : undefined}
+        snapshot={taskAccountUsage.snapshots[mobileUsageProviderKey(usageProvider)]}
         reset={mobileAccountResetControls(providerUsageTransport, usageProvider.backendId, usageProvider.providerId, runtimeControls?.currentModel?.route?.source?.kind)}
         modelScope={usageModelSource?.kind === ModelSourceKind.LOCAL && usageModelSource.nativeAdapterKind === "claude-agent-sdk-stdio" ? "claude-family" : undefined}
         modelId={usageModelId} providerName={usageProvider.displayName} loading={taskAccountUsage.loading}

@@ -25,13 +25,15 @@ function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true
   const usage = vi.fn(async () => [create(contract.ProviderGroupUsageRowSchema, { group: key, memberKey: "old-member", nodeId: "old-node", nodeName: "Removed computer", partyId: "person", partyName: "Person",
     modelId: "model", turns: 2n, totalTokens: 14n, costMicros: 1000001n, currencyCode: "USD", estimated: true, tokensComplete: true, costComplete: false })]);
   const quota = vi.fn(async (_query: Omit<contract.GetProviderGroupMemberAccountUsageRequest, '$typeName'>, _signal?: AbortSignal) => create(contract.GetProviderGroupMemberAccountUsageResponseSchema, { memberKey: member.key, revision: 1n, state: 'ready',
-    accountUsage: { providerId: key.providerId, primaryWindow: { usedPercent: 12.5, windowMinutes: 300 }, credits: { balance: '7.5000' } } }));
+    accountUsage: { providerId: key.providerId, primaryWindow: { usedPercent: 12.5, windowMinutes: 300, capacity: { status: "ready" as const, fullUsd: 200, remainingUsd: 175, fullTokens: 40_000_000, remainingTokens: 35_000_000,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: { seconds: 100n } } }, credits: { balance: '7.5000' } } }));
   const api: ProviderGroupSettingsApi = { getProviderGroup: get, listProviderGroupCandidates: async () => [create(contract.ProviderGroupCandidateSchema, { member, available })],
     updateProviderGroup: update, getProviderGroupUsage: usage, getProviderGroupMemberAccountUsage: quota };
   return { api, get, update, usage, quota, key };
 }
 async function mount(f: ReturnType<typeof fixture>) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  await act(async () => root.render(<ProviderGroupSettings api={f.api} nodeName="Owner" providers={[{ ...f.key, displayName: "Native Provider" }]} t={t} />)); return { container, root }; }
+  await act(async () => root.render(<ProviderGroupSettings locale="en" api={f.api} nodeName="Owner" providers={[{ ...f.key, displayName: "Native Provider" }]} t={t} />)); return { container, root }; }
 function button(container: HTMLElement, text: string) { const value = [...container.querySelectorAll("button")].find(button => button.textContent === text); if (!value) throw new Error("Missing " + text); return value; }
 it("offers Fast only for supported groups, preserving unset and explicit restrictions across other edits", async () => {
   const control = (view: HTMLElement) => view.querySelector<HTMLButtonElement>('[role="switch"][aria-label="allowFast"]');
@@ -107,6 +109,7 @@ it('reads only the expanded original account and retires a late result when coll
   expect(f.quota).toHaveBeenCalledExactlyOnceWith({ key: create(contract.ProviderGroupKeySchema, f.key), expectedRevision: 1n, memberKey: 'member' }, expect.any(AbortSignal));
   expect(container.querySelector('[role="region"]')?.textContent).toContain('remaining');
   expect(container.querySelector('[role="region"]')?.textContent).toContain('7.5000');
+  expect(container.querySelector('[role="region"]')?.textContent).toContain('~$175');
   await act(async () => button(container, 'accountQuota').click());
   let finish!: (value: Awaited<ReturnType<typeof f.quota>>) => void;
   f.quota.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -116,6 +119,12 @@ it('reads only the expanded original account and retires a late result when coll
   expect(signal.aborted).toBe(true);
   await act(async () => finish(create(contract.GetProviderGroupMemberAccountUsageResponseSchema, { memberKey: 'member', revision: 1n, state: 'ready', accountUsage: { providerId: 'provider', credits: { balance: 'LATE_ACCOUNT' } } })));
   expect(container.textContent).not.toContain('LATE_ACCOUNT'); expect(container.querySelector('[role="region"]')).toBeNull();
+});
+it('omits learned capacity supplied in an untrusted device member reply', async () => {
+  const { container } = await mount(fixture(contract.ProviderGroupMemberKind.DEVICE));
+  await act(async () => button(container, 'accountQuota').click());
+  expect(container.textContent).toContain('7.5000');
+  expect(container.textContent).not.toContain('~$175');
 });
 it.each([['shared', contract.ProviderGroupMemberKind.SHARE, true], ['offline', contract.ProviderGroupMemberKind.DEVICE, false]] as const)(
   'shows %s accounts without querying their quota', async (_state, kind, available) => {
@@ -168,7 +177,7 @@ it("edits the concurrent turn limit independently of the legacy numeric value fo
 it("ignores an old source response after switching the authenticated owner API", async () => {
   const old = fixture(), next = fixture(); let finish!: (value: contract.ProviderGroupSnapshot) => void;
   old.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })); const { root, container } = await mount(old);
-  await act(async () => root.render(<ProviderGroupSettings api={next.api} nodeName="Next" providers={[{ ...next.key, displayName: "New Provider" }]} t={t} />));
+  await act(async () => root.render(<ProviderGroupSettings locale="en" api={next.api} nodeName="Next" providers={[{ ...next.key, displayName: "New Provider" }]} t={t} />));
   await act(async () => finish(create(contract.ProviderGroupSnapshotSchema, { key: old.key, revision: 999n, config: { strategy: contract.ProviderGroupStrategy.ORDERED, members: [] } })));
   expect(container.querySelectorAll("select")[1]!.value).toBe(String(contract.ProviderGroupStrategy.LEAST_BUSY)); expect(container.textContent).not.toContain("loadFailed");
 });

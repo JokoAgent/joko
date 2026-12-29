@@ -29,11 +29,13 @@ import {
   type MenubarUsageScopeData,
   type MenubarView,
 } from './desktop-menu-bar.js';
+import { subscriptionCapacityText, type SubscriptionCapacityView } from './subscription-capacity.js';
 
 export type MenubarHarness = 'first' | 'second' | 'other';
 export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'generic';
 
 export interface MenubarWindowInput {
+  capacity?: SubscriptionCapacityView;
   kind: 'session' | 'week' | 'scoped' | 'custom';
   /** Model name for scoped windows, or the plugin's public quota label. */
   label?: string | null;
@@ -1134,12 +1136,28 @@ class Builder {
     };
   }
 
+  private capacityFacts(source: MenubarSubscriptionInput) {
+    if (this.input.gate) return [];
+    const rows = this.state(source).windows.filter(row => row.window.capacity);
+    const primary = rows.filter(row => (periodMinutes(row.window) ?? Infinity) > 360);
+    return (primary.length ? primary : rows).map(({ window, remaining }) => {
+      const minutes = periodMinutes(window) ?? 0;
+      const title = this.t(minutes >= 28 * 1440 ? 'fact.monthlyCapacity'
+        : minutes >= 6 * 1440 && minutes <= 8 * 1440 ? 'fact.weeklyCapacity' : 'fact.windowCapacity');
+      const label = window.label ? window.label + ' · ' + title : title;
+      const estimate = window.capacity!;
+      const fact = { label, ...subscriptionCapacityText(estimate, this.input.locale) };
+      return { fact, fraction: remaining / 100, ready: estimate.status === 'ready', delta: estimate.observedDeltaPercent };
+    });
+  }
+
   private accountFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     const updated = source.updatedAtMs ? this.t('fact.updatedAgo', { ago: this.ago(source.updatedAtMs) }) : '';
     const facts: MenubarFact[] = [];
     if (source.device) facts.push({ label: this.t('fact.device'), value: source.device.name, sub: this.t('fact.deviceSub') });
     if (source.account) facts.push({ label: this.t('fact.account'), value: this.email(source), sub: updated });
     else if (source.device) facts[0] = { ...facts[0]!, sub: updated || this.t('fact.deviceSub') };
+    facts.push(...this.capacityFacts(source).map(row => row.fact));
     for (const balance of source.balances ?? []) {
       facts.push({ label: this.t('fact.balance'), value: this.currencyBalance(balance), sub: `${balance.currency}${updated ? ` · ${updated}` : ''}` });
     }
@@ -1187,7 +1205,14 @@ class Builder {
       const data = this.input.usage.scopes[scope];
       scopes[scope] = { daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices) };
     }
-    return { days: this.input.usage.days, scopes };
+    const plans = this.visibleSubscriptions().filter(source => !source.device && !this.isHidden(source))
+      .flatMap(source => this.capacityFacts(source).map(row => ({ source, ...row })))
+      .sort((a, b) => Number(b.ready) - Number(a.ready) || b.delta - a.delta)
+      .map(({ source, fact, fraction }) => ({
+        sourceId: source.id, name: this.who(source), label: [source.plan, fact.label].filter(Boolean).join(' · '),
+        value: fact.value, sub: fact.sub, fraction,
+      }));
+    return { days: this.input.usage.days, scopes, plans };
   }
 
   private usageNote(scope: MenubarUsageScope, devices: MenubarUsageDeviceInput[]): string {

@@ -287,6 +287,7 @@ import { OperationalBrowserState } from "./operational-browser-state.js";
 import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-snapshots.js";
 import { PiProviderAuthSupervisor } from "./pi-provider-auth-supervisor.js";
 import { ProviderAccountUsageProvider } from "./provider-account-usage.js";
+import { SubscriptionCapacity } from "./subscription-capacity.js";
 import { ProviderAccountBalanceProvider } from "./provider-account-balance.js";
 import { SessionContextBudgetCoordinator } from "./session-context-budget.js";
 import { PiResourceManager, inspectPiSkillPackage } from "./resource-manager.js";
@@ -2701,7 +2702,30 @@ export async function createOrchestratorApplication(
   let partnerHomeChanging: ((partnerId: string) => boolean) | undefined;
   let managedModelRuntimeForSession: ManagedModelRuntimeSystem | undefined;
   let sessionContextBudget: SessionContextBudgetCoordinator | undefined;
+  const subscriptionCapacity = new SubscriptionCapacity({ store, ownerId: serverId,
+    running: (backendId, providerId) => sessionHost.activeProviderTurns(backendId, providerId) > 0,
+    capture: async (backendId, providerId, signal) => {
+      const adapter = backendInstances.adapter(backendId);
+      if (!adapter || backendInstances.get(backendId).descriptor.adapterKind === "hosted") return;
+      const current = () => {
+        if (backendInstances.adapter(backendId) !== adapter || backendInstances.get(backendId).state !== "available")
+          throw new Error("The subscription Backend changed.");
+      };
+      const proof = await adapter.captureSubscriptionFingerprint?.(providerId, serverId, signal);
+      if (proof) return { fingerprint: proof.fingerprint, assertCurrent: () => { current(); proof.assertCurrent(); } };
+      // Some Pi subscriptions only support the credential owner's local identity.
+      if (backendId !== piBackendId) return;
+      const identity = providers.describeProviderAccountUsage(providerId);
+      if (!identity) return;
+      return { fingerprint: identity.authGeneration, assertCurrent: () => {
+        current();
+        const next = providers.describeProviderAccountUsage(providerId);
+        if (!next || next.authGeneration !== identity.authGeneration || next.providerGeneration !== identity.providerGeneration
+          || next.catalogGeneration !== identity.catalogGeneration) throw new Error("The subscription credential changed.");
+      } };
+    } });
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
+    subscriptionCapacity,
     sshProjectDirectories: new SshProjectDirectories(store, remoteHosts, remoteExecution),
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
@@ -3034,7 +3058,7 @@ export async function createOrchestratorApplication(
       signal.throwIfAborted();
       return adapter.engineAccountPool === pool && enabled() ? state : undefined;
     }),
-    readAccountUsage: async (backendId, providerId, signal) => {
+    readAccountUsage: (backendId, providerId, signal) => subscriptionCapacity.read(backendId, providerId, signal, async () => {
       signal.throwIfAborted(); const backend = backendInstances.get(backendId).descriptor;
       const managed = providers.list(backendId).find(entry => entry.provider.id === providerId);
       if (managed?.capabilities?.has("provider.account_usage")) return providerAccountUsage.get(providerId, signal);
@@ -3045,7 +3069,7 @@ export async function createOrchestratorApplication(
         const snapshot = await operations.readAccountUsage(providerId, signal); signal.throwIfAborted();
         return snapshot.providerId === providerId ? snapshot : undefined;
       });
-    } });
+    }) });
   sessionHost.installProviderGroupRuntime(providerGroups);
   hostedAgents.installEndpoint(createProviderGroupHostedEndpoint({ base: hostedAgents.host, runtime: providerGroups,
     effectiveReserve: (principal, route, controller) => hostedAgents.effectiveReserve(principal, route, controller),

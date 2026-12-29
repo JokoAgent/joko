@@ -178,6 +178,31 @@ it("groups router usage variants only under their original configured model and 
   expect(modelDaily.map(row => row.modelId)).toEqual(ids);
 });
 
+it("limits learned Plans to visible local subscriptions and keeps signed-in remote capacity on its own detail", async () => {
+  const make = (remote: boolean) => {
+    const current = source(remote);
+    const capacity = { status: "ready" as const, fullUsd: 200, remainingUsd: 0, fullTokens: 40_000_000, remainingTokens: 0,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: now };
+    const accounts = [{ ...provider, name: remote ? "Remote plan" : "Local plan", accountUsage: {
+      primaryWindow: { usedPercent: 20, windowMinutes: 300, capacity: { status: "warming" as const, sampleCount: 1, observedDeltaPercent: 4, requiredDeltaPercent: 10, currentWindowUsd: 3, currentWindowTokens: 1000, updatedAt: now } },
+      secondaryWindow: { usedPercent: 100, windowMinutes: 10_080, capacity } } }];
+    return { ...current, snapshot: { ...current.snapshot, providers: accounts } };
+  };
+  const sources = [make(false), make(true)], readings = new Map(sources.map(row => [desktopMenuBarSourceKey(row), { value: usage() }]));
+  const project = (hidden: string[] = []) => projectDesktopMenuBar({ sources, readings, settings: { ...DEFAULT_MENUBAR_SETTINGS, hidden }, locale: "en", now });
+  const { view } = await project();
+  const local = view.sources.find(cell => cell.name === "Local plan")!;
+  expect(view.usage.plans).toHaveLength(1);
+  expect(view.usage.plans[0]).toMatchObject({ sourceId: local.id, value: "~$200", fraction: 0 });
+  for (const cell of view.sources) {
+    const facts = view.details[cell.id]!.facts.filter(fact => fact.detail);
+    expect(facts).toHaveLength(1);
+    expect(facts[0]).toMatchObject({ value: "~$200", sub: expect.stringContaining("~$0"), detail: expect.stringContaining("4 local samples") });
+  }
+  expect((await project([local.id])).view.usage.plans).toEqual([]);
+});
+
 it("maps actual Backend names, opaque node/task identities, quota and local/selected histories without guessing Backend IDs", async () => {
   const first = source(false, "Zulu"), second = source(true, "Alpha"), sources = [first, second];
   const readings = new Map(sources.map(source => [desktopMenuBarSourceKey(source), { value: usage() }]));

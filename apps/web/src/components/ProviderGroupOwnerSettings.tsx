@@ -27,5 +27,5 @@ export function ProviderGroupOwnerSettings({ controller, t }: { readonly control
   </section>;
   const providers = catalog.backends.flatMap(backend => backend.providers.filter(provider => provider.connected).map(provider => ({ backendId: backend.backendId,
     providerId: provider.providerId, displayName: `${backend.displayName} · ${provider.displayName}` })));
-  return <ProviderGroupSettings key={`${profile.id}:${profile.serverId}:${controller.state.connectionGeneration}`} api={api} nodeName={profile.name} providers={providers} t={t} />;
+  return <ProviderGroupSettings key={`${profile.id}:${profile.serverId}:${controller.state.connectionGeneration}`} api={api} locale={controller.state.effectiveLocale} nodeName={profile.name} providers={providers} t={t} />;
 }

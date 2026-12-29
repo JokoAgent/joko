@@ -2014,8 +2014,10 @@ describe("ProviderSettings model visibility", () => {
         credentialSurfaces: [],
         capabilities: new Set(["provider.account_usage"]),
         accountUsage: {
-          primaryWindow: { usedPercent: 42, windowMinutes: 300, resetAt: Date.now() + 3_600_000 },
-          secondaryWindow: { usedPercent: 75.5, windowMinutes: 10_080, resetAt: Date.now() + 7_200_000 },
+          primaryWindow: { usedPercent: 42, windowMinutes: 300, resetAt: Date.now() + 3_600_000, capacity: { status: "warming" as const, sampleCount: 1, observedDeltaPercent: 4, requiredDeltaPercent: 10, currentWindowUsd: 3, currentWindowTokens: 1000, updatedAt: Date.now() } },
+          secondaryWindow: { usedPercent: 75.5, windowMinutes: 10_080, resetAt: Date.now() + 7_200_000, capacity: { status: "ready" as const, fullUsd: 200, remainingUsd: 49, fullTokens: 40_000_000, remainingTokens: 9_800_000,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: Date.now() } },
           limitReached: true,
           planType: "pro",
           credits: { hasCredits: false, unlimited: false, balance: "4.50" },
@@ -2031,6 +2033,7 @@ describe("ProviderSettings model visibility", () => {
       refreshProviderModels: vi.fn(async () => undefined),
       refreshProviderAccountUsage,
       state: {
+        effectiveLocale: "en",
         activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
         preferences: { locale: "en" },
         snapshot
@@ -2058,6 +2061,11 @@ describe("ProviderSettings model visibility", () => {
     expect(container.textContent).not.toContain("0/0");
     const accountUsage = required(container.querySelector<HTMLElement>('[aria-label="Provider account usage"]'));
     expect(accountUsage.classList.contains("provider-account-usage")).toBe(true);
+    expect(accountUsage.textContent).toContain("~$49");
+    expect(accountUsage.textContent).toContain("~$200");
+    expect(accountUsage.textContent).toContain("40M");
+    expect(accountUsage.textContent).toContain("4 local samples");
+    expect(accountUsage.textContent).toContain("80% cache reads");
     expect(refreshProviderAccountUsage).toHaveBeenCalledOnce();
     expect(refreshProviderAccountUsage).toHaveBeenCalledWith("backend-provider-catalog", "subscription");
 

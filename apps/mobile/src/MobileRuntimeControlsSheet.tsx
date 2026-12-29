@@ -283,7 +283,8 @@ export function MobileRuntimeControlsSheet({
             } })}
             onRemoveFavorite={favoriteId => mutateFavorite({ kind: "remove", favoriteId })} />}
           {view.kind === "model" && activeRoute && providerUsageTransport?.providers.some(provider => provider.backendId === activeRoute.backendId && provider.providerId === activeRoute.providerId)
-            && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(activeRoute)]}
+            && <MobileAccountUsageSummary capacity={activeRoute.source?.kind === ModelSourceKind.LOCAL ? "task" : undefined}
+              snapshot={accountUsage.snapshots[mobileUsageProviderKey(activeRoute)]}
               reset={mobileAccountResetControls(providerUsageTransport, activeRoute.backendId, activeRoute.providerId, activeRoute.source?.kind)}
               modelId={activeRoute.modelId} providerName={activeRoute.providerName} loading={accountUsage.loading} failed={accountUsage.failed}
               now={accountUsage.now} colors={colors} locale={locale} />}
@@ -400,7 +401,8 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
         return <View key={route.key}>
           {showProvider && <Text style={[styles.providerHeading, { color: colors.muted }]}>{mobileModelSourceLabel(route)}</Text>}
           {showProvider && providerUsageTransport?.providers.some(provider => provider.backendId === route.backendId && provider.providerId === route.providerId)
-            && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} providerName={route.providerName}
+            && <MobileAccountUsageSummary capacity={route.source?.kind === ModelSourceKind.LOCAL ? "task" : undefined}
+              snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} providerName={route.providerName}
               reset={mobileAccountResetControls(providerUsageTransport, route.backendId, route.providerId, route.source?.kind)}
               loading={accountUsage.loading} failed={accountUsage.failed} now={accountUsage.now} colors={colors} locale={locale} />}
           <MobileFavoriteModelRow locale={locale} menu={menu(route)} accessibilityRole="radio" accessibilityState={{ selected, disabled }} disabled={disabled}

@@ -110,6 +110,7 @@ import {
   encodePortableSessionProjection
 } from "./portable-session-projection.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { SubscriptionCapacity } from "./subscription-capacity.js";
 import { SchedulerOccurrenceRecovery } from "./scheduler-occurrence-recovery.js";
 import { SchedulerRuntimeState } from "./scheduler-runtime-state.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
@@ -15245,8 +15246,13 @@ describe("SessionHost", () => {
 
   it("attributes subscription Pi usage as value estimate without inventing actual spend", async () => {
     const fixture = await createFixture(new ScheduleUsageFakeAdapter(), {
-      usageMoneyKind: () => "subscription-value"
+      usageMoneyKind: () => "subscription-value",
+      capacity: store => new SubscriptionCapacity({ store, ownerId: "orchestrator", running: () => false,
+        capture: async () => ({ fingerprint: "test-account", assertCurrent() {} }) })
     });
+    const account = (usedPercent: number) => fixture.host.subscriptionCapacity!.read(fixture.adapter.id, "test", undefined, async () =>
+      ({ providerId: "test", primaryWindow: { windowMinutes: 300, usedPercent }, observedAt: Date.now() }));
+    expect((await account(20))?.primaryWindow?.capacity?.status).toBe("warming");
     fixture.store.upsertSchedule({
       id: "schedule-subscription-usage",
       backendId: fixture.adapter.id,
@@ -15290,6 +15296,40 @@ describe("SessionHost", () => {
     expect(fixture.store.listUsageLedger({ ownerId: "orchestrator" })).toEqual(
       expect.arrayContaining([expect.objectContaining({ estimated: true })])
     );
+    // The inspected thread already had 20 tokens and USD 0.001. Its new
+    // receipt raises only the value. The worker used another Provider.
+    const estimate = (await account(40))?.primaryWindow?.capacity;
+    expect(estimate).toMatchObject({ status: "ready", sampleCount: 1, currentWindowTokens: 0, currentWindowUsd: 0.249 });
+    expect(estimate?.fullTokens).toBeUndefined();
+    expect(estimate?.fullUsd).toBeCloseTo(1.245, 9);
+    expect(estimate?.remainingUsd).toBeCloseTo(0.747, 9);
+  });
+
+  it("books the exact subscription token delta once across a repeated native receipt", async () => {
+    class AccountAdapter extends FakeBackendAdapter {
+      override async send(_input: PromptInput, context: AdapterContext) {
+        const usage = { inputTokens: 32, outputTokens: 28, cacheReadTokens: 0, cacheWriteTokens: 0,
+          totalTokens: 60, cost: 0.301, contextTokens: 60, contextWindow: 32_000 };
+        await context.emit({ type: "usage", usage });
+        await context.emit({ type: "usage", usage });
+        await context.emit({ type: "done", outcome: "completed" });
+      }
+    }
+    const fixture = await createFixture(new AccountAdapter(PI_LIKE_PROFILE), {
+      usageMoneyKind: () => "subscription-value",
+      capacity: store => new SubscriptionCapacity({ store, ownerId: "orchestrator", running: () => false,
+        capture: async () => ({ fingerprint: "token-account", assertCurrent() {} }) })
+    });
+    const read = (usedPercent: number) => fixture.host.subscriptionCapacity!.read(fixture.adapter.id, "test", undefined, async () =>
+      ({ providerId: "test", primaryWindow: { windowMinutes: 300, usedPercent }, observedAt: Date.now() + 2 }));
+    await read(0);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-estimate", connection: fixture.connection,
+      targetId: "target-one", title: "Native capacity", providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const queued = fixture.host.enqueueInput({ operationId: "send-estimate", connection: fixture.connection, sessionId,
+      prompt: { text: "measure", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => fixture.store.getRun(queued.value.runId).descriptor.state === "completed");
+    expect((await read(20))?.primaryWindow?.capacity).toMatchObject({ status: "ready", sampleCount: 1, currentWindowTokens: 40,
+      currentWindowUsd: 0.3, fullTokens: 200, remainingTokens: 160, fullUsd: 1.5 });
   });
 
   it("fails closed to reference value when the exact Backend has no billing provenance", async () => {
@@ -22560,6 +22600,7 @@ async function createFixture(
     readonly freezeToolPolicies?: (sessionId: string, targetId: string) => void;
     readonly runSilenceTimeoutMs?: number;
     readonly backendRetirementTimeoutMs?: number;
+    readonly capacity?: (store: OperationalStore) => SubscriptionCapacity;
     readonly usageMoneyKind?: (
       backendId: string,
       providerId: string
@@ -22614,9 +22655,9 @@ async function createFixture(
   const repository = new OperationalArtifactRepository(store);
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository, ingestRoots: [directory] });
   await artifacts.initialize();
-  const { additionalAdapters = [], createScheduleRunNotifications, ...sessionHostOptions } = hostOptions;
+  const { additionalAdapters = [], createScheduleRunNotifications, capacity, ...sessionHostOptions } = hostOptions;
   createScheduleRunNotifications?.(store);
-  const host = new SessionHost(store, artifacts, [adapter, ...additionalAdapters], sessionHostOptions);
+  const host = new SessionHost(store, artifacts, [adapter, ...additionalAdapters], { ...sessionHostOptions, subscriptionCapacity: capacity?.(store) });
   await host.initialize();
   await host.registerTarget({
     id: "target-one",

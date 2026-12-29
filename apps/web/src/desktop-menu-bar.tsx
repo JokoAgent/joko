@@ -118,7 +118,7 @@ async function opaque(kind: string, parts: readonly unknown[]): Promise<string> 
 function quotaWindow(window: ProviderAccountUsageWindowView | undefined, kind: "session" | "week" | "scoped", label?: string) {
   return window && Number.isFinite(window.usedPercent) ? [{ kind, ...(label ? { label: text(label) } : {}),
     usedPercent: Math.max(0, Math.min(100, window.usedPercent)), resetsAtMs: window.resetAt ?? null,
-    windowMinutes: positive(window.windowMinutes) }] : [];
+    windowMinutes: positive(window.windowMinutes), ...(window.capacity ? { capacity: window.capacity } : {}) }] : [];
 }
 function codexMenuBarBucket(buckets: NonNullable<NonNullable<ProviderRuntimeView["accountUsage"]>["buckets"]>, now: number) {
   const active = buckets.filter(bucket => {
@@ -454,6 +454,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   // dropping the least active task/model rows, then bound exceptional large Provider catalogs.
   let omitted = tasks.length > 500 || input.sources.length > 500 || displayed.some(source => source.snapshot.providers.length > 500
     || source.snapshot.providers.some(provider => (provider.accountUsage?.modelWindows?.length ?? 0) > 80));
+  if (view.usage.plans.length > 500) { view.usage.plans.splice(500); omitted = true; }
   const boundDisplay = (value: unknown): void => {
     if (value && typeof value === "object") for (const [key, child] of Object.entries(value)) {
       if (typeof child === "string") (value as Record<string, unknown>)[key] = text(child);
@@ -483,11 +484,12 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     if (!view.manage.length) break;
     // Each tail row removes the same source/detail identities. Find the largest
     // fitting prefix without serializing the entire large catalog once per row.
-    const manage = view.manage, sourceCells = view.sources, details = view.details;
+    const manage = view.manage, sourceCells = view.sources, details = view.details, plans = view.usage.plans;
     const keep = (count: number): void => {
       const removed = new Set(manage.slice(count).map(row => row.id));
       view.manage = manage.slice(0, count);
       view.sources = sourceCells.filter(source => !removed.has(source.id));
+      view.usage.plans = plans.filter(plan => !removed.has(plan.sourceId));
       view.details = Object.fromEntries(Object.entries(details).filter(([id]) => !removed.has(id)));
     };
     let fitting = 0, oversized = manage.length;

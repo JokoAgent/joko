@@ -401,6 +401,26 @@ message ProviderAccountUsageWindow {
   optional uint32 window_minutes = 2;
   google.protobuf.Timestamp reset_at = 3;
   optional string severity = 4;
+  // Owner-only estimate attached to an observed window. It cannot authorize
+  // dispatch, replace its reported usage, or represent a billable balance.
+  SubscriptionCapacityEstimate capacity = 5;
+}
+
+message SubscriptionCapacityEstimate {
+  string status = 1; // warming, ready
+  uint32 sample_count = 2;
+  double observed_delta_percent = 3;
+  double required_delta_percent = 4;
+  double current_window_usd = 5;
+  double current_window_tokens = 6;
+  optional double full_usd = 7;
+  optional double remaining_usd = 8;
+  optional double full_tokens = 9;
+  optional double remaining_tokens = 10;
+  optional double full_weighted_tokens = 11;
+  optional double remaining_weighted_tokens = 12;
+  optional double cache_read_ratio = 13;
+  google.protobuf.Timestamp updated_at = 14;
 }
 
 message ProviderAccountCreditsSnapshot {

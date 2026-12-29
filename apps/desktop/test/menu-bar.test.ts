@@ -213,6 +213,24 @@ it("exposes a native start failure and admits an explicit retry without overlapp
   await f.service.dispose();
 });
 
+it("accepts only capacity facts and plans attached to a visible subscription", () => {
+  const snapshot = { ownerId: "main", revision: "1", view: view() };
+  const id = "source-one";
+  snapshot.view.details[id]!.facts.push({ label: "Weekly", value: "~$80", sub: "~$0 left", detail: "Three local samples" });
+  const plan = { sourceId: id, name: "Subscription", label: "Weekly", value: "~$80", sub: "~$0 left", fraction: 0 };
+  snapshot.view.usage.plans.push(plan);
+  expect(parseMenubarSnapshot(snapshot)).toEqual(snapshot);
+  for (const changed of [{ fraction: 1.01 }, { sourceId: "different" }, { accountId: "private" }, { fraction: Infinity }]) {
+    expect(() => parseMenubarSnapshot({ ...snapshot, view: { ...snapshot.view, usage: { ...snapshot.view.usage, plans: [{ ...plan, ...changed }] } } })).toThrow();
+  }
+  expect(() => parseMenubarSnapshot({ ...snapshot, view: { ...snapshot.view, gate: "connection" } })).toThrow();
+  snapshot.view.manage[0]!.hidden = true;
+  expect(() => parseMenubarSnapshot(snapshot)).toThrow();
+  snapshot.view.manage[0]!.hidden = false;
+  Object.assign(snapshot.view.details[id]!.facts.at(-1)!, { rawSamples: [1000] });
+  expect(() => parseMenubarSnapshot(snapshot)).toThrow();
+});
+
 it("keeps menu bar usage dates aligned with daily rows for both scopes", () => {
   const menuView = view();
   const daily: MenubarView["usage"]["scopes"]["local"]["daily"] = [
@@ -222,7 +240,7 @@ it("keeps menu bar usage dates aligned with daily rows for both scopes", () => {
   const local = { ...menuView.usage.scopes.local, daily };
   const all = { ...menuView.usage.scopes.all, daily };
   const snapshot = (days: string[], scopes: MenubarView["usage"]["scopes"]) => ({
-    ownerId: "main", revision: "1", view: { ...menuView, usage: { days, scopes } }
+    ownerId: "main", revision: "1", view: { ...menuView, usage: { days, scopes, plans: [] } }
   });
   const days = ["2026-01-15", "2026-01-16"];
   const valid = snapshot(days, { local, all });

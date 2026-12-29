@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
+import { readSubscriptionCapacity } from "@joko/contracts";
+import { SubscriptionCapacityNote } from "./SubscriptionCapacityNote.js";
 import type { PluginEngineAccount, PluginEngineAccountAction, PluginEngineAccountPool, PluginEngineAccountReceipt, PluginEngineAccountsApi } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { ProviderRuntimeView } from "../model.js";
@@ -118,7 +121,7 @@ function TaskAccount({ api, backendId, providerId, sessionId, locale, t, openLin
     <Modal open={open} title={t("engineAccounts.task")} onClose={() => setOpen(false)} showClose closeLabel={t("common.close")}>
       {!pool && !failed ? <Spinner label={t("common.loading")} /> : account ? <>
         <h3>{account.identity || t(account.original ? "engineAccounts.original" : "engineAccounts.task")}</h3>
-        <AccountFacts row={account} locale={locale} t={t} openLink={url => { verifying.current = account.id; openLink(url); }} />
+        <AccountFacts task row={account} locale={locale} t={t} openLink={url => { verifying.current = account.id; openLink(url); }} />
         <AccountReadActions row={account} canRefreshUsage={pool?.canRefreshUsage === true}
           retry={retry} refresh={refresh} t={t} />
       </> : <p>{t(!pool ? "engineAccounts.readFailed" : pool.boundAccountId ? "engineAccounts.taskUnavailable" : "engineAccounts.unassigned")}</p>}
@@ -143,7 +146,10 @@ function AccountReadActions({ row, canRefreshUsage, retry, refresh, t }: {
   </>;
 }
 
-function AccountFacts({ row, locale, t, openLink }: Pick<ViewProps, "locale" | "t" | "openLink"> & { row: PluginEngineAccount }) {
+function AccountFacts({ row, locale, t, openLink, task }: Pick<ViewProps, "locale" | "t" | "openLink"> & { row: PluginEngineAccount; task?: boolean }) {
+  const estimates = row.quota?.windows.map(window => readSubscriptionCapacity(window.capacity));
+  const longCapacity = row.quota?.windows.some((window, i) => estimates?.[i] && (window.windowMinutes ?? 0) > 360
+    && (!window.resetsAt || timestampMs(window.resetsAt) > Date.now()));
   const time = (stamp: NonNullable<PluginEngineAccount["quota"]>["observedAt"]) =>
     stamp ? new Date(Number(stamp.seconds) * 1000 + stamp.nanos / 1e6).toLocaleString(locale) : "";
   return <><p>{[row.original && row.identity && t("engineAccounts.original"), row.plan,
@@ -156,7 +162,10 @@ function AccountFacts({ row, locale, t, openLink }: Pick<ViewProps, "locale" | "
       {row.quota.windows.map((window, i) => <div key={i}><dt>{[window.label, window.models?.ids.join(", ")].filter(Boolean).join(" · ")}</dt>
         <dd>{t("settings.providerGroups.remaining", { percent: new Intl.NumberFormat(locale).format(window.remainingPercent) })}
           {window.windowMinutes !== undefined && <> · {t("settings.accountUsageWindowMinutes", { minutes: String(window.windowMinutes) })}</>}
-          {window.resetsAt && <> · {t("settings.accountUsageReset", { time: time(window.resetsAt) })}</>}</dd></div>)}
+          {window.resetsAt && <> · {t("settings.accountUsageReset", { time: time(window.resetsAt) })}</>}
+          {(task || !longCapacity || (window.windowMinutes ?? Infinity) > 360) && (row.state === "signed-in" || row.state === "limited")
+            && <SubscriptionCapacityNote task={task} locale={locale} capacity={estimates?.[i]} resetAt={window.resetsAt && timestampMs(window.resetsAt)} />}
+        </dd></div>)}
       {row.quota.balances.map((balance, i) => <div key={i}><dt>{balance.currency}</dt><dd>{balance.amount}</dd></div>)}
       <div><dt>{t("common.time")}</dt><dd>{time(row.quota.observedAt)}</dd></div>
     </dl>}</>;

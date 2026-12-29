@@ -2,11 +2,15 @@ import { useEffect, useId, useState } from "react";
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, ProviderGroupMember, GetProviderGroupMemberAccountUsageResponse } from "@joko/contracts";
 import { ProviderGroupKeySchema, ProviderGroupMemberKind } from "@joko/contracts";
 import { create } from "@bufbuild/protobuf";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
+import { readSubscriptionCapacity } from "@joko/contracts";
+import { SubscriptionCapacityNote } from "./SubscriptionCapacityNote.js";
 import type { ProviderGroupSettingsApi } from "../provider-group-settings.js";
 import type { ProviderGroupSettingsTranslator } from "./ProviderGroupSettings.js";
 import { Button, Spinner } from "./ui.js";
 
-export function ProviderGroupMemberQuota({ api, group, revision, member, available, t }: {
+export function ProviderGroupMemberQuota({ api, group, revision, member, available, locale, t }: {
+  readonly locale: string;
   readonly api: ProviderGroupSettingsApi; readonly group: { readonly backendId: string; readonly providerId: string };
   readonly revision: bigint; readonly member: ProviderGroupMember; readonly available: boolean; readonly t: ProviderGroupSettingsTranslator;
 }) {
@@ -16,11 +20,11 @@ export function ProviderGroupMemberQuota({ api, group, revision, member, availab
     {open && <div id={id} role="region" aria-label={`${t("settings.providerGroups.accountQuota")} ${member.displayName}`}>
       {member.kind === ProviderGroupMemberKind.SHARE ? <p>{t("settings.providerGroups.quotaShared")}</p>
         : !available ? <p>{t("settings.providerGroups.quotaOffline")}</p>
-          : <MemberQuotaRead key={`${group.backendId}:${group.providerId}:${revision}:${member.key}`} api={api} group={group} revision={revision} memberKey={member.key} t={t} />}
+          : <MemberQuotaRead key={`${group.backendId}:${group.providerId}:${revision}:${member.key}`} api={api} group={group} revision={revision} memberKey={member.key} capacityLocale={member.kind === ProviderGroupMemberKind.LOCAL ? locale : undefined} t={t} />}
     </div>}
   </div>;
 }
-function MemberQuotaRead({ api, group, revision, memberKey, t }: { readonly api: ProviderGroupSettingsApi;
+function MemberQuotaRead({ api, group, revision, memberKey, capacityLocale, t }: { readonly capacityLocale: string | undefined; readonly api: ProviderGroupSettingsApi;
   readonly group: { readonly backendId: string; readonly providerId: string }; readonly revision: bigint; readonly memberKey: string; readonly t: ProviderGroupSettingsTranslator }) {
   const [result, setResult] = useState<GetProviderGroupMemberAccountUsageResponse>(), [failed, setFailed] = useState(false), [read, setRead] = useState(0);
   useEffect(() => {
@@ -36,13 +40,14 @@ function MemberQuotaRead({ api, group, revision, memberKey, t }: { readonly api:
   if (failed) return <><p role="alert">{t("settings.providerGroups.loadFailed")}</p><Button onClick={() => setRead(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button></>;
   if (!result) return <Spinner label={t("settings.providerGroups.loading")} />;
   if (result.state !== "ready" || !result.accountUsage) return <p>{t(`settings.providerGroups.${result.state === "shared" ? "quotaShared" : result.state === "offline" ? "quotaOffline" : "quotaUnsupported"}`)}</p>;
-  return <><AccountQuota usage={result.accountUsage} t={t} /><Button onClick={() => setRead(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button></>;
+  return <><AccountQuota usage={result.accountUsage} capacityLocale={capacityLocale} t={t} /><Button onClick={() => setRead(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button></>;
 }
-function AccountQuota({ usage, t }: { readonly usage: ProviderAccountUsageSnapshot; readonly t: ProviderGroupSettingsTranslator }) {
+function AccountQuota({ usage, capacityLocale, t }: { readonly capacityLocale: string | undefined; readonly usage: ProviderAccountUsageSnapshot; readonly t: ProviderGroupSettingsTranslator }) {
   const time = (value: ProviderAccountUsageSnapshot["observedAt"]) => value ? new Date(Number(value.seconds) * 1000 + value.nanos / 1_000_000).toLocaleString() : undefined;
   const window = (label: string, value: ProviderAccountUsageWindow | undefined, key = label) => value && <div key={key}><dt>{label}</dt><dd>{t("settings.providerGroups.remaining", { percent: Math.max(0, Math.min(100, 100 - value.usedPercent)).toFixed(1) })}
     {value.windowMinutes !== undefined && <> · {t("settings.providerGroups.windowMinutes", { minutes: value.windowMinutes })}</>}
-    {value.resetAt && <> · {t("settings.providerGroups.resets", { time: time(value.resetAt)! })}</>}{value.severity && <> · {value.severity}</>}</dd></div>;
+    {value.resetAt && <> · {t("settings.providerGroups.resets", { time: time(value.resetAt)! })}</>}{value.severity && <> · {value.severity}</>}
+    {capacityLocale && <SubscriptionCapacityNote locale={capacityLocale} capacity={readSubscriptionCapacity(value.capacity)} resetAt={value.resetAt && timestampMs(value.resetAt)} />}</dd></div>;
   const credits = (value: ProviderAccountUsageSnapshot["credits"]) => value?.unlimited ? t("settings.providerGroups.unlimited") : value?.balance
     ?? (value?.hasCredits === true ? t("settings.providerGroups.creditsAvailable") : value?.hasCredits === false ? t("settings.providerGroups.creditsNone") : undefined);
   return <dl>

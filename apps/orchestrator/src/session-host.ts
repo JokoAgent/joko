@@ -22,7 +22,8 @@ import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from ".
 import { ACP_SESSION_CATALOG_KEY, acpSessionCatalog, savedAcpSessionCatalog } from "./acp-session-catalog.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
 import { PairedCodexQueue, type PairedCodexRoute, type ProviderReconnectProgress } from "./paired-codex-queue.js";
-import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
+import { EngineAccountUnavailable, taskEngineAccountBinding } from "./extension-engine-accounts.js";
+import type { SubscriptionCapacity } from "./subscription-capacity.js";
 import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, workerPathWithin, workerWorkspaceTarget, WORKER_WORKSPACE_BINDING_KEY, createSideChatWorkspaceReference,
@@ -1399,6 +1400,7 @@ export class SessionHost {
   readonly #hasSessionTerminals: ((sessionId: string) => boolean) | undefined;
   readonly #worktrees: SessionWorktreeCoordinator | undefined;
   readonly #usageOwnerId: string;
+  readonly subscriptionCapacity?: SubscriptionCapacity;
   readonly #usageMoneyKind: (
     backendId: string,
     providerId: string,
@@ -1606,6 +1608,7 @@ export class SessionHost {
       readonly backendRetirementTimeoutMs?: number;
       /** Stable Orchestrator node identity; never accepted from an RPC request. */
       readonly usageOwnerId?: string;
+      readonly subscriptionCapacity?: SubscriptionCapacity;
       /** Billing provenance for the exact Backend, Provider, and model. */
       readonly usageMoneyKind?: (
         backendId: string,
@@ -1723,6 +1726,7 @@ export class SessionHost {
     this.#hasSessionTerminals = options.hasSessionTerminals;
     this.#worktrees = options.worktrees;
     this.#usageOwnerId = options.usageOwnerId ?? "orchestrator";
+    this.subscriptionCapacity = options.subscriptionCapacity;
     this.#usageMoneyKind = options.usageMoneyKind ?? (() => "actual-cost");
     this.#sessionRuntimeFallbackEnabled = options.sessionRuntimeFallbackEnabled ?? (() => false);
     this.#partnerSessionRetiring = options.partnerSessionRetiring ?? (() => false);
@@ -24186,6 +24190,16 @@ export class SessionHost {
         ...(runCurrencyCode === undefined ? {} : { currencyCode: runCurrencyCode }) } }),
       currencyCode
     });
+    if (this.subscriptionCapacity && result.changed && runUsageId && !contextOnly && !session.descriptor.remoteWorkspace
+      && backend.adapterKind !== "hosted" && usageMoneyKind !== "actual-cost") {
+      const route = session.descriptor.backendId;
+      const run = store.getRun(runUsageId).descriptor;
+      if (run.sessionId === session.descriptor.id) {
+        const accountId = backend.adapterKind === ACP_ENGINE_KIND ? taskEngineAccountBinding(store, route, run.sessionId) ?? "default" : undefined;
+        this.subscriptionCapacity.record({ backendId: route, providerId, modelId, accountId, measuredAt: orderedMeasuredAt,
+          startedAt: run.startedAt ?? run.createdAt, usage: result, currency: currencyCode });
+      }
+    }
     if (scheduleUsage !== undefined && result.changed) {
       const userPricedCodexUsage = backend.adapterKind === "codex" && model?.api === "openai-responses"
         && reportedCostMicros === undefined && result.estimated && priceOverride?.values.input !== undefined

@@ -137,7 +137,10 @@ function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: st
     const count = windows.filter(row => row.id === id || row.id.startsWith(id + ":")).length;
     windows.push({ id: count ? id + ":" + (count + 1) : id, label: null, usedPercent, remainingPercent: 100 - usedPercent,
       windowMinutes: value.windowMinutes, updatedAt, resetsAt: value.resetAt && Number.isSafeInteger(value.resetAt) && value.resetAt > 0 ? value.resetAt : null,
-      ...(kind === "scoped" ? { scoped: true } : {}) });
+      ...(kind === "scoped" ? { scoped: true } : {}),
+      ...(value.capacity && { capacity: { status: value.capacity.status, fullUsd: value.capacity.fullUsd ?? null,
+        remainingUsd: value.capacity.remainingUsd ?? null, observedDeltaPercent: value.capacity.observedDeltaPercent,
+        requiredDeltaPercent: value.capacity.requiredDeltaPercent } }) });
   };
   append("primary", account?.primaryWindow); append("secondary", account?.secondaryWindow);
   for (const row of snapshot?.modelWindows ?? []) if (!model || row.modelId === model) append("scoped", row.window);

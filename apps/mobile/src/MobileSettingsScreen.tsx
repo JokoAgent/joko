@@ -22,7 +22,7 @@ import { chooseUsageComputer, readUsageChoice, usageComputerKey, type UsageChoic
 import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileQuotaAccess } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
-import { animatedWallpaperPresets, ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
+import { animatedWallpaperPresets, isProviderSharingBackendId, ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
 import { MobileAppIconSettings } from "./MobileAppIconSettings";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
@@ -1048,6 +1048,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
           </>}
           {!result.quotas.length && !shares.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
           {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([profile.profileId, row.backendId, row.providerId])}
+            capacity={row.usage?.providerId === row.providerId && !isProviderSharingBackendId(row.backendId) ? "settings" : undefined}
             snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={now} colors={colors} locale={language} />)}
           {shares.map(row => {
             const name = (row.providerName ?? row.providerId) + " · " + copy.sharedQuota;

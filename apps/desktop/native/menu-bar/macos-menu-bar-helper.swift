@@ -52,6 +52,7 @@ struct MBRing: Decodable, Equatable {
 }
 
 struct MBFact: Decodable, Equatable, Hashable {
+  let detail: String?
   let label: String
   let value: String
   let sub: String
@@ -130,7 +131,16 @@ struct MBScopeData: Decodable, Equatable {
   let note: String
 }
 
+struct MBPlan: Decodable, Equatable {
+  let name: String
+  let label: String
+  let value: String
+  let sub: String
+  let fraction: Double
+}
+
 struct MBUsage: Decodable, Equatable {
+  let plans: [MBPlan]
   let days: [String]
   let scopes: [String: MBScopeData]
 }
@@ -424,6 +434,7 @@ enum Page: Equatable {
 enum UsageList: String {
   case models
   case tasks
+  case plans
 }
 
 @MainActor
@@ -2673,8 +2684,8 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(detail.facts, id: \.self) { fact in
-            FactCard(fact: fact)
+          ForEach(Array(detail.facts.enumerated()), id: \.offset) { _, fact in
+            FactCard(fact: fact).id(fact)
           }
         }
         .padding(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
@@ -2722,10 +2733,24 @@ struct DetailPage: View {
 
 struct FactCard: View {
   let fact: MBFact
+  @State private var expanded = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+      if let detail = fact.detail {
+        Button(action: { expanded.toggle() }) {
+          HStack(spacing: 4) {
+            Text(fact.label).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: expanded ? "chevron.up" : "info.circle")
+          }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 10.5))
+        .foregroundStyle(Palette.ink2)
+        .help(detail)
+      } else {
+        Text(fact.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1)
+      }
       Text(fact.value)
         .font(.system(size: fact.value.count > 14 ? 12 : 15, weight: .semibold))
         .tracking(fact.value.count > 14 ? 0 : -0.3)
@@ -2733,7 +2758,11 @@ struct FactCard: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.top, fact.value.count > 14 ? 4 : 2)
-      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(1).padding(.top, 1)
+      Text(fact.sub).font(.system(size: 10.5)).foregroundStyle(Palette.ink3).lineLimit(fact.detail == nil ? 1 : 3).padding(.top, 1)
+      if expanded, let detail = fact.detail {
+        Text(detail).font(.system(size: 10.5)).foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(EdgeInsets(top: 9, leading: 11, bottom: 9, trailing: 11))
@@ -2788,6 +2817,9 @@ struct UsagePage: View {
           Picker("", selection: $store.usageList) {
             Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
             Text(store.s("listTasks")).tag(UsageList.tasks)
+            if !view.usage.plans.isEmpty {
+              Text(store.s("listPlans")).tag(UsageList.plans)
+            }
           }
           .pickerStyle(.segmented)
           .labelsHidden()
@@ -2797,12 +2829,14 @@ struct UsagePage: View {
           Group {
             if store.usageList == .models {
               modelList(data?.models[String(range)] ?? [])
+            } else if store.usageList == .plans {
+              planList
             } else {
               taskList
             }
           }
           .padding(.horizontal, 10)
-          if let note = data?.note, !note.isEmpty {
+          if let note = store.usageList == .plans ? store.s("plansNote") : data?.note, !note.isEmpty {
             Text(note)
               .font(.system(size: 10.5))
               .foregroundStyle(Palette.ink3)
@@ -2817,6 +2851,9 @@ struct UsagePage: View {
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: store.usageRange) { selection = nil }
+    .onChange(of: view.usage.plans.isEmpty) { _, empty in
+      if empty && store.usageList == .plans { store.usageList = .models }
+    }
   }
 
   /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
@@ -2968,6 +3005,29 @@ struct UsagePage: View {
         .frame(height: 26)
       }
     }
+  }
+
+  private var planList: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(Array(view.usage.plans.enumerated()), id: \.offset) { _, plan in
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 6) {
+            Text(plan.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(plan.value).fontWeight(.semibold).monospacedDigit()
+          }
+          .font(.system(size: 12))
+          Text(plan.label).font(.system(size: 10.5)).foregroundStyle(Palette.ink3)
+          ProgressView(value: plan.fraction).progressViewStyle(.linear).tint(Palette.fill)
+          HStack(spacing: 6) {
+            Text(plan.sub).frame(maxWidth: .infinity, alignment: .leading)
+            Text(plan.fraction.formatted(.percent.precision(.fractionLength(0))))
+          }
+          .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(Palette.ink2)
+        }
+      }
+    }
+    .padding(.horizontal, 8)
+    .padding(.top, 6)
   }
 
   private var taskList: some View {

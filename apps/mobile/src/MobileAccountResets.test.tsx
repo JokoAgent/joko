@@ -51,6 +51,28 @@ it.each([
   expect(host.textContent?.includes("Last known account limits")).toBe(failed);
 });
 
+it("limits learned estimates to live owner windows and keeps untrusted quota, billing and reset facts separate", async () => {
+  const ready = { status: "ready" as const, fullUsd: 200, remainingUsd: 0, fullTokens: 40_000_000, remainingTokens: 0,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: { seconds: 2n } };
+  const snapshot = create(ProviderAccountUsageSnapshotSchema, { providerId: "openai", observedAt: { seconds: 2n },
+    primaryWindow: { usedPercent: 4, windowMinutes: 300, capacity: { status: "warming" as const, sampleCount: 1, observedDeltaPercent: 4, requiredDeltaPercent: 10, currentWindowUsd: 3, currentWindowTokens: 1000, updatedAt: { seconds: 2n } } },
+    secondaryWindow: { usedPercent: 100, windowMinutes: 10_080, capacity: ready, resetAt: { seconds: 10n } },
+    credits: { balance: "4.25" } });
+  const render = async (now: number, capacity?: "settings" | "task") => {
+    await act(async () => root.render(createElement(MobileAccountUsageSummary, { snapshot, now, colors, locale: "zh-CN", capacity })));
+    expect(host.textContent).toContain("4.25");
+    return host.textContent;
+  };
+  expect(await render(2000)).not.toContain("~$");
+  expect(await render(2000, "task")).toContain("剩余 ~$0");
+  expect(host.textContent).not.toContain("正在学习");
+  expect(await render(2000, "settings")).toContain("正在学习");
+  expect(host.textContent).toContain("本机 4 次采样");
+  expect(host.textContent).toContain("~40M tokens");
+  expect(await render(10_000, "settings")).not.toContain("~$200");
+});
+
 it("mounts resets in the original mobile usage summary, confirms consumption, and keeps unknown retries on the same offer", async () => {
   const f = fixture(); await f.render(); await click("Use reset"); expect(f.consume).not.toHaveBeenCalled(); expect(native.alert.mock.calls[0]![1]).toContain("…ccount");
   f.consume.mockImplementationOnce(async () => { f.state = create(ProviderAccountResetStateSchema, { ...f.state, defaultOffer: create(ProviderAccountResetOfferSchema, { offerId, retryOnly: true }) }); throw new Error("Unknown"); });

@@ -4544,6 +4544,7 @@ export interface ProviderCredentialSurfaceView {
 }
 
 export interface ProviderAccountUsageWindowView {
+  readonly capacity?: import("@joko/contracts").SubscriptionCapacityView;
   readonly usedPercent: number;
   readonly windowMinutes?: number;
   readonly resetAt?: number;

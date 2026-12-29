@@ -3,6 +3,7 @@ syntax = "proto3";
 package joko.v1;
 
 import "google/protobuf/timestamp.proto";
+import "joko/v1/model.proto";
 import "joko/v1/operation.proto";
 
 message PluginEngineLoginMethod {
@@ -20,6 +21,7 @@ message PluginEngineQuotaWindow {
   google.protobuf.Timestamp resets_at = 3;
   optional uint32 window_minutes = 4;
   PluginEngineAccountModels models = 5;
+  SubscriptionCapacityEstimate capacity = 6;
 }
 
 message PluginEngineBalance {

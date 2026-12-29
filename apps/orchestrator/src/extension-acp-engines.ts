@@ -179,6 +179,7 @@ export class ExtensionAcpEngines {
         if (grant.accountAuthority && grant.engine.accountWorker) {
           const worker = new ExtensionEngineAccountWorker(signal => this.openProcess(slot, this.options.registry.get(id).generation, signal, "account-worker"));
           slot.accounts = new ExtensionEngineAccountPool({
+            capacity: this.options.host.subscriptionCapacity,
             backendId: id, harnessId: grant.engine.id, authority: grant.accountAuthority, declaration: grant.engine.accountWorker,
             directory: join(this.options.directories, "accounts", id), store: this.options.store, credentials: this.options.credentials, worker,
             engineName: grant.engine.name, onProvidersChanged: () => { void this.refresh(slot).catch(() => this.reportUnavailable()); },

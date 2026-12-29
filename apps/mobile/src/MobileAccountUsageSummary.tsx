@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from "react-native";
-import { ModelSourceKind, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+import { ModelSourceKind, subscriptionCapacityText, type ProviderAccountUsageSnapshot, type SubscriptionCapacityView } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileModelRoute } from "./mobile-runtime-controls";
 import { mobileAccountUsageStale, mobileAccountUsageWindows, mobileCodexWeeklyUsageWindow, mobileExactModelUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
@@ -41,10 +41,16 @@ export function MobileModelAccountQuota({ quota, colors, showLabel = true }: {
   </>;
 }
 
-export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, providerName, loading = false, failed = false, now, colors, locale, reset }: {
+function capacitySummary(estimate: SubscriptionCapacityView, locale: MobileSupportedLocale, task: boolean) {
+  const { value, sub, detail } = subscriptionCapacityText(estimate, locale);
+  return [locale.startsWith("zh") ? "容量估算" : "Est. capacity", value, sub, task ? undefined : detail].filter(Boolean).join(" · ");
+}
+
+export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, capacity, providerName, loading = false, failed = false, now, colors, locale, reset }: {
   readonly snapshot?: ProviderAccountUsageSnapshot;
   readonly modelId?: string;
   readonly modelScope?: "claude-family";
+  readonly capacity?: "task" | "settings";
   readonly providerName?: string;
   readonly loading?: boolean;
   readonly failed?: boolean;
@@ -82,6 +88,8 @@ export function MobileAccountUsageSummary({ snapshot, modelId, modelScope, provi
         {copy.remaining.replace("{percent}", number.format(row.remainingPercent))}
       </Text>
       <MobileModelQuotaBar remaining={row.remainingPercent} label={copy.remaining.replace("{percent}", number.format(row.remainingPercent))} colors={colors} />
+      {row.capacity && capacity && (capacity === "settings" || row.capacity.status === "ready")
+        && <Text style={[styles.note, { color: colors.muted }]}>{capacitySummary(row.capacity, locale, capacity === "task")}</Text>}
       {row.resetAt !== undefined && <Text style={[styles.note, { color: colors.muted }]}>{copy.reset.replace("{time}", time(row.resetAt))}</Text>}
     </View>)}
     {snapshot?.limitReached === true && <Text style={[styles.note, { color: colors.negative ?? colors.ink }]}>{copy.exhausted}</Text>}

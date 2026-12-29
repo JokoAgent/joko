@@ -4193,7 +4193,8 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .provider-detail__scroll--runtime { display: block; overflow-y: auto; border-top: 0; scrollbar-gutter: stable; }
 .provider-detail__facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; color: var(--text-soft); font-size: var(--text-10); }
 .provider-account-usage { width: 100%; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
-.provider-account-usage > span { min-width: 0; display: inline-flex; align-items: center; border-radius: var(--radius-none); padding: 3px 8px; background: var(--surface-sunken); color: var(--text-soft); line-height: 1.35; }
+.provider-account-usage > div { flex-direction: column; overflow-wrap: anywhere; }
+.provider-account-usage > :is(span, div) { min-width: 0; display: inline-flex; align-items: center; border-radius: var(--radius-none); padding: 3px 8px; background: var(--surface-sunken); color: var(--text-soft); line-height: 1.35; }
 .provider-detail-section + .provider-detail-section { margin-top: 18px; }
 .provider-detail-section__label, .provider-vault-header { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
 .provider-detail-section__label > span, .provider-vault-header > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -4340,7 +4341,7 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .provider-overflow-menu__account { width: 280px; display: grid; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 3px; padding: 7px 8px 9px; color: var(--text-soft); font-size: var(--text-10); line-height: 1.4; white-space: normal; }
 .provider-overflow-menu__account > strong { color: var(--text); font-size: var(--text-11); }
 .provider-overflow-menu__account .provider-account-usage { display: grid; gap: 4px; }
-.provider-overflow-menu__account .provider-account-usage > span { display: block; padding: 0; background: transparent; }
+.provider-overflow-menu__account .provider-account-usage > :is(span, div) { display: block; padding: 0; background: transparent; }
 .modal.model-price-dialog { width: min(100%, 520px); max-width: 520px; }
 .model-price-dialog .modal__header { border-bottom: 0; padding: 16px 20px 12px; }
 .model-price-dialog .modal__body { padding: 0 20px 20px; }

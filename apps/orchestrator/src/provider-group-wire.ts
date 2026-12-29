@@ -4,6 +4,7 @@ import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow } from "@
 import { assertProviderGroupConfig, parseProviderGroupUsageRow, type ProviderGroupConfig, type ProviderGroupKey, type ProviderGroupMember,
   type ProviderGroupSnapshot, type ProviderGroupStrategy, type ProviderGroupUsageRow } from "@joko/store";
 import { fromProtoTimestamp, toProtoTimestamp } from "./proto-mapper.js";
+import { toCapacityEstimate } from "./subscription-capacity.js";
 
 export function toGroupStrategy(value: ProviderGroupStrategy): contract.ProviderGroupStrategy {
   return { least_busy: contract.ProviderGroupStrategy.LEAST_BUSY, round_robin: contract.ProviderGroupStrategy.ROUND_ROBIN,
@@ -70,8 +71,9 @@ export function fromGroupUsage(value: contract.ProviderGroupUsageRow): ProviderG
     outputTokens: exactNumber(value.outputTokens), cacheReadTokens: exactNumber(value.cacheReadTokens), cacheWriteTokens: exactNumber(value.cacheWriteTokens), totalTokens: exactNumber(value.totalTokens),
     costMicros: exactNumber(value.costMicros), currencyCode: value.currencyCode, estimated: value.estimated, tokensComplete: value.tokensComplete, costComplete: value.costComplete, lastAt: value.lastAt });
 }
-export function toGroupAccountUsage(value: ProviderAccountUsageSnapshot): contract.ProviderAccountUsageSnapshot {
-  const window = (value: ProviderAccountUsageWindow | undefined) => value === undefined ? undefined : { ...value, resetAt: value.resetAt === undefined ? undefined : toProtoTimestamp(value.resetAt) };
+export function toGroupAccountUsage(value: ProviderAccountUsageSnapshot, owner = false): contract.ProviderAccountUsageSnapshot {
+  const window = (value: ProviderAccountUsageWindow | undefined) => value === undefined ? undefined : { ...value,
+    capacity: owner ? toCapacityEstimate(value.capacity) : undefined, resetAt: value.resetAt === undefined ? undefined : toProtoTimestamp(value.resetAt) };
   const credits = (value: ProviderAccountUsageSnapshot["credits"]) => value === undefined ? undefined : { ...value, observedAt: toProtoTimestamp(value.observedAt) };
   return create(contract.ProviderAccountUsageSnapshotSchema, { ...value, primaryWindow: window(value.primaryWindow), secondaryWindow: window(value.secondaryWindow), observedAt: toProtoTimestamp(value.observedAt),
     credits: credits(value.credits), buckets: value.buckets?.map(bucket => ({ ...bucket, primaryWindow: window(bucket.primaryWindow), secondaryWindow: window(bucket.secondaryWindow), credits: credits(bucket.credits) })),

@@ -12,6 +12,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { createConnectServices, registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { mkdtempSync } from "./test-paths.js";
+import { SubscriptionCapacity } from "./subscription-capacity.js";
 
 const cleanups: Array<() => void> = [];
 const originalKey = "original-account-usage-device";
@@ -22,6 +23,24 @@ afterEach(() => {
 });
 
 describe("Backend-native Provider account usage", () => {
+  it("adds estimates only for the current subscription account and never trusts adapter estimates", async () => {
+    const adapter = accountUsageAdapter("native", "provider", "plus", 25);
+    const { store, services, application } = createFixture([nativeBackend("native", "provider")], [adapter]);
+    let active = true;
+    const capacity = new SubscriptionCapacity({ store, ownerId: "owner", running: () => false, capture: async () => active
+      ? { fingerprint: "private-account", assertCurrent() { if (!active) throw new Error("changed"); } } : undefined });
+    Object.assign(application.sessionHost, { subscriptionCapacity: capacity });
+    const args = { backendId: "native", providerId: "provider" };
+    const get = async () => (await invoke<contract.GetProviderUsageResponse>(services.backend.getProviderUsage, args)).accountUsage!;
+    const value = await get();
+    expect(value.primaryWindow?.capacity).toMatchObject({ status: "warming", observedDeltaPercent: 0, requiredDeltaPercent: 10 });
+    expect(value.modelWindows[0]?.window?.capacity?.status).toBe("warming");
+    active = false;
+    const forged = await adapter.readAccountUsage();
+    Object.assign(forged.primaryWindow, { capacity: { status: "ready", remainingUsd: 999 } });
+    adapter.readAccountUsage.mockResolvedValueOnce(forged);
+    expect((await get()).primaryWindow?.capacity).toBeUndefined();
+  });
   it("joins list, get, usage, and Snapshot reads by Backend and Provider identity", async () => {
     const fixture = createFixture([
       nativeBackend("backend-one", "provider-shared"),

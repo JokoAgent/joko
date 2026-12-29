@@ -1,4 +1,4 @@
-import { AuthenticationState, CapabilitySupport, ModelSourceKind, capabilityNames, type ProviderAccountUsageSnapshot,
+import { AuthenticationState, CapabilitySupport, ModelSourceKind, capabilityNames, readSubscriptionCapacity, type SubscriptionCapacityView, type ProviderAccountUsageSnapshot,
   type ProviderAccountUsageBucket, type ProviderAccountUsageWindow, type ProviderDescriptor } from "@joko/contracts";
 
 export interface MobileProviderUsageTransport {
@@ -9,6 +9,7 @@ export interface MobileProviderUsageTransport {
 }
 
 export interface MobileAccountUsageWindow {
+  readonly capacity?: SubscriptionCapacityView;
   readonly id: string;
   readonly label?: string;
   readonly minutes?: number;
@@ -144,7 +145,9 @@ function mobileAccountUsageWindow(id: string, window: ProviderAccountUsageWindow
   if (!window || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) return undefined;
   const resetAt = mobileUsageTimestamp(window.resetAt);
   if (window.resetAt !== undefined && resetAt === undefined || resetAt !== undefined && resetAt <= now) return undefined;
+  const capacity = readSubscriptionCapacity(window.capacity);
   return { id, remainingPercent: 100 - window.usedPercent, model,
+    ...(capacity ? { capacity } : {}),
     ...(label?.trim() ? { label: label.slice(0, 512) } : {}),
     ...(window.windowMinutes !== undefined && Number.isSafeInteger(window.windowMinutes) && window.windowMinutes > 0
       ? { minutes: window.windowMinutes } : {}), ...(resetAt === undefined ? {} : { resetAt }) };

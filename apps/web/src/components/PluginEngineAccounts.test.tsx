@@ -52,6 +52,28 @@ function fixture() {
   return { api, manage, pool, read, receipt, render, runtime, openHttpLink };
 }
 
+it.each([undefined, "task-one"])("shows learned plugin group totals for %s without inventing a missing balance", async sessionId => {
+  const f = fixture(), row = f.pool.accounts[1]!;
+  const ready = { status: "ready" as const, fullUsd: 200, remainingUsd: 0, fullTokens: 40_000_000, remainingTokens: 0,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: { seconds: 123n } };
+  row.quota = create(PluginEngineQuotaSchema, { windows: [
+    { label: "Group A", windowMinutes: 10_080, remainingPercent: 0, capacity: ready },
+    { label: "Group B", windowMinutes: 10_080, remainingPercent: 20, capacity: { ...ready, fullUsd: 150, remainingUsd: undefined, remainingTokens: undefined } },
+    { label: "Group C", windowMinutes: 10_080, remainingPercent: 20, capacity: { status: "warming" as const, sampleCount: 1, observedDeltaPercent: 4, requiredDeltaPercent: 10, currentWindowUsd: 3, currentWindowTokens: 1000, updatedAt: { seconds: 124n } } },
+    { label: "Expired", windowMinutes: 10_080, remainingPercent: 0, resetsAt: { seconds: 1n }, capacity: { ...ready, fullUsd: 900 } }
+  ] });
+  await f.render(f.runtime, sessionId);
+  if (sessionId) await click(t("engineAccounts.task"));
+  const text = (name: string) => [...document.querySelectorAll("dt")].find(el => el.textContent === name)?.parentElement?.textContent;
+  expect(text("Group A")).toContain("~$0 left");
+  expect(text("Group B")).toContain("~$150");
+  expect(text("Group B")).not.toContain("~$0");
+  if (sessionId) expect(text("Group C")).not.toContain("Learning");
+  else expect(text("Group C")).toContain("4% of 10%");
+  expect(text("Expired")).not.toContain("~$900");
+});
+
 it.each([undefined, "task-one"])("refreshes only the account sent to browser verification and observes later sign-out for %s", async sessionId => {
   vi.useFakeTimers();
   const f = fixture(), verifyUrl = "https://verify.example/identity", row = f.pool.accounts[1]!;

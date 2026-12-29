@@ -181,6 +181,8 @@ import {
   BrowserTransferState,
   CapabilitySupport,
   capabilityNames,
+  isProviderSharingBackendId,
+  readSubscriptionCapacity,
   extraDirectoryAccessMode,
   supportedExtraDirectoryAccessModes,
   CodeHostPullRequestState,
@@ -19515,6 +19517,10 @@ function mapProviderRuntime(provider: ProviderDescriptor, routingEnabled = true)
   const rate = provider.rateLimit;
   const usage = provider.usage;
   const accountUsage = provider.accountUsage;
+  const estimateAllowed = accountUsage?.providerId === provider.providerId && !isProviderSharingBackendId(provider.backendId)
+    && provider.authenticationState === AuthenticationState.AUTHENTICATED
+    && (provider.kind === ProviderKind.SUBSCRIPTION || provider.kind === ProviderKind.OAUTH)
+    && provider.capabilities?.capabilities.some(item => item.name === capabilityNames.providerAccountUsage && item.support === CapabilitySupport.SUPPORTED) === true;
   return {
     ...(provider.accountBalanceRevision === undefined ? {} : { accountBalanceRevision: provider.accountBalanceRevision }),
     backendId: provider.backendId,
@@ -19571,8 +19577,8 @@ function mapProviderRuntime(provider: ProviderDescriptor, routingEnabled = true)
       estimated: usage.estimated
     } }),
     ...(accountUsage === undefined ? {} : { accountUsage: {
-      ...(accountUsage.primaryWindow === undefined ? {} : { primaryWindow: mapProviderAccountUsageWindow(accountUsage.primaryWindow) }),
-      ...(accountUsage.secondaryWindow === undefined ? {} : { secondaryWindow: mapProviderAccountUsageWindow(accountUsage.secondaryWindow) }),
+      ...(accountUsage.primaryWindow === undefined ? {} : { primaryWindow: mapProviderAccountUsageWindow(accountUsage.primaryWindow, estimateAllowed) }),
+      ...(accountUsage.secondaryWindow === undefined ? {} : { secondaryWindow: mapProviderAccountUsageWindow(accountUsage.secondaryWindow, estimateAllowed) }),
       limitReached: accountUsage.limitReached,
       ...(accountUsage.planType === undefined ? {} : { planType: accountUsage.planType }),
       ...(accountUsage.credits === undefined ? {} : { credits: {
@@ -19584,8 +19590,8 @@ function mapProviderRuntime(provider: ProviderDescriptor, routingEnabled = true)
       ...(accountUsage.buckets.length === 0 ? {} : { buckets: accountUsage.buckets.map((bucket) => ({
         id: bucket.id,
         displayName: bucket.displayName,
-        primaryWindow: bucket.primaryWindow === undefined ? undefined : mapProviderAccountUsageWindow(bucket.primaryWindow),
-        secondaryWindow: bucket.secondaryWindow === undefined ? undefined : mapProviderAccountUsageWindow(bucket.secondaryWindow),
+        primaryWindow: bucket.primaryWindow === undefined ? undefined : mapProviderAccountUsageWindow(bucket.primaryWindow, estimateAllowed),
+        secondaryWindow: bucket.secondaryWindow === undefined ? undefined : mapProviderAccountUsageWindow(bucket.secondaryWindow, estimateAllowed),
         limitReached: bucket.limitReached,
         planType: bucket.planType,
         credits: bucket.credits === undefined ? undefined : {
@@ -19595,7 +19601,7 @@ function mapProviderRuntime(provider: ProviderDescriptor, routingEnabled = true)
       })) }),
       ...(accountUsage.modelWindows.length === 0 ? {} : { modelWindows: accountUsage.modelWindows.map((entry) => {
         if (entry.window === undefined) throw new GatewayError("Orchestrator returned a model quota without its window.");
-        return { modelId: entry.modelId, displayName: entry.displayName, window: mapProviderAccountUsageWindow(entry.window)! };
+        return { modelId: entry.modelId, displayName: entry.displayName, window: mapProviderAccountUsageWindow(entry.window, estimateAllowed)! };
       }) }),
       ...(accountUsage.extraUsage === undefined ? {} : { extraUsage: {
         enabled: accountUsage.extraUsage.enabled, usedPercent: accountUsage.extraUsage.usedPercent,
@@ -19612,7 +19618,7 @@ function mapProviderRuntime(provider: ProviderDescriptor, routingEnabled = true)
 }
 
 function mapProviderAccountUsageWindow(
-  window: NonNullable<ProviderDescriptor["accountUsage"]>["primaryWindow"]
+  window: NonNullable<ProviderDescriptor["accountUsage"]>["primaryWindow"], estimateAllowed: boolean
 ): NonNullable<ProviderRuntimeView["accountUsage"]>["primaryWindow"] {
   if (window === undefined || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) {
     throw new GatewayError("Orchestrator returned an invalid Provider account-usage window.");
@@ -19620,6 +19626,7 @@ function mapProviderAccountUsageWindow(
   return {
     usedPercent: window.usedPercent,
     windowMinutes: window.windowMinutes,
+    ...(estimateAllowed && window.capacity ? { capacity: readSubscriptionCapacity(window.capacity) } : {}),
     severity: window.severity,
     ...(window.resetAt === undefined ? {} : { resetAt: timestampMs(window.resetAt) })
   };

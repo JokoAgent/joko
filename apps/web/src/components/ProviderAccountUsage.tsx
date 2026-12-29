@@ -1,4 +1,5 @@
 import { capabilityNames } from "@joko/contracts";
+import { SubscriptionCapacityNote } from "./SubscriptionCapacityNote.js";
 import { useId, useLayoutEffect, useRef, useState, type JSX } from "react";
 import type { AppController } from "../controller.js";
 import type { Locale, ProviderRuntimeView } from "../model.js";
@@ -47,13 +48,14 @@ export function TaskProviderAccountUsage({ controller, runtime, modelId, t }: {
       {readState === "loading" && <Spinner label={t("settings.providerGroups.loading")} />}
       {readState === "failed" || readState === "ready" && usage === undefined
         ? <p role="status">{t("composer.accountUsageUnavailable")}</p>
-        : <ProviderAccountUsageDetails runtime={runtime} locale={locale} t={t} />}
+        : <ProviderAccountUsageDetails task runtime={runtime} locale={locale} t={t} />}
       <Button disabled={readState === "loading"} onClick={() => setRead(value => value + 1)}>{t("settings.providerGroups.refresh")}</Button>
     </div>}
   </div>;
 }
 
-export function ProviderAccountUsageDetails({ runtime, locale, t }: {
+export function ProviderAccountUsageDetails({ runtime, locale, t, task }: {
+  readonly task?: boolean;
   readonly runtime: ProviderRuntimeView;
   readonly locale: Locale;
   readonly t: Translator;
@@ -71,6 +73,8 @@ export function ProviderAccountUsageDetails({ runtime, locale, t }: {
   ])).concat((usage.modelWindows ?? []).map((entry, index) => ({
     key: `model:${index}`, label: entry.displayName, window: entry.window
   }))).filter((row) => row.window !== undefined);
+  const longCapacity = windowRows.some(({ window }) => window?.capacity && (window.windowMinutes ?? 0) > 360
+    && (window.resetAt === undefined || window.resetAt > Date.now()));
   const formatCredits = (credits: typeof usage.credits) => {
     const balance = credits?.balance === undefined ? undefined : t("settings.accountCreditsBalance", { balance: credits.balance });
     const depleted = credits?.unlimited !== true && credits?.hasCredits === false;
@@ -86,7 +90,7 @@ export function ProviderAccountUsageDetails({ runtime, locale, t }: {
       usage.planType === undefined ? undefined : t("settings.accountPlan", { plan: usage.planType }),
       usage.limitReached === true ? t("settings.accountLimitReached") : undefined
     ].filter(Boolean).join(" · ")}</span>}
-    {windowRows.map((row) => <span role="listitem" key={row.key}>{[
+    {windowRows.map((row) => <div role="listitem" key={row.key}>{[
       row.label,
       t("settings.accountUsagePercent", { percent: percent.format(row.window!.usedPercent) }),
       row.window!.windowMinutes === undefined
@@ -96,7 +100,10 @@ export function ProviderAccountUsageDetails({ runtime, locale, t }: {
         ? undefined
         : t("settings.accountUsageReset", { time: formatRelativeTime(row.window!.resetAt, locale) }),
       row.window!.severity
-    ].filter(Boolean).join(" · ")}</span>)}
+    ].filter(Boolean).join(" · ")}
+      {(task || !longCapacity || (row.window!.windowMinutes ?? Infinity) > 360) &&
+        <SubscriptionCapacityNote locale={locale} task={task} resetAt={row.window!.resetAt} capacity={row.window!.capacity} />}
+    </div>)}
     {buckets.map((bucket) => {
       const bucketCredits = formatCredits(bucket.credits);
       return <span role="listitem" key={`bucket:${bucket.id}:details`} className={bucketCredits.depleted ? "danger-text" : undefined}>{[

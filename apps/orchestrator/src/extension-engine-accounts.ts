@@ -14,6 +14,7 @@ import { toProtoTimestamp } from "./proto-mapper.js";
 import { finishEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { EngineAccountIdentities } from "./extension-engine-account-identity.js";
 import { belowQuotaReserve, PROVIDER_GROUP_QUOTA_MAX_AGE_MS } from "./provider-group-quota.js";
+import { toCapacityEstimate, type SubscriptionCapacity } from "./subscription-capacity.js";
 
 const poolKey = "plugin-acp.accounts.v1";
 const bindingKey = "plugin-acp.account-binding.v1";
@@ -47,6 +48,7 @@ export interface EngineAccountLease {
   release(): void;
 }
 interface AccountOptions {
+  readonly capacity?: SubscriptionCapacity;
   readonly backendId: string;
   readonly harnessId: string;
   readonly authority: string;
@@ -398,6 +400,18 @@ export class ExtensionEngineAccountPool {
       const observation = observations[index];
       const { status, quota } = observation ?? {};
       const state = this.state(account, observation);
+      const identity = status?.fingerprint ?? status?.identity ?? this.identities.read(account.id).confirmed;
+      const estimates = state === "signed-in" && identity && quota?.windows && this.options.capacity?.engine({
+        backendId, providerId, accountId: account.id, authority, identity, plan: status?.plan, at: quota.updatedAt,
+        windows: quota.windows, running: !!this.active.get(account.id)?.size,
+        assertCurrent: () => {
+          this.assertCurrent();
+          const current = this.observations.get(account.id);
+          if (this.settings().revision !== original.revision || this.state(account, current) !== "signed-in"
+            || (current?.status?.fingerprint ?? current?.status?.identity ?? this.identities.read(account.id).confirmed) !== identity || current?.status?.plan !== status?.plan)
+            throw new EngineAccountUnavailable();
+        }
+      });
       const limited = this.cooling(account.id, Date.now()).some(row => !row.model) || quota?.windows?.some(window =>
         !window.models && window.remainingPercent === 0 && (window.resetsAt === undefined || window.resetsAt > Date.now()));
       return { id: account.id, original: account.id === "default", state: state === "signed-in" && limited ? "limited" : state,
@@ -407,7 +421,8 @@ export class ExtensionEngineAccountPool {
         plan: status?.plan, verificationUrl: state === "verification-required" ? status?.verificationUrl : undefined,
         models: status?.models && { ids: [...status.models] }, paused: account.paused, concurrencyLimit: account.limit,
         weight: account.weight ?? 1, running: this.active.get(account.id)?.size ?? 0, quota: quota && { observedAt: toProtoTimestamp(quota.updatedAt),
-          windows: quota.windows?.map(window => ({ label: window.label, remainingPercent: window.remainingPercent,
+          windows: quota.windows?.map((window, index) => ({ label: window.label, remainingPercent: window.remainingPercent,
+            capacity: estimates ? toCapacityEstimate(estimates[index]) : undefined,
             resetsAt: window.resetsAt === undefined ? undefined : toProtoTimestamp(window.resetsAt),
             windowMinutes: window.windowMinutes, models: window.models && { ids: window.models } })), balances: quota.balances } };
     });

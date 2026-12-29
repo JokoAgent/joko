@@ -47,7 +47,9 @@ describe("Composer model authorization", () => {
     const read = vi.fn<AppController["refreshProviderAccountUsage"]>().mockResolvedValue(undefined);
     const view = await mount(undefined, undefined, read);
     const subscription = { ...provider, kind: "subscription" as const, capabilities: new Set(["provider.account_usage"]),
-      accountUsage: { primaryWindow: { usedPercent: 10 }, modelWindows: [{ modelId: model.modelId, displayName: "Current model quota", window: { usedPercent: 30 } }] } };
+      accountUsage: { primaryWindow: { usedPercent: 10, windowMinutes: 300, capacity: { status: "warming" as const, sampleCount: 1, observedDeltaPercent: 4, requiredDeltaPercent: 10, currentWindowUsd: 3, currentWindowTokens: 1000, updatedAt: Date.now() } }, modelWindows: [{ modelId: model.modelId, displayName: "Current model quota", window: { usedPercent: 30, windowMinutes: 10_080, capacity: { status: "ready" as const, fullUsd: 200, remainingUsd: 140, fullTokens: 40_000_000, remainingTokens: 28_000_000,
+    sampleCount: 4, observedDeltaPercent: 28, requiredDeltaPercent: 10, currentWindowUsd: 100, currentWindowTokens: 20_000_000,
+    cacheReadRatio: 0.8, updatedAt: Date.now() } } }] } };
     const unrelated = { ...subscription, backendId: "different-backend",
       accountUsage: { modelWindows: [{ modelId: model.modelId, displayName: "Other account quota", window: { usedPercent: 90 } }] } };
     await view.render([unrelated, subscription]);
@@ -58,6 +60,10 @@ describe("Composer model authorization", () => {
     const region = view.host.querySelector(".composer-account-usage [role='region']");
     expect(region?.textContent).toContain("Current model quota");
     expect(region?.textContent).not.toContain("Other account quota");
+    expect(region?.textContent).toContain("~$140");
+    expect(region?.textContent).toContain("~$200");
+    expect(region?.textContent).toContain("40M");
+    expect(region?.textContent).not.toContain("Learning");
     const signal = read.mock.calls[0]![2]!;
     await view.render([unrelated, subscription], { ...session, model: { ...model, source: {
       kind: "group", displayName: "Group", nodeId: "", nodeName: "", nativeAdapterKind: "codex", groupMemberCount: 2, grouped: true

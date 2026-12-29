@@ -5,6 +5,7 @@ import { EngineAccountUnavailable, ExtensionEngineAccountPool } from "./extensio
 import { readEngineAccountReceipt } from "./extension-engine-account-control.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
+import { SubscriptionCapacity } from "./subscription-capacity.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
 
 it.each(["request", "close"] as const)("retries the original account worker cleanup on the next %s", async action => {
@@ -99,12 +100,13 @@ it("binds a sign-in receipt to the submitting connection, backend and exact prov
   } finally { store.close(); }
 });
 
-function probeFixture() {
+function probeFixture(withCapacity = false) {
   const store = new OperationalStore(":memory:"), backendId = "plugin-acp-" + "c".repeat(32);
   const unused = () => { throw new Error("Unexpected engine process or credential access."); };
   const worker = new ExtensionEngineAccountWorker(unused);
   const request = vi.spyOn(worker, "request");
-  const pool = new ExtensionEngineAccountPool({ store, backendId, authority: "grant", harnessId: "engine", engineName: "Engine",
+  const capacity = withCapacity ? new SubscriptionCapacity({ store, ownerId: "owner", running: () => false, capture: async () => undefined }) : undefined;
+  const pool = new ExtensionEngineAccountPool({ store, backendId, capacity, authority: "grant", harnessId: "engine", engineName: "Engine",
     declaration: { entry: "worker.mjs", reportsUsage: true, methods: [{ id: "browser", kind: "browser", label: "Sign in" }] },
     directory: process.cwd(), assertCurrent() {}, onProvidersChanged() {},
     credentials: { createUploadTicket: unused, consumeServiceInput: unused, redactText: text => text }, worker });
@@ -204,6 +206,28 @@ it("refuses a paused pinned account before starting its worker probe", async () 
 });
 const status = (name: string) => ({ state: "signed-in", identity: { name }, fingerprint: name });
 const quota = { updatedAt: 123000, windows: [{ label: "Plan", remainingPercent: 43 }] };
+
+it("keeps a learned plugin quota on the same account and out of shared usage", async () => {
+  const { pool, request, backendId, close } = probeFixture(true);
+  const signal = new AbortController().signal;
+  let used = 10, id = "first";
+  request.mockImplementation(async method => method === "usage"
+    ? { updatedAt: Date.now() + used, windows: [{ label: "Plan", windowMinutes: 300, remainingPercent: 100 - used }] }
+    : status(id));
+  const view = async () => (await pool.view(true, undefined, signal)).accounts[0]!.quota!.windows![0]!;
+  try {
+    expect((await view()).capacity?.status).toBe("warming");
+    const startedAt = Date.now();
+    pool.options.capacity!.record({ backendId, providerId: backendId, accountId: "default", modelId: "alpha",
+      measuredAt: startedAt + 15, startedAt, currency: "USD", usage: { changed: true, inputTokens: 10, outputTokens: 10,
+        cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 20, day: "2026-12-29", costMicros: 1_000_000, costComplete: true, estimated: true } });
+    used = 30;
+    expect((await view()).capacity).toMatchObject({ status: "ready", fullUsd: 5, remainingUsd: 3.5 });
+    expect((await readSharedEngineQuota(pool, backendId, signal))[0]?.usage?.primaryWindow?.capacity).toBeUndefined();
+    id = "replacement";
+    expect((await view()).capacity?.fullUsd).toBeUndefined();
+  } finally { await close(); }
+});
 
 it("notifies observers on native occupancy and cooling changes without waking them for an identical observation", async () => {
   const { pool, request, close } = probeFixture(), signal = new AbortController().signal;

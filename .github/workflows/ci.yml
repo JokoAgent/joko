@@ -1428,7 +1428,11 @@ jobs:
         run: |
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/sleep-aware.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/account-usage.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.provider-account-usage.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAccountResets.test.tsx src/mobile-account-usage.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.backend-provider-account-usage.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/subscription-capacity.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/extension-engine-accounts.test.ts -t 'attributes subscription Pi usage|books the exact subscription token delta|keeps a learned plugin quota'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/objective-manager.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/sleep-aware.test.ts src/provider-sharing-continuity.test.ts src/schedule-coordinator-gate-log.test.ts src/scheduler-occurrence-recovery.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'confirmed wake releases a late timer|claims due schedules durably|automatic model recovery through local sleep|continues a safely interrupted turn|original silent-stop owner|awake Codex silence'
