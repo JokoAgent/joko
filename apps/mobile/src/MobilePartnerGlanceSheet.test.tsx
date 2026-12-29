@@ -567,6 +567,35 @@ describe("native Partner glance", () => {
       expect(f.api.outputs).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
+  it("withdraws failed task, output and computer reads independently and retries the original source", async () => {
+    const home = create(ListPartnerHomeTargetsResponseSchema, { home: { deviceId: "desktop", deviceName: "Original computer", available: true } });
+    const list = vi.fn<PartnerHomeApi["list"]>().mockResolvedValue(home);
+    const homeApi: PartnerHomeApi = { ownerKey: "original-owner", list, inspect: vi.fn(), move: vi.fn(), status: vi.fn(), retry: vi.fn() };
+    const f = await fixture(homeApi, [report]);
+    await expand("Outputs");
+    vi.mocked(f.api.glance).mockRejectedValueOnce(new Error("task access revoked"));
+    await act(async () => button("Original review").click());
+    expect(document.body.textContent).not.toContain("Original review");
+    expect(document.body.textContent).toContain("Original computer");
+    expect(document.body.textContent).toContain("result.pdf");
+    list.mockRejectedValueOnce(new Error("computer access revoked"));
+    vi.mocked(f.api.outputs).mockRejectedValueOnce(new Error("file access revoked"));
+    await act(async () => button("Refresh").click());
+    expect(document.body.textContent).toContain("Original review");
+    expect(document.body.textContent).not.toContain("Original computer");
+    expect(document.body.textContent).not.toContain("Change main computer");
+    expect(document.body.textContent).not.toContain("result.pdf");
+    expect(document.body.textContent).toContain("Computers could not refresh");
+    await act(async () => button("Refresh").click());
+    expect(document.body.textContent).toContain("Original computer");
+    expect(document.body.textContent).toContain("result.pdf");
+    vi.mocked(f.api.outputs).mockRejectedValueOnce(new Error("file access revoked"));
+    await act(async () => button("result.pdf · Report").click());
+    expect(document.body.textContent).not.toContain("result.pdf");
+    expect(f.openTask).not.toHaveBeenCalled();
+    expect(f.homeSettings).not.toHaveBeenCalled();
+  });
+
   it("shows the actual home computer and opens the original switch sheet only after native dismissal", async () => {
     const homeApi = { ownerKey: "original-owner", list: vi.fn(async () => create(ListPartnerHomeTargetsResponseSchema, {
       home: { deviceId: "desktop", deviceName: "Actual desktop", available: true }, targets: [{ deviceName: "Another computer", available: true }] })) } as unknown as PartnerHomeApi;

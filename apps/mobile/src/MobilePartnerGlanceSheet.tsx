@@ -81,10 +81,11 @@ function GlancePage({ api, homeApi, partnerId, name, visible, snapshot, workspac
     void read();
     const timer = setInterval(read, 30_000);
     void api.outputs(partnerId, abort.signal).then(value => { if (active && !abort.signal.aborted) { setOutputs(value); setOutputFailed(false); } })
-      .catch(() => { if (active && !abort.signal.aborted) setOutputFailed(true); });
+      .catch(() => { if (active && !abort.signal.aborted) { setOutputs([]); setOutputFailed(true); } });
     return () => { active = false; clearInterval(timer); abort.abort(); flights.current.delete(abort); };
   }, [visible, foreground, api, partnerId, refresh]);
   useEffect(() => {
+    setHome(undefined); setHomeFailed(false);
     if (!visible || !homeApi || !foreground) return;
     const abort = new AbortController(); flights.current.add(abort);
     void homeApi.list(partnerId, abort.signal).then(value => { if (!value.home) throw new Error("The home computer is unavailable."); if (!abort.signal.aborted) { setHome(value); setHomeFailed(false); } })
@@ -180,13 +181,15 @@ function GlancePage({ api, homeApi, partnerId, name, visible, snapshot, workspac
       return;
     }
     setChannel(undefined);
-    return openVerifiedTask(signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => setFailed(true));
+    return openVerifiedTask(signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => {
+      setPage(undefined); setFailed(true);
+    });
   };
   const files = partnerGlanceFiles(outputs);
   const openOutput = (source: PartnerTaskOutput, path: string) => openVerifiedTask(async signal => {
     confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
     return source.sessionId;
-  }, () => setOutputFailed(true));
+  }, () => { setOutputs([]); setOutputFailed(true); });
   const store = preferenceOwner ? preferences : temporaryPreferences;
   const sectionProps = { preferences: store, owner: preferenceOwner ?? api.ownerKey, colors, locale,
     active: visible && foreground, onCollapse: () => { taskFlight.current?.abort(); setChannel(undefined); } };
@@ -231,7 +234,7 @@ function GlancePage({ api, homeApi, partnerId, name, visible, snapshot, workspac
               const key = loc.case === "peer" ? `peer:${loc.value.targetDeviceId}` : "serviceNode";
               return <View key={key}><Text style={{ color: colors.ink }}>{target.deviceName}</Text><Text style={{ color: colors.muted }}>{target.available ? m.online : m.offline}</Text></View>;
             })}
-          </View> : <Text style={{ color: colors.muted }}>{homeApi ? m.loading : m.here}</Text>}
+          </View> : !homeFailed && <Text style={{ color: colors.muted }}>{homeApi ? m.loading : m.here}</Text>}
           {homeFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.computersFailed}</Text>}{homeFailed && action(m.refresh, () => setRefresh(value => value + 1))}
           {home?.home?.available && action(partnerHomeMessages(locale).change, () => afterClose(() => current.current.onHomeSettings()))}
           {failed && <View><Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.failed}</Text>{action(m.refresh, () => setRefresh(value => value + 1))}</View>}

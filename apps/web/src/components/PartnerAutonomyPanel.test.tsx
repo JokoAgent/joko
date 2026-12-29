@@ -85,6 +85,35 @@ describe("Partner glance", () => {
     expect(details.open).toBe(false);
   });
 
+  it("drops private outputs on suspension or denial and retries only through the original glance", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const files = create(ListPartnerTaskOutputsResponseSchema, { outputs: [{
+      sourceId: "file", sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sourceRevision: { value: 1n },
+      sessionId: "child", execution: 1n, sessionGeneration: 7n, completedAt: { seconds: 123n }, runIds: ["run"],
+      readiness: PartnerTaskOutputReadiness.READY, files: [{ path: "private.pdf" }]
+    }] }).outputs;
+    const outputs = vi.fn<PartnerAutonomyApi["outputs"]>().mockResolvedValue(files);
+    const glance = vi.fn(async () => create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n } }));
+    const api: PartnerAutonomyApi = { readChannel: vi.fn(), pinChannel: vi.fn(), ownerKey: "original", outputs, glance };
+    const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" t={key => key} onOpenTask={vi.fn()} />));
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    expect(host.textContent).toContain("private.pdf");
+    await act(async () => { hidden.mockReturnValue(true); document.dispatchEvent(new Event("visibilitychange")); });
+    expect(host.textContent).not.toContain("private.pdf");
+    await act(async () => { hidden.mockReturnValue(false); document.dispatchEvent(new Event("visibilitychange")); });
+    expect(host.textContent).toContain("private.pdf");
+    outputs.mockRejectedValueOnce(new Error("revoked"));
+    const click = (name: string) => act(async () => [...host.querySelectorAll("button")].find(button => button.textContent?.includes(name))!.click());
+    await click("private.pdf");
+    expect(host.textContent).not.toContain("private.pdf");
+    expect(openOutputFile).not.toHaveBeenCalled();
+    await click("Refresh");
+    expect(host.textContent).toContain("private.pdf");
+    expect(outputs).toHaveBeenLastCalledWith("partner", expect.anything());
+  });
+
   it("retires a pending file when a task is selected and rejects a replaced Partner revision", async () => {
     const files = create(ListPartnerTaskOutputsResponseSchema, { outputs: [{
       sourceId: "file", sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sourceRevision: { value: 1n },
@@ -113,6 +142,7 @@ describe("Partner glance", () => {
     expect(openOutputFile).not.toHaveBeenCalled();
     expect(details.open).toBe(true);
     expect(host.querySelector("[role=alert]")).toBeTruthy();
+    expect(host.textContent).not.toContain("Review");
   });
 
   it("reads every task page from one owner and rejects a replaced or overlapping page", async () => {

@@ -4,27 +4,44 @@ import { confirmPartnerGlanceFile, partnerGlanceFiles, partnerAutonomyMessages, 
 import { usePartnerConversation } from "./PartnerConversation.js";
 import { Button } from "./ui.js";
 
-export function PartnerGlanceContents({ api, partnerId, locale, enabled, close, openVerified }: { readonly api: PartnerAutonomyApi;
-  readonly partnerId: string; readonly locale?: string; readonly enabled: boolean; readonly close: () => void;
+// Each foreground visit owns its own request. A late read from the previous visit must never repopulate the panel.
+function watchGlance(owner: Document, clear: () => void, read: (signal: AbortSignal) => void) {
+  let request: AbortController | undefined;
+  const refresh = () => {
+    request?.abort();
+    clear();
+    if (owner.hidden) return;
+    request = new AbortController();
+    read(request.signal);
+  };
+  refresh();
+  owner.addEventListener("visibilitychange", refresh);
+  return () => { request?.abort(); owner.removeEventListener("visibilitychange", refresh); };
+}
+
+export function PartnerGlanceContents({ api, partnerId, locale, owner, close, openVerified }: { readonly api: PartnerAutonomyApi;
+  readonly partnerId: string; readonly locale?: string; readonly owner: Document; readonly close: () => void;
   readonly openVerified: (verify: (signal: AbortSignal) => Promise<() => void>, onFailure: () => void) => Promise<void> }): JSX.Element {
   const m = partnerAutonomyMessages(locale), conversation = usePartnerConversation();
   const [all, setAll] = useState(false);
   const [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]), [outputFailed, setOutputFailed] = useState(false), [outputRefresh, setOutputRefresh] = useState(0);
-  useEffect(() => {
+  useEffect(() => watchGlance(owner, () => {
     setOutputs([]); setOutputFailed(false); setAll(false);
-    if (!enabled) return;
-    const abort = new AbortController();
-    void api.outputs(partnerId, abort.signal).then(value => { if (!abort.signal.aborted) { setOutputs(value); setOutputFailed(false); } })
-      .catch(() => { if (!abort.signal.aborted) setOutputFailed(true); });
-    return () => abort.abort();
-  }, [api, partnerId, enabled, outputRefresh]);
+  }, signal => {
+    void api.outputs(partnerId, signal).then(value => { if (!signal.aborted) setOutputs(value); })
+      .catch(() => { if (!signal.aborted) setOutputFailed(true); });
+  }), [owner, api, partnerId, outputRefresh]);
   const openOutput = (source: PartnerTaskOutput, path: string) => openVerified(async signal => {
-    confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
+    const current = await api.outputs(partnerId, signal).catch(error => {
+      if (!signal.aborted) setOutputs([]);
+      throw error;
+    });
+    confirmPartnerGlanceFile(current, source, path);
     return () => conversation?.openOutputFile?.(source.sessionId, path);
   }, () => setOutputFailed(true));
   const files = partnerGlanceFiles(outputs);
   return <>
-    {conversation?.homeApi && conversation.openHomeSettings ? <PartnerGlanceComputers key={`${conversation.homeApi.ownerKey}:${partnerId}`} api={conversation.homeApi} partnerId={partnerId} locale={locale} enabled={enabled}
+    {conversation?.homeApi && conversation.openHomeSettings ? <PartnerGlanceComputers key={`${conversation.homeApi.ownerKey}:${partnerId}`} api={conversation.homeApi} partnerId={partnerId} locale={locale} owner={owner}
       onSelect={destination => { close(); conversation.openHomeSettings?.(destination); }} /> : <section><h3>{m.computers}</h3><span>{conversation?.homeLabel || m.here}</span></section>}
     {(files.length > 0 || outputFailed) && <section><h3>{m.outputs}</h3>{outputFailed && <Button onClick={() => setOutputRefresh(value => value + 1)}>{m.failed} {m.refresh}</Button>}
       <ul>{(all ? files : files.slice(0, 3)).map(({ output, file }) => <li key={JSON.stringify([output.sourceKind, output.sourceId, file.path])}>
@@ -35,17 +52,17 @@ export function PartnerGlanceContents({ api, partnerId, locale, enabled, close, 
 }
 
 /** Reads only the existing residence catalog; choosing a row opens its ordinary confirmation. */
-export function PartnerGlanceComputers({ api, partnerId, locale, enabled, onSelect }: { readonly api: PartnerHomeApi; readonly partnerId: string; readonly locale?: string;
-  readonly enabled: boolean; readonly onSelect: (destination: PartnerHomeDestination) => void }): JSX.Element {
+export function PartnerGlanceComputers({ api, partnerId, locale, owner, onSelect }: { readonly api: PartnerHomeApi; readonly partnerId: string; readonly locale?: string;
+  readonly owner: Document; readonly onSelect: (destination: PartnerHomeDestination) => void }): JSX.Element {
   const m = partnerAutonomyMessages(locale), [catalog, setCatalog] = useState<ListPartnerHomeTargetsResponse>(), [failed, setFailed] = useState(false), [offline, setOffline] = useState(false), [refresh, setRefresh] = useState(0);
-  useEffect(() => {
-    if (!enabled) return; const scope = new AbortController(); let reading = false;
-    const read = async () => { if (reading || scope.signal.aborted || document.hidden) return; reading = true;
-      try { const value = await api.list(partnerId, scope.signal); if (!value.home) throw new Error("The home computer is unavailable."); if (!scope.signal.aborted) { setCatalog(value); setFailed(false); } }
-      catch { if (!scope.signal.aborted) setFailed(true); } finally { reading = false; } };
-    void read(); document.addEventListener("visibilitychange", read);
-    return () => { scope.abort(); document.removeEventListener("visibilitychange", read); };
-  }, [api, partnerId, enabled, refresh]);
+  useEffect(() => watchGlance(owner, () => {
+    setCatalog(undefined); setFailed(false); setOffline(false);
+  }, signal => {
+    void api.list(partnerId, signal).then(value => {
+      if (!value.home) throw new Error("The home computer is unavailable.");
+      if (!signal.aborted) setCatalog(value);
+    }).catch(() => { if (!signal.aborted) setFailed(true); });
+  }), [owner, api, partnerId, refresh]);
   const others = catalog?.targets.filter(target => target.destination?.location.case === "serviceNode" ? !catalog.home?.serviceNode
     : target.destination?.location.case === "peer" && target.destination.location.value.targetDeviceId !== catalog.home?.deviceId) ?? [];
   const disconnected = others.filter(target => !target.available);
