@@ -9233,11 +9233,20 @@ export class SessionHost {
     const readings = this.getSessionRuntimeUsage(sessionId);
     const observed = await this.refreshNativeStateObservation(sessionId, active);
     assertCurrent();
+    // ACP resolves "default" to a concrete option when the engine opens
+    // the session. Only the original binding's negotiated catalog can attest it.
+    const nativeAcp = backend.adapterKind === ACP_ENGINE_KIND && target.providerId === current.providerId;
+    const resolvedDefault = nativeAcp && current.modelId === "default"
+      && this.sessionModelOptions(stored)?.some(model => model.providerId === current.providerId && model.modelId === observed.modelId);
     if (observed.binding.opaqueRef !== stored.descriptor.binding.opaqueRef
       || observed.binding.nativeSessionId !== stored.descriptor.binding.nativeSessionId
-      || observed.providerId !== current.providerId || observed.modelId !== current.modelId) {
+      || observed.providerId !== current.providerId || (observed.modelId !== current.modelId && !resolvedDefault)) {
       throw new SessionRuntimeControlError("CONFLICT", "The active model changed while verifying the context window.");
     }
+    // In-session ACP selections use session/set_config_option. Its usage
+    // update describes the current conversation, not a target model limit.
+    // A pending handoff still needs a verified destination window.
+    if (nativeAcp && !injection) return;
     const positive = (value: number | undefined) => value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
     const tokens = positive(observed.usage?.contextTokens) ?? positive(readings.live?.contextTokens)
       ?? positive(readings.closed?.contextTokens) ?? 0;

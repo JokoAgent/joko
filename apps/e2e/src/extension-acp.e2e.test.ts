@@ -371,6 +371,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     for (const model of ["beta", "alpha"]) {
       const operation = await switchModel(sessionId, model);
       expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(store.getSession(sessionId).descriptor.modelId).toBe(model);
     }
     const send = async (input: string) => {
       const { session } = await clients.session.getSession({ sessionId });
@@ -640,6 +642,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
 
       const selected = await switchModel(sessionId, "beta");
       expect(selected.state, selected.error?.message).toBe(OperationState.SUCCEEDED);
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
       const price = await clients.backend.setModelPriceOverride({ backendId, providerId: backendId, modelId: "beta", desired: {
         currency: ModelPriceCurrency.CNY, inputCostMicrosPerMillion: 2_000_000n, outputCostMicrosPerMillion: 6_000_000n,
         cacheReadCostMicrosPerMillion: 1_000_000n, cacheWriteCostMicrosPerMillion: 3_000_000n
