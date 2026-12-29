@@ -17,6 +17,7 @@ import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
 import { FILE_DELIVERY_PROVIDER_ID } from "./file-delivery.js";
 import { BROWSER_BRIDGE_PROVIDER_ID } from "./browser-tool-bridge.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
+import { ACP_SESSION_CATALOG_KEY, acpSessionCatalog, savedAcpSessionCatalog } from "./acp-session-catalog.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
 import { PairedCodexQueue, type PairedCodexRoute, type ProviderReconnectProgress } from "./paired-codex-queue.js";
 import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
@@ -11763,7 +11764,19 @@ export class SessionHost {
         }
         const owner = { binding, resumption: active.resumption };
         assertAuthority?.(owner);
-        const result = await active.adapter.compact(instructions, lease.context);
+        const compactLease = lease;
+        const saved = active.adapter instanceof ExtensionAcpAdapter ? this.getSessionRuntimeUsage(sessionId).durable : undefined;
+        const result = active.adapter instanceof ExtensionAcpAdapter
+          ? await active.adapter.compact(instructions, lease.context, {
+              // Only this binding's measured current reading is admissible on a cold resume.
+              // Billed request usage and historical peak estimates have different owners.
+              reading: saved?.nativeAccounting?.sourceId === binding.opaqueRef ? saved : undefined,
+              assertCurrent: () => {
+                this.assertActiveBackendSideEffectLease(compactLease);
+                assertAuthority?.(owner);
+              }
+            })
+          : await active.adapter.compact(instructions, lease.context);
         this.assertActiveBackendSideEffectLease(lease);
         if (result === "compacted") {
           // compact() acknowledges the native persistence boundary. Project it
@@ -21479,17 +21492,17 @@ export class SessionHost {
     await receipt.emit(payload, metadata);
   }
 
-  recordAcpSessionModels(backendId: string, sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]): void {
+  recordAcpSessionCatalog(backendId: string, sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[], manual: boolean): void {
     const stored = this.#store.findSession(sessionId);
     if (!stored || stored.descriptor.backendId !== backendId || !sameNativeBinding(stored.descriptor.binding, binding)
       || stored.descriptor.deletedAt !== undefined) return;
-    const key = "plugin-acp.session-models.v1";
-    const value = { binding: nativeBindingFingerprint(binding.opaqueRef), models };
+    const key = ACP_SESSION_CATALOG_KEY;
+    const value = acpSessionCatalog(binding, models, manual);
     if (JSON.stringify(this.#store.findSetting("session", sessionId, key)?.value) === JSON.stringify(value)) return;
     this.#store.transaction(store => {
       store.setSetting("session", sessionId, key, value);
       store.appendEvent({ backendId, targetId: stored.descriptor.targetId, sessionId, generation: binding.generation,
-        traceId: "acp-session-model-catalog", payload: { type: "session_changed" } });
+        traceId: "acp-session-catalog", payload: { type: "session_changed" } });
     });
   }
 
@@ -21498,8 +21511,7 @@ export class SessionHost {
     const backend = this.#store.getBackend(session.backendId).descriptor;
     if (backend.adapterKind !== ACP_ENGINE_KIND) return undefined;
     if (backend.health === "unavailable") return [];
-    const saved = this.#store.findSetting<{ binding: string; models: readonly ProviderModel[] }>("session", session.id, "plugin-acp.session-models.v1")?.value;
-    return saved?.binding === nativeBindingFingerprint(session.binding.opaqueRef) ? saved.models : [];
+    return savedAcpSessionCatalog(this.#store, stored)?.models ?? [];
   }
 
   sharedTaskModelOptions(stored: StoredSession): readonly ProviderModel[] {
@@ -25021,7 +25033,8 @@ export class SessionHost {
       const binding = this.#store.findSession(sessionId)?.descriptor.binding;
       if (binding !== undefined) {
         const models = active.adapter.sessionModels(sessionId, binding);
-        if (models !== undefined) this.recordAcpSessionModels(active.adapter.id, sessionId, binding, models);
+        if (models !== undefined) this.recordAcpSessionCatalog(active.adapter.id, sessionId, binding, models,
+          active.adapter.manualCompactionOffered(sessionId, binding));
       }
     }
   }

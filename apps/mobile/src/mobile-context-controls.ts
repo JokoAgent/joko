@@ -133,7 +133,7 @@ export function resolveMobileContextControls(
   const usageCapability = typedContextCapability(backend, capabilityNames.contextUsage);
   const compactCapability = typedContextCapability(backend, capabilityNames.contextCompact);
   const usageSupported = usageCapability?.reportsBoundary === true;
-  const compactSupported = compactCapability?.manual === true;
+  const compactSupported = compactCapability?.manual === true && session.contextState?.manualCompaction !== false;
   if (!usageSupported && !compactSupported) return undefined;
 
   const normalizedUsage = usageSupported ? normalizeContextUsage(session.context) : undefined;
@@ -204,6 +204,7 @@ export function resolveMobileContextControls(
     backend.capabilities?.revision?.value.toString(10) ?? "",
     ...contextAuthority,
     session.contextState?.compacting ?? null,
+    session.contextState?.manualCompaction ?? null,
     session.contextState?.autoCompaction ?? null,
     compaction?.compactionId ?? "",
     compaction?.tokensBefore.toString(10) ?? "",
@@ -396,6 +397,7 @@ function sameBackendAuthority(left: BackendDescriptor, right: BackendDescriptor)
 
 function sameSessionAuthority(left: Session, right: Session): boolean {
   return left.sessionId === right.sessionId
+    && left.contextState?.manualCompaction === right.contextState?.manualCompaction
     && left.backendId === right.backendId
     && left.targetId === right.targetId
     && validPositive(left.version?.revision?.value)

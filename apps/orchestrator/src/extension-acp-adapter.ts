@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { isAcpMediaFailure } from "@joko/contracts";
 import { AcpChildRuns } from "./acp-child-runs.js";
+import {
+  ACP_COMPACT_TIMEOUT_MS, AcpCompactOffer, AcpManualCompaction, acpContextReading, compactOffered, type AcpCompactControl
+} from "./extension-acp-compaction.js";
 import { attachmentName, prepareAcpResources, type ResolveAcpFile } from "./extension-acp-input.js";
 import { sniffImageMime } from "./image-input-mime.js";
 import { toolTranscript } from "./tool-transcript.js";
@@ -133,7 +136,7 @@ export interface ExtensionAcpAdapterOptions {
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly resolveFile?: ResolveAcpFile;
   readonly catalogChanged: (observed: unknown) => void;
-  readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]) => void;
+  readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[], manualCompaction: boolean) => void;
   readonly emitBackground: (sessionId: string, binding: NativeSessionBinding, payload: AcpBackgroundEvent, attemptId?: string) => Promise<void>;
 }
 
@@ -189,6 +192,10 @@ interface AcpLiveSession {
   readonly defaultIsManual: boolean;
   readonly owner: ExtensionAcpProcess;
   readonly drainNotifications: () => Promise<void>;
+  readonly compactOffer: AcpCompactOffer;
+  hasHistory: boolean;
+  compaction?: AcpManualCompaction;
+  refreshBriefing?: boolean;
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
   readonly skillsRoot: string;
@@ -303,6 +310,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             && this.options.hosted?.hostToolsOnly === undefined)
           || ((key === "session.resume" || key === "session.detach") && state.resume)
           || (key === "turn.steer" && state.steering)
+          || key === "context.usage" || (key === "context.compact" && !this.options.hosted)
           || imageInput
           || (key === "input.file" && !this.options.hosted && this.options.resolveFile !== undefined)
           || (key === "model.switch" && (state.model || models.size > 0))
@@ -427,7 +435,143 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   override async setPermissionMode(mode: PermissionMode, context: AdapterContext): Promise<void> {
-    await this.applyPermissionMode(this.exactSession(context), mode);
+    const session = this.exactSession(context);
+    if (session.compaction) throw acpError("ACP_TASK_BUSY", "The engine is compacting context.");
+    await this.applyPermissionMode(session, mode);
+  }
+
+  private async resolveBriefing(context: AdapterContext, localMemory: boolean): Promise<string | undefined> {
+    return (await this.options.resolveSessionSystemPrompt?.(context, context.signal))?.trim() || (localMemory && !this.options.hosted
+      ? [context.ordinaryMemoryPrompt?.trim(), context.appendSystemPrompt?.trim()].filter(Boolean).join("\n\n") || undefined : undefined);
+  }
+
+  override async compact(instructions: string | undefined, context: AdapterContext, control?: AcpCompactControl): Promise<"noop" | "compacted"> {
+    if (this.options.hosted || context.hostedExecution || context.runtimePolicy) return this.unsupported("context.compact");
+    const session = this.exactSession(context);
+    await session.compactOffer.wait(context.signal);
+    await session.drainNotifications();
+    const { owner, binding } = session;
+    const assertLive = () => {
+      context.signal.throwIfAborted();
+      if (this.exactSession(context) !== session || !owner.transport.running) {
+        throw acpError("ACP_SESSION_UNAVAILABLE", "The original session is no longer available.");
+      }
+    };
+    assertLive();
+    if (!session.compactOffer.available) return this.unsupported("context.compact");
+    if (instructions?.trim()) return this.unsupported("context.compact.custom_instructions");
+    if (session.preparingPrompt || this.busy(session)) throw acpError("ACP_TASK_BUSY", "The engine still owns active work.");
+    if (!session.hasHistory) return "noop";
+    control?.assertCurrent();
+    const selected = config(session, "model");
+    const model = selected?.value;
+    const operation = new AcpManualCompaction(session.usage, control?.reading);
+    const compactionId = "acp.compaction:" + randomUUID();
+    const boundary = { type: "compaction", reason: "manual", automatic: false, compactionId, nativeHistory: {},
+      ...(operation.before !== undefined && { tokensBefore: operation.before }) } as const;
+    const assertDispatch = () => {
+      assertLive();
+      control?.assertCurrent();
+      if (!session.compactOffer.available || session.compaction !== operation || session.turn || session.preparingPrompt
+        || this.backgroundBusy(session) || config(session, "model")?.value !== model || session.modeUnconfirmed) {
+        throw acpError("ACP_COMPACTION_UNAVAILABLE", "The engine can no longer compact this session.");
+      }
+      owner.account?.assertDispatchable(model);
+    };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let stop: ReturnType<typeof setTimeout> | undefined;
+    let dispatchedModel: DispatchedModel | undefined;
+    let finishModel: (() => UsageSnapshot | undefined) | undefined;
+    let cancelled = false;
+    let started = false;
+    session.compaction = operation;
+    try {
+      await owner.account?.startPrompt(model, context.signal);
+      assertDispatch();
+      await context.emit({ ...boundary, state: "started" });
+      started = true;
+      const response = record(await owner.transport.request("session/prompt", {
+        sessionId: binding.nativeSessionId!, prompt: [{ type: "text", text: "/compact" }]
+      }, {
+        signal: context.signal, mutation: true, timeoutMs: null, beforeDispatch: assertDispatch,
+        onDispatch: () => {
+          if (owner.modelRelay) {
+            if (!control || context.target.remoteWorkspace || !context.target.trusted) {
+              throw acpError("ACP_COMPACTION_UNAVAILABLE", "The original local model permission is required.");
+            }
+            finishModel = owner.modelRelay.begin(context.signal, () => {
+              assertLive();
+              control.assertCurrent();
+              owner.account?.assertDispatchable(model);
+              if (session.compaction !== operation || !operation.dispatched || operation.timedOut || operation.responded) {
+                throw acpError("ACP_COMPACTION_UNAVAILABLE", "The compaction request has ended.");
+              }
+            });
+          }
+          dispatchedModel = dispatchedSelection(selected);
+          operation.dispatched = true;
+          timeout = setTimeout(() => {
+            if (session.compaction !== operation || operation.responded) return;
+            operation.timedOut = true;
+            const retire = () => {
+              if (session.compaction === operation && !operation.responded) void this.stop(session.id, session, true).catch(() => undefined);
+            };
+            stop = setTimeout(retire, STOP_GRACE_MS);
+            stop.unref?.();
+            void owner.transport.notify("session/cancel", { sessionId: binding.nativeSessionId! }).catch(retire);
+          }, ACP_COMPACT_TIMEOUT_MS);
+          timeout.unref?.();
+        },
+        onResponseObserved: () => { operation.responded = true; }
+      }));
+      operation.responded = true;
+      await session.drainNotifications();
+      assertLive();
+      const usage = finishModel?.() ?? promptUsage(response?.["usage"], compactionId, undefined, dispatchedModel);
+      finishModel = undefined;
+      if (usage) await context.emit({ type: "usage", usage });
+      cancelled = response?.["stopReason"] === "cancelled";
+      if (operation.timedOut || response?.["stopReason"] !== "end_turn") {
+        throw acpError("ACP_COMPACTION_FAILED", "The engine did not finish compacting context.", true);
+      }
+      assertLive();
+      const after = operation.after;
+      const size = operation.reported?.size ?? operation.window;
+      const current = after ?? operation.before;
+      if (current !== undefined && size !== undefined) session.usage = contextReading(binding, current, size);
+      session.peakContextTokens = after ?? 0;
+      session.watermarkWindow = size ?? 0;
+      session.autoCompactBaseline = 0;
+      session.latestCompactedContext = after ?? 0;
+      session.refreshBriefing = true;
+      await context.emit({ ...boundary, state: "completed", ...(after !== undefined && { tokensAfter: after }) });
+      return "compacted";
+    } catch (error) {
+      const billed = finishModel?.();
+      finishModel = undefined;
+      // Transport loss does not prove that the engine stopped compacting. A
+      // following queued prompt must not race an unconfirmed native request.
+      if (operation.dispatched && !operation.responded && !(error instanceof RpcRemoteFault)) {
+        await this.stop(session.id, session, true).catch(() => undefined);
+      }
+      if (started) {
+        try { if (billed) await context.emit({ type: "usage", usage: billed }); }
+        finally { await context.emit({ ...boundary, state: cancelled && !operation.timedOut ? "aborted" : "failed" }); }
+      }
+      if (operation.timedOut) throw acpError("ACP_COMPACTION_TIMEOUT", "The engine did not finish compacting in time.", true);
+      if (error instanceof RpcRemoteFault && error.acpAccountFailure && !session.closing && session.compaction === operation) {
+        owner.account?.cool(error.acpAccountFailure, error.acpLimitedModel ?? model);
+        throw acpAccountError(error.acpAccountFailure, model, error.acpLimitedModel, operation.dispatched);
+      }
+      if (error instanceof JokoError || !operation.dispatched) throw error;
+      throw acpError("ACP_COMPACTION_FAILED", "The engine did not finish compacting context.", true);
+    } finally {
+      clearTimeout(timeout);
+      clearTimeout(stop);
+      finishModel?.();
+      session.compaction = undefined;
+      owner.account?.idle();
+    }
   }
 
   async send(input: PromptInput, context: AdapterContext): Promise<void> {
@@ -437,7 +581,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await this.sendSteer(session, input, context);
       return;
     }
-    if (session.turn !== undefined || (input.disposition !== "prompt" && input.disposition !== "follow_up")) {
+    if (session.turn !== undefined || session.compaction || (input.disposition !== "prompt" && input.disposition !== "follow_up")) {
       throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     }
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
@@ -469,7 +613,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private busy(session: AcpLiveSession): boolean {
-    return !!(session.turn || session.waitingForInteractionAnswer || session.tools.size
+    return !!(session.turn || session.compaction || this.backgroundBusy(session));
+  }
+
+  private backgroundBusy(session: AcpLiveSession): boolean {
+    return !!(session.waitingForInteractionAnswer || session.tools.size
       || session.backgroundReply || session.children?.hasRunningChild
       || (session.lastBackgroundAt && Date.now() - session.lastBackgroundAt <= 30_000));
   }
@@ -613,7 +761,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
     const { prompt, assertResources } = await this.promptContent(session, input, context, skills);
     assertSending();
-    if (session.needsSkillBriefing && !this.options.hosted?.hostToolsOnly) {
+    if ((session.needsSkillBriefing || session.refreshBriefing) && !this.options.hosted?.hostToolsOnly) {
       const skillBriefing = formatAcpSkillBriefing(skills);
       if (skillBriefing !== undefined) prompt.unshift({ type: "text", text: skillBriefing });
     }
@@ -621,8 +769,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       prompt.unshift({ type: "text", text: hostedExecutionEnvironmentNote(this.options.hosted.execution) +
         "\nUse the joko_source_exec MCP server for all project file and shell operations." });
     }
-    if (session.pendingFallbackSystemPrompt && !this.options.hosted?.hostToolsOnly) {
-      prompt.unshift({ type: "text", text: session.pendingFallbackSystemPrompt });
+    const systemPrompt = session.refreshBriefing
+      ? await this.resolveBriefing(context, !context.privateMemoryDisabled && !!this.options.contextSnapshots
+        && this.options.allowContextSnapshot?.(context) !== false)
+      : session.pendingFallbackSystemPrompt;
+    if (systemPrompt && !this.options.hosted?.hostToolsOnly) {
+      prompt.unshift({ type: "text", text: systemPrompt });
     }
     await this.flushBackgroundReply(session, "end");
     assertSending();
@@ -680,17 +832,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           // Transport may recheck admission more than once. Open one model
           // lease at the final write boundary, before marking native dispatch.
           beginModel();
-          const selection = config(session, "model");
-          const modelId = selection?.value;
-          if (modelId !== undefined && modelId !== DEFAULT_MODEL && !/[\u0000-\u0020\u007f]/u.test(modelId)) {
-            const referencePrice = selection?.choices.find(choice => choice.value === modelId)?.referencePrice;
-            dispatchedModel = { modelId, requestedAt: Date.now(), ...(referencePrice && { referencePrice }) };
-          }
+          dispatchedModel = dispatchedSelection(config(session, "model"));
           context.onNativeTurnDispatch?.();
           session.legacyDispatched?.();
           session.legacyDispatched = undefined;
           session.needsWorkspaceNote = false;
           session.needsSkillBriefing = false;
+          session.hasHistory = true;
+          session.refreshBriefing = false;
           session.pendingFallbackSystemPrompt = undefined;
           turn.dispatched = true;
           resolve();
@@ -896,18 +1045,38 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       let engineExited = false;
       const transport = owner.transport;
       let delivered = Promise.resolve();
-      const projectionReceipts = new WeakMap<Notification, { resolve: () => void; promptOwner?: AcpTurn }>();
+      const openingOffers = new Map<string, boolean>();
+      const projectionReceipts = new WeakMap<Notification, { resolve: () => void; promptOwner?: AcpTurn; compact?: AcpManualCompaction }>();
       await transport.start({
         onNotificationObserved: notification => {
+          // Engines can announce commands before session/new or session/load
+          // returns. Keep only the offer, never replay prompt history as output.
+          const params = notification.method === "session/update" ? record(notification.params) : undefined;
+          const update = record(params?.["update"]);
+          if (update?.["sessionUpdate"] === "available_commands_update") {
+            const key = safeIdentifier(params?.["sessionId"]);
+            const offered = compactOffered(update["availableCommands"]);
+            if (key && offered !== undefined) {
+              if (!live) {
+                if (openingOffers.size < 64 || openingOffers.has(key)) openingOffers.set(key, offered);
+              } else if (key === live.binding.nativeSessionId && !live.closing && live.compactOffer.update(offered)
+                && this.sessions.get(id) === live) {
+                try { this.publishSessionCatalog(live); }
+                catch { void this.stop(id, live, true).catch(() => undefined); }
+              }
+            }
+          }
           // A queued idle or late snapshot must not attach to the next prompt.
           const turn = live?.turn;
           const promptOwner = turn?.dispatched && !turn.responseReceived ? turn : undefined;
-          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, { resolve, promptOwner }));
+          const operation = live?.compaction;
+          const compact = operation?.dispatched && !operation.responded ? operation : undefined;
+          const projected = new Promise<void>(resolve => projectionReceipts.set(notification, { resolve, promptOwner, compact }));
           delivered = delivered.then(() => projected);
         },
         onNotification: async notification => {
           const receipt = projectionReceipts.get(notification);
-          try { if (live !== undefined) await this.onUpdate(live, notification, receipt?.promptOwner); }
+          try { if (live !== undefined) await this.onUpdate(live, notification, receipt?.promptOwner, receipt?.compact); }
           finally { receipt?.resolve(); }
         },
         onRequest: request => this.onRequest(live, transport, request),
@@ -966,9 +1135,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       };
       // The service supplies local launch instructions. Hosted engines can
       // only receive the source workspace's already authorized projection.
-      const resolvedPrompt = hostToolsOnly ? undefined
-        : (await this.options.resolveSessionSystemPrompt?.(context, context.signal))?.trim() || (source && !this.options.hosted
-          ? [context.ordinaryMemoryPrompt?.trim(), context.appendSystemPrompt?.trim()].filter(Boolean).join("\n\n") || undefined : undefined);
+      const resolvedPrompt = hostToolsOnly ? undefined : await this.resolveBriefing(context, !!source);
       assertLaunch();
       let briefing: Promise<string | undefined> | undefined;
       const skillBriefing = () => briefing ??= this.discoverSkillsForRoot(context.target.workspaceRoot, context).then(formatAcpSkillBriefing);
@@ -1027,6 +1194,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const providerId = owner.account?.providerId ?? this.providerId;
       live = {
         id, owner, providerId, drainNotifications: () => delivered,
+        compactOffer: new AcpCompactOffer(openingOffers.get(bindingId)), hasHistory: nativeId !== undefined,
         ...(isAntigravityProviderId(providerId) && { backgroundReceipts: new AntigravityTaskReceipts() }),
         ...(needsBriefing && !supportsSystemPrompt ? { needsSkillBriefing: true,
           ...(this.options.hosted ? { needsWorkspaceNote: true } : {}),
@@ -1104,6 +1272,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private async stop(id: string, session: AcpLiveSession, force: boolean): Promise<void> {
     if (session.closing !== undefined) return session.closing;
+    session.compactOffer.update(false);
     const plan = Promise.resolve().then(async () => {
       const turn = session.turn;
       try {
@@ -1166,7 +1335,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private state(session: AcpLiveSession): NativeSessionState {
     return {
-      binding: session.binding, streaming: session.turn !== undefined, compacting: false, pendingMessages: 0,
+      binding: session.binding, streaming: session.turn !== undefined, compacting: !!session.compaction, pendingMessages: 0,
       providerId: session.providerId, modelId: config(session, "model")?.value ?? DEFAULT_MODEL,
       ...(config(session, "thought_level")?.value === undefined ? {} : { effort: config(session, "thought_level")!.value.toLowerCase() }),
       fastMode: false, permissionMode: session.permissionMode,
@@ -1227,8 +1396,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   private publish(session: AcpLiveSession): void {
     const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.steeringOffered,
       session.config, session.defaultIsManual, session.providerId, session.nativeDefaults);
-    const models = this.sessionModels(session.id, session.binding);
-    if (models !== undefined) this.options.sessionCatalogChanged(session.id, session.binding, models);
+    this.publishSessionCatalog(session);
     if (changed) this.options.catalogChanged({
       format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages, steering: session.steeringOffered, defaultIsManual: session.defaultIsManual,
       providerId: session.providerId, defaultEffort: this.models.find(model => model.defaultEffort)?.defaultEffort,
@@ -1266,9 +1434,21 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return previous !== JSON.stringify([this.models, this.capabilityState]);
   }
 
+  private publishSessionCatalog(session: AcpLiveSession): void {
+    const models = this.sessionModels(session.id, session.binding);
+    if (models !== undefined) this.options.sessionCatalogChanged(session.id, session.binding, models,
+      this.manualCompactionOffered(session.id, session.binding));
+  }
+
+  manualCompactionOffered(sessionId: string, binding: NativeSessionBinding): boolean {
+    const session = this.sessions.get(sessionId);
+    return !this.options.hosted && !!session && !session.closing && session.binding.generation === binding.generation
+      && session.binding.opaqueRef === binding.opaqueRef && session.binding.nativeSessionId === binding.nativeSessionId && session.compactOffer.available;
+  }
+
   private async configure(session: AcpLiveSession, category: string, value: string): Promise<void> {
     const option = config(session, category);
-    if (option === undefined || !option.choices.some(choice => choice.value === value) || session.turn !== undefined) {
+    if (option === undefined || !option.choices.some(choice => choice.value === value) || session.turn !== undefined || session.compaction) {
       throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not negotiate this setting.");
     }
     if (option.value === value && (category !== "mode" || !session.modeUnconfirmed)) return;
@@ -1428,7 +1608,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     });
   }
 
-  private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn): Promise<void> {
+  private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn, compact?: AcpManualCompaction): Promise<void> {
     const params = record(raw.params);
     if (session.closing !== undefined || raw.method !== "session/update" || params === undefined) return;
     const owner = safeIdentifier(params["sessionId"]);
@@ -1436,6 +1616,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const update = record(params["update"]);
     if (update === undefined) return;
     try { session.owner.assertCurrent(); } catch { return; }
+    if (compact && update["sessionUpdate"] !== "config_option_update") {
+      if (session.compaction === compact && owner === session.binding.nativeSessionId && update["sessionUpdate"] === "usage_update") {
+        const reading = acpContextReading(update);
+        if (reading) compact.reported = reading;
+      }
+      return;
+    }
     // A settled call belongs to this native session for its whole lifetime.
     // Ignore its replays before touching background activity or reply state.
     if (owner === session.binding.nativeSessionId && (update["sessionUpdate"] === "tool_call" || update["sessionUpdate"] === "tool_call_update")) {
@@ -1507,9 +1694,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       return;
     }
     if (kind === "usage_update") {
-      const used = update["used"], size = update["size"];
-      if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
-        typeof size !== "number" || !Number.isSafeInteger(size) || size < 1) return;
+      const reading = acpContextReading(update);
+      if (!reading) return;
+      const { used, size } = reading;
       session.usage = contextReading(session.binding, used, size);
       const meta = record(update["_meta"]);
       const explicitCompacted = meta?.["compacted"] === true || record(meta?.["joko"])?.["compacted"] === true;
@@ -1992,6 +2179,13 @@ function contextReading(binding: NativeSessionBinding, contextTokens: number, co
     inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, contextTokens, contextWindow,
     nativeAccounting: { sourceId: binding.opaqueRef, tokensComplete: false, costComplete: false, costEstimated: false }
   };
+}
+
+function dispatchedSelection(selection: ConfigOption | undefined): DispatchedModel | undefined {
+  const modelId = selection?.value;
+  if (modelId === undefined || modelId === DEFAULT_MODEL || /[\u0000-\u0020\u007f]/u.test(modelId)) return undefined;
+  const referencePrice = selection?.choices.find(choice => choice.value === modelId)?.referencePrice;
+  return { modelId, requestedAt: Date.now(), ...(referencePrice && { referencePrice }) };
 }
 
 function promptUsage(value: unknown, attemptId: string, context: UsageSnapshot | undefined,

@@ -1,4 +1,5 @@
 import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
+import { savedAcpSessionCatalog } from "./acp-session-catalog.js";
 import { randomUUID } from "node:crypto";
 import { acceptedInputTrace } from "./input-trace.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
@@ -206,11 +207,14 @@ export function sessionProjectionContext(
   });
   const autoCompaction = observedContextState?.autoCompaction ?? defaults?.autoCompaction;
   const autoRetry = observedContextState?.autoRetry ?? defaults?.autoRetry;
-  const contextState = observedContextState === undefined && autoCompaction === undefined && autoRetry === undefined
+  const manualCompaction = options.modelOptions === undefined ? undefined
+    : options.modelOptions.length > 0 && savedAcpSessionCatalog(store, session)?.manualCompaction === true;
+  const contextState = observedContextState === undefined && autoCompaction === undefined && autoRetry === undefined && manualCompaction === undefined
     ? undefined
     : {
         ...(observedContextState === undefined ? {} : { compacting: observedContextState.compacting }),
         ...(autoCompaction === undefined ? {} : { autoCompaction }),
+        ...(manualCompaction === undefined ? {} : { manualCompaction }),
         ...(autoRetry === undefined ? {} : { autoRetry })
       };
   const lastUserInputAt = store.findLatestVisibleUserMessageAt(session.descriptor.id);

@@ -207,7 +207,7 @@ export class ExtensionAcpEngines {
                 resolveFile: this.options.resolveFile,
                 emitBackground: (sessionId, binding, payload, attemptId) =>
                   this.options.host.recordAcpBackgroundEvent(id, generation, sessionId, binding, payload, attemptId),
-                sessionCatalogChanged: (sessionId, binding, models) => this.options.host.recordAcpSessionModels(id, sessionId, binding, models),
+                sessionCatalogChanged: (sessionId, binding, models, manual) => this.options.host.recordAcpSessionCatalog(id, sessionId, binding, models, manual),
                 catalogChanged: observed => {
                   const approval = slot.approval;
                   if (this.closed || approval === undefined || !current(approval)) return;

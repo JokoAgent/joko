@@ -711,7 +711,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       return { sessionId: session.id, value };
     });
   }, [session.id]);
-  const canCompact = !reviewReadOnly && !immutableRuntime && sessionCapabilitySupportsTarget(
+  const canCompact = !reviewReadOnly && !immutableRuntime && session.manualCompaction !== false && sessionCapabilitySupportsTarget(
     backend?.capabilities.get("context.compact"), controller.state.snapshot.targets.find((candidate) => candidate.id === session.targetId)
   );
   const canReportSessionUsage = backend?.capabilities.get("context.usage")?.supported === true;
@@ -1813,6 +1813,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     const freshTimeline = freshSnapshot.timelineBySession.get(sourceSessionId) ?? [];
     const stale = !compactGuardRef.current.isCurrent(sourceSessionId, pending.request.epoch)
       || freshSession?.generation !== pending.generation
+      || freshSession.manualCompaction === false
       || !sessionCapabilitySupportsTarget(freshBackend?.capabilities.get("context.compact"),
         freshSnapshot.targets.find((candidate) => candidate.id === freshSession.targetId))
       || freshSession.state === "running"
@@ -1840,6 +1841,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         if (
           !compactGuardRef.current.isCurrent(sourceSessionId, pending.request.epoch)
           || latest?.generation !== pending.generation
+          || latest.manualCompaction === false
           || !sessionCapabilitySupportsTarget(latestBackend?.capabilities.get("context.compact"),
             latestSnapshot.targets.find((candidate) => candidate.id === latest.targetId))
           || (!compactableContext && !alreadyPagedBoundary)

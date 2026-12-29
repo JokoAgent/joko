@@ -562,6 +562,9 @@ message SessionContextState {
   optional bool compacting = 1;
   optional bool auto_compaction = 2;
   optional bool auto_retry = 3;
+  // Narrows context.compact when the engine negotiates it per native session.
+  // A saved offer is for display only. Dispatch requires a current offer.
+  optional bool manual_compaction = 4;
 }
 
 message SessionAutomationOrigin {

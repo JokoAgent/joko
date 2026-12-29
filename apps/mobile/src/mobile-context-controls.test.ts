@@ -43,6 +43,18 @@ const identity = {
 };
 
 describe("mobile context controls", () => {
+  it("retires the confirmation when only this native session withdraws manual compaction", () => {
+    const active = snapshots({ manualCompaction: true });
+    const withdrawn = snapshots({ manualCompaction: false });
+    const before = resolveMobileContextControls(identity, active.owner, active.detail, "session");
+    const after = resolveMobileContextControls(identity, withdrawn.owner, withdrawn.detail, "session");
+    expect(before?.canCompact).toBe(true);
+    expect(after).toMatchObject({ usageSupported: true, canCompact: false, compactSupported: false });
+    expect(after?.authorityKey).not.toBe(before?.authorityKey);
+    expect(resolveMobileContextControls(identity, withdrawn.owner, active.detail, "session")).toBeUndefined();
+    expect(() => assertMobileContextCompact(after!)).toThrow();
+  });
+
   it("projects exact typed usage and manual compaction authority", () => {
     const { owner, detail } = snapshots();
     const controls = resolveMobileContextControls(identity, owner, detail, "session");
@@ -165,6 +177,7 @@ describe("mobile context controls", () => {
 function snapshots(input: {
   readonly context?: ContextUsage;
   readonly compacting?: boolean;
+  readonly manualCompaction?: boolean;
   readonly runState?: RunState;
   readonly reviewReadOnly?: boolean;
   readonly timeline?: readonly Event[];
@@ -179,7 +192,8 @@ function snapshots(input: {
     state: SessionState.IDLE,
     nativeBinding: { backendId: "backend", opaqueReference: "native", runtimeGeneration: 8n, runtimeAttached: true },
     ...(hasContext ? (input.context === undefined ? {} : { context: input.context }) : { context: usage() }),
-    ...(input.compacting === undefined ? {} : { contextState: { compacting: input.compacting } }),
+    ...(input.compacting === undefined && input.manualCompaction === undefined ? {}
+      : { contextState: { compacting: input.compacting, manualCompaction: input.manualCompaction } }),
     version: { revision: { value: 9n, etag: "session-r9" }, generation: 8n }
   });
   const typed = input.typedCapabilities !== false;

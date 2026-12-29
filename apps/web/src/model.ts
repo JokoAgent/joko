@@ -1733,6 +1733,7 @@ export interface SessionView {
   readonly context?: ContextView;
   /** Present when supplied by a fresh Pi observation or a typed lifecycle event. */
   readonly compacting?: boolean;
+  readonly manualCompaction?: boolean;
   readonly activeRunId?: string;
   /** Current Attempt identity from the same authenticated Run projection. */
   readonly activeAttemptId?: string;

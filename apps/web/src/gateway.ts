@@ -18648,6 +18648,7 @@ function mapSession(
     } }),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(session.historyRewindAllowed === undefined ? {} : { historyRewindAllowed: session.historyRewindAllowed }),
+    ...(contextState?.manualCompaction === undefined ? {} : { manualCompaction: contextState.manualCompaction }),
     ...(session.localAppToolPolicy === LocalAppToolPolicy.NATIVE
       ? { localAppToolPolicy: "native" as const }
       : session.localAppToolPolicy === LocalAppToolPolicy.CLIENT_ONLY

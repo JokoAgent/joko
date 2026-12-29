@@ -430,6 +430,7 @@ export interface SessionMappingContext {
   };
   readonly contextState?: {
     readonly compacting?: boolean;
+    readonly manualCompaction?: boolean;
     readonly autoCompaction?: boolean;
     readonly autoRetry?: boolean;
   };
@@ -827,6 +828,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
       ? undefined
       : message<contract.SessionContextState>("joko.v1.SessionContextState", {
           compacting: context.contextState.compacting,
+          manualCompaction: context.contextState.manualCompaction,
           autoCompaction: context.contextState.autoCompaction,
           autoRetry: context.contextState.autoRetry
         }),

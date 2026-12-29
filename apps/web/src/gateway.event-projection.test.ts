@@ -2373,6 +2373,17 @@ describe("incremental event projection", () => {
     });
   });
 
+  it("keeps a native manual compaction offer and its withdrawal local to the original session", () => {
+    const project = (manualCompaction: boolean) => mapSnapshot(create(SnapshotSchema, {
+      sessions: ["original", "unrelated"].map(sessionId => ({
+        sessionId, backendId: "engine", targetId: "target", location: serviceNodeLocation, state: SessionState.IDLE,
+        contextState: { manualCompaction: sessionId === "original" && manualCompaction }
+      }))
+    })).sessions.map(session => session.manualCompaction);
+    expect(project(true)).toEqual([true, false]);
+    expect(project(false)).toEqual([false, false]);
+  });
+
   it("projects compacting only from the Backend-neutral Session context state", () => {
     const project = (compacting: boolean | undefined) => mapSnapshot(create(SnapshotSchema, {
       sessions: [{

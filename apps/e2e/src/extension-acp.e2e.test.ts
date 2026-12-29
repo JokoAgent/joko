@@ -12,7 +12,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import {
-  abortRunMutation, archiveMutation, createManualScheduleMutation, createSessionMutation, modelMutation, queueRunIdFrom,
+  abortRunMutation, archiveMutation, compactMutation, createManualScheduleMutation, createSessionMutation, modelMutation, queueRunIdFrom,
   resolvePermissionMutation, runIdFrom, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation
 } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
@@ -24,7 +24,7 @@ import { exerciseMountedEngineAccounts } from "./extension-engine-account-window
 
 const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
   "inline media live", "inline media cold", "inline media superseded", "unreadable media", "engine preferences", "input resources",
-  "overflow once", "overflow twice", "overflow after tool", "overflow after write"] as const;
+  "overflow once", "overflow twice", "overflow after tool", "overflow after write", "cold manual compaction"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -128,7 +128,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const mediaRecovery = scenario.startsWith("inline media") || unreadable;
     const overflow = scenario.startsWith("overflow") ? scenario : "";
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const acceptsImages = ${acceptsImages}, overflow = ${JSON.stringify(overflow)};\n`
+      : `const acceptsImages = ${acceptsImages}, overflow = ${JSON.stringify(overflow)}, compact = ${scenario === "cold manual compaction"};\n`
         + `const mediaRecovery = ${mediaRecovery}, unreadable = ${unreadable}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
@@ -387,6 +387,32 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (scenario === "cold manual compaction") {
+      const read = async (id = sessionId) => (await clients.session.getSession({ sessionId: id })).session!;
+      expect((await read()).contextState?.manualCompaction).toBe(true);
+      const second = sessionIdFrom(await createTask());
+      expect((await read(second)).contextState?.manualCompaction).toBe(false);
+      expect((await terminalRun(await send("Use the large context"))).run?.state).toBe(RunState.SUCCEEDED);
+      await waitFor(read, value => value.context?.usedTokens === 120_000n, "the original engine reading");
+      await sessionHost.closeIfActive(sessionId);
+      expect((await read()).contextState?.manualCompaction).toBe(true);
+      const result = await submit(clients.operation, connectionId, compactMutation(sessionId, ""));
+      expect(result.state, result.error?.message).toBe(OperationState.SUCCEEDED);
+      expect(store.getSession(sessionId).descriptor.binding).toEqual({ ...binding, generation: binding.generation + 1 });
+      expect(await readFile(launches, "utf8")).toBe("new\nnew\nload\n");
+      expect((await read()).context).toMatchObject({ usedTokens: 30_000n, contextWindowTokens: 1_000_000n });
+      const events = store.listEvents({ sessionId, limit: 200 });
+      const boundaries = events.flatMap(event => event.payload.type === "compaction" && event.payload.state === "completed" ? [event.payload] : []);
+      expect(boundaries).toEqual([expect.objectContaining({ reason: "manual", automatic: false, tokensBefore: 120_000, tokensAfter: 30_000 })]);
+      expect(events.filter(event => event.payload.type === "usage" && event.payload.usage.totalTokens === 21)).toHaveLength(1);
+      expect(JSON.stringify(events.map(event => event.payload), (_key, value) => typeof value === "bigint" ? String(value) : value))
+        .not.toContain("internal compaction text");
+      expect((await read()).contextState?.manualCompaction).toBe(false);
+      expect((await read(second)).contextState?.manualCompaction).toBe(false);
+      expect(store.listRuns({ sessionId })).toHaveLength(1);
+      await fixture.close();
+      return;
+    }
     if (overflow) {
       expect((await terminalRun(await send("Check the first page"))).run?.state).toBe(RunState.SUCCEEDED);
       const runId = await send("Finish the next page");
@@ -1174,6 +1200,8 @@ input.on("line", line => {
       }
       appendFileSync(join(cwd, "acp-context.jsonl"), JSON.stringify({ mode, nativeId, snapshotId: snapshot.snapshotId }) + "\\n");
     } else if (snapshot) throw new Error("Unnegotiated context");
+    if (compact) update({ sessionUpdate: "available_commands_update",
+      availableCommands: nativeId === "managed-acp-session" ? [{ name: "compact" }] : [] });
     respond(id, { sessionId: nativeId, configOptions: options(), ...(snapshot
       ? { _meta: { joko: { contextSnapshot: { snapshotId: snapshot.snapshotId } } } } : {}) });
   } else if (method === "session/set_config_option") {
@@ -1196,6 +1224,20 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (compact) {
+      if (params.sessionId !== "managed-acp-session") throw new Error("Wrong compact owner");
+      if (prompt === "Use the large context") {
+        update({ sessionUpdate: "usage_update", used: 120000, size: 1000000 });
+        return complete(id, "Large input read.");
+      }
+      if (mode !== "load" || JSON.stringify(params.prompt) !== JSON.stringify([{ type: "text", text: "/compact" }])) {
+        throw new Error("Expected one native compaction");
+      }
+      update({ sessionUpdate: "usage_update", used: 30000, size: 1000000 });
+      update({ sessionUpdate: "context_compacted" });
+      update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      return complete(id, "internal compaction text", "end_turn", { inputTokens: 17, outputTokens: 4 });
+    }
     if (overflow) {
       // Transport observations must not themselves modify the task workspace.
       const record = value => appendFileSync(join(cwd, "..", "overflow-requests"), value + "\\n");

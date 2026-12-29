@@ -147,7 +147,8 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean },
   selection?: (id?: string, value?: string) => object[] | undefined, engine = "engine",
   inputs?: { root: string; resolveFile?: ExtensionAcpAdapterOptions["resolveFile"];
-    beforeWrite?: () => void; image?: boolean; readBlob?: ExtensionAcpAdapterOptions["readBlob"] }) {
+    beforeWrite?: () => void; image?: boolean; readBlob?: ExtensionAcpAdapterOptions["readBlob"];
+    resolveSessionSystemPrompt?: ExtensionAcpAdapterOptions["resolveSessionSystemPrompt"] }) {
   const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
@@ -205,10 +206,11 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   }) }), assertCurrent() {}, release: releaseProcess,
     account: { id: "default", providerId: engine, startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
       idle, release() {}, cool, clearRefusedStart: () => false } });
+  const sessionCatalogChanged = vi.fn<ExtensionAcpAdapterOptions["sessionCatalogChanged"]>();
   const adapter = new ExtensionAcpAdapter({ id: engine, name: "Engine", generation: 1, approved: () => true,
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
-    catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
+    catalogChanged() {}, sessionCatalogChanged, emitBackground, resolveSessionSystemPrompt: inputs?.resolveSessionSystemPrompt,
     globalSkillDirs: [], resolveFile: inputs?.resolveFile, readBlob: inputs?.readBlob ?? (async () => new Uint8Array()) });
   const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
   const send = (nativeToolAuthorization?: AdapterContext["nativeToolAuthorization"]) =>
@@ -216,15 +218,187 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
       nativeToolAuthorization === undefined ? context : { ...context, nativeToolAuthorization });
   const loseWriter = () => { running = false; };
   const emitExit = () => peer.onExit(new TransportFault("process_exited", "Fixture engine exited."));
-  const finish = (stopReason: string) => receive({ id: promptId, result: { stopReason } });
+  const finish = (stopReason: string, usage?: object) => receive({ id: promptId, result: { stopReason, usage } });
   const receivePromptChunk = (before: object, response: object, after: object) => peer.onData(Buffer.from(
     [before, { id: promptId, ...response }, after].map(record => JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n").join("")
   ));
   return { adapter, context, emit, emitBackground, lifetime, start, send, receive, finish, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
-    receivePromptChunk, requestInteraction, replies, prompts, cool,
+    receivePromptChunk, requestInteraction, replies, prompts, cool, sessionCatalogChanged,
     rejectLoad(error: object) { loadError = error; },
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
+
+function acpCompactFixture(resolveSessionSystemPrompt?: ExtensionAcpAdapterOptions["resolveSessionSystemPrompt"]) {
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", { root: process.cwd(), resolveSessionSystemPrompt });
+  const update = (update: object, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId, update } });
+  const offer = (names = [" /CoMpAcT "], sessionId?: string) =>
+    update({ sessionUpdate: "available_commands_update", availableCommands: names.map(name => ({ name })) }, sessionId);
+  const reading = (used: number, size = 1_000_000) => update({ sessionUpdate: "usage_update", used, size });
+  const ready = async () => {
+    const binding = await f.start();
+    offer();
+    await f.send();
+    reading(120_000);
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+    f.emit.mockClear();
+    return binding;
+  };
+  return { ...f, ready, offer, reading, update };
+}
+
+it.each([30_000, 0, 120_000, 140_000, undefined])("isolates native ACP manual compaction output and confirms the measured decrease (%s)", async used => {
+  const f = acpCompactFixture();
+  try {
+    const binding = await f.ready();
+    const result = f.adapter.compact(undefined, f.context);
+    await vi.waitFor(() => expect(f.prompts[1]).toEqual([{ type: "text", text: "/compact" }]));
+    expect(await f.adapter.inspectSession(binding, f.context)).toMatchObject({ compacting: true, streaming: false });
+    await expect(f.send()).rejects.toThrow();
+    await expect(f.adapter.send({ disposition: "steer", text: "more", images: [], files: [], mentions: [] }, f.context)).rejects.toThrow();
+    f.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "private" } });
+    f.update({ sessionUpdate: "tool_call", toolCallId: "private", title: "hidden", status: "in_progress" });
+    f.receive({ method: "session/request_permission", id: 850, params: { sessionId: "native", options: [] } });
+    f.update({ sessionUpdate: "context_compacted" });
+    f.update({ sessionUpdate: "usage_update", used: 1, size: 2 }, "other");
+    if (used !== undefined) f.reading(used);
+    f.reading(-1);
+    f.finish("end_turn", { inputTokens: 17, outputTokens: 4 });
+    await expect(result).resolves.toBe("compacted");
+    const after = used !== undefined && used < 120_000 ? used : undefined;
+    const events = f.emit.mock.calls.map(([event]) => event);
+    expect(events.map(event => event.type)).toEqual(["compaction", "usage", "compaction"]);
+    expect(events[0]).toMatchObject({ state: "started", automatic: false });
+    expect(events[1]).toMatchObject({ usage: { totalTokens: 21, nativeAccounting: { tokensComplete: true } } });
+    expect(events[2]).toMatchObject({ state: "completed", automatic: false, reason: "manual", tokensBefore: 120_000 });
+    expect(events[2]).toHaveProperty("compactionId", (events[0] as { compactionId: string }).compactionId);
+    if (after === undefined) expect(events[2]).not.toHaveProperty("tokensAfter");
+    else expect(events[2]).toHaveProperty("tokensAfter", after);
+    expect(await f.adapter.inspectSession(binding, f.context)).toMatchObject({
+      streaming: false, compacting: false, usage: { contextTokens: after ?? 120_000, contextWindow: 1_000_000 }
+    });
+    expect(f.requestInteraction).not.toHaveBeenCalled();
+    expect(f.replies).toContainEqual({ id: 850, result: { outcome: { outcome: "cancelled" } } });
+    expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+it("negotiates native ACP manual compaction only with the current session, including withdrawal and late offers", async () => {
+  const f = acpCompactFixture();
+  try {
+    const binding = await f.start();
+    f.offer(["compact"], "unrelated");
+    const fresh = f.adapter.compact(undefined, f.context);
+    f.offer();
+    await expect(fresh).resolves.toBe("noop");
+    expect(f.sessionCatalogChanged).toHaveBeenLastCalledWith(f.context.sessionId, binding, expect.any(Array), true);
+    await expect(f.adapter.compact("keep this", f.context)).rejects.toThrow();
+    expect(f.prompts).toEqual([]);
+    await f.send();
+    await expect(f.adapter.compact(undefined, f.context)).rejects.toThrow();
+    f.finish("end_turn");
+    f.offer(["compact-all"]);
+    await vi.waitFor(() => expect(f.sessionCatalogChanged).toHaveBeenLastCalledWith(f.context.sessionId, binding, expect.any(Array), false));
+    await expect(f.adapter.compact(undefined, f.context)).rejects.toThrow();
+    expect(f.methods.filter(method => method === "session/prompt")).toHaveLength(1);
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["refusal", "cancelled", "max_tokens", "timeout"])("keeps the original reading and releases native ACP manual compaction after %s", async reason => {
+  const f = acpCompactFixture();
+  try {
+    const binding = await f.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const result = f.adapter.compact(undefined, f.context);
+    const rejected = expect(result).rejects.toMatchObject({ publicError: {
+      code: reason === "timeout" ? "ACP_COMPACTION_TIMEOUT" : "ACP_COMPACTION_FAILED"
+    } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.prompts[1]).toEqual([{ type: "text", text: "/compact" }]);
+    f.reading(12);
+    if (reason === "timeout") {
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(f.methods.filter(method => method === "session/cancel")).toHaveLength(1);
+    }
+    f.finish(reason === "timeout" ? "end_turn" : reason, { inputTokens: 2, outputTokens: 1 });
+    await rejected;
+    expect(f.emit.mock.calls.map(([event]) => event.type === "compaction" ? event.state : event.type))
+      .toEqual(["started", "usage", reason === "cancelled" ? "aborted" : "failed"]);
+    expect(await f.adapter.inspectSession(binding, f.context)).toMatchObject({ compacting: false, usage: { contextTokens: 120_000 } });
+    vi.useRealTimers();
+    await f.send();
+    expect(f.prompts[2]).toEqual([{ type: "text", text: "Run" }]);
+    f.finish("end_turn");
+  } finally { vi.useRealTimers(); await f.adapter.dispose(); }
+});
+
+it("rechecks native ACP manual compaction authority at the final write and times out an unreported command list", async () => {
+  let allowed = true;
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", {
+    root: process.cwd(), beforeWrite: () => { allowed = false; }
+  });
+  try {
+    const binding = await f.start();
+    await f.adapter.closeSession(binding, f.context);
+    await f.adapter.resumeSession(binding, f.context);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const unsupported = expect(f.adapter.compact(undefined, f.context)).rejects.toThrow("context.compact");
+    f.receive({ method: "session/update", params: { sessionId: "foreign", update: {
+      sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] } } });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await unsupported;
+    f.receive({ method: "session/update", params: { sessionId: "native", update: {
+      sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] } } });
+    await expect(f.adapter.compact(undefined, f.context, {
+      assertCurrent() { if (!allowed) throw new Error("Permission withdrawn"); }
+    })).rejects.toThrow();
+    expect(allowed).toBe(false);
+    expect(f.prompts).toEqual([]);
+    expect(await f.adapter.inspectSession(binding, f.context)).toMatchObject({ compacting: false });
+  } finally { vi.useRealTimers(); await f.adapter.dispose(); }
+});
+
+it("does not infer a native ACP manual compaction baseline from the first reading after a cold resume", async () => {
+  const f = acpCompactFixture();
+  try {
+    const binding = await f.start();
+    await f.adapter.closeSession(binding, f.context);
+    await f.adapter.resumeSession(binding, f.context);
+    f.offer();
+    const result = f.adapter.compact(undefined, f.context);
+    await vi.waitFor(() => expect(f.prompts).toHaveLength(1));
+    f.reading(900);
+    f.finish("end_turn");
+    await expect(result).resolves.toBe("compacted");
+    const last = f.emit.mock.calls.at(-1)?.[0];
+    expect(last).toMatchObject({ state: "completed" });
+    expect(last).not.toHaveProperty("tokensBefore");
+    expect(last).not.toHaveProperty("tokensAfter");
+    expect((await f.adapter.inspectSession(binding, f.context)).usage?.contextTokens).toBeUndefined();
+  } finally { await f.adapter.dispose(); }
+});
+
+it("refreshes the approved briefing once on the next prompt after native ACP manual compaction", async () => {
+  const refresh = vi.fn().mockResolvedValueOnce("Initial notes").mockResolvedValue("Updated notes");
+  const f = acpCompactFixture(refresh);
+  try {
+    await f.ready();
+    expect(f.prompts[0]).toEqual([{ type: "text", text: "Initial notes" }, { type: "text", text: "Run" }]);
+    const result = f.adapter.compact(undefined, f.context);
+    await vi.waitFor(() => expect(f.prompts).toHaveLength(2));
+    f.reading(30_000);
+    f.finish("end_turn");
+    await result;
+    await f.send();
+    expect(f.prompts[2]).toEqual([{ type: "text", text: "Updated notes" }, { type: "text", text: "Run" }]);
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.at(-1)?.[0].type).toBe("done"));
+    await f.send();
+    expect(f.prompts[3]).toEqual([{ type: "text", text: "Run" }]);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
 
 it.each([false, true])("uses negotiated image input on ACP prompts and steering without disclosing storage paths (image=%s)", async image => {
   const data = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
