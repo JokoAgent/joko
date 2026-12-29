@@ -468,7 +468,12 @@ export class PartnerNetworkStore {
     const result = this.operation(input.roomId, input.actorId, input.operationId, avatar === undefined ? body : { ...body, avatarSha256: avatar?.sha256 ?? null }, () => {
       const room = this.get(input.roomId), actor = this.member(room, input.actorId, input.action !== "remove-list");
       const target = room.members.find(member => member.id === input.targetId);
-      if (input.action === "remove-list") { actor.removedFromList = true; return this.#save(room); }
+      if (input.action === "remove-list") {
+        if (input.targetId && input.targetId !== actor.id) throw new PartnerNetworkStoreError("denied");
+        this.#revision(room, input.expectedRevision);
+        actor.removedFromList = true;
+        return this.#save(room);
+      }
       if (["mark-read", "follow-thread"].includes(input.action)) {
         this.#writeReader(room, actor, input); return this.#save(room);
       }

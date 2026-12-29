@@ -1352,7 +1352,7 @@ function NetworkSettings({ localTasks, onTask, applications, total, api, target,
     {admin && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm(room.state === "archived" ? "restore" : "archive")}>{room.state === "archived" ? m.restore : m.archive}</Button>}
     {owner && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm("dissolve")}>{m.dissolve}</Button>}
     {self?.state === "joined" && (self.role !== "owner" || room.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room.state === "dissolved") && <Button disabled={busy} onClick={() => confirm("leave")}>{m.leave}</Button>}
-    <Button disabled={busy} onClick={() => { void manage("remove-list"); }}>{m.removeList}</Button>
+    <Button disabled={busy} onClick={() => confirm("remove-list", "", "", m.removeListNote)}>{m.removeList}</Button>
   </div></Modal>;
 }
 

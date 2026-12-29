@@ -557,6 +557,22 @@ it.each(["standard", "topic", ""])("offers thread replies only in supported stan
   expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "reply-in-thread", expectedRevision: 1n, value: "true" }), expect.anything());
 });
 
+it("confirms removal from all paired devices and retires a delayed native confirmation with the room", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  await mount(f); await click(f.room.name); await click(m.settings);
+  await click(m.removeList);
+  expect(native.alert).toHaveBeenCalledWith(m.settings, m.removeListNote, expect.any(Array));
+  expect(f.manage).not.toHaveBeenCalled();
+  const choices = native.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+  await click(m.back); await click("Back to Group conversations");
+  await act(async () => { choices.find(item => item.text === m.confirm)?.onPress?.(); await pause(); });
+  expect(f.manage).not.toHaveBeenCalled();
+  await click(f.room.name); await click(m.settings); await click(m.removeList);
+  const fresh = native.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+  await act(async () => { fresh.find(item => item.text === m.confirm)?.onPress?.(); await pause(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "remove-list", roomId: f.room.id, expectedRevision: 1n }), expect.anything());
+});
+
 it("confirms the topic switch on the original phone group and keeps its reply settings available", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.singleSpeaker = true; f.room.chatMode = "standard"; f.room.supportsTopicReplyRules = true;

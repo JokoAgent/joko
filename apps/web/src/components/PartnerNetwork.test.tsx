@@ -998,6 +998,20 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).toContain(m.memberBroadcastDisabled);
     expect(view.element.querySelector("textarea")!.value).toBe("@Everyone hello");
   });
+  it("explains all-device removal and hides only the confirmed room without leaving it", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button(m.settings, view.element).click(); await settle(); });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const hide = () => act(async () => { button(m.removeList, view.element).click(); await settle(); });
+    await hide();
+    expect(confirm).toHaveBeenCalledWith(m.removeListNote);
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    await hide();
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "remove-list", roomId: room.id, expectedRevision: 1n
+    }), expect.anything());
+  });
   it("confirms the atomic topic switch and allows reply rules on a single-speaker group", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

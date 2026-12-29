@@ -201,6 +201,9 @@ describe("conversation authority and foreign membership", () => {
       ...hidden.members.find(actor => actor.id === f.guestId), removedFromList: false
     });
     expect(f.store.manage(input)).toEqual(restored);
+    expect(() => f.store.manage({ ...input, operationId: "late-hide", action: "remove-list" })).toThrow();
+    expect(() => f.store.manage({ ...input, operationId: "foreign-hide", action: "remove-list",
+      targetId: f.ownerId, expectedRevision: restored.revision })).toThrow();
     expect(() => f.manage("restore-list", f.guestId)).toThrow();
     expect(f.current()).toEqual(restored);
 
