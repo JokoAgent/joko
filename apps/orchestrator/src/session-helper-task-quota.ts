@@ -1,4 +1,5 @@
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, SessionDescriptor } from "@joko/core";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderSharingHome, ProviderSharingHomeAuthority } from "./provider-sharing-home.js";
 import { PROVIDER_GROUP_QUOTA_MAX_AGE_MS, selectedModelBucket } from "./provider-group-quota.js";
@@ -50,7 +51,7 @@ export async function readHelperTaskQuota(
     if (!providerId || !modelId) return;
     const source = groups.sources().find(row => row.backendId === backendId && row.providerId === providerId &&
       (!member || row.key === member.memberKey && row.nodeId === member.nodeId));
-    if (!source?.available || source.kind === "share" && source.remoteGroup ||
+    if (!source?.available || source.agentKind === ACP_ENGINE_KIND || source.kind === "share" && source.remoteGroup ||
       source.kind === "device" && (!source.remotelyEnabled || !task.binding.nativeSessionId ||
       source.controllerDeviceId !== authority.deviceId)) return;
     source.assertCurrent();

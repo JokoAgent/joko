@@ -170,6 +170,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(ownerTaskQuota).toHaveBeenCalledTimes(2);
     current = shared;
     expect(await readQuota()).toMatchObject({ status: "available", source: "shared", balance: { remaining: 4.5 } });
+    current = { ...shared, agentKind: "plugin-acp" };
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    expect(insights).toHaveBeenCalledTimes(4);
+    current = { ...source, agentKind: "plugin-acp" };
+    expect(await readQuota()).toEqual({ status: "unavailable" });
+    expect(ownerTaskQuota).toHaveBeenCalledTimes(2);
     current = source;
     const pause = { memberId, status: "pause" };
     expect(errorData(await callNested(provider, "set_provider_share_member_status", pause, { ...input(), ...context() })))
