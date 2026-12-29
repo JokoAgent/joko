@@ -62,7 +62,7 @@ export async function beginRegionRecording(format, grant, options) {
 
   options.signal.addEventListener("abort", dispose, { once: true });
   try {
-    await inputs.open();
+    await inputs.open(grant.systemAudioToken);
     await options.showControls();
     // Never encode the protected controls or count preparation against the clip.
     if (mode !== "scroll") {
@@ -177,9 +177,9 @@ export async function beginRegionRecording(format, grant, options) {
           return;
         }
         if (mode !== "scroll") {
-          await options.pauseLive(false);
+          const token = await options.pauseLive(false);
           try {
-            await inputs.open();
+            await inputs.open(token);
             options.signal.throwIfAborted();
           } catch (error) {
             await options.pauseLive(true).catch(() => undefined);
@@ -195,6 +195,7 @@ export async function beginRegionRecording(format, grant, options) {
         window.clearInterval(clock);
         inputs.release();
         try {
+          if (!paused && grant.systemAudioToken) await options.pauseLive(true);
           if (failure) throw failure;
           if (recorder) {
             const duration = (paused ? pausedAt : performance.now()) - startedAt - pauseTime;

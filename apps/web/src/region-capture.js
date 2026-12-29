@@ -526,6 +526,7 @@ async function startRecording(format) {
     }
     recording.runtime = await beginRegionRecording(format, capture, {
       microphone, systemAudio, signal: recording.abort.signal, preview: recording.preview, markup: recording.markup,
+      readSystemAudio: capture.systemAudioToken ? token => bridge.readSystemAudio(token) : undefined,
       pauseLive: paused => bridge.pauseLive(paused),
       countdown: count => { element("live-status").textContent = copy.countdown + " " + count; },
       interrupted: () => {

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { isDesktopRemoteDesktopWayland, readDesktopRemoteDesktopLinuxSessionState } from "./remote-desktop-linux.js";
 import type { DesktopRemoteDesktopSessionState } from "./remote-desktop-input.js";
@@ -7,12 +7,13 @@ const EXECUTABLE = "/usr/bin/pw-record";
 const BYTES_PER_FRAME = 8;
 const MAXIMUM_BYTES = 4_800 * BYTES_PER_FRAME;
 const ARGUMENTS = Object.freeze([
-  "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--latency", "20ms",
+  "--format", "f32", "--rate", "48000", "--channels", "2", "--latency", "20ms",
   "--properties", "{ stream.capture.sink=true node.name=joko-desktop-audio media.role=Screen }", "-"
 ]);
 
 export interface DesktopRemoteDesktopLinuxAudioRuntime {
   supported(): boolean;
+  rawFlag(signal: AbortSignal): Promise<boolean>;
   session(signal: AbortSignal): Promise<DesktopRemoteDesktopSessionState>;
   spawn(file: string, arguments_: readonly string[]): ChildProcessWithoutNullStreams;
   now(): number;
@@ -55,7 +56,9 @@ export class DesktopRemoteDesktopLinuxAudio {
       this.#check(occurrence, current, signal);
       await this.#closing;
       await this.#proof(occurrence, current, signal);
-      const child = this.#runtime.spawn(EXECUTABLE, ARGUMENTS);
+      const explicitRaw = await this.#runtime.rawFlag(signal);
+      await this.#proof(occurrence, current, signal);
+      const child = this.#runtime.spawn(EXECUTABLE, explicitRaw ? ["--raw", ...ARGUMENTS] : ARGUMENTS);
       occurrence.child = child;
       occurrence.closed = new Promise(resolve => child.once("close", () => {
         occurrence.actualClosed = true; this.#retire(occurrence); resolve();
@@ -143,11 +146,37 @@ function audioRuntime(): DesktopRemoteDesktopLinuxAudioRuntime {
   return {
     supported: supportsDesktopRemoteDesktopLinuxAudio,
     session: readDesktopRemoteDesktopLinuxSessionState,
+    rawFlag: signal => new Promise((resolve, reject) => {
+      // PipeWire always accepts "-" for PCM stdout. Only some builds advertise an explicit switch.
+      execFile(EXECUTABLE, ["--help"], { encoding: "utf8", signal, timeout: 1_000, maxBuffer: 64 * 1024 },
+        (error, stdout) => {
+          if (error || !stdout.trim()) reject(unavailable());
+          else resolve(/(?:^|\s)--raw\b/mu.test(stdout));
+        });
+    }),
     spawn: (file, arguments_) => spawn(file, [...arguments_], { stdio: "pipe" }),
     now: Date.now
   };
 }
-export function supportsDesktopRemoteDesktopLinuxAudio(): boolean {
-  if (!isDesktopRemoteDesktopWayland() || !process.env["HYPRLAND_INSTANCE_SIGNATURE"]) return false;
+function pipeWireAvailable(): boolean {
   try { accessSync(EXECUTABLE, constants.X_OK); return true; } catch { return false; }
+}
+
+export function supportsDesktopRemoteDesktopLinuxAudio(): boolean {
+  return isDesktopRemoteDesktopWayland() && !!process.env["HYPRLAND_INSTANCE_SIGNATURE"] && pipeWireAvailable();
+}
+
+/** The local X11 selector grants its own monitor. It never uses or grants a remote control lease. */
+export function createLocalRecordingAudio(idle: () => string): DesktopRemoteDesktopLinuxAudio {
+  return new DesktopRemoteDesktopLinuxAudio({
+    ...audioRuntime(),
+    supported: () => process.platform === "linux" && !isDesktopRemoteDesktopWayland()
+      && /^:\d{1,5}(?:\.\d{1,2})?$/u.test(process.env.DISPLAY ?? "") && pipeWireAvailable(),
+    session: async signal => {
+      signal.throwIfAborted();
+      const state = idle();
+      if (state === "active" || state === "idle") return "unlocked";
+      return state === "locked" ? "locked-logged-in" : "unknown";
+    }
+  });
 }

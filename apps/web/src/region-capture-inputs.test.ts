@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { RecordingInputs } from "./region-capture-inputs.js";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function track() {
   const item = Object.assign(new EventTarget(), { readyState: "live", stop: vi.fn(() => { item.readyState = "ended"; }) });
@@ -16,6 +16,84 @@ function source() {
   const microphone = { getTracks: () => [mic], getAudioTracks: () => [mic] };
   return { screen, system, mic, stream, microphone };
 }
+
+function linuxRecording() {
+  vi.useFakeTimers();
+  const video = { play: async () => {}, srcObject: null } as unknown as HTMLVideoElement;
+  const mixed = track(), microphone = track(), screen = track();
+  const interrupted = vi.fn(), start = vi.fn(), stop = vi.fn(), disconnect = vi.fn(), connect = vi.fn();
+  const channels = [new Float32Array(2), new Float32Array(2)];
+  const readSystemAudio = vi.fn(async (_token: string): Promise<Uint8Array> =>
+    new Uint8Array(new Float32Array([0.75, -0.5, 2, NaN]).buffer));
+  const getDisplayMedia = vi.fn(async () => ({ getVideoTracks: () => [screen], getAudioTracks: () => [], getTracks: () => [screen] }));
+  const getUserMedia = vi.fn(async () => ({ getAudioTracks: () => [microphone], getTracks: () => [microphone] }));
+  vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia, getUserMedia } });
+  vi.stubGlobal("window", globalThis);
+  vi.stubGlobal("MediaStream", class {});
+  vi.stubGlobal("AudioContext", class {
+    currentTime = 0;
+    createMediaStreamDestination() { return { stream: { getAudioTracks: () => [mixed] } }; }
+    createMediaStreamSource() { return { connect, disconnect }; }
+    createBufferSource() { return { connect, disconnect, start, stop }; }
+    createBuffer(count: number, size: number, rate: number) {
+      expect([count, size, rate]).toEqual([2, 2, 48_000]);
+      return { getChannelData: (channel: number) => channels[channel]! };
+    }
+    async resume() {}
+    async close() {}
+  });
+  const inputs = new RecordingInputs(video, { microphone: true, systemAudio: true, interrupted, readSystemAudio });
+  return { inputs, getDisplayMedia, getUserMedia, readSystemAudio, mixed, screen, microphone, start, stop, connect, channels, interrupted };
+}
+
+it("mixes stereo monitor frames and the microphone without a Chromium loopback or late audio after pause", async () => {
+  const f = linuxRecording();
+  await f.inputs.open("original");
+  expect(f.getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: false });
+  expect(f.getUserMedia).toHaveBeenCalledOnce();
+  expect(f.readSystemAudio).toHaveBeenCalledWith("original");
+  expect(f.inputs.audio).toBe(f.mixed);
+  expect([...f.channels[0]!]).toEqual([0.75, 1]);
+  expect([...f.channels[1]!]).toEqual([-0.5, 0]);
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(f.connect).toHaveBeenCalledTimes(2);
+  let deliver!: (bytes: Uint8Array) => void;
+  f.readSystemAudio.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+  await vi.advanceTimersByTimeAsync(25);
+  f.inputs.release();
+  expect(f.stop).toHaveBeenCalledOnce();
+  expect(f.microphone.stop).toHaveBeenCalledOnce();
+  expect(f.mixed.stop).not.toHaveBeenCalled();
+  deliver(new Uint8Array(16));
+  await vi.advanceTimersByTimeAsync(3_500);
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(f.interrupted).not.toHaveBeenCalled();
+  f.inputs.close();
+  expect(f.mixed.stop).toHaveBeenCalledOnce();
+});
+
+it.each(["malformed", "oversize", "timeout", "denied", "no grant"])("never starts silent after a %s monitor read", async fault => {
+  const f = linuxRecording();
+  if (fault === "denied") f.readSystemAudio.mockRejectedValue(new Error("denied"));
+  else f.readSystemAudio.mockResolvedValue(new Uint8Array(fault === "timeout" ? 0 : fault === "oversize" ? 38_408 : 7));
+  const refused = expect(f.inputs.open(fault === "no grant" ? undefined : "original")).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(4_000);
+  await refused;
+  expect(f.start).not.toHaveBeenCalled();
+  if (fault === "no grant") expect(f.readSystemAudio).not.toHaveBeenCalled();
+  else expect(f.screen.stop).toHaveBeenCalledOnce();
+  f.inputs.close();
+});
+
+it("interrupts a live recording once if its owner cannot read any more monitor samples", async () => {
+  const f = linuxRecording();
+  await f.inputs.open("original");
+  f.readSystemAudio.mockResolvedValue(new Uint8Array());
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(f.interrupted).toHaveBeenCalledOnce();
+  expect(() => f.inputs.check()).toThrow();
+  f.inputs.close();
+});
 
 it("releases a microphone delivered after the original capture has closed", async () => {
   const video = { srcObject: null } as HTMLVideoElement;

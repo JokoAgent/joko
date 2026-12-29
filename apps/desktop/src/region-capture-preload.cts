@@ -30,6 +30,7 @@ if (process.isMainFrame) {
     showLive: () => ipcRenderer.invoke("joko:region-capture:live:show"),
     moveLive: (expanded: boolean, x: number, y: number) => ipcRenderer.invoke("joko:region-capture:live:move", expanded, x, y),
     pauseLive: (paused: boolean) => ipcRenderer.invoke("joko:region-capture:live:pause", paused),
+    readSystemAudio: (grant: string) => ipcRenderer.invoke("joko:region-capture:live:audio", grant),
     autoScroll: (command: "start" | "stop" | "step") => ipcRenderer.invoke("joko:region-capture:live:scroll", command),
     endLive: (keepOutput: boolean, bytes?: Uint8Array) => ipcRenderer.invoke("joko:region-capture:live:end", keepOutput, bytes),
     recordingAction: (name: "copy" | "save") => ipcRenderer.invoke("joko:region-capture:recording:action", name),

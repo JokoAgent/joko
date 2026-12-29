@@ -7,17 +7,23 @@ export class RecordingInputs {
   private context: AudioContext | undefined;
   private mix: MediaStreamAudioDestinationNode | undefined;
   private closed = false;
+  private monitorReady = false;
 
   constructor(private readonly video: HTMLVideoElement, private readonly options: {
     microphone: boolean;
     systemAudio: boolean;
+    readSystemAudio?: (grant: string) => Promise<Uint8Array>;
     interrupted: () => void;
   }) {}
 
   get audio() { return this.mix?.stream.getAudioTracks()[0]; }
 
-  async open() {
+  async open(systemAudioToken?: string) {
     if (this.closed || this.interval) throw new Error("Recording input is unavailable.");
+    const read = this.options.readSystemAudio;
+    if (read && (!this.options.systemAudio || !systemAudioToken) || !read && systemAudioToken !== undefined) {
+      throw new Error("The system audio grant is unavailable.");
+    }
     const interval = this.interval = new AbortController();
     const { signal } = interval;
     const own = (stream: MediaStream) => {
@@ -43,9 +49,11 @@ export class RecordingInputs {
 
     let deadline: number | undefined;
     try {
-      const display = own(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: this.options.systemAudio }));
+      const display = own(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: this.options.systemAudio && !read }));
       if (!display.getVideoTracks().some(track => track.readyState === "live")) throw new Error("The selected display is unavailable.");
-      if (this.options.systemAudio) connect(display);
+      if (read && systemAudioToken) await this.connectMonitor(() => read(systemAudioToken), signal);
+      else if (this.options.systemAudio) connect(display);
+      signal.throwIfAborted();
       if (this.options.microphone) connect(own(await navigator.mediaDevices.getUserMedia({ audio: true, video: false })));
       this.video.srcObject = display;
       await Promise.race([
@@ -62,8 +70,74 @@ export class RecordingInputs {
     } finally { window.clearTimeout(deadline); }
   }
 
+  // PipeWire delivers bounded 48 kHz float stereo, interleaved by frame. Only
+  // the encoder destination hears these samples. No local playback is created.
+  private connectMonitor(read: () => Promise<Uint8Array>, signal: AbortSignal) {
+    const context = this.context ??= new AudioContext({ sampleRate: 48_000, latencyHint: "interactive" });
+    const mix = this.mix ??= context.createMediaStreamDestination();
+    return new Promise<void>((resolve, reject) => {
+      const queued = new Set<AudioBufferSourceNode>();
+      let retired = false, next = 0, timer: number | undefined, deadline: number | undefined;
+      const drain = () => {
+        for (const source of queued) { source.stop(); source.disconnect(); }
+        queued.clear();
+      };
+      const stop = () => {
+        if (retired) return;
+        retired = true;
+        const started = this.monitorReady;
+        this.monitorReady = false;
+        window.clearTimeout(timer); window.clearTimeout(deadline);
+        signal.removeEventListener("abort", stop);
+        drain();
+        if (!started) reject(new Error("System audio is unavailable."));
+        else if (!signal.aborted) this.options.interrupted();
+      };
+      const waitForSamples = () => {
+        window.clearTimeout(deadline);
+        deadline = window.setTimeout(stop, 3_000);
+      };
+      const poll = async () => {
+        if (retired) return;
+        try {
+          const bytes = await read();
+          if (retired) return;
+          if (!(bytes instanceof Uint8Array) || bytes.byteLength > 38_400 || bytes.byteLength % 8 !== 0) return stop();
+          if (bytes.length) {
+            const frames = bytes.byteLength / 8;
+            const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const buffer = context.createBuffer(2, frames, 48_000);
+            for (let channel = 0; channel < 2; channel++) {
+              const samples = buffer.getChannelData(channel);
+              for (let i = 0; i < frames; i++) {
+                const value = data.getFloat32(i * 8 + channel * 4, true);
+                samples[i] = Number.isFinite(value) ? Math.min(1, Math.max(-1, value)) : 0;
+              }
+            }
+            if (next > context.currentTime + 0.15) { drain(); next = 0; }
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(mix);
+            source.onended = () => { queued.delete(source); source.disconnect(); };
+            next = Math.max(context.currentTime + 0.02, next);
+            source.start(next);
+            queued.add(source);
+            next += frames / 48_000;
+            waitForSamples();
+            if (!this.monitorReady) { this.monitorReady = true; resolve(); }
+          }
+          timer = window.setTimeout(() => { void poll(); }, 20);
+        } catch { stop(); }
+      };
+      signal.addEventListener("abort", stop, { once: true });
+      waitForSamples();
+      void poll();
+    });
+  }
+
   check() {
-    if (!this.interval || [...this.inputs].some(track => track.readyState !== "live")) throw new Error("Recording input ended.");
+    if (!this.interval || this.options.readSystemAudio && !this.monitorReady
+      || [...this.inputs].some(track => track.readyState !== "live")) throw new Error("Recording input ended.");
   }
 
   release() {

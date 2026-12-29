@@ -10,6 +10,7 @@ import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
 import { captureWindowSnapshot, displayCaptureFrame, recordingPanelBounds, scrollingPanelBounds, type CaptureWindowSnapshot,
   type CaptureBounds } from "./region-capture-layout.js";
 import { validCaptureMp4 } from "./region-capture-mp4.js";
+import { createLocalRecordingAudio, type DesktopRemoteDesktopLinuxAudio } from "./remote-desktop-linux-audio.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
 export function supportsRegionCapture(platform: string, env: NodeJS.ProcessEnv) {
@@ -76,6 +77,7 @@ export const REGION_CAPTURE_IPC = {
   scroll: "joko:region-capture:live:scroll",
   moveLive: "joko:region-capture:live:move",
   pauseLive: "joko:region-capture:live:pause",
+  systemAudio: "joko:region-capture:live:audio",
   minimizeEditor: "joko:region-capture:editor:minimize",
   elements: "joko:region-capture:elements",
   color: "joko:region-capture:color", pin: "joko:region-capture:pin", pinChanged: "joko:region-capture:pin:changed",
@@ -97,12 +99,20 @@ export function regionOutputSize(mode: LiveMode, size: { width: number; height: 
   return { width: dimension(size.width), height: dimension(size.height) };
 }
 
+type RecordingAudioPort = Pick<DesktopRemoteDesktopLinuxAudio, "supports" | "start" | "read" | "stop">;
+
+function audioInterval() {
+  return { token: randomUUID(), abort: new AbortController(), frame: undefined as Electron.WebFrameMain | undefined,
+    started: false, reading: false };
+}
+
 interface RegionLiveCapture {
   readonly surface: CaptureSurface;
   readonly mode: LiveMode;
   readonly display: Display;
   readonly microphone: boolean;
   readonly systemAudio: boolean;
+  audio?: ReturnType<typeof audioInterval>;
   readonly originalBounds: Rectangle;
   readonly region: Rectangle;
   controls?: Rectangle;
@@ -153,12 +163,15 @@ export class DesktopRegionCapture {
   #disposed = false;
   #actionPending = false;
   #live: RegionLiveCapture | undefined;
+  readonly #monitor: RecordingAudioPort | undefined;
   #preview: RecordingPreview | undefined;
 
   readonly #stopTranslation: () => void;
   #translationRevision = 0;
-  constructor(options: CaptureOptions) {
+  constructor(options: CaptureOptions, monitor: RecordingAudioPort | undefined = process.platform === "linux"
+    ? createLocalRecordingAudio(() => powerMonitor.getSystemIdleState(1)) : undefined) {
     this.#options = options;
+    this.#monitor = monitor;
     this.#stopTranslation = options.translations.subscribe(value => this.#sendTranslation(value));
   }
 
@@ -284,6 +297,10 @@ export class DesktopRegionCapture {
       live.controls = bounds;
       return true;
     });
+    ipc.handle(REGION_CAPTURE_IPC.systemAudio, (event, token: unknown, ...extra: unknown[]) => {
+      if (extra.length) throw new Error("Recording audio is unavailable.");
+      return this.#readSystemAudio(this.#requireLive(event), event.senderFrame, token);
+    });
     ipc.handle(REGION_CAPTURE_IPC.pauseLive, (event, paused: unknown, ...extra: unknown[]) => {
       const live = this.#requireLive(event);
       if (extra.length || typeof paused !== "boolean" || !live.shown || live.mode === "scroll"
@@ -295,6 +312,11 @@ export class DesktopRegionCapture {
       live.grantGeneration++;
       live.paused = paused;
       live.grantAvailable = !paused;
+      if (paused) return this.#releaseAudio(live);
+      if (live.systemAudio && this.#monitor) {
+        live.audio = audioInterval();
+        return live.audio.token;
+      }
     });
     ipc.handle(REGION_CAPTURE_IPC.scroll, (event, command: unknown, ...extra: unknown[]) => {
       const live = this.#requireLive(event);
@@ -323,6 +345,7 @@ export class DesktopRegionCapture {
       const live = this.#requireLive(event);
       if (typeof keepOutput !== "boolean") throw new TypeError("Screen recording outcome is invalid.");
       live.automatic = false;
+      void this.#releaseAudio(live);
       const output = live.surface.output;
       if (keepOutput && live.mode === "scroll") {
         if (!output || !(bytes instanceof Uint8Array) || bytes.length < 33) throw new Error("Missing scrolling screenshot.");
@@ -371,6 +394,7 @@ export class DesktopRegionCapture {
       else this.retireSelection();
     });
     powerMonitor.on("lock-screen", this.#retireAll);
+    powerMonitor.on("suspend", this.#retireAll);
     screen.on("display-added", this.#retireAll);
     screen.on("display-removed", this.#retireAll);
     screen.on("display-metrics-changed", this.#displayChanged);
@@ -447,6 +471,7 @@ export class DesktopRegionCapture {
     this.#node = undefined;
     this.#draftKey = undefined;
     this.#selected = undefined;
+    if (this.#live) void this.#releaseAudio(this.#live);
     this.#live = undefined;
     this.#windowChoices.clear();
     for (const [id, surface] of this.#surfaces) if (surface.mode === "screen") {
@@ -460,6 +485,7 @@ export class DesktopRegionCapture {
     this.#stopTranslation();
     this.#retireAll();
     powerMonitor.off("lock-screen", this.#retireAll);
+    powerMonitor.off("suspend", this.#retireAll);
     screen.off("display-added", this.#retireAll);
     screen.off("display-removed", this.#retireAll);
     screen.off("display-metrics-changed", this.#displayChanged);
@@ -529,6 +555,38 @@ export class DesktopRegionCapture {
     return live;
   }
 
+  #releaseAudio(live: RegionLiveCapture) {
+    const interval = live.audio;
+    if (!interval) return;
+    live.audio = undefined;
+    interval.abort.abort();
+    return this.#monitor?.stop(interval);
+  }
+
+  async #readSystemAudio(live: RegionLiveCapture, frame: Electron.WebFrameMain | null, token: unknown) {
+    const monitor = this.#monitor, interval = live.audio;
+    const window = live.surface.window;
+    const current = () => this.#live === live && live.audio === interval && !live.paused && !window.isDestroyed()
+      && frame === window.webContents.mainFrame && frame?.url === this.#options.entryUrl()
+      && window.webContents.getURL() === this.#options.entryUrl();
+    if (!monitor || !interval || !frame || interval.frame !== frame || interval.token !== token
+      || interval.reading || !current()) throw new Error("Recording audio is unavailable.");
+    interval.reading = true;
+    try {
+      if (!interval.started) {
+        await monitor.start(interval, current, interval.abort.signal);
+        if (!current()) throw new Error("Recording audio is unavailable.");
+        interval.started = true;
+      }
+      const bytes = await monitor.read(interval, current, interval.abort.signal);
+      if (!current()) throw new Error("Recording audio is unavailable.");
+      return bytes;
+    } catch {
+      if (live.audio === interval) await this.#releaseAudio(live);
+      throw new Error("Recording audio is unavailable.");
+    } finally { interval.reading = false; }
+  }
+
   #startLive(surface: CaptureSurface, mode: unknown, microphone: unknown, systemAudio: unknown) {
     const { display, selection, selected } = surface;
     const video = mode === "video" || mode === "mp4";
@@ -536,6 +594,7 @@ export class DesktopRegionCapture {
       || (!video && (microphone || systemAudio)) || !display || !selection || !selected || surface.output || this.#live !== undefined || this.#actionPending) {
       throw new Error("Select one display region before recording.");
     }
+    if (systemAudio && this.#monitor && !this.#monitor.supports()) throw new Error("Recording audio is unavailable.");
     const crop = regionCaptureCrop(selection, display.bounds);
     if (!crop) throw new Error("The display region changed.");
     const region = { x: display.bounds.x + crop.x, y: display.bounds.y + crop.y, width: crop.width, height: crop.height };
@@ -553,10 +612,11 @@ export class DesktopRegionCapture {
       clearTimeout(this.#deadline);
       this.#deadline = setTimeout(() => this.retireSelection(), REGION_RECORDING_MAX_MS + SELECTION_TIMEOUT);
     }
-    this.#live = { surface, mode, display, region, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls,
+    const audio = systemAudio && this.#monitor ? audioInterval() : undefined;
+    this.#live = { surface, mode, display, region, microphone, systemAudio, audio, originalBounds: surface.window.getBounds(), controls,
       grantAvailable: true, paused: false, grantGeneration: 0,
       ...(advance && { advance }), shown: false, automatic: false, lastStep: -Infinity };
-    return { selection, width, height, shortcutStops: controls === undefined, ...(panel && { scrollPreview: true }), ...(advance && { autoScroll: true }) };
+    return { selection, width, height, ...(audio && { systemAudioToken: audio.token }), shortcutStops: controls === undefined, ...(panel && { scrollPreview: true }), ...(advance && { autoScroll: true }) };
   }
 
   #select(surface: CaptureSurface, image: NativeImage): CaptureImage {
@@ -753,7 +813,7 @@ export class DesktopRegionCapture {
       const live = this.#live, window = live?.surface.window;
       if (!live || !window || window.isDestroyed() || !live.grantAvailable || request.frame !== window.webContents.mainFrame
         || request.frame?.url !== this.#options.entryUrl() || !request.userGesture
-        || !request.videoRequested || request.audioRequested !== live.systemAudio) {
+        || !request.videoRequested || request.audioRequested !== (live.systemAudio && !this.#monitor)) {
         callback({});
         return;
       }
@@ -764,7 +824,10 @@ export class DesktopRegionCapture {
           ?? (sources.length === 1 && screen.getAllDisplays().length === 1 ? sources[0] : undefined);
         if (this.#live !== live || live.paused || live.grantGeneration !== generation || window.isDestroyed()
           || request.frame !== window.webContents.mainFrame || request.frame?.url !== this.#options.entryUrl() || !source) callback({});
-        else callback({ video: source, ...(live.systemAudio ? { audio: "loopback" as const } : {}) });
+        else {
+          if (live.audio) live.audio.frame = request.frame;
+          callback({ video: source, ...(live.systemAudio && !this.#monitor ? { audio: "loopback" as const } : {}) });
+        }
       }, () => callback({}));
     });
     partition.on("will-download", event => event.preventDefault());

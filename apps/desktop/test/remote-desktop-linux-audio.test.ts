@@ -15,6 +15,7 @@ function fixture() {
   const children: ReturnType<typeof child>[] = [];
   const runtime: DesktopRemoteDesktopLinuxAudioRuntime = {
     supported: vi.fn(() => state.supported), session: vi.fn(async () => state.session), now: () => Date.now(),
+    rawFlag: vi.fn(async () => true),
     spawn: vi.fn(() => { const native = child(); children.push(native); return native.process; })
   };
   const owner = {}, abort = new AbortController();
@@ -35,7 +36,24 @@ describe("Linux default-output monitor PCM", () => {
       "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--latency", "20ms",
       "--properties", "{ stream.capture.sink=true node.name=joko-desktop-audio media.role=Screen }", "-"
     ]);
-    expect(f.runtime.session).toHaveBeenCalledTimes(2); await close(f);
+    expect(f.runtime.session).toHaveBeenCalledTimes(3); await close(f);
+  });
+  it("uses headerless stdout without --raw when pw-record only exposes the positional pipe", async () => {
+    const f = fixture(); vi.mocked(f.runtime.rawFlag).mockResolvedValue(false); await start(f);
+    expect(f.runtime.rawFlag).toHaveBeenCalledExactlyOnceWith(f.abort.signal);
+    expect(f.runtime.spawn).toHaveBeenCalledExactlyOnceWith("/usr/bin/pw-record", [
+      "--format", "f32", "--rate", "48000", "--channels", "2", "--latency", "20ms",
+      "--properties", "{ stream.capture.sink=true node.name=joko-desktop-audio media.role=Screen }", "-"
+    ]);
+    await close(f);
+  });
+  it("never starts a monitor if the capability probe fails or the session locks during it", async () => {
+    const f = fixture();
+    vi.mocked(f.runtime.rawFlag).mockRejectedValueOnce(new Error("private diagnostics"))
+      .mockImplementationOnce(async () => { f.state.session = "locked-logged-in"; return true; });
+    await expect(f.audio.start({}, current, signal)).rejects.toThrow(/^DESKTOP_AUDIO_UNAVAILABLE$/u);
+    await expect(f.audio.start({}, current, signal)).rejects.toThrow(/^DESKTOP_AUDIO_UNAVAILABLE$/u);
+    expect(f.runtime.spawn).not.toHaveBeenCalled();
   });
   it.each(["locked-logged-in", "unknown", "unsupported"] as const)("requires an actual unlocked owned session rather than %s", async session => {
     const f = fixture(); f.state.session = session;
@@ -122,7 +140,8 @@ describe("Linux PCM exact owner and actual-close retirement", () => {
     expect(f.children[0]!.process.kill).not.toHaveBeenCalled(); await close(f);
   });
   it("checks actual session after spawn and preserves the native slot through LOCK until close", async () => {
-    const f = fixture(); vi.mocked(f.runtime.session).mockResolvedValueOnce("unlocked").mockResolvedValueOnce("locked-logged-in");
+    const f = fixture(); vi.mocked(f.runtime.session).mockResolvedValueOnce("unlocked")
+      .mockResolvedValueOnce("unlocked").mockResolvedValueOnce("locked-logged-in");
     const failure = expect(f.audio.start(f.owner, current, signal)).rejects.toThrow(/^DESKTOP_AUDIO_UNAVAILABLE$/u);
     await vi.waitFor(() => expect(f.children).toHaveLength(1)); const native = f.children[0]!;
     await vi.waitFor(() => expect(native.process.kill).toHaveBeenCalledOnce()); native.process.emit("exit", 0, null);

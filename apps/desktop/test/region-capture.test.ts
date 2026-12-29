@@ -263,6 +263,75 @@ it("detaches only a validated long image and keeps the editor bound to its origi
   await expect(call("action", "attach", capture.png)).rejects.toThrow();
 });
 
+it("admits a Linux monitor only after the original video grant and retires it before resume", async () => {
+  const home = await mkdtemp(join(tmpdir(), "joko-recording-audio-"));
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const frames = Uint8Array.of(0, 0, 0, 63, 0, 0, 0, 191);
+  const audio = { supports: vi.fn(() => true), start: vi.fn(async (_id: object, _active: () => boolean, _signal: AbortSignal) => {}),
+    read: vi.fn(async () => frames), stop: vi.fn(async (_id?: object) => {}) };
+  const host = new DesktopRegionCapture({ entryUrl: () => capture.url, preload: "capture.cjs", locale: () => "en",
+    dark: () => false, node: () => undefined, installResources: () => {}, canStopByShortcut: () => true,
+    translations: new ScreenshotTranslationStore(join(home, "target.json")), deliver: () => false,
+    fileClipboard: () => ({ copy: vi.fn(), retireScope: vi.fn() }) }, audio);
+  onTestFinished(async () => { host.dispose(); await rm(home, { recursive: true, force: true }); });
+  host.register({ handle: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) } as never);
+  const call = async (name: keyof typeof REGION_CAPTURE_IPC, ...args: unknown[]) => handlers.get(REGION_CAPTURE_IPC[name])!(capture.event, ...args);
+  const display = (overrides = {}) => new Promise<unknown>(resolve => capture.grant.mock.calls.at(-1)![0]({
+    frame: capture.event.senderFrame, userGesture: true, videoRequested: true, audioRequested: false, ...overrides
+  }, resolve));
+  expect(await host.begin()).toBe(true);
+  await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
+  await call("startLive", "video", true, false);
+  await expect(call("systemAudio", "fake")).rejects.toThrow();
+  await call("endLive", false);
+  audio.supports.mockReturnValueOnce(false);
+  await expect(call("startLive", "video", false, true)).rejects.toThrow();
+  const first = await call("startLive", "mp4", true, true) as { systemAudioToken: string };
+  expect(first.systemAudioToken).toBeTruthy();
+  await expect(call("systemAudio", first.systemAudioToken)).rejects.toThrow();
+  expect(await display({ audioRequested: true })).toEqual({});
+  expect(await display({ userGesture: false })).toEqual({});
+  expect(await display({ frame: { url: capture.url } })).toEqual({});
+  expect(await display()).toEqual({ video: expect.objectContaining({ display_id: "2" }) });
+  await expect(call("systemAudio", first.systemAudioToken, true)).rejects.toThrow();
+  await expect(call("systemAudio", "another")).rejects.toThrow();
+  expect(audio.start).not.toHaveBeenCalled();
+  await expect(call("systemAudio", first.systemAudioToken)).resolves.toEqual(frames);
+  await call("showLive");
+  const [id, active, signal] = audio.start.mock.calls[0]!;
+  expect(active()).toBe(true);
+  let release!: () => void;
+  audio.read.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return frames; });
+  const pending = call("systemAudio", first.systemAudioToken);
+  await expect(call("systemAudio", first.systemAudioToken)).rejects.toThrow();
+  await call("pauseLive", true);
+  expect(active()).toBe(false);
+  expect(signal.aborted).toBe(true);
+  expect(audio.stop).toHaveBeenCalledWith(id);
+  release();
+  await expect(pending).rejects.toThrow();
+  await expect(call("systemAudio", first.systemAudioToken)).rejects.toThrow();
+  const next = await call("pauseLive", false);
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(first.systemAudioToken);
+  await expect(call("systemAudio", next)).rejects.toThrow();
+  expect(await display()).toEqual({ video: expect.objectContaining({ display_id: "2" }) });
+  await expect(call("systemAudio", first.systemAudioToken)).rejects.toThrow();
+  await expect(call("systemAudio", next)).resolves.toEqual(frames);
+  expect(audio.start).toHaveBeenCalledTimes(2);
+  const [second] = audio.start.mock.calls[1]!;
+  expect(second).not.toBe(id);
+  await call("endLive", false);
+  expect(audio.stop).toHaveBeenCalledWith(second);
+  await expect(call("systemAudio", next)).rejects.toThrow();
+  const final = await call("startLive", "video", false, true) as { systemAudioToken: string };
+  await display();
+  await call("systemAudio", final.systemAudioToken);
+  host.retireSelection();
+  expect(audio.start.mock.calls[2]![2].aborted).toBe(true);
+  await expect(call("systemAudio", final.systemAudioToken)).rejects.toThrow();
+});
+
 it("detaches a validated recording from the screen and only copies the frozen preview until retirement", async () => {
   const home = await mkdtemp(join(tmpdir(), "joko-recording-"));
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
