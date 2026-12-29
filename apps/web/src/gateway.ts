@@ -16345,7 +16345,7 @@ function projectTimelineEvent(
         text: kind.value.role === 1 ? userText : existing?.text ?? "",
         ...(kind.value.role === 1 ? { attachments: inputAttachments(userInput) } : {}),
         ...(userInputAccepted ? { userInputAccepted: true } : {}),
-        ...(taskSource?.senderDeviceId && { pairedTaskMessageSource: taskSource }),
+        ...(taskSource && !kind.value.sharedTaskAuthor && { taskMessageSource: taskSource }),
         ...(kind.value.sharedTaskAuthor === undefined ? {} : { sharedTaskAuthor: kind.value.sharedTaskAuthor }),
         ...(inputOperationId ? { inputOperationId } : {}),
         ...(kind.value.role === 1 && isLocalUserInput?.(event) === true ? { localUserInput: true } : {}),

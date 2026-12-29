@@ -442,6 +442,24 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   controllerRef.current = controller;
   const activeSessionIdRef = useRef(session.id);
   activeSessionIdRef.current = session.id;
+  const resolveTaskSender = useCallback((senderId: string) => {
+    const owner = controllerRef.current.state;
+    const sender = owner.snapshot.sessions.find(candidate => candidate.id === senderId && !candidate.hidden && candidate.state !== "closed");
+    if (!sender || senderId === session.id || !owner.ready || owner.sessionAccess?.role === "guest" || owner.taskSource?.kind === "joined") return;
+    return () => {
+      const current = controllerRef.current;
+      const state = current.state;
+      if (activeSessionIdRef.current !== session.id || state.navigationRevision !== owner.navigationRevision
+        || state.connectionGeneration !== owner.connectionGeneration || state.activeProfile?.id !== owner.activeProfile?.id
+        || state.activeProfile?.serverId !== owner.activeProfile?.serverId || !state.ready
+        || state.sessionAccess?.role === "guest" || state.taskSource?.kind === "joined"
+        || !state.snapshot.sessions.some(candidate => candidate.id === session.id && candidate.generation === session.generation)
+        || !state.snapshot.sessions.some(candidate => candidate.id === senderId && candidate.generation === sender.generation
+          && !candidate.hidden && candidate.state !== "closed")) return;
+      current.navigate({ kind: "session", sessionId: senderId });
+    };
+  }, [session.id, session.generation, controller.state.snapshot.sessions, controller.state.navigationRevision,
+    controller.state.ready, controller.state.connectionGeneration, controller.state.sessionAccess, controller.state.taskSource]);
   const collaborationOwnerKey = JSON.stringify([
     controller.state.activeProfile?.serverId,
     controller.state.activeProfile?.id,
@@ -3283,6 +3301,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onGetPartnerDelegation={controller.state.connectionState === "connected" ? controller.getPartnerDelegation : undefined}
         onCancelPartnerDelegation={controller.state.connectionState === "connected" && !reviewReadOnly ? controller.cancelPartnerDelegation : undefined}
         onOpenPartnerSession={(sessionId) => controller.navigate({ kind: "session", sessionId })}
+        resolveTaskSender={resolveTaskSender}
         hasEarlier={timelineHasEarlier}
         unloadedGapBefore={timelineUnloadedGapBefore}
         historyLoading={timelineHistoryLoading}

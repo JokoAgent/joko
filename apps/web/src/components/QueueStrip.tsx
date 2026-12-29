@@ -1,5 +1,5 @@
 import type { JSX, Ref } from "react";
-import { queuedTaskMessageLabel } from "@joko/contracts";
+import { taskMessageSourceLabel } from "@joko/contracts";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronDown, ChevronRight, Clock3, GripVertical, Paperclip, Pause, Pencil, Play, X, Zap } from "lucide-react";
 import type { AppController } from "../controller.js";
@@ -457,7 +457,7 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
         const mutable = item.state === "accepted" && canEditSharedQueueItem(controller.state.sessionAccess, item);
         const userEditable = editableQueueInput(item, sessionAccess);
         const sender = !guest && item.source === "backend" && !item.sharedTaskAuthor ? item.taskMessageSource : undefined;
-        const senderLabel = sender && queuedTaskMessageLabel(sender, controller.state.effectiveLocale === "zh-CN");
+        const senderLabel = sender && taskMessageSourceLabel(sender, controller.state.effectiveLocale === "zh-CN");
         const letter = partnerOwnerKey && senderLabel && !sender?.groupReplyUnavailable && item.state === "accepted" && editingId !== item.id;
         const failed = item.state === "failed";
         const canDiscard = failed && item.recoverableFailedInput === true && !guest;

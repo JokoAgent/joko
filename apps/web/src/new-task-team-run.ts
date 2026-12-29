@@ -17,7 +17,7 @@ export function stageTeamRun(sessionId: string, generation: bigint, targetId: st
  * resends that message or treats an assistant, guest or peer input as consent. */
 export function hasTeamLeadInput(messages: readonly TimelineItemView[] | undefined, run: TeamRun, verified?: TeamRun): boolean {
   return !!messages?.some(item => item.kind === "user" && item.userInputAccepted
-    && !item.sharedTaskAuthor && !item.pairedTaskMessageSource && !item.failedInput && item.inputOperationId
+    && !item.sharedTaskAuthor && !item.taskMessageSource && !item.failedInput && item.inputOperationId
     && (run.leadInput ? verified === run && item.inputOperationId === run.leadInput.operationId : item.localUserInput)
     && item.sourceSessionGeneration?.toString() === run.generation && normalized(item.text ?? "") === run.objective);
 }

@@ -1058,6 +1058,18 @@ describe("incremental event projection", () => {
     expect(queue[0]).not.toHaveProperty("error");
   });
 
+  it("keeps a local task letter only after the backend accepts its original input", () => {
+    const taskMessageOrigin = { senderSessionId: "local-task", senderSessionTitle: "Draft review" };
+    const project = (userInputAccepted: boolean) => {
+      const event = create(EventSchema, { eventId: "letter", identity: { sessionId: "inbox" }, cursor: { generation: 1n, sequence: 1n },
+        payload: { kind: { case: "messageStarted", value: { messageId: "mail", role: MessageRole.USER,
+          taskMessageOrigin, userInputAccepted, userInput: { parts: [{ content: { case: "text", value: "Original text" } }] } } } } });
+      return mapSnapshot(create(SnapshotSchema, { generation: 1n, timeline: [event] })).timelineBySession.get("inbox")![0]!;
+    };
+    expect(project(true)).toMatchObject({ taskMessageSource: taskMessageOrigin, text: "Original text", historyRewindExcluded: true });
+    expect(project(false).taskMessageSource).toBeUndefined();
+  });
+
   it("shows cross-computer reply limits only for accepted paired inputs and preserves the exact user body", () => {
     const taskMessageOrigin = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: true, groupReplyUnavailable: true };
     const project = (userInputAccepted: boolean, source = taskMessageOrigin) => {
@@ -1066,9 +1078,9 @@ describe("incremental event projection", () => {
           taskMessageOrigin: source, userInputAccepted, userInput: { parts: [{ content: { case: "text", value: "Literal message" } }] } } } } });
       return mapSnapshot(create(SnapshotSchema, { generation: 1n, timeline: [event] })).timelineBySession.get("task")![0]!;
     };
-    expect(project(true)).toMatchObject({ text: "Literal message", pairedTaskMessageSource: taskMessageOrigin, historyRewindExcluded: true });
-    expect(project(false).pairedTaskMessageSource).toBeUndefined();
-    expect(project(true, { ...taskMessageOrigin, senderDeviceId: "local" }).pairedTaskMessageSource).toBeUndefined();
+    expect(project(true)).toMatchObject({ text: "Literal message", taskMessageSource: taskMessageOrigin, historyRewindExcluded: true });
+    expect(project(false).taskMessageSource).toBeUndefined();
+    expect(project(true, { ...taskMessageOrigin, senderDeviceId: "local" }).taskMessageSource).toBeUndefined();
   });
 
   it("projects only complete imported Codex replies without changing canonical input or upgrading delivery", () => {

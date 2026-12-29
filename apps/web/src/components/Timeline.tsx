@@ -3,7 +3,7 @@ import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isAcpMediaFailure, sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
-import { pairedTaskMessageLabel, richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
+import { taskMessageSourceLabel, richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
 import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
 import { WorkerDispatchFooter, useWorkerDispatches } from "./WorkerDispatchFooter.js";
@@ -183,6 +183,7 @@ const TimelinePartnerDelegationContext = createContext<PartnerDelegationCardActi
 
 interface TimelinePersonalizationContextValue {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
+  readonly resolveTaskSender?: (sessionId: string) => (() => void) | undefined;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
   readonly answerStateOwnerKey?: string;
@@ -261,8 +262,9 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, readRuntimeHandoff, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, composerSendShortcut = "enter", onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, readRuntimeHandoff, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, resolveTaskSender, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, composerSendShortcut = "enter", onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
+  readonly resolveTaskSender?: (sessionId: string) => (() => void) | undefined;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
   readonly viewportOwnerKey: string;
@@ -493,6 +495,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     ownerKey,
     answerStateOwnerKey,
     onSendRichAnswer,
+    resolveTaskSender,
     onSendPartnerStarter: items.some(item => item.kind === "user") ? undefined : onSendPartnerStarter,
     locale,
     streamFadeEnabled,
@@ -510,7 +513,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     onDownloadWorkspaceDirectory,
     ...(onLoadWorkspaceAsset === undefined ? {} : { onLoadWorkspaceAsset }),
     ...(onWorkspaceImageToComposer === undefined ? {} : { onWorkspaceImageToComposer })
-  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, readRuntimeHandoff, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled, composerSendShortcut]);
+  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, readRuntimeHandoff, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, resolveTaskSender, locale, reducedMotion, sessionId, streamFadeEnabled, composerSendShortcut]);
   const subagentContext = useMemo<TimelineSubagentContextValue>(() => ({
     runs: subagentRuns ?? new Map(),
     details: subagentRunDetails ?? new Map(),
@@ -1979,11 +1982,19 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     ? partnerReplyQuoteExcerpt(originalQuote.kind === 'assistant' ? richAnswerText(originalQuote.text ?? '') : originalQuote.text ?? '')
       || originalQuote.attachments?.[0]?.fileName || originalQuote.attachments?.[0]?.title || ''
     : quoted.excerpt : '';
+  const taskSource = role === "user" && item.userInputAccepted && !item.sharedTaskAuthor ? item.taskMessageSource : undefined;
   const participant = role === "user" && item.sharedTaskAuthor
     ? taskParticipantDisplayName(item.sharedTaskAuthor, sessionId) ?? t("timeline.sharedParticipant")
-    : role === "user" && item.pairedTaskMessageSource ? pairedTaskMessageLabel(item.pairedTaskMessageSource, locale === "zh-CN") : undefined;
+    : taskSource ? taskMessageSourceLabel(taskSource, locale === "zh-CN") : undefined;
   const roleLabel = role === "user" ? participant ?? t("timeline.you") : partner?.displayName ?? t("timeline.agent");
   const selectionActive = shareSelection !== undefined;
+  const openSender = !searchOnly && !selectionActive && taskSource && !taskSource.senderDeviceId && taskSource.senderSessionId !== sessionId
+    ? personalization.resolveTaskSender?.(taskSource.senderSessionId) : undefined;
+  const letterKey = !searchOnly && !selectionActive && taskSource && !taskSource.groupReplyUnavailable
+    && partnerConversation?.kind === "partner" && partnerConversation.confirmed
+    ? JSON.stringify([partnerConversation.ownerKey, sessionId, item.id, item.sourceEventId]) : undefined;
+  const [expandedLetter, setExpandedLetter] = useState<string>();
+  const folded = letterKey !== undefined && expandedLetter !== letterKey;
   const quoteBody = !searchOnly && !item.streaming && !item.samplingInterrupted && item.sourceEventId !== undefined
     && item.partnerPrivateOrigin === undefined ? "" : undefined;
   const shareable = item.streaming !== true && (displayText.trim().length > 0 || (item.attachments?.length ?? 0) > 0);
@@ -2033,15 +2044,22 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
       <article className={cx("message-user", selectionActive && "is-share-selecting")} data-user-msg-id={item.id} data-message-client-id={item.id} {...(shareable ? { [RENDERED_SHARE_MESSAGE_ATTRIBUTE]: item.id } : {})} data-selection-quote-message-id={item.id} data-selection-quote-source-event-id={item.sourceEventId} data-selection-quote-role="user" aria-label={roleLabel}>
         {selectionControl}
         <div className="message-user__stack">
-          {participant && <bdi className="message-user__participant" dir="auto">{participant}</bdi>}
+          {letterKey ? <button type="button" className="message-user__participant" aria-expanded={!folded}
+            onClick={() => setExpandedLetter(folded ? letterKey : undefined)}>
+            {folded ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+            <bdi dir="auto">{participant}</bdi>
+            {folded && <span className="message-user__letter-preview">{userMeasureText.trimStart().split("\n", 1)[0]?.trimEnd()}</span>}
+          </button> : participant && (openSender
+            ? <button type="button" className="message-user__participant" onClick={openSender}><bdi dir="auto">{participant}</bdi></button>
+            : <bdi className="message-user__participant" dir="auto">{participant}</bdi>)}
           {item.automationOrigin !== undefined && <AutomationOriginBadge automationOrigin={item.automationOrigin} t={t} />}
           {attachments}
           {item.userInputAccepted && item.todoQuote && <div className="partner-reply-quote"><strong>{locale === 'zh-CN' ? '待办' : 'Affair'}</strong><span>{item.todoQuote.title}</span></div>}
           {quoted && <button type="button" className="partner-reply-quote" onClick={() => partnerConversation?.locateReplyQuote?.(quoted)}>
             <strong>{quoted.role === 'assistant' ? partner?.displayName : locale === 'zh-CN' ? '你' : 'You'}</strong><span>{quoteText || (locale === 'zh-CN' ? '仅附件消息' : 'Attachment-only message')}</span>
           </button>}
-          {quotedUserMessage.segments.length > 0 && (
-            <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.pairedTaskMessageSource}
+          {!folded && quotedUserMessage.segments.length > 0 && (
+            <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.taskMessageSource}
               presentation={{ message: { clientId: item.id, role: "user", content: text, isStreaming: false } }}>
             <div className="message-user__bubble message-user__bubble--quoted" data-selection-quote-body={quoteBody}>
               <CollapsibleUserMessageContent measureText={userMeasureText} automation={item.automationOrigin !== undefined} t={t}>
@@ -2050,7 +2068,8 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
             </div>
             </ExtensionBodyDisplay>
           )}
-          <SentMessageReferenceChips mentions={inputRanges === undefined ? [] : inputMentions.filter((_mention, index) => !renderedMentions.has(index))} actions={referenceActions} />
+          {!folded && <SentMessageReferenceChips mentions={inputRanges === undefined ? [] : inputMentions.filter((_mention, index) => !renderedMentions.has(index))} actions={referenceActions} />}
+          {letterKey && !folded && openSender && <Button tone="ghost" onClick={openSender}>{t("interaction.openTask")}</Button>}
           {!searchOnly && !selectionActive && showActions && <MessageActions ownerKey={personalization.ownerKey} sessionId={sessionId} sessionName={sessionName} item={item} text={actionText} align="right" locale={locale} t={t} onAddMessageToComposer={onAddMessageToComposer} onFork={onForkMessage} forking={forking} onStartShareSelection={onStartShareSelection} editable={editable} stopRunningToEdit={stopRunningToEdit} onEdit={onEdit} onPreviewMessageRewind={onPreviewMessageRewind} canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported} onDeleteMessage={onDeleteMessage} messageDeleteBlockedReason={messageDeleteBlockedReason} />}
         </div>
       </article>
@@ -2063,10 +2082,10 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     })}</p>}
     {item.assistantPresentationCard !== undefined && !searchOnly
       ? <ExtensionCard card={item.assistantPresentationCard} t={t} readOnly />
-      : <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.pairedTaskMessageSource || !!item.partnerPrivateOrigin || item.streaming}
+      : <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.taskMessageSource || !!item.partnerPrivateOrigin || item.streaming}
           presentation={{ message: { clientId: item.id, role: "assistant", content: displayText, isStreaming: false } }}>
         <div className="markdown message-assistant__body" data-selection-quote-body={quoteBody}
-          data-extension-selection={item.pairedTaskMessageSource || selectionActive ? undefined : quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>
+          data-extension-selection={item.taskMessageSource || selectionActive ? undefined : quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>
         </ExtensionBodyDisplay>}
     {item.samplingInterrupted && <p className="message-assistant__sampling-interrupted muted" role="note">{t("timeline.samplingInterrupted")}</p>}
     {attachments}
@@ -2596,7 +2615,7 @@ export function ToolBlock({ item, locale, t, onArtifactUrl, onArtifactDownload }
         <time>{formatDateTime(item.createdAt, locale)}</time>
         <ChevronDown className="details-chevron" aria-hidden="true" />
       </summary>
-      <ExtensionBodyDisplay t={t} disabled={searchOnly || !!item.pairedTaskMessageSource || !["succeeded", "failed", "aborted"].includes(tool.state)}
+      <ExtensionBodyDisplay t={t} disabled={searchOnly || !!item.taskMessageSource || !["succeeded", "failed", "aborted"].includes(tool.state)}
         plugin={item.extensionCard?.extensionId}
         presentation={{ tool: { clientId: item.id, name: tool.name, input: tool.input, output: tool.output } }}>
       <div className="tool-block__detail">

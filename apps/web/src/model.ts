@@ -1875,7 +1875,7 @@ export interface TimelineItemView {
   readonly sourceRunOwner?: { readonly sessionId: string; readonly backendId: string; readonly targetId: string;
     readonly runId: string; readonly confirmed: boolean };
   readonly historyRewindExcluded?: true;
-  readonly pairedTaskMessageSource?: import("@joko/contracts").TaskMessageSource;
+  readonly taskMessageSource?: import("@joko/contracts").TaskMessageSource;
   /** Opaque native entry identity when the generated event contract supplied one. */
   readonly nativeEntryId?: string;
   /** Opaque native parent identity used to fork before a user prompt. */

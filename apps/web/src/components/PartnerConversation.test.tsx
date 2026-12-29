@@ -345,6 +345,23 @@ describe("mounted Partner conversation", () => {
   });
 });
 
+it("folds a local task letter in the original Partner timeline until the user expands it", async () => {
+  const { host } = await mount(controller(), true, false, [message("received", "user", {
+    text: "First line\nHidden details", userInputAccepted: true,
+    taskMessageSource: { senderSessionId: "sender-task", senderSessionTitle: "Draft review" }
+  })]);
+  await flushFrames();
+  const row = host.querySelector<HTMLElement>('[data-user-msg-id="received"]')!;
+  expect(row.textContent).toContain("From task Draft review");
+  expect(row.textContent).toContain("First line");
+  expect(row.textContent).not.toContain("Hidden details");
+  const toggle = row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  await act(async () => toggle.click());
+  expect(row.textContent).toContain("Hidden details");
+  await act(async () => toggle.click());
+  expect(row.textContent).not.toContain("Hidden details");
+});
+
 async function mount(app = controller(), active = true, streaming = false, items: readonly TimelineItemView[] = [
   message("prompt", "user", { text: "A question", inputDelivery: "prompt" }),
   message("answer", "assistant", { text: "A useful answer.", completionCursor: 91n }), message("seal", "status", { runTerminal: "completed" })

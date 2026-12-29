@@ -40,7 +40,7 @@ export function pairedTaskMessageLabel(source: TaskMessageSource, zh: boolean): 
   return zh ? "来自另一台电脑的任务，未授权回传" : "Task on another computer · Reply access unavailable";
 }
 
-export function queuedTaskMessageLabel(source: TaskMessageSource, zh: boolean): string {
+export function taskMessageSourceLabel(source: TaskMessageSource, zh: boolean): string {
   const paired = pairedTaskMessageLabel(source, zh);
   if (paired) return paired;
   const partner = source.senderPartnerName?.trim();

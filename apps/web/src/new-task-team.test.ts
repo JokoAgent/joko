@@ -227,7 +227,7 @@ it("reopens only the original manual Lead input receipt and checks the matched o
   expect(await verify("original")).toBe(true);
   for (const mode of ["other device", "new generation", "not admitted", "other digest", "stale history"]) expect(await verify(mode)).toBe(false);
   for (const change of [{ inputOperationId: "other" }, { sourceSessionGeneration: 2n }, { userInputAccepted: false },
-    { sharedTaskAuthor: {} }, { pairedTaskMessageSource: {} }, { failedInput: true }, { text: "Other" }]) {
+    { sharedTaskAuthor: {} }, { taskMessageSource: {} }, { failedInput: true }, { text: "Other" }]) {
     expect(await verify("original", change)).toBe(false);
   }
 });
@@ -238,7 +238,7 @@ it("can resume only from an accepted local first message on the original Lead ge
     localUserInput: true, inputOperationId: "original", text: "First", sourceSessionGeneration: 3n };
   const seen = (change: object) => hasTeamLeadInput([{ ...item, ...change }], run);
   expect(seen({})).toBe(true);
-  for (const change of [{ userInputAccepted: false }, { localUserInput: false }, { sharedTaskAuthor: {} }, { pairedTaskMessageSource: {} },
+  for (const change of [{ userInputAccepted: false }, { localUserInput: false }, { sharedTaskAuthor: {} }, { taskMessageSource: {} },
     { failedInput: true }, { inputOperationId: undefined }, { kind: "assistant" }, { text: "Other" }, { sourceSessionGeneration: 4n }]) {
     expect(seen(change)).toBe(false);
   }

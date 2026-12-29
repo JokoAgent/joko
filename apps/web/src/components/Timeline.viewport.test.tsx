@@ -208,6 +208,25 @@ describe("Timeline viewport journeys", () => {
     }
   });
 
+  it("attributes a local task letter and never opens a paired sender as a local task", async () => {
+    const open = vi.fn();
+    const local = { ...item("local-letter", 1, "user"), userInputAccepted: true as const, text: "First\nSecond",
+      taskMessageSource: { senderSessionId: "private-task", senderSessionTitle: "Draft review" } };
+    await render({ items: [local, { ...local, id: "paired", sequence: 2n,
+      taskMessageSource: { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: true } }],
+      resolveTaskSender: id => () => open(id) });
+    await flushFrames();
+    const localRow = host.querySelector<HTMLElement>('[data-user-msg-id="local-letter"]')!;
+    const paired = host.querySelector<HTMLElement>('[data-user-msg-id="paired"]')!;
+    expect(localRow.querySelector(".message-user__content")?.textContent).toBe("First\nSecond");
+    expect(localRow.getAttribute("aria-label")).toBe("From task Draft review");
+    expect(paired.textContent).toContain("Task on another computer");
+    expect(paired.querySelector("button.message-user__participant")).toBeNull();
+    expect(host.textContent).not.toContain("private-");
+    await act(async () => localRow.querySelector<HTMLButtonElement>("button.message-user__participant")!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith("private-task");
+  });
+
   it("copies the ordinary user message and the filename displayed on its attachment card", async () => {
     const writeText = vi.fn(async () => undefined);
     const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");

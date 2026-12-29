@@ -5,7 +5,7 @@ import {
   useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
-import { pairedTaskMessageLabel, queuedTaskMessageLabel, readTaskMessageSource } from "@joko/contracts";
+import { pairedTaskMessageLabel, taskMessageSourceLabel, readTaskMessageSource } from "@joko/contracts";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
@@ -9496,7 +9496,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const quotaRetryAt = queueQuotaRetryAt(item);
         const sender = state.taskSource?.kind !== "joined" && item.sourceKind === QueueSourceKind.BACKEND && !item.sharedTaskAuthor
           ? readTaskMessageSource(item.taskMessageOrigin) : undefined;
-        const senderLabel = sender && queuedTaskMessageLabel(sender, locale === "zh-CN");
+        const senderLabel = sender && taskMessageSourceLabel(sender, locale === "zh-CN");
         const letterOwner = partnerIdentity.partner && !editing && !sender?.groupReplyUnavailable ? partnerConversationTransport?.ownerKey : undefined;
         return <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: editing ? colors.accent : colors.border }]}>
           <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>
