@@ -2318,6 +2318,7 @@ export interface ErrorRecoveryActionView {
 }
 
 export interface QueueItemView {
+  readonly taskMessageSource?: import("@joko/contracts").TaskMessageSource;
   readonly replyQuote?: PartnerReplyQuoteView;
   readonly todoQuote?: { readonly partnerId: string; readonly todoId: string; readonly revision: bigint; readonly title: string };
   readonly sharedTaskAuthor?: import("@joko/contracts").SharedTaskAuthor;

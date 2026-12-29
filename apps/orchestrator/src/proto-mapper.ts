@@ -361,6 +361,7 @@ export interface EventMappingContext {
   readonly learning?: import("@joko/core").PartnerLearningFeedback;
   readonly partnerPackageOpening?: import("@joko/core").PartnerPackageOpeningMessage & { readonly starterAvailable: boolean };
   readonly queueItem?: QueueItemRecord;
+  readonly queueMessageOrigin?: import("@joko/core").TaskMessageOrigin;
   readonly includeFailedModel?: boolean;
   readonly retryQueueInputBeforeDispatch?: boolean;
   readonly recoverFailedQueueInput?: boolean;
@@ -1223,6 +1224,7 @@ export function toProtoQueueItem(
     readonly parentRunId?: string;
     readonly generation: number;
     readonly sharedTaskAuthor?: import("@joko/store").SharedTaskAuthor;
+    readonly taskMessageOrigin?: import("@joko/core").TaskMessageOrigin;
     readonly retryBeforeDispatch?: boolean;
     readonly recoverableFailedInput?: boolean;
   },
@@ -1271,6 +1273,8 @@ export function toProtoQueueItem(
     retryBeforeDispatch: routing.retryBeforeDispatch ?? false,
     dispatchOutcome,
     recoverableFailedInput: routing.recoverableFailedInput ?? false,
+    taskMessageOrigin: routing.source === "system" && routing.parentRunId === undefined && !routing.sharedTaskAuthor && routing.taskMessageOrigin
+      ? message<contract.TaskMessageOrigin>("joko.v1.TaskMessageOrigin", fromProtoTaskMessageOrigin(routing.taskMessageOrigin)) : undefined,
     sharedTaskAuthor: routing.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(routing.sharedTaskAuthor)
   });
 }
@@ -3514,6 +3518,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           backendId: event.backendId,
           targetId: event.targetId,
           source: context.run.descriptor.source,
+          taskMessageOrigin: context.queueMessageOrigin,
           retryBeforeDispatch: context.retryQueueInputBeforeDispatch ?? false,
           recoverableFailedInput: context.recoverFailedQueueInput ?? false,
           ...(context.run.descriptor.parentRunId === undefined

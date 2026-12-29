@@ -15,6 +15,7 @@ import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js"
 import { createServerAccessConnectService } from './server-access-connect-service.js';
 import { SessionRuntimeHandoffStore, TaskShareStore } from "@joko/store";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
+import { taskServiceInputOrigin } from "./task-message-origin.js";
 import { acceptedInputTrace, inputTraceparent } from "./input-trace.js";
 import { TaskSharingHost } from "./task-sharing-host.js";
 import { TaskSharingReads } from "./task-sharing-reads.js";
@@ -10154,6 +10155,8 @@ function eventContext(
     ...(target === undefined ? {} : { target }),
     ...(run === undefined ? {} : { run, attempts: store.listAttempts(run.descriptor.id) }),
     ...(queueItem === undefined ? {} : { queueItem,
+      queueMessageOrigin: !sharedTask && item.payload.type === "queue_update" && run?.descriptor.source === "system"
+        ? taskServiceInputOrigin(store, item.sessionId, queueItem.operationId) : undefined,
       includeFailedModel: !sharedTask && run?.descriptor.source === "user" && item.payload.type === "error" && item.payload.terminal,
       retryQueueInputBeforeDispatch: item.payload.type === "queue_update"
         && dependencies.sessionHost.canRetryFailedQueueInput?.(queueItem) === true,
@@ -10351,6 +10354,7 @@ export function mapQueueItem(store: OperationalStore, item: QueueItemRecord, ord
     retryBeforeDispatch,
     recoverableFailedInput,
     sharedTaskAuthor: taskShares?.getAuthorForOperation(item.operationId),
+    taskMessageOrigin: run.descriptor.source === "system" ? taskServiceInputOrigin(store, item.sessionId, item.operationId) : undefined,
     ...(run.descriptor.parentRunId === undefined ? {} : { parentRunId: run.descriptor.parentRunId }),
     generation: session.descriptor.binding.generation
   }, ordinal);

@@ -1,4 +1,5 @@
 import type { JSX, Ref } from "react";
+import { queuedTaskMessageLabel } from "@joko/contracts";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Clock3, GripVertical, Paperclip, Pause, Pencil, Play, X, Zap } from "lucide-react";
 import type { AppController } from "../controller.js";
@@ -564,7 +565,9 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
                 }}
               ><GripVertical aria-hidden="true" /></IconButton>}
               <Pill tone={item.state === "dispatchUnknown" ? "warning" : item.mode === "steer" ? "accent" : "neutral"}>{deliveryLabel(item.mode, t)}</Pill>
-              {item.source !== "user" && <Pill tone="neutral">{queueSourceLabel(item.source, t)}</Pill>}
+              {item.source !== "user" && <Pill tone="neutral">{!guest && item.source === "backend" && item.taskMessageSource && !item.sharedTaskAuthor
+                ? <bdi dir="auto">{queuedTaskMessageLabel(item.taskMessageSource, controller.state.effectiveLocale === "zh-CN")}</bdi>
+                : queueSourceLabel(item.source, t)}</Pill>}
               {editLocked && <Pill tone="warning">{t("queue.editLocked")}</Pill>}
               <QueueInputPreview {...item} t={t} />
               {item.quotaRetryAt !== undefined && <Pill tone="warning">{t("queue.quotaWait", {

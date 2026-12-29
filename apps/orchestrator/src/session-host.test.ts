@@ -124,6 +124,7 @@ import { DurableWorkspaceRunCapture } from "./workspace-run-capture.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
+import { sharedTaskQueueItem } from "./task-sharing-projection.js";
 import { toProtoEvent, toProtoInteraction } from "./proto-mapper.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, projectNativeHistory } from "./native-history.js";
 import {
@@ -139,7 +140,7 @@ import { MANAGED_GGUF_PROVIDER_ID } from "./managed-gguf-provider.js";
 import { readProvisionalSession } from "./session-prewarm.js";
 import { readTaskDigest } from "./task-history-digest.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
-import { mapRun } from "./connect-services.js";
+import { mapQueueItem, mapRun } from "./connect-services.js";
 import { waitForStandaloneTurn } from "./standalone-task.js";
 import { createSleepTimeoutGate, type SleepState, type SleepTimeoutGate } from "./sleep-aware.js";
 
@@ -1228,7 +1229,10 @@ describe("SessionHost", () => {
     const sender = (await createTask("source-task")).value.sessionId, recipient = (await createTask("recipient-task")).value.sessionId;
     const taskMessageOrigin = { senderSessionId: sender, senderSessionTitle: "Source title at delivery" };
     const prompt = { text: "Original literal message", images: [], files: [], mentions: [], disposition: "prompt" as const };
-    f.host.enqueueServiceInput({ operationId: "trusted-task-message", sessionId: recipient, source: "system", originSessionId: sender, taskMessageOrigin, prompt });
+    const queued = f.host.enqueueServiceInput({ operationId: "trusted-task-message", sessionId: recipient, source: "system", originSessionId: sender, taskMessageOrigin, prompt });
+    const pending = mapQueueItem(f.store, f.store.getQueueItem(queued.value.queueItemId), 0n);
+    expect(pending.taskMessageOrigin).toMatchObject(taskMessageOrigin);
+    expect(sharedTaskQueueItem(pending).taskMessageOrigin).toBeUndefined();
     await eventually(() => f.store.listEvents({ sessionId: recipient, order: "asc", limit: 1_000 })
       .some(event => event.payload.type === "message_complete" && event.payload.role === "user"), 5_000);
     const user = f.store.listEvents({ sessionId: recipient, order: "asc", limit: 1_000 }).find(event => event.payload.type === "message_complete" && event.payload.role === "user");

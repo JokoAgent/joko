@@ -778,6 +778,7 @@ export class SnapshotProjector {
         targetId: session.descriptor.targetId,
         source: run.descriptor.source,
         sharedTaskAuthor: new TaskShareStore(this.store).getAuthorForOperation(item.operationId),
+        taskMessageOrigin: run.descriptor.source === "system" ? taskServiceInputOrigin(this.store, item.sessionId, item.operationId) : undefined,
         retryBeforeDispatch: this.options.canRetryFailedQueueInput?.(item) ?? false,
         recoverableFailedInput: this.options.canRecoverFailedQueueInput?.(item) ?? false,
         ...(run.descriptor.parentRunId === undefined ? {} : { parentRunId: run.descriptor.parentRunId }),
@@ -819,6 +820,8 @@ export class SnapshotProjector {
         learning: event.payload.type === "message_complete" && event.payload.role === "assistant"
           ? this.store.getPartnerLearningFeedback(event.id) : undefined,
         queueItem,
+        queueMessageOrigin: event.payload.type === "queue_update" && queueItem && runById.get(queueItem.runId)?.descriptor.source === "system"
+          ? taskServiceInputOrigin(this.store, event.sessionId, queueItem.operationId) : undefined,
         retryQueueInputBeforeDispatch: event.payload.type === "queue_update" && queueItem !== undefined
           && this.options.canRetryFailedQueueInput?.(queueItem) === true,
         recoverFailedQueueInput: event.payload.type === "queue_update" && queueItem !== undefined
@@ -1333,3 +1336,4 @@ function projectionReferenceError(field: string, entityId: string, missingId: st
 }
 import { TaskShareStore } from "@joko/store";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
+import { taskServiceInputOrigin } from "./task-message-origin.js";

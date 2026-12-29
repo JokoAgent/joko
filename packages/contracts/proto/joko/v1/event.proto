@@ -300,18 +300,6 @@ message MessageStartedEvent {
 
 message InputHandoffContinuation { string request_id = 1; }
 
-message TaskMessageOrigin {
-  string sender_session_id = 1;
-  optional string sender_session_title = 2;
-  optional string sender_partner_id = 3;
-  optional string sender_partner_name = 4;
-  // Remote provenance never authorizes navigation to a same-named local
-  // task or use of the originating device's credentials.
-  optional string sender_device_id = 5;
-  optional bool reply_unavailable = 6;
-  optional bool group_reply_unavailable = 7;
-}
-
 message CollaborationReportOrigin {
   string goal_id = 1;
   string worker_id = 2;

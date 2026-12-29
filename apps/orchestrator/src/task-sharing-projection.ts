@@ -23,7 +23,7 @@ export function sharedTaskInput(input: contract.InputContent): contract.InputCon
 }
 
 export function sharedTaskQueueItem(item: contract.QueueItem): contract.QueueItem {
-  return create(contract.QueueItemSchema, { ...item, input: item.input && sharedTaskInput(item.input) });
+  return create(contract.QueueItemSchema, { ...item, taskMessageOrigin: undefined, input: item.input && sharedTaskInput(item.input) });
 }
 
 export function sharedTaskQueueControl(control: contract.QueueControl): contract.QueueControl {

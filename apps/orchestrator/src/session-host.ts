@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
-import { isAcpMediaFailure, modelWindowRequiresRebuild, readTaskMessageSource } from "@joko/contracts";
+import { isAcpMediaFailure, modelWindowRequiresRebuild } from "@joko/contracts";
+import { readTaskMessageOrigin, taskServiceInputOrigin } from "./task-message-origin.js";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { taskReplyAddress } from "./task-reply.js";
@@ -20827,7 +20828,7 @@ export class SessionHost {
         throw inputCapabilityError("PROTECTED_INPUT_UNSUPPORTED", "This Backend cannot protect a Telegram input in native history.");
       }
       let dispatchBody = this.resolveSessionReferencesForDispatch(sessionId, originalPrompt);
-      const source = this.taskServiceInputOrigin(sessionId, item.operationId);
+      const source = taskServiceInputOrigin(this.#store, sessionId, item.operationId);
       if (source?.senderDeviceId) {
         const zh = persistedLocale(this.#store) === "zh-CN";
         const address = !source.replyUnavailable && taskReplyAddress(this.#store, item.id);
@@ -24836,7 +24837,7 @@ export class SessionHost {
     const ownedPayload = { ...messagePayload, ...(privateOrigin === undefined ? {} : { partnerPrivateOrigin: privateOrigin }) };
     if (payload.role !== "user") return ownedPayload;
     const reportOrigin = readCollaborationReportOrigin(this.#store.readQueuedReportOrigin(queued.id));
-    const taskOrigin = this.taskServiceInputOrigin(sessionId, queued.operationId);
+    const taskOrigin = taskServiceInputOrigin(this.#store, sessionId, queued.operationId);
     const operationBody = operation?.kind === "schedule_dispatch" && isRecord(operation.body)
       ? operation.body
       : undefined;
@@ -24903,16 +24904,6 @@ export class SessionHost {
     const originSessionId = operation.body["originSessionId"];
     if (typeof originSessionId !== "string" || originSessionId.trim() === "" || originSessionId === sessionId) throw new StoreError("Private message origin task is invalid.");
     return { partnerPrivateOrigin, originSessionId };
-  }
-
-  private taskServiceInputOrigin(sessionId: string, operationId: string): TaskMessageOrigin | undefined {
-    const operation = this.#store.findOperation(operationId);
-    if (operation?.kind !== "service_send_input" || !isRecord(operation.body)
-      || operation.body["source"] !== "system" || operation.body["sessionId"] !== sessionId) return undefined;
-    const origin = readTaskMessageOrigin(operation.body["taskMessageOrigin"]);
-    if (origin && (origin.senderDeviceId ? operation.body["originSessionId"] !== undefined || !/^peer-message-[a-f0-9]{64}$/u.test(operationId)
-      : origin.senderSessionId !== operation.body["originSessionId"])) throw new StoreError("The task message source changed.");
-    return origin;
   }
 
   private requireAdapterGeneration(backendId: string, adapter: BackendAdapter): number {
@@ -25591,13 +25582,6 @@ function readCollaborationReportOrigin(value: unknown): CollaborationReportOrigi
     || value["leadSessionId"] === value["workerSessionId"]) throw new StoreError("Collaboration report provenance is invalid.");
   return { goalId: value["goalId"] as string, workerId: value["workerId"] as string, leadSessionId: value["leadSessionId"] as string,
     workerSessionId: value["workerSessionId"] as string, workerLabel: value["workerLabel"] as string, body: value["body"] as string };
-}
-
-function readTaskMessageOrigin(value: unknown): TaskMessageOrigin | undefined {
-  if (value === undefined) return undefined;
-  const source = readTaskMessageSource(value);
-  if (!source) throw new StoreError("Task message provenance is invalid.");
-  return source;
 }
 
 function promptInputMessageBlocks(input: PromptInput): readonly MessageBlock[] {

@@ -19549,6 +19549,8 @@ function mapProviderAccountUsageWindow(
 
 function mapQueueItem(item: QueueItem): QueueItemView {
   const version = queueItemVersion(item);
+  const taskMessageSource = item.sourceKind === QueueSourceKind.BACKEND && !item.sharedTaskAuthor
+    ? readTaskMessageSource(item.taskMessageOrigin) : undefined;
   const text = messageInputText(item.input);
   const inputMentions = messageInputMentions(item.input);
   const pastedTextRanges = messageInputPastedTextRanges(item.input, text);
@@ -19559,6 +19561,7 @@ function mapQueueItem(item: QueueItem): QueueItemView {
     : item.dispatchOutcome === QueueInputDispatchOutcome.NOT_DISPATCHED || item.retryBeforeDispatch ? "notDispatched" : undefined;
   return {
     id: item.queueItemId,
+    ...(taskMessageSource && { taskMessageSource }),
     ...(item.sharedTaskAuthor === undefined ? {} : { sharedTaskAuthor: item.sharedTaskAuthor }),
     sessionId: item.sessionId,
     revision: version.revision,

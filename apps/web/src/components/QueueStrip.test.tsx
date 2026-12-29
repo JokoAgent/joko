@@ -46,6 +46,15 @@ async function fixture() {
   const button = (label: string, id = "first") => [...row(id).querySelectorAll<HTMLButtonElement>("button")].find((value) => value.getAttribute("aria-label") === label || value.textContent === label)!;
   return { host, controller, failures, render, row, button, actions };
 }
+it("attributes a queued task letter without turning a paired sender into a local task", async () => {
+  const f = await fixture();
+  await f.render([{ ...initial[0]!, source: "backend", taskMessageSource: { senderSessionId: "private-task", senderSessionTitle: "Draft review" } },
+    { ...initial[1]!, source: "backend", taskMessageSource: { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: true } }]);
+  expect(f.row().textContent).toContain("From task Draft review");
+  expect(f.row("second").textContent).toContain("Task on another computer");
+  expect(f.host.textContent).not.toContain("private-");
+  expect(f.row("second").querySelector("a")).toBeNull();
+});
 it("keeps the Host participant visible in a queue preview while withholding identifiers and foreign names", async () => {
   const f = await fixture();
   const author = create(SharedTaskAuthorSchema, { sessionId: "task", memberId: "private-member", shareId: "private-share",

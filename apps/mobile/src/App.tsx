@@ -5,7 +5,7 @@ import {
   useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
-import { pairedTaskMessageLabel, readTaskMessageSource } from "@joko/contracts";
+import { pairedTaskMessageLabel, queuedTaskMessageLabel, readTaskMessageSource } from "@joko/contracts";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
@@ -9494,6 +9494,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const disabled = state.busy || voice.busy || state.status !== "connected" || queueMutationPending || interactions.length > 0 || (!!queueEdit && !editing);
         const editableText = queueItemText(item.input);
         const quotaRetryAt = queueQuotaRetryAt(item);
+        const sender = state.taskSource?.kind !== "joined" && item.sourceKind === QueueSourceKind.BACKEND && !item.sharedTaskAuthor
+          ? readTaskMessageSource(item.taskMessageOrigin) : undefined;
         return <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: editing ? colors.accent : colors.border }]}>
           <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>
           {quotaRetryAt !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queueQuotaWait", {
@@ -9502,6 +9504,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
             {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
           </Text>}
+          {sender && <Text style={[styles.caption, { color: colors.muted }]}>{queuedTaskMessageLabel(sender, locale === "zh-CN")}</Text>}
           <Text selectable style={[styles.body, { color: colors.ink }]}>{queueItemSummary(item, locale)}</Text>
           <View style={styles.actionRow}>{client.taskQueueImagePages(item.queueItemId).map((image, imageIndex, images) =>
             <MobileTimelineImage key={image.pageId} client={client} page={image} eventId="" queueItemId={item.queueItemId}

@@ -794,6 +794,18 @@ enum QueueInputDispatchOutcome {
   QUEUE_INPUT_DISPATCH_OUTCOME_BACKEND_ACCEPTED = 2;
 }
 
+message TaskMessageOrigin {
+  string sender_session_id = 1;
+  optional string sender_session_title = 2;
+  optional string sender_partner_id = 3;
+  optional string sender_partner_name = 4;
+  // Remote provenance never authorizes navigation to a same-named local
+  // task or use of the originating device's credentials.
+  optional string sender_device_id = 5;
+  optional bool reply_unavailable = 6;
+  optional bool group_reply_unavailable = 7;
+}
+
 message QueueItem {
   string queue_item_id = 1;
   string backend_id = 2;
@@ -823,6 +835,8 @@ message QueueItem {
   QueueInputDispatchOutcome dispatch_outcome = 20;
   // The host can recover this current owner-authored input without native side effects.
   bool recoverable_failed_input = 21;
+  // Owner-only attribution of a task letter, verified against its original operation.
+  TaskMessageOrigin task_message_origin = 22;
 }
 
 // Durable dispatch control for the serialized queue owned by one product

@@ -39,3 +39,13 @@ export function pairedTaskMessageLabel(source: TaskMessageSource, zh: boolean): 
   if (source.groupReplyUnavailable) return zh ? "来自另一台电脑的群任务，无法回复原群" : "Group task on another computer · Replies to the group unavailable";
   return zh ? "来自另一台电脑的任务，未授权回传" : "Task on another computer · Reply access unavailable";
 }
+
+export function queuedTaskMessageLabel(source: TaskMessageSource, zh: boolean): string {
+  const paired = pairedTaskMessageLabel(source, zh);
+  if (paired) return paired;
+  const partner = source.senderPartnerName?.trim();
+  if (partner) return zh ? `来自 Partner ${partner}` : `From Partner ${partner}`;
+  const title = source.senderSessionTitle?.trim();
+  if (title) return zh ? `来自任务${title}` : `From task ${title}`;
+  return zh ? "来自其他任务" : "From another task";
+}

@@ -3,7 +3,7 @@ import { act, cloneElement, createElement, forwardRef, isValidElement, useImpera
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, CapabilitySupport, CodeHostPullRequestProjectionSchema, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
-  MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, NativeMessageIdentitySchema, NativeSessionBindingSchema, PartnerSessionTaskStatus, PiMessageLifecycleKind, PlanReviewDecisionKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState,
+  MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, NativeMessageIdentitySchema, NativeSessionBindingSchema, PartnerSessionTaskStatus, PiMessageLifecycleKind, PlanReviewDecisionKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState, QueueSourceKind,
   QueueDeliveryMode, RetryState, RunState, RuntimeCommandInputMode, RuntimeCommandSource, ResourceKind, SessionSchema, SessionState, SnapshotSchema, WorkspaceEntrySchema, capabilityNames } from "@joko/contracts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileComposerDraftStore } from "./composer-draft-store";
@@ -530,6 +530,18 @@ it("shows the original file share failure in the open preview and retires it whe
   expect(host.textContent).not.toContain("Previous file revision could not be shared");
 });
 
+it("shows the original sender of a queued task letter and withholds paired identifiers", async () => {
+  const queued = { sessionId: session.sessionId, state: QueueItemState.ACCEPTED, sourceKind: QueueSourceKind.BACKEND };
+  sharedQueue = [
+    create(QueueItemSchema, { ...queued, queueItemId: "local", taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Draft review" } }),
+    create(QueueItemSchema, { ...queued, queueItemId: "remote", taskMessageOrigin: { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: true } }),
+    create(QueueItemSchema, { ...queued, queueItemId: "wrong", sourceKind: QueueSourceKind.UI, taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Forged sender" } })
+  ];
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).toContain("From task Draft review");
+  expect(host.textContent).toContain("Task on another computer");
+  expect(host.textContent).not.toMatch(/private-|Forged sender/u);
+});
 it("renders the Host participant on pending and retryable inputs without exposing private identifiers", async () => {
   const author = { sessionId: session.sessionId, memberId: "private-member", shareId: "private-share",
     memberGeneration: 2n, shareGeneration: 1n, displayName: "  Ana\n👩‍💻 " };
