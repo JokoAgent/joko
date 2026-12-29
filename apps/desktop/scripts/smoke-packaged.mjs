@@ -250,6 +250,7 @@ async function runSmokeJourney() {
     ...(process.platform === "darwin" ? ["system_handoff_dock_restored", "system_handoff_dock_icons_verified"] : []),
     "system_handoff_primary_surfaces_verified",
     "system_handoff_auxiliary_owner_fenced",
+    ...(process.platform === "win32" || process.platform === "linux" ? ["system_handoff_quota_tray_verified"] : []),
     "system_handoff_tray_reopened",
     "task_windows_same_session_independent_documents",
     "task_sharing_management_guest_input_and_exit_passed",

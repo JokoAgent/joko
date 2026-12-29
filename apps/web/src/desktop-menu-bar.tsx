@@ -619,6 +619,7 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
       if (action.type === "refresh") { setRefresh(value => value + 1); return; }
       const current = latest.current, view = projection.current?.view;
       if (action.type === "open-provider-settings") { current.navigate({ kind: "settings" }, { exactHash: "#/settings/providers" }); return; }
+      if (action.type === "open-devices") { current.navigate({ kind: "settings" }, { exactHash: "#/settings/connections" }); return; }
       if (action.type === "low-alert") {
         const desktop = window.jokoDesktop;
         const currentKeys = new Set(desktopMenuBarSources(current.state).map(desktopMenuBarSourceKey));

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings, type MenubarState } from "@joko/contracts";
 import { translate } from "../i18n.js";
 import { DesktopMenuBarSetting } from "./DesktopMenuBarSetting.js";
+import { buildSettingsSearchDocuments, searchSettings } from "./settings-search.js";
 
 let root: Root, host: HTMLDivElement, previous: JokoDesktopApi | undefined;
 const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
@@ -33,6 +34,21 @@ async function render(value: JokoDesktopApi | undefined) {
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value });
   await act(async () => root.render(<DesktopMenuBarSetting t={t} />));
 }
+it.each([["win32", "Hover over Joko"], ["linux", "Click Joko"]])("uses the %s tray gesture and waits for its own acknowledged setting", async (platform, gesture) => {
+  const f = fixture();
+  await render({ ...f.desktop, platform: platform! });
+  const search = (desktopCapabilities: readonly string[]) => searchSettings(buildSettingsSearchDocuments(t,
+    { visibleSections: ["general"], desktopCapabilities }), "托盘").map(hit => hit.entry.targetId);
+  expect(search(f.desktop.capabilities)).toContain(host.firstElementChild!.id);
+  expect(search([])).not.toContain(host.firstElementChild!.id);
+  expect(host.textContent).toContain(gesture);
+  expect(host.textContent).not.toContain("macOS");
+  expect(toggle().getAttribute("aria-label")).toBe("System tray monitor");
+  f.api.setEnabled.mockResolvedValueOnce({ ...off, enabled: true, settings: { ...off.settings, enabled: true } });
+  await act(async () => toggle().click());
+  expect(checked()).toBe(true);
+  expect(f.api.setEnabled).toHaveBeenCalledExactlyOnceWith(true);
+});
 it("shows acknowledged device preferences, saves explicit toggles and rereads native changes", async () => {
   const f = fixture(); await render(f.desktop); expect(checked()).toBe(false);
   f.api.setEnabled.mockResolvedValueOnce({ ...off, enabled: true, settings: { ...off.settings, enabled: true } });

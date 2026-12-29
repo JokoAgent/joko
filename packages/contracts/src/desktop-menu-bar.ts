@@ -263,7 +263,16 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string; actionId?: string }
   | { type: 'open-provider-settings' }
+  | { type: 'open-devices' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
+
+export interface QuotaTrayFrame {
+  readonly revision: number;
+  readonly view: MenubarView;
+  readonly pinned?: boolean;
+}
+export type QuotaTrayAction = Exclude<MenubarHelperMessage, { type: "ready" | "panel" | "error" }>
+  | { type: "painted"; height: number } | { type: "dismiss" } | { type: "pin" };
 
 export interface MenubarState {
   /** macOS 14 or later; the helper relies on SwiftUI APIs introduced in Sonoma. */
@@ -283,7 +292,7 @@ export interface DesktopMenubarSnapshot {
 }
 
 export type DesktopMenubarAction =
-  | { readonly type: 'refresh' | 'open-provider-settings' | 'low-alert' }
+  | { readonly type: 'refresh' | 'open-provider-settings' | 'open-devices' | 'low-alert' }
   | { readonly type: 'open-session' | 'new-task'; readonly id: string };
 
 /** Darwin 23 is macOS 14 Sonoma. */

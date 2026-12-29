@@ -90,6 +90,9 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.gitSafety.title", "settings.gitSafety.autoSnapshotTitle", "settings.languageTools.title"
   ], { aliases: ["notification", "awake", "concurrency", "worker", "git", "lsp", "通知", "休眠", "并发"] }),
   ...group("general", "settings.applicationBehavior", ["settings.activationClick"], { capability: "window.activationClick" }),
+  { id: "general.desktopQuotaMonitor", section: "general", sectionKey: "settings.applicationBehavior",
+    titleKey: "desktopMenuBar.monitor", targetId: "desktop-quota-monitor", fallbackTargetId: "settings-subsection-general",
+    capability: "native.menuBar", aliases: ["tray", "menu bar", "quota", "usage", "托盘", "菜单栏", "额度", "用量"] },
   { id: "general.settings.awayGuard.title", section: "general", sectionKey: "settings.applicationBehavior",
     titleKey: "settings.awayGuard.title", targetId: "away-guard-setting", fallbackTargetId: "settings-subsection-general",
     capability: "away.guard", aliases: ["away", "privacy", "lock", "离座", "隐私屏", "锁屏"] },

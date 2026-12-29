@@ -276,6 +276,7 @@ import { registerDesktopLoginItemIpc } from "./login-item.js";
 import { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { DesktopRegionCapture, supportsRegionCapture, type RegionCaptureNode } from "./region-capture.js";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
+import { QuotaTrayHost } from "./quota-tray-host.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
 import { PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema, ChangeDeviceSshAccessRequestSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema, DeviceSshService } from "@joko/contracts";
@@ -991,6 +992,7 @@ const dedicatedHardwarePermissionRecovery = createDedicatedHardwarePermissionRec
 });
 let nativeGamepadRuntime: NativeGamepadRuntime<NativeGamepadClientOwner> | undefined;
 let desktopMenuBar: DesktopMenuBar | undefined;
+let quotaTray: QuotaTrayHost | undefined;
 const desktopSetupAppearance = new DesktopSetupAppearanceHost(() => {
   const occurrence = currentMainWindowDocumentOccurrence();
   return mainWindow && !mainWindow.isDestroyed() && occurrence ? { contents: mainWindow.webContents, occurrence } : undefined;
@@ -4393,7 +4395,54 @@ async function verifyPackagedSmokeSystemHandoff(
   recordPackagedSmokeProgress("system_handoff_auxiliary_owner_fenced");
 
   owner.hide();
-  (tray as unknown as { emit(event: string): boolean }).emit("click");
+  const nativeTray = tray as unknown as { emit(event: string, ...args: unknown[]): boolean };
+  if (process.platform === "win32" || process.platform === "linux") {
+    const monitor = desktopMenuBar;
+    if (!monitor?.state().available || !monitor.state().enabled || !quotaTray?.enabled) {
+      throw new Error("The packaged tray monitor was unavailable with default settings.");
+    }
+    if (process.platform === "linux") nativeTray.emit("click");
+    else nativeTray.emit("mouse-enter", {}, screen.getCursorScreenPoint());
+    const url = new URL("./quota-tray.html", DESKTOP_APP_ENTRY_URL).href;
+    const deadline = Date.now() + 10_000;
+    let panel: BrowserWindow | undefined;
+    while (Date.now() < deadline) {
+      const candidate = BrowserWindow.getAllWindows().find(win => !win.isDestroyed()
+        && win.isVisible() && win.webContents.getURL() === url);
+      if (candidate && await candidate.webContents.executeJavaScript(
+        "document.querySelectorAll('nav button').length === 4 && !!window.jokoQuotaTray && !window.jokoDesktop", true
+      )) { panel = candidate; break; }
+      await waitForPackagedSmokePoll();
+    }
+    if (!panel || owner.isVisible() || process.platform === "win32" && panel.isFocused()
+      || panel.webContents.session === owner.webContents.session || isTrustedApplicationContents(panel.webContents)
+      || documentOccurrence !== currentMainWindowDocumentOccurrence()) {
+      throw new Error("The packaged tray monitor lost its isolated presentation or activated the primary window.");
+    }
+    const presented = await panel.webContents.executeJavaScript(`
+      (async () => {
+        const plans = document.querySelectorAll('nav button')[3];
+        plans.click();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return plans.getAttribute('aria-pressed') === 'true' && document.documentElement.scrollWidth <= innerWidth
+          && document.documentElement.scrollHeight <= innerHeight && !!document.querySelector('.scroll .row, .scroll .empty');
+      })()
+    `, true);
+    if (!presented) throw new Error("The packaged tray monitor did not present its Plans tab within the display.");
+    await panel.webContents.executeJavaScript("document.querySelector('.brand').click()", true);
+    await assertPackagedTrayReopened(owner);
+    if (panel.isVisible()) throw new Error("The packaged tray monitor did not dismiss on return to the primary window.");
+    recordPackagedSmokeProgress("system_handoff_quota_tray_verified");
+    if (process.platform === "linux") await monitor.setEnabled(false);
+    owner.hide();
+  }
+  nativeTray.emit("click");
+  await assertPackagedTrayReopened(owner);
+  if (process.platform === "linux") await desktopMenuBar!.setEnabled(true);
+  recordPackagedSmokeProgress("system_handoff_tray_reopened");
+}
+
+async function assertPackagedTrayReopened(owner: BrowserWindow): Promise<void> {
   const trayDeadline = Date.now() + 5_000;
   while (Date.now() < trayDeadline && !owner.isDestroyed()
     && (!owner.isVisible() || owner.isMinimized() || !owner.isFocused())) {
@@ -4402,7 +4451,6 @@ async function verifyPackagedSmokeSystemHandoff(
   if (owner.isDestroyed() || !owner.isVisible() || owner.isMinimized() || !owner.isFocused()) {
     throw new Error("Packaged smoke Tray reopen did not explicitly activate the primary window.");
   }
-  recordPackagedSmokeProgress("system_handoff_tray_reopened");
 }
 
 async function assertPackagedSmokeSystemHandoffOwnerFence(
@@ -7655,9 +7703,20 @@ function createTray(icon: NativeImage): void {
   const candidate = new Tray(icon);
   try {
     candidate.setToolTip("Joko");
-    candidate.on("click", showMainWindow);
+    if (process.platform === "win32") {
+      candidate.on("mouse-enter", (_event, point) => {
+        if (tray === candidate && !candidate.isDestroyed()) quotaTray?.hover(candidate.getBounds(), point);
+      });
+      candidate.on("mouse-leave", () => { if (tray === candidate) quotaTray?.leave(); });
+    }
+    candidate.on("click", () => {
+      if (tray !== candidate) return;
+      if (process.platform === "linux" && quotaTray?.enabled) { quotaTray.toggle(); return; }
+      quotaTray?.dismiss();
+      showMainWindow();
+    });
     if (usesJavaScriptTrayMenuPopup(process.platform)) {
-      candidate.on("right-click", openTrayContextMenu);
+      candidate.on("right-click", () => { quotaTray?.dismiss(); openTrayContextMenu(); });
     }
     tray = candidate;
     refreshTrayContextMenu();
@@ -7689,7 +7748,10 @@ function buildTrayContextMenu(): Menu {
   const remoteDesktopEnabled = desktopRemoteDesktopSettings?.get().enabled ?? false;
   const remoteDesktopState = desktopRemoteDesktopHost?.state;
   const template: Electron.MenuItemConstructorOptions[] = [
-    { label: labels.open, click: showMainWindow },
+    { label: labels.open, click: () => { quotaTray?.dismiss(); showMainWindow(); } },
+    ...(process.platform === "linux" && desktopMenuBar?.state().enabled && quotaTray?.enabled ? [{
+      label: applicationMenuLocale === "zh-CN" ? "额度与用量" : "Quotas and usage", click: () => quotaTray?.toggle()
+    }] : []),
     ...(macScreenGuardMenu ? [macScreenGuardMenu()] : []),
     { type: "separator" },
     {
@@ -7963,14 +8025,57 @@ async function initializeDesktopWindowInteractionSettings(): Promise<void> {
   await desktopWindowInteractionSettings.initialize();
 }
 
+function quotaPanelWindowFactory(entry: string): () => BrowserWindow {
+  const partition = session.fromPartition("joko-quota-panel", { cache: false });
+  partition.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+  partition.setPermissionCheckHandler(() => false);
+  partition.on("will-download", event => event.preventDefault());
+  const development = navigationPolicy.developmentOrigin;
+  if (!development) {
+    partition.protocol.handle(DESKTOP_APP_SCHEME, async request => {
+      const url = new URL(request.url);
+      const resource = request.method === "GET" && !url.search && !url.hash &&
+        (url.href === entry || url.pathname.startsWith("/assets/")) ? resolvePackagedAppResource(request.url, navigationPolicy) : undefined;
+      if (!resource) return new Response(null, { status: 404 });
+      const response = await net.fetch(pathToFileURL(resource).href, { bypassCustomProtocolHandlers: true });
+      return securePackagedAppScriptResponse(response, resource);
+    });
+  }
+  partition.webRequest.onBeforeRequest((request, reply) => {
+    const url = new URL(request.url);
+    const local = development ? url.origin === development : url.protocol === `${DESKTOP_APP_SCHEME}:` && url.hostname === "app";
+    reply({ cancel: !local || request.method !== "GET" || request.resourceType === "mainFrame" && request.url !== entry });
+  });
+  return () => new BrowserWindow({
+    width: 412, height: 550, frame: false, show: false, title: "Joko", skipTaskbar: true,
+    maximizable: false, minimizable: false, resizable: false, fullscreenable: false, alwaysOnTop: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#202020" : "#ffffff",
+    webPreferences: {
+      preload: join(sourceDirectory, "quota-tray-preload.cjs"), session: partition,
+      nodeIntegration: false, sandbox: true, contextIsolation: true, webSecurity: true, webviewTag: false,
+      spellcheck: false, navigateOnDragDrop: false, backgroundThrottling: false
+    }
+  });
+}
+
 async function initializeDesktopMenuBar(): Promise<void> {
   const directory = resolve(app.isPackaged ? process.resourcesPath : sourceDirectory, "native-menu-bar");
   const resolveHelper = (): string | undefined => verifyMenuBarHelper({ directory, platform: process.platform, architecture: process.arch });
+  const platform = process.platform;
+  const supportsTray = platform === "win32" || platform === "linux";
   desktopMenuBar = new DesktopMenuBar({
-    available: isMenubarSupportedPlatform(process.platform, operatingSystemRelease()) && resolveHelper() !== undefined,
+    available: supportsTray || isMenubarSupportedPlatform(platform, operatingSystemRelease()) && resolveHelper() !== undefined,
+    ...(supportsTray && { createTray: (deliver, onFailure) => {
+      const entry = new URL("./quota-tray.html", navigationPolicy.developmentUrl ?? DESKTOP_APP_ENTRY_URL).href;
+      return quotaTray = new QuotaTrayHost({ platform, entry, deliver, onFailure,
+        createWindow: quotaPanelWindowFactory(entry), cursor: () => screen.getCursorScreenPoint(),
+        workArea: point => screen.getDisplayNearestPoint(point).workArea, owner: currentMainWindowDocumentOccurrence
+      });
+    } }),
     store: createMenuBarSettingsStore(join(app.getPath("userData"), "menu-bar-settings.json")),
     resolveHelper,
     onSettings: settings => {
+      if (platform === "linux") refreshTrayContextMenu();
       for (const window of BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed() && isTrustedApplicationContents(window.webContents)) {
           try { window.webContents.send(DESKTOP_CHANNELS.menuBarSettingsChanged, settings); } catch { /* A retiring renderer cannot own native settings. */ }

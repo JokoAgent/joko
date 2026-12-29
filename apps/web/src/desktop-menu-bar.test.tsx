@@ -15,6 +15,7 @@ import { emptySnapshot, type ConnectionProfile, type PartnerProfileView, type Pr
 import { desktopMenuBarProviderRouteCurrent, desktopMenuBarRouteCurrent, desktopMenuBarSourceKey, desktopMenuBarSources, projectDesktopMenuBar,
   readDesktopMenuBarUsage, useDesktopMenuBar, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { pluginQuotaRoute, readDesktopPluginQuotas, retainUnreachablePluginQuotas } from "./desktop-menu-bar-plugin-usage.js";
+import { QuotaPanel } from "./quota-tray.js";
 
 const now = Date.parse("2026-10-25T08:00:00Z"), today = "2026-10-25";
 const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "device", name: "Office", origin: "https://node.example" };
@@ -201,6 +202,59 @@ it("limits learned Plans to visible local subscriptions and keeps signed-in remo
     expect(facts[0]).toMatchObject({ value: "~$200", sub: expect.stringContaining("~$0"), detail: expect.stringContaining("4 local samples") });
   }
   expect((await project([local.id])).view.usage.plans).toEqual([]);
+});
+
+it("presents the owning computer's tray projection and issues only the selected opaque task, account and preference actions", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", (paint: () => void) => { paint(); return 1; });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const sources = [source(false, "Zulu"), source(true, "Alpha")];
+  const readings = new Map(sources.map(node => [desktopMenuBarSourceKey(node), { value: usage() }]));
+  const { view } = await projectDesktopMenuBar({ sources, readings, settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now });
+  const selected = view.sources[1]!, send = vi.fn();
+  const element = document.body.appendChild(document.createElement("div"));
+  root = createRoot(element);
+  const render = async (version: number, next: typeof view) =>
+    act(async () => root!.render(<QuotaPanel frame={{ revision: version, view: next, pinned: false }} send={send} />));
+  await render(1, view);
+  const click = async (text: string) => {
+    const button = [...element.querySelectorAll("button")].find(item => item.getAttribute("aria-label") === text || item.textContent === text);
+    expect(button, text).toBeDefined();
+    await act(async () => button!.click());
+  };
+  expect(send).toHaveBeenCalledWith({ type: "painted", height: expect.any(Number) });
+  expect(element.querySelectorAll(".source progress")).toHaveLength(2);
+  await click(selected.accessibilityLabel);
+  const action = element.querySelector<HTMLButtonElement>(".scroll button.link")!;
+  expect(action.textContent).toBe(view.details[selected.id]!.actionLabel);
+  await act(async () => action.click());
+  expect(send).toHaveBeenCalledWith({ type: "detail-action", sourceId: selected.id });
+  await click("Tasks");
+  const taskButton = element.querySelector<HTMLButtonElement>(".scroll button")!;
+  await act(async () => taskButton.click());
+  expect(send).toHaveBeenCalledWith({ type: "open-session", sessionId: view.activities?.[0]?.sessionId ?? view.tasks[0]!.sessionId });
+  await click("Usage");
+  expect(element.textContent).toContain("API spending");
+  expect(element.querySelectorAll("rect").length).toBeGreaterThan(0);
+  await click("Plans");
+  expect(element.textContent).toContain("No plan estimates");
+  await render(2, { ...view, usage: { ...view.usage, plans: [{ name: selected.name, label: "Plan", value: "~$78", sub: "Weekly", fraction: 0.39, sourceId: selected.id }] } });
+  expect(element.textContent).toContain("~$78");
+  await click("Settings");
+  await click("Hide " + selected.name);
+  expect(send).toHaveBeenCalledWith({ type: "settings", patch: { hidden: [selected.id], shown: [] } });
+  await click("Move up " + selected.name);
+  expect(send).toHaveBeenCalledWith({ type: "settings", patch: { order: [selected.id, view.sources[0]!.id] } });
+  await click("Manage devices");
+  expect(send).toHaveBeenCalledWith({ type: "open-devices" });
+  await click("Pin");
+  expect(send).toHaveBeenCalledWith({ type: "pin" });
+  await render(3, { ...view, gate: "connection" });
+  expect(element.querySelector("nav")).toBeNull();
+  expect(element.textContent).not.toContain(selected.name);
+  expect(element.querySelector("[role=switch]")).toBeNull();
+  expect(JSON.stringify(send.mock.calls)).not.toContain(task.id);
 });
 
 it("maps actual Backend names, opaque node/task identities, quota and local/selected histories without guessing Backend IDs", async () => {

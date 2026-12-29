@@ -47,17 +47,22 @@ export function DesktopMenuBarSetting({ t }: { readonly t: Translator }): JSX.El
     } finally { if (generation === owner.current) { busy.current = false; setPending(false); } }
   };
   if (!supported || !api) return null;
-  return <div className="setting-row desktop-menu-bar-setting">
+  const tray = desktop.platform === "win32" || desktop.platform === "linux";
+  const title = t(tray ? "desktopMenuBar.trayTitle" : "desktopMenuBar.title");
+  const description = tray
+    ? state?.available === false ? "desktopMenuBar.trayUnavailable" : desktop.platform === "win32" ? "desktopMenuBar.trayWindows" : "desktopMenuBar.trayLinux"
+    : state?.available === false ? "desktopMenuBar.unavailable" : "desktopMenuBar.description";
+  return <div id="desktop-quota-monitor" className="setting-row desktop-menu-bar-setting">
     <div>
-      <strong>{t("desktopMenuBar.title")}</strong>
-      <span>{t(state?.available === false ? "desktopMenuBar.unavailable" : "desktopMenuBar.description")}</span>
+      <strong>{title}</strong>
+      <span>{t(description)}</span>
       {(pending || state === undefined && !error) && <span role="status">{t(pending ? "common.working" : "common.loading")}</span>}
       {error && <span role="alert">{t(error === "load" ? "desktopMenuBar.loadFailed" : "desktopMenuBar.saveFailed")}</span>}
       {!error && state?.error === "helper" && <span role="alert">{t("desktopMenuBar.runtimeFailed")}</span>}
     </div>
     <div className="composer-send-shortcut-actions">
       <SwitchControl checked={state?.enabled === true} disabled={state?.available !== true || pending}
-        aria-label={t("desktopMenuBar.title")} aria-busy={pending} onChange={event => { void save(event.target.checked); }} />
+        aria-label={title} aria-busy={pending} onChange={event => { void save(event.target.checked); }} />
       {(error || state?.error === "helper") && <Button tone="ghost" disabled={pending} onClick={() => {
         if (error === "load") setReload(value => value + 1); else void save(error === "save" ? attempted.current : true);
       }}>{t("common.retry")}</Button>}

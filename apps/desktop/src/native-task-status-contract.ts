@@ -100,7 +100,9 @@ function display(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length <= maximum && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
 }
 function decimal(value: unknown): value is string { return typeof value === "string" && value.length <= 64 && /^(?:0|[1-9][0-9]*)$/u.test(value); }
-function timestamp(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
+function timestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;
+}
 
 export function parseMenubarSettingsPatch(value: unknown): MenubarSettingsPatch {
   if (!record(value) || !keys(value, [], ["enabled", "order", "hidden", "shown", "statusText", "lowAlert", "privacy", "scope", "currency"])) {
@@ -212,7 +214,7 @@ export function parseMenubarSnapshot(value: unknown): DesktopMenubarSnapshot {
 
 export function parseMenubarAction(value: unknown): DesktopMenubarAction {
   if (!record(value)) throw new TypeError("Invalid menu bar intent.");
-  if (value["type"] === "refresh" || value["type"] === "open-provider-settings" || value["type"] === "low-alert") {
+  if (value["type"] === "refresh" || value["type"] === "open-provider-settings" || value["type"] === "open-devices" || value["type"] === "low-alert") {
     if (keys(value, ["type"])) return { type: value["type"] };
   } else if ((value["type"] === "open-session" || value["type"] === "new-task") && keys(value, ["type", "id"]) && identity(value["id"], 1024)) {
     return { type: value["type"], id: value["id"] };
@@ -223,7 +225,7 @@ export function parseMenubarAction(value: unknown): DesktopMenubarAction {
 export function parseMenubarHelperMessage(value: unknown): MenubarHelperMessage {
   if (!record(value)) throw new TypeError("Invalid menu bar helper message.");
   const type = value["type"];
-  if ((type === "ready" || type === "refresh" || type === "retry-settings" || type === "open-app" || type === "open-provider-settings") && keys(value, ["type"])) return { type };
+  if ((type === "ready" || type === "refresh" || type === "retry-settings" || type === "open-app" || type === "open-provider-settings" || type === "open-devices") && keys(value, ["type"])) return { type };
   if (type === "panel" && keys(value, ["type", "open"]) && typeof value["open"] === "boolean") return { type, open: value["open"] };
   if (type === "error" && keys(value, ["type", "message"]) && display(value["message"], 4096)) return { type, message: value["message"] };
   if (type === "settings" && keys(value, ["type", "patch"])) return { type, patch: parseMenubarSettingsPatch(value["patch"]) };

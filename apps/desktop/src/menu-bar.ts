@@ -38,12 +38,13 @@ interface DesktopMenuBarOptions {
     onAction: (action: DesktopMenubarAction) => void;
     onOpenApp: () => void;
     onError: (error: unknown) => void;
+    createTray?: (deliver: (message: MenubarHelperMessage) => void, failure: (message: string) => void) => Pick<MenuBarNativeHost, "stop" | "publish">;
 }
 
 /** Device-local settings and a replaceable, authenticated presentation owner. */
 export class DesktopMenuBar {
   readonly #options: DesktopMenuBarOptions;
-  readonly #host: MenuBarNativeHost;
+  readonly #host: Pick<MenuBarNativeHost, "stop" | "publish">;
   #snapshot: DesktopMenubarSnapshot | undefined;
   #low: boolean | undefined;
   #disposed = false;
@@ -54,13 +55,15 @@ export class DesktopMenuBar {
 
   constructor(options: DesktopMenuBarOptions & Omit<MenuBarNativeHostOptions, "onStarted" | "onRestarting" | "onFailure" | "onMessage">) {
     this.#options = options;
-    this.#host = new MenuBarNativeHost({
+    const accept = (message: MenubarHelperMessage) => this.#message(message);
+    const fail = (message: string) => { this.#helperFailed = true; options.onError(new Error(message)); options.onSettings(options.store.get()); };
+    this.#host = options.createTray ? options.createTray(accept, fail) : new MenuBarNativeHost({
       resolveHelper: options.resolveHelper,
       ...(options.spawnProcess ? { spawnProcess: options.spawnProcess } : {}),
       onStarted: () => { this.#helperFailed = false; options.onSettings(options.store.get()); },
       onRestarting: () => undefined,
-      onFailure: message => { this.#helperFailed = true; options.onError(new Error(message)); options.onSettings(options.store.get()); },
-      onMessage: message => this.#message(message)
+      onFailure: fail,
+      onMessage: accept
     });
   }
 
@@ -85,13 +88,17 @@ export class DesktopMenuBar {
     return { available: this.#options.available, enabled: settings.enabled, settings, ...(this.#helperFailed ? { error: "helper" as const } : {}) };
   }
   async setEnabled(enabled: boolean): Promise<MenubarState> {
-    if (!this.#options.available || this.#disposed) throw new Error("The menu bar requires macOS 14 or later and its installed helper.");
-    if (enabled && this.#helperFailed) await this.#host.stop();
+    if (!this.#options.available || this.#disposed) throw new Error(this.#options.createTray
+      ? "The system tray monitor is unavailable." : "The menu bar requires macOS 14 or later and its installed helper.");
+    if (enabled && this.#helperFailed) {
+      await this.#host.stop();
+      if (this.#options.createTray) this.#helperFailed = false;
+    }
     await this.#commit({ enabled });
     return this.state();
   }
   publish(input: unknown): void {
-    if (this.#disposed || this.#suspensions.size > 0 || !this.#options.available) return;
+    if (this.#disposed || this.#suspensions.size > 0 || !this.#options.available || this.#options.createTray && this.#helperFailed) return;
     const snapshot = parseMenubarSnapshot(input);
     if (!this.state().enabled) return;
     const current = mapMenubarSourceLists(this.#options.store.get(), snapshot.sourcePreferenceAliases ?? [], "local");
@@ -175,8 +182,8 @@ export class DesktopMenuBar {
     if (message.type === "open-session" && (snapshot.view.tasks.some(task => task.sessionId === message.sessionId)
       || snapshot.view.activities?.some(activity => activity.sessionId === message.sessionId))) {
       this.#options.onOpenApp(); this.#options.onAction({ type: "open-session", id: message.sessionId });
-    } else if (message.type === "open-provider-settings") {
-      this.#options.onOpenApp(); this.#options.onAction({ type: "open-provider-settings" });
+    } else if (message.type === "open-provider-settings" || message.type === "open-devices") {
+      this.#options.onOpenApp(); this.#options.onAction({ type: message.type });
     } else if (message.type === "detail-action") {
       const action = snapshot.view.details[message.sourceId]?.action;
       if (action?.kind === "new-task" && message.actionId === action.providerId) { this.#options.onOpenApp(); this.#options.onAction({ type: "new-task", id: action.providerId }); }

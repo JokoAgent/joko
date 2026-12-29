@@ -23,6 +23,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: fileURLToPath(new URL("./index.html", import.meta.url)),
+        "quota-tray": fileURLToPath(new URL("./quota-tray.html", import.meta.url)),
         "region-capture": fileURLToPath(new URL("./region-capture.html", import.meta.url))
       },
       output: {

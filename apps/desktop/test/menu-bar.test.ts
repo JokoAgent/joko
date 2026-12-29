@@ -11,6 +11,7 @@ import { buildMenubarView, DEFAULT_MENUBAR_SETTINGS, isMenubarSupportedPlatform,
   type MenubarSettings, type MenubarView, type DesktopMenubarAction } from "@joko/contracts";
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "../src/menu-bar.js";
 import { MenuBarNativeHost } from "../src/menu-bar-native-host.js";
+import { QuotaTrayHost } from "../src/quota-tray-host.js";
 import { parseMenubarHelperMessage, parseMenubarSettings, parseMenubarSnapshot } from "../src/native-task-status-contract.js";
 import { DESKTOP_CHANNELS } from "../src/channels.js";
 import { compiledPreloadSource } from "./support/preload-source.js";
@@ -66,6 +67,115 @@ function fixture(available = true) {
   const publish = (revision: number, used = 10, ownerId = "document-one") => service.publish({ ownerId, revision: String(revision), view: view(settings, used) });
   return { service, helpers, actions, options, publish };
 }
+
+
+function quotaPanelFixture(platform: "win32" | "linux") {
+  let visible = false, destroyed = false;
+  const entry = "joko://app/quota-tray.html";
+  const send = vi.fn();
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), mainFrame: {}, send,
+    isDestroyed: () => destroyed, isLoadingMainFrame: () => false, getURL: () => entry });
+  const window = Object.assign(new EventEmitter(), {
+    webContents: contents, hide: vi.fn(() => { visible = false; }), show: vi.fn(() => { visible = true; }),
+    showInactive: vi.fn(() => { visible = true; }), isVisible: () => visible, isDestroyed: () => destroyed,
+    destroy: vi.fn(() => { destroyed = true; visible = false; window.emit("closed"); }),
+    setBounds: vi.fn(), getBounds: () => ({ x: 1110, y: 120, width: 400, height: 420 }),
+    loadURL: vi.fn(async () => {})
+  });
+  const state = { cursor: { x: 1010, y: 9 }, owner: "document" };
+  const createWindow = vi.fn(() => window as unknown as import("electron").BrowserWindow);
+  const { options, actions } = fixture();
+  let panel!: QuotaTrayHost;
+  const service = new DesktopMenuBar({ ...options, createTray: (deliver, onFailure) =>
+    panel = new QuotaTrayHost({ platform, entry, deliver, onFailure, cursor: () => state.cursor, owner: () => state.owner, createWindow,
+      workArea: () => ({ x: 1000, y: 0, width: 550, height: 470 }) })
+  });
+  const publish = (revision: number) => service.publish({ ownerId: "original", revision: String(revision), view: view() });
+  const revision = () => send.mock.calls.at(-1)?.[1]?.revision as number;
+  const act = (action: unknown, version = revision(), senderFrame = contents.mainFrame) => {
+    contents.emit("ipc-message", { sender: contents, senderFrame }, "joko:quota-tray:action", version, action);
+  };
+  return { panel, window, service, options, createWindow, actions, state, publish, act, revision, send };
+}
+
+it("shows only a painted Windows quota panel, pins and retires the original hover without stealing activation", async () => {
+  vi.useFakeTimers();
+  const f = quotaPanelFixture("win32");
+  await f.service.initialize();
+  f.publish(1); await Promise.resolve();
+  expect(f.createWindow).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+  const anchor = { x: 1000, y: 0, width: 22, height: 20 };
+  f.panel.hover(anchor, f.state.cursor);
+  await vi.advanceTimersByTimeAsync(99);
+  f.panel.leave();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(f.send).not.toHaveBeenCalled();
+  f.panel.hover(anchor, f.state.cursor);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.actions).toEqual([{ type: "refresh" }]);
+  expect(f.window.isVisible()).toBe(false);
+  const initial = f.revision();
+  f.act({ type: "painted", height: 900 }, initial, {});
+  expect(f.window.isVisible()).toBe(false);
+  f.act({ type: "painted", height: 900 });
+  expect(f.window.setBounds).toHaveBeenCalledWith({ x: 1000, y: 0, width: 412, height: 470 });
+  expect(f.window.showInactive).toHaveBeenCalledOnce();
+  expect(f.window.show).not.toHaveBeenCalled();
+  f.act({ type: "pin" });
+  expect(f.send.mock.calls.at(-1)?.[1].pinned).toBe(true);
+  f.state.cursor = { x: 80, y: 600 };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.window.isVisible()).toBe(true);
+  f.act({ type: "open-session", sessionId: "bound-task-one" }, initial);
+  f.act({ type: "settings", patch: { enabled: false } });
+  expect(f.service.state().enabled).toBe(true);
+  expect(f.actions).toEqual([{ type: "refresh" }]);
+  f.act({ type: "pin" });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(f.window.isVisible()).toBe(false);
+  expect(f.send.mock.calls.at(-1)?.[1]).toBeNull();
+  f.act({ type: "open-app" }, initial);
+  expect(f.options.onOpenApp).not.toHaveBeenCalled();
+  await f.service.dispose();
+  expect(f.window.destroy).toHaveBeenCalledOnce();
+});
+
+it("limits Linux tray actions to the current document, source and task and drops a locked panel", async () => {
+  const f = quotaPanelFixture("linux");
+  await f.service.initialize();
+  f.publish(1); await Promise.resolve();
+  f.panel.toggle();
+  expect(f.send.mock.calls.at(-1)?.[1]).not.toHaveProperty("pinned");
+  f.act({ type: "painted", height: 300 });
+  expect(f.window.show).toHaveBeenCalledOnce();
+  f.act({ type: "open-session", sessionId: "not-shown" });
+  expect(f.options.onOpenApp).not.toHaveBeenCalled();
+  f.panel.toggle();
+  f.act({ type: "painted", height: 300 });
+  const version = f.revision();
+  f.publish(2);
+  f.act({ type: "open-session", sessionId: "bound-task-one" }, version);
+  expect(f.options.onOpenApp).not.toHaveBeenCalled();
+  f.act({ type: "open-session", sessionId: "bound-task-one" });
+  expect(f.actions.at(-1)).toEqual({ type: "open-session", id: "bound-task-one" });
+  expect(f.window.isVisible()).toBe(false);
+  f.panel.toggle(); f.act({ type: "painted", height: 300 });
+  f.act({ type: "open-devices" });
+  expect(f.actions.at(-1)).toEqual({ type: "open-devices" });
+  f.panel.toggle(); f.act({ type: "painted", height: 300 });
+  f.window.emit("blur"); expect(f.window.isVisible()).toBe(false);
+  f.panel.toggle(); f.act({ type: "painted", height: 300 });
+  f.state.owner = "new";
+  f.act({ type: "open-app" });
+  expect(f.options.onOpenApp).toHaveBeenCalledTimes(2);
+  await f.service.suspend("lock");
+  expect(f.window.destroy).toHaveBeenCalledOnce();
+  f.panel.toggle();
+  expect(f.options.onOpenApp).toHaveBeenCalledTimes(2);
+  expect(f.options.spawnProcess).not.toHaveBeenCalled();
+  await f.service.dispose();
+});
 
 it("persists only acknowledged settings and recovers from corruption or a failed save", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-menu-settings-")); directories.push(root);
@@ -254,6 +364,7 @@ it("rejects malformed native payloads and enforces current-main-document publica
   const valid = { ownerId: "main", revision: "1", view: view() };
   expect(parseMenubarSnapshot(valid)).toEqual(valid);
   for (const invalid of [ { ...valid, view: { ...valid.view, sources: [{ ...valid.view.sources[0], logoSvg: "<svg/>" }] } },
+    { ...valid, view: { ...valid.view, updatedAtMs: Number.MAX_SAFE_INTEGER } },
     { ...valid, view: { ...valid.view, tasks: [valid.view.tasks[0], valid.view.tasks[0]] } },
     { ...valid, view: { ...valid.view, usage: { days: [], scopes: { all: { daily: [{ money: [], tokens: [], paid: 0 }], models: {}, note: "" } } } } },
     { ...valid, view: { ...valid.view, tasks: [{ ...valid.view.tasks[0], value: Number.NaN }] } } ]) {

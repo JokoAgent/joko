@@ -436,7 +436,7 @@ const desktopCapabilities = Object.freeze([
   "provider.modelCatalogLifecycle",
   ...(attentionBadgeSupported ? ["attention.badge" as const] : []),
   ...(nativeTaskStatusSupported ? ["native.taskStatus" as const] : []),
-  ...(process.platform === "darwin" ? ["native.menuBar" as const] : []),
+  ...(["darwin", "win32", "linux"].includes(process.platform) ? ["native.menuBar" as const] : []),
   "power.keepAwake",
   ...(awayGuardSupported ? ["away.guard" as const] : []),
   ...((process.platform === "win32" || process.platform === "darwin") ? ["window.loginItem" as const] : []),
