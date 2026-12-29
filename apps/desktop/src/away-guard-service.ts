@@ -30,6 +30,7 @@ import {
   type AwayGuardState
 } from "./away-guard.js";
 import { buildAwayGuardPrivacyHtml, DesktopAwayGuardOverlay } from "./away-guard-overlay.js";
+import { AWAY_GUARD_SETTINGS_BYTES, prepareAwayGuardImage, readAwayGuardImage } from "./away-guard-image.js";
 import {
   lockDesktopRemoteDesktopScreen,
   readDesktopRemoteDesktopInputPermission,
@@ -60,7 +61,9 @@ export interface DesktopAwayGuardServiceOptions extends AwayWorkOptions {
 export interface DesktopAwayGuardService {
   readonly getState: () => Promise<AwayGuardState>;
   readonly setEnabled: (enabled: boolean) => Promise<AwayGuardState>;
-  readonly setAppearance: (appearance: AwayGuardAppearance) => Promise<AwayGuardState>;
+  readonly setAppearance: (appearance: AwayGuardAppearance, assertCurrent?: () => void) => Promise<AwayGuardState>;
+  readonly chooseImage: (owner: BrowserWindow, assertCurrent: () => void) => Promise<AwayGuardState | "invalidImage">;
+  readonly clearImage: (assertCurrent: () => void) => Promise<AwayGuardState>;
   readonly setDelay: (delaySeconds: AwayGuardDelaySeconds | null) => Promise<AwayGuardState>;
   readonly preview: () => Promise<AwayGuardPreviewResult>;
   readonly activateNow: () => Promise<void>;
@@ -86,10 +89,15 @@ export async function createDesktopAwayGuardService(
   options: DesktopAwayGuardServiceOptions
 ): Promise<DesktopAwayGuardService> {
   const supported = isAwayGuardSupportedPlatform(process.platform, osRelease());
-  const saved = await readDesktopSettingsJson(options.settingsPath).catch(() => undefined);
-  let settings: AwayGuardStoredSettings = supported
+  const saved = await readDesktopSettingsJson(options.settingsPath, AWAY_GUARD_SETTINGS_BYTES).catch(() => undefined);
+  const initial: AwayGuardStoredSettings = supported
     ? parseAwayGuardSettings(saved)
     : { enabled: false, delaySeconds: null };
+  const image = supported ? await readAwayGuardImage(saved) : undefined;
+  type StoredSettings = AwayGuardStoredSettings & { readonly customImageDataUrl?: string };
+  let settings: StoredSettings = { ...initial, ...(image ? { customImageDataUrl: image }
+    : initial.appearance === "custom" ? { appearance: "default" } : {}) };
+  let imageGeneration = 0;
   let stopped = false;
   let screenLocked = false;
   let consoleOnlyLock = false;
@@ -221,7 +229,7 @@ export async function createDesktopAwayGuardService(
   const overlay = new DesktopAwayGuardOverlay({
     html: () => {
       const labels = copy();
-      return buildAwayGuardPrivacyHtml(labels.status, labels.hint, settings.appearance);
+      return buildAwayGuardPrivacyHtml(labels.status, labels.hint, settings.appearance, settings.customImageDataUrl);
     },
     excluded: options.onExcludedWindows,
     watchInput: (ended, pointer) => watchDesktopAwayGuardInput(ended, undefined, pointer),
@@ -377,6 +385,7 @@ export async function createDesktopAwayGuardService(
       enabled: settings.enabled,
       delaySeconds: settings.delaySeconds,
       appearance: settings.appearance ?? "default",
+      ...(settings.customImageDataUrl ? { customImageDataUrl: settings.customImageDataUrl } : {}),
       permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
       ...(settings.enabled && controller?.backgroundFailure !== undefined
         ? { backgroundFailure: controller.backgroundFailure }
@@ -412,15 +421,18 @@ export async function createDesktopAwayGuardService(
     return readDesktopRemoteDesktopInputPermission();
   };
 
-  const persistSettings = (change: Partial<AwayGuardStoredSettings>): Promise<void> => {
+  const persistSettings = (change: Partial<StoredSettings>, assertCurrent?: () => void): Promise<void> => {
     const pending = writeTail.then(async () => {
       // Merge inside the queue so a rejected edit cannot leak into a later save.
       const next = { ...settings, ...change };
+      if (next.appearance === "custom" && !next.customImageDataUrl) throw new TypeError("Invalid privacy screen appearance.");
+      if (!next.customImageDataUrl) delete next.customImageDataUrl;
       const requireActive = () => {
         if (stopped) throw new Error("DESKTOP_AWAY_GUARD_SAVE_FAILED");
+        assertCurrent?.();
       };
       requireActive();
-      await writeDesktopSettingsJson(options.settingsPath, next, requireActive).catch(() => {
+      await writeDesktopSettingsJson(options.settingsPath, next, requireActive, AWAY_GUARD_SETTINGS_BYTES).catch(() => {
         throw new Error("DESKTOP_AWAY_GUARD_SAVE_FAILED");
       });
       settings = next;
@@ -624,6 +636,7 @@ export async function createDesktopAwayGuardService(
 
   const setEnabled = async (enabled: boolean): Promise<AwayGuardState> => {
     if (!supported || stopped) return readState();
+    imageGeneration++;
     pendingPermission?.abort();
     let permission: Awaited<ReturnType<typeof preparePermission>> | undefined;
     if (enabled) {
@@ -739,10 +752,36 @@ export async function createDesktopAwayGuardService(
     getState: () => readState(),
     setEnabled,
     setDelay,
-    setAppearance: async appearance => {
+    setAppearance: async (appearance, assertCurrent) => {
       if (!isAwayGuardAppearance(appearance)) throw new TypeError("Invalid privacy screen appearance.");
       if (!supported || stopped) return readState();
-      await persistSettings({ appearance });
+      imageGeneration++;
+      await persistSettings({ appearance }, assertCurrent);
+      return emitState();
+    },
+    chooseImage: async (owner, assertCurrent) => {
+      const generation = ++imageGeneration;
+      const current = () => {
+        assertCurrent();
+        if (!supported || stopped || generation !== imageGeneration) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      };
+      current();
+      const picked = await dialog.showOpenDialog(owner, {
+        properties: ["openFile"],
+        filters: [{ name: zh() ? "隐私屏图片" : "Privacy screen image", extensions: ["png", "jpg", "jpeg", "webp"] }]
+      });
+      current();
+      if (picked.canceled || !picked.filePaths[0]) return readState();
+      const customImageDataUrl = await prepareAwayGuardImage(picked.filePaths[0]).catch(() => undefined);
+      current();
+      if (!customImageDataUrl) return "invalidImage";
+      await persistSettings({ appearance: "custom", customImageDataUrl }, current);
+      return emitState();
+    },
+    clearImage: async assertCurrent => {
+      if (!supported || stopped) return readState();
+      imageGeneration++;
+      await persistSettings({ appearance: "default", customImageDataUrl: undefined }, assertCurrent);
       return emitState();
     },
     preview,

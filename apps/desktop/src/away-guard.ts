@@ -8,14 +8,15 @@ export const AWAY_GUARD_RETRY_MS = 60_000;
 export const AWAY_GUARD_PREVIEW_MS = 2 * 60_000;
 export const AWAY_GUARD_PREVIEW_DELAY_MS = 3_000;
 
-export type AwayGuardAppearance = "default" | "black";
+export type AwayGuardAppearance = "default" | "black" | "custom";
 
 export function isAwayGuardAppearance(value: unknown): value is AwayGuardAppearance {
-  return value === "default" || value === "black";
+  return value === "default" || value === "black" || value === "custom";
 }
 
 export interface AwayGuardState {
   readonly appearance: AwayGuardAppearance;
+  readonly customImageDataUrl?: string;
   readonly available: boolean;
   readonly enabled: boolean;
   readonly delaySeconds: AwayGuardDelaySeconds | null;
@@ -39,12 +40,6 @@ export function parseAwayGuardSettings(raw: unknown): AwayGuardStoredSettings {
     const delay = isAwayGuardDelaySeconds(record["delaySeconds"]) ? record["delaySeconds"] : null;
     const appearance = record["appearance"];
     return { enabled: record["enabled"], delaySeconds: delay, ...(isAwayGuardAppearance(appearance) ? { appearance } : {}) };
-  }
-  // Backward compatibility with legacy mac-screen-guard `{ idleDelay }` records
-  if ("idleDelay" in record) {
-    const legacy = record["idleDelay"];
-    if (legacy === "system") return { enabled: true, delaySeconds: null };
-    if (isAwayGuardDelaySeconds(legacy)) return { enabled: true, delaySeconds: legacy };
   }
   return { enabled: false, delaySeconds: null };
 }

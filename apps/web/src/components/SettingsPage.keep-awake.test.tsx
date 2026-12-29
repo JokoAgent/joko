@@ -170,7 +170,9 @@ function installAwayGuard(initial: Promise<AwayState>) {
     get: vi.fn(async () => awayOff).mockReturnValueOnce(initial),
     setEnabled: vi.fn(async () => awayOn),
     setDelay: vi.fn(async () => awayOn),
-    setAppearance: vi.fn(async (appearance: "black" | "default"): Promise<AwayState> => ({ ...awayOn, appearance })),
+    setAppearance: vi.fn(async (appearance: NonNullable<AwayState["appearance"]>): Promise<AwayState> => ({ ...awayOn, appearance })),
+    chooseImage: vi.fn<() => Promise<AwayState | "invalidImage">>(),
+    clearImage: vi.fn(async (): Promise<AwayState> => ({ ...awayOn, appearance: "default" })),
     preview: vi.fn(async () => ({ ok: true as const })),
     configureShortcut: vi.fn(async () => true),
     onChanged: vi.fn((listener: (next: AwayState) => void) => {
@@ -258,6 +260,38 @@ it("changes the active privacy screen appearance through Main and restores the d
   expect(container.textContent).not.toContain("private path");
   await act(async () => emit(awayOff));
   expect(select()).toBeNull();
+});
+
+it("chooses a private image once, restores it after switching modes and keeps the previous preview on invalid replacement", async () => {
+  const { api, emit } = installAwayGuard(Promise.resolve(awayOn));
+  const { container } = await mount(general());
+  const custom: AwayState = { ...awayOn, appearance: "custom", customImageDataUrl: "data:image/webp;base64,UkVBRFlU" };
+  const choose = async () => {
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Privacy screen appearance"]')!.click());
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent === "Custom image");
+    await act(async () => option!.click());
+  };
+  const preview = () => container.querySelector<HTMLImageElement>('img[alt="Privacy screen preview"]');
+  const action = (label: string) => Array.from(container.querySelectorAll("button")).find(el => el.textContent === label)!;
+  api.chooseImage.mockResolvedValueOnce(awayOn).mockResolvedValueOnce(custom).mockResolvedValueOnce("invalidImage");
+  await choose();
+  expect(preview()).toBeNull();
+  expect(container.textContent).not.toContain("Could not save");
+  await choose();
+  expect(preview()?.src).toBe(custom.customImageDataUrl);
+  await act(async () => action("Change image").click());
+  expect(container.textContent).toContain("40 megapixels");
+  expect(preview()?.src).toBe(custom.customImageDataUrl);
+  await act(async () => emit({ ...custom, appearance: "black" }));
+  expect(preview()).toBeNull();
+  api.setAppearance.mockResolvedValueOnce(custom);
+  await choose();
+  expect(api.setAppearance).toHaveBeenCalledExactlyOnceWith("custom");
+  expect(api.chooseImage).toHaveBeenCalledTimes(3);
+  expect(container.textContent).not.toContain("40 megapixels");
+  await act(async () => action("Remove image").click());
+  expect(api.clearImage).toHaveBeenCalledOnce();
+  expect(preview()).toBeNull();
 });
 
 it("recovers Away Guard and keep-awake from Main after failed saves without blaming Accessibility", async () => {

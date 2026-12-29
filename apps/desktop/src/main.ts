@@ -1461,10 +1461,8 @@ if (!app.requestSingleInstanceLock()) {
       };
     };
     const notifyAwayGuard = (state: AwayGuardState) => {
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
-        try { window.webContents.send(DESKTOP_CHANNELS.awayGuardChanged, state); } catch { /* ignore */ }
-      }
+      if (quitting || !mainWindow || !currentMainWindowDocumentOccurrence()) return;
+      try { mainWindow.webContents.send(DESKTOP_CHANNELS.awayGuardChanged, state); } catch { /* window retired */ }
     };
     const privacyChanged = (enabled: boolean) => {
       if (enabled) managedDocumentWatch?.notices.hide();
@@ -10711,17 +10709,28 @@ function registerIpc(): void {
     const result = await requireDesktopKeepAwakeCoordinator().setEnabled(parameters[0]);
     return result.settings;
   });
-  ipcMain.handle(DESKTOP_CHANNELS.awayGuardGet, async (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+  const awayGuardRequest = <T>(action: (owner: BrowserWindow, assertCurrent: () => void, args: unknown[]) => Promise<T>) =>
+    async (event: IpcMainInvokeEvent, occurrence: unknown, ...args: unknown[]) => {
+      const owner = mainWindow;
+      if (!owner) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      const assertCurrent = () => {
+        if (quitting || owner.isDestroyed() || owner !== mainWindow) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+        assertCurrentMainApplicationDocumentSender(event, occurrence);
+      };
+      assertCurrent();
+      const result = await action(owner, assertCurrent, args);
+      assertCurrent();
+      return result;
+    };
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardGet, awayGuardRequest(async (_owner, _current, parameters) => {
     if (parameters.length !== 0) throw new TypeError("Away Guard get does not accept parameters.");
     const guard = desktopAwayGuard ?? linuxAwayGuard;
     if (guard === undefined) {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return guard.getState();
-  });
-  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetEnabled, async (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetEnabled, awayGuardRequest(async (_owner, _current, parameters) => {
     if (parameters.length !== 1 || typeof parameters[0] !== "boolean") {
       throw new TypeError("Away Guard set-enabled requires one boolean.");
     }
@@ -10730,9 +10739,8 @@ function registerIpc(): void {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return guard.setEnabled(parameters[0]);
-  });
-  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetDelay, async (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetDelay, awayGuardRequest(async (_owner, _current, parameters) => {
     if (parameters.length !== 1 || (parameters[0] !== null && !isAwayGuardDelaySeconds(parameters[0]))) {
       throw new TypeError("Away Guard set-delay requires a valid delay or null.");
     }
@@ -10741,15 +10749,22 @@ function registerIpc(): void {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return guard.setDelay(parameters[0]);
-  });
-  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetAppearance, async (event, ...parameters: unknown[]) => {
-    assertTrustedIpcSender(event);
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetAppearance, awayGuardRequest(async (_owner, current, parameters) => {
     if (parameters.length !== 1 || !isAwayGuardAppearance(parameters[0])) {
       throw new TypeError("Invalid privacy screen appearance.");
     }
     if (!desktopAwayGuard) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
-    return desktopAwayGuard.setAppearance(parameters[0]);
-  });
+    return desktopAwayGuard.setAppearance(parameters[0], current);
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardChooseImage, awayGuardRequest(async (owner, current, parameters) => {
+    if (parameters.length !== 0 || !desktopAwayGuard) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return desktopAwayGuard.chooseImage(owner, current);
+  }));
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardClearImage, awayGuardRequest(async (_owner, current, parameters) => {
+    if (parameters.length !== 0 || !desktopAwayGuard) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return desktopAwayGuard.clearImage(current);
+  }));
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardPreview, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Away Guard preview does not accept parameters.");

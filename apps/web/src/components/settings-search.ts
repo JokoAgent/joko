@@ -98,7 +98,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     capability: "away.guard", aliases: ["privacy delay", "离座延时"] },
   { id: "general.settings.awayGuard.appearance", section: "general", sectionKey: "settings.applicationBehavior",
     titleKey: "settings.awayGuard.appearance", targetId: "away-guard-appearance", fallbackTargetId: "away-guard-setting",
-    capability: "away.guard", aliases: ["black screen", "纯黑屏幕", "黑屏"] },
+    capability: "away.guard", aliases: ["black screen", "纯黑屏幕", "黑屏", "custom image", "自定义图片", "隐私屏图片"] },
   ...group("general", "settings.applicationBehavior", ["desktopClose.title"], { capability: "window.mainCloseBehavior" }),
   ...group("general", "settings.policy", [
     "settings.policy", "settings.requireTrust", "settings.redactCredentials", "settings.stripCredentials", "settings.projectTrust"

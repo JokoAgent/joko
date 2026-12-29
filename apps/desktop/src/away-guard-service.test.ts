@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { powerMonitor, screen } from "electron";
+import { powerMonitor, screen, type BrowserWindow, type OpenDialogReturnValue } from "electron";
+import sharp from "sharp";
 import { AWAY_GUARD_PREVIEW_DELAY_MS } from "./away-guard.js";
 import type { DesktopAwayGuardOverlayOptions } from "./away-guard-overlay.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
@@ -8,6 +9,8 @@ import { reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
   read: vi.fn<() => Promise<unknown>>(),
+  pick: vi.fn<() => Promise<OpenDialogReturnValue>>(),
+  source: vi.fn<() => Promise<Uint8Array>>(),
   replace: vi.fn<(html: string) => Promise<void>>(),
   write: vi.fn<(path: string, value: unknown, beforePublish?: () => void) => Promise<void>>(),
   readLock: vi.fn<(done: (error: Error | null, result?: { stdout: string }) => void) => void>(),
@@ -23,7 +26,7 @@ const state = vi.hoisted(() => ({
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return { powerMonitor: Object.assign(new EventEmitter(), { getSystemIdleTime: () => 0 }), screen: new EventEmitter(), BrowserWindow: { getFocusedWindow: () => null },
-    app: {}, dialog: { showMessageBox: state.notify },
+    app: {}, dialog: { showMessageBox: state.notify, showOpenDialog: state.pick },
     globalShortcut: { register: state.register, unregister: state.unregister },
     powerSaveBlocker: { start: vi.fn(() => 1), stop: vi.fn() } };
 });
@@ -39,6 +42,7 @@ vi.mock("./away-guard.js", async importOriginal => {
     consoleSessionLocked: (output: string) => actual.consoleSessionLocked(output, 501) };
 });
 vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: state.read, writeDesktopSettingsJson: state.write }));
+vi.mock("@joko/device-peer/private-files", () => ({ readRegularFileSnapshot: state.source }));
 vi.mock("./remote-desktop-privacy-input.js", () => ({ watchDesktopAwayGuardInput: vi.fn() }));
 vi.mock("./remote-desktop-input.js", () => ({
   readDesktopRemoteDesktopInputPermission: state.permission.mockResolvedValue("granted"),
@@ -168,7 +172,7 @@ it("restores a black privacy screen after restart, but keeps lock failure instru
   service = await createDesktopAwayGuardService(options);
   expect(await service.getState()).toMatchObject({ appearance: "default" });
   expect(state.overlay!.html()).toContain("JOKO");
-  await expect(service.setAppearance("custom" as "black")).rejects.toThrow("Invalid privacy screen");
+  await expect(service.setAppearance("custom")).rejects.toThrow("Invalid privacy screen");
   expect(state.write).not.toHaveBeenCalled();
   state.write.mockRejectedValueOnce(new Error("unavailable"));
   await expect(service.setAppearance("black")).rejects.toThrow("SAVE_FAILED");
@@ -196,6 +200,76 @@ it("restores a black privacy screen after restart, but keeps lock failure instru
   expect(service.isCoverUp()).toBe(true);
   await service.setAppearance("default");
   expect(state.overlay!.html()).toContain("JOKO");
+});
+
+it("keeps a single validated cover through restart and mode changes, then removes all saved image data", async () => {
+  const options = { settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(),
+    onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() };
+  const owner = {} as BrowserWindow, current = vi.fn();
+  state.read.mockResolvedValueOnce({ enabled: true, delaySeconds: 30 });
+  service = await createDesktopAwayGuardService(options);
+  state.pick.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+  expect(await service.chooseImage(owner, current)).toMatchObject({ appearance: "default" });
+  expect(state.source).not.toHaveBeenCalled();
+  state.pick.mockResolvedValue({ canceled: false, filePaths: ["/private/image.png"] });
+  state.source.mockResolvedValueOnce(Buffer.from("malformed"));
+  expect(await service.chooseImage(owner, current)).toBe("invalidImage");
+  expect(state.write).not.toHaveBeenCalled();
+  state.source.mockResolvedValue(await sharp({ create: { width: 20, height: 10, channels: 3, background: "#125473" } })
+    .png().withMetadata({ orientation: 6 }).toBuffer());
+  const chosen = await service.chooseImage(owner, current);
+  expect(chosen).toMatchObject({ appearance: "custom", customImageDataUrl: expect.stringMatching(/^data:image\/webp;base64,/) });
+  expect(state.pick).toHaveBeenLastCalledWith(owner, expect.objectContaining({ properties: ["openFile"] }));
+  expect(state.source).toHaveBeenCalledWith("/private/image.png", 20 * 1024 * 1024);
+  const saved = state.write.mock.calls.at(-1)![1] as { customImageDataUrl: string };
+  expect(JSON.stringify(saved)).not.toContain("/private/");
+  const restored = await sharp(Buffer.from(saved.customImageDataUrl.split(",")[1]!, "base64")).metadata();
+  expect(restored).toMatchObject({ format: "webp", width: 10, height: 20 });
+  expect(restored.exif).toBeUndefined();
+  service.dispose();
+  state.read.mockResolvedValueOnce(saved);
+  service = await createDesktopAwayGuardService(options);
+  expect(await service.getState()).toEqual(chosen);
+  const page = state.overlay!.html();
+  expect(page).toContain("img-src data:");
+  expect(page).toContain(saved.customImageDataUrl);
+  expect(page).not.toMatch(/<script|JOKO|unsafe-eval/);
+  await service.setAppearance("black");
+  expect(state.overlay!.html()).not.toContain(saved.customImageDataUrl);
+  await service.setAppearance("custom");
+  state.write.mockRejectedValueOnce(new Error("disk full"));
+  await expect(service.clearImage(current)).rejects.toThrow("SAVE_FAILED");
+  expect(state.overlay!.html()).toContain(saved.customImageDataUrl);
+  await service.clearImage(current);
+  expect(state.write.mock.calls.at(-1)![1]).toEqual({ enabled: true, delaySeconds: 30, appearance: "default" });
+  expect(state.overlay!.html()).toContain("JOKO");
+  expect(await service.getState()).not.toHaveProperty("customImageDataUrl");
+  await expect(service.setAppearance("custom")).rejects.toThrow("Invalid privacy screen");
+});
+
+it("discards damaged images and refuses stale native picker replies or publication after the document retires", async () => {
+  state.read.mockResolvedValueOnce({ enabled: true, delaySeconds: 30, appearance: "custom",
+    customImageDataUrl: 'data:image/webp;base64,AAAA" onload="alert(1)' });
+  service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(),
+    onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  expect((await service.getState()).appearance).toBe("default");
+  expect(state.overlay!.html()).not.toContain("onload");
+  let resolve!: (value: OpenDialogReturnValue) => void;
+  state.pick.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const owner = {} as BrowserWindow;
+  const pending = service.chooseImage(owner, vi.fn());
+  await service.setAppearance("black");
+  const image = { canceled: false, filePaths: ["/late.jpg"] };
+  resolve(image);
+  await expect(pending).rejects.toThrow();
+  expect(state.source).not.toHaveBeenCalled();
+  state.pick.mockResolvedValue(image);
+  state.source.mockResolvedValue(await sharp({ create: { width: 3, height: 4, channels: 3, background: "#fff" } }).png().toBuffer());
+  let retired = false;
+  state.write.mockImplementationOnce(async (_path, _value, check) => { retired = true; check!(); });
+  await expect(service.chooseImage(owner, () => { if (retired) throw new Error("gone"); })).rejects.toThrow("SAVE_FAILED");
+  expect((await service.getState()).appearance).toBe("black");
+  expect(await service.getState()).not.toHaveProperty("customImageDataUrl");
 });
 
 it("publishes only durable settings and merges queued changes against the last successful write", async () => {

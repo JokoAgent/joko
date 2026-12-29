@@ -552,7 +552,8 @@ interface JokoDesktopAwayGuardState {
   readonly available: boolean;
   readonly enabled: boolean;
   readonly delaySeconds: 30 | 60 | 120 | 300 | null;
-  readonly appearance?: "default" | "black";
+  readonly appearance?: "default" | "black" | "custom";
+  readonly customImageDataUrl?: string;
   readonly permission: "granted" | "missing" | "unknown";
   readonly permissionAppPath?: string;
   readonly backgroundFailure?: "permission" | "unavailable";
@@ -625,7 +626,9 @@ interface JokoDesktopApi {
     get(): Promise<JokoDesktopAwayGuardState>;
     setEnabled(enabled: boolean): Promise<JokoDesktopAwayGuardState>;
     setDelay(delaySeconds: 30 | 60 | 120 | 300 | null): Promise<JokoDesktopAwayGuardState>;
-    setAppearance?(appearance: "default" | "black"): Promise<JokoDesktopAwayGuardState>;
+    setAppearance?(appearance: "default" | "black" | "custom"): Promise<JokoDesktopAwayGuardState>;
+    chooseImage?(): Promise<JokoDesktopAwayGuardState | "invalidImage">;
+    clearImage?(): Promise<JokoDesktopAwayGuardState>;
     preview?(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }>;
     configureShortcut?(accelerator: string | null): Promise<boolean>;
     onChanged(listener: (state: JokoDesktopAwayGuardState) => void): () => void;

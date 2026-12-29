@@ -50,7 +50,8 @@ export async function readRegularFileSnapshot(path: string, maximumBytes: number
   if (pathBefore.size > maximumBytes) throw new Error("The selected file exceeds its size limit.");
 
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
-  const handle = await open(path, constants.O_RDONLY | noFollow);
+  const nonBlock = typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0;
+  const handle = await open(path, constants.O_RDONLY | noFollow | nonBlock);
   try {
     const openedBefore = await handle.stat();
     assertRegularFile(openedBefore, "The selected file changed before it was opened.");
@@ -103,9 +104,11 @@ export async function ensurePrivateDirectory(path: string): Promise<void> {
   }
 }
 
-export async function atomicWritePrivateFile(path: string, bytes: Uint8Array, beforePublish?: () => void): Promise<void> {
+export async function atomicWritePrivateFile(
+  path: string, bytes: Uint8Array, beforePublish?: () => void, maximumBytes = MAXIMUM_PRIVATE_FILE_BYTES
+): Promise<void> {
   assertNormalizedAbsolute(path);
-  if (bytes.byteLength === 0 || bytes.byteLength > MAXIMUM_PRIVATE_FILE_BYTES) {
+  if (!Number.isSafeInteger(maximumBytes) || bytes.byteLength === 0 || bytes.byteLength > maximumBytes) {
     throw new Error("The encrypted private value has an invalid size.");
   }
   await withPrivateFileOperation(path, () => writePrivateFileNow(path, bytes, beforePublish));
@@ -270,15 +273,15 @@ export async function streamUserSelectedFile(
   throw new UserSelectedFileSaveError("SAVE_FAILED", "The file could not be saved at the selected destination.");
 }
 
-export async function readPrivateFile(path: string): Promise<Uint8Array | undefined> {
+export async function readPrivateFile(path: string, maximumBytes = MAXIMUM_PRIVATE_FILE_BYTES): Promise<Uint8Array | undefined> {
   assertNormalizedAbsolute(path);
-  return withPrivateFileOperation(path, () => readPrivateFileNow(path));
+  return withPrivateFileOperation(path, () => readPrivateFileNow(path, maximumBytes));
 }
 
-async function readPrivateFileNow(path: string): Promise<Uint8Array | undefined> {
+async function readPrivateFileNow(path: string, maximumBytes: number): Promise<Uint8Array | undefined> {
   await ensurePrivateDirectory(dirname(path));
   try {
-    const bytes = await readRegularFileSnapshot(path, MAXIMUM_PRIVATE_FILE_BYTES);
+    const bytes = await readRegularFileSnapshot(path, maximumBytes);
     const info = await lstat(path);
     if (process.platform !== "win32" && !hasPrivateMode(info, 0o600)) {
       throw new Error("The private data file permissions are unsafe.");

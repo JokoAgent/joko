@@ -1168,6 +1168,7 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
   const [readFailed, setReadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [preview, setPreview] = useState<AwayGuardUiPreviewState>("idle");
+  const [invalidImage, setInvalidImage] = useState(false);
   const ownerRef = useRef<{
     api: DesktopAwayGuardApi;
     revision: number;
@@ -1198,6 +1199,7 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
     setReadFailed(false);
     setSaveFailed(false);
     setPreview("idle");
+    setInvalidImage(false);
     if (!api) return;
     const owner = { api, revision: 0, reading: 0, saving: false, previewing: false };
     ownerRef.current = owner;
@@ -1214,16 +1216,21 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
     };
   }, [api, refresh]);
 
-  const save = async (write: (api: DesktopAwayGuardApi) => Promise<DesktopAwayGuardState>) => {
+  const save = async (write: (api: DesktopAwayGuardApi) => Promise<DesktopAwayGuardState | "invalidImage">) => {
     const owner = ownerRef.current;
     if (!owner || owner.saving) return;
     owner.saving = true;
     const revision = ++owner.revision;
     setBusy(true);
     setSaveFailed(false);
+    setInvalidImage(false);
     try {
       const next = await write(owner.api);
       if (ownerRef.current === owner && owner.revision === revision) {
+        if (next === "invalidImage") {
+          setInvalidImage(true);
+          return;
+        }
         owner.revision++;
         setState(next);
         setReadFailed(false);
@@ -1263,11 +1270,19 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
     }
   };
 
-  const setAppearance = (appearance: "default" | "black") => save(async current => {
+  const chooseImage = () => save(async current => {
+    if (!current.chooseImage) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return current.chooseImage();
+  });
+  const clearImage = () => save(async current => {
+    if (!current.clearImage) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return current.clearImage();
+  });
+  const setAppearance = (appearance: "default" | "black" | "custom") => save(async current => {
     if (!current.setAppearance) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
     return current.setAppearance(appearance);
   });
-  return { state, busy, readFailed, saveFailed, preview, refresh, setEnabled, setDelay, setAppearance, startPreview };
+  return { state, busy, readFailed, saveFailed, invalidImage, preview, refresh, setEnabled, setDelay, setAppearance, startPreview, chooseImage, clearImage };
 }
 
 export function GeneralSettings({ controller, snapshot, runAction, onSuccess, showHeading = true, t }: {
@@ -1646,6 +1661,18 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
               <div>
                 <strong id="away-guard-appearance">{t("settings.awayGuard.appearance")}</strong>
                 <span>{t("settings.awayGuard.appearanceBody")}</span>
+                {awayGuard.invalidImage && <span role="alert">{t("settings.awayGuard.invalidImage")}</span>}
+                {awayGuard.state?.appearance === "custom" && awayGuard.state.customImageDataUrl &&
+                  <div className="setting-row-actions">
+                    <img width="96" height="54" style={{ objectFit: "cover" }} alt={t("settings.awayGuard.customPreview")}
+                      src={awayGuard.state.customImageDataUrl} />
+                    <Button type="button" tone="ghost" disabled={awayGuard.busy} onClick={() => void awayGuard.chooseImage()}>
+                      {t("settings.awayGuard.changeImage")}
+                    </Button>
+                    <Button type="button" tone="ghost" disabled={awayGuard.busy} onClick={() => void awayGuard.clearImage()}>
+                      {t("settings.awayGuard.removeImage")}
+                    </Button>
+                  </div>}
               </div>
               <SelectControl
                 value={awayGuard.state?.appearance ?? "default"}
@@ -1653,11 +1680,14 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
                 aria-label={t("settings.awayGuard.appearance")}
                 onChange={(event) => {
                   const value = event.target.value;
-                  if (value === "default" || value === "black") void awayGuard.setAppearance(value);
+                  if (value === "custom" && !awayGuard.state?.customImageDataUrl) void awayGuard.chooseImage();
+                  else if (value === "default" || value === "black" || value === "custom") void awayGuard.setAppearance(value);
                 }}
               >
                 <option value="default">{t("settings.awayGuard.appearanceDefault")}</option>
                 <option value="black">{t("settings.awayGuard.appearanceBlack")}</option>
+                {desktop.awayGuard.chooseImage && desktop.awayGuard.clearImage &&
+                  <option value="custom">{t("settings.awayGuard.appearanceCustom")}</option>}
               </SelectControl>
             </div>
           )}

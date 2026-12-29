@@ -215,6 +215,8 @@ const DESKTOP_CHANNELS = {
   awayGuardSetEnabled: "joko:away-guard:set-enabled",
   awayGuardSetDelay: "joko:away-guard:set-delay",
   awayGuardSetAppearance: "joko:away-guard:set-appearance",
+  awayGuardChooseImage: "joko:away-guard:choose-image",
+  awayGuardClearImage: "joko:away-guard:clear-image",
   awayGuardPreview: "joko:away-guard:preview",
   awayGuardShortcutConfigure: "joko:away-guard:shortcut:configure",
   awayGuardChanged: "joko:away-guard:changed",
@@ -510,16 +512,19 @@ const desktopApi = Object.freeze({
     get: (): Promise<{
       readonly available: boolean;
       readonly enabled: boolean;
-      readonly appearance: "default" | "black";
+      readonly appearance: "default" | "black" | "custom";
+      readonly customImageDataUrl?: string;
       readonly delaySeconds: 30 | 60 | 120 | 300 | null;
       readonly permission: "granted" | "missing" | "unknown";
       readonly permissionAppPath?: string;
       readonly backgroundFailure?: "permission" | "unavailable";
-    }> => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardGet),
-    setEnabled: (enabled: boolean) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetEnabled, enabled),
-    setDelay: (delaySeconds: 30 | 60 | 120 | 300 | null) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetDelay, delaySeconds),
+    }> => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardGet, mainDocumentOccurrence),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetEnabled, mainDocumentOccurrence, enabled),
+    setDelay: (delaySeconds: 30 | 60 | 120 | 300 | null) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetDelay, mainDocumentOccurrence, delaySeconds),
     ...(process.platform === "darwin" ? {
-      setAppearance: (appearance: "default" | "black") => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetAppearance, appearance),
+      setAppearance: (appearance: "default" | "black" | "custom") => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetAppearance, mainDocumentOccurrence, appearance),
+      chooseImage: () => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardChooseImage, mainDocumentOccurrence),
+      clearImage: () => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardClearImage, mainDocumentOccurrence),
       preview: (): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }> =>
         ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardPreview),
       configureShortcut: (accelerator: string | null): Promise<boolean> =>
@@ -528,7 +533,8 @@ const desktopApi = Object.freeze({
     onChanged: (listener: (state: {
       readonly available: boolean;
       readonly enabled: boolean;
-      readonly appearance: "default" | "black";
+      readonly appearance: "default" | "black" | "custom";
+      readonly customImageDataUrl?: string;
       readonly delaySeconds: 30 | 60 | 120 | 300 | null;
       readonly permission: "granted" | "missing" | "unknown";
       readonly permissionAppPath?: string;
