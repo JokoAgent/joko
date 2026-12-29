@@ -634,7 +634,7 @@ describe("PiEventTranslator", () => {
       expect(metadata.at(-1)?.fields["nativeReply"]).toBe(mode === "visible" ? "visible" : mode === "queued" ? undefined : "empty");
     });
 
-  it.each(["limit", "recovered", "aborted"] as const)("settles the final Pi output limit after the native lifecycle (%s)", async outcome => {
+  it.each(["limit", "compaction failed", "recovered", "aborted"] as const)("settles the final Pi output limit after the native lifecycle (%s)", async outcome => {
     const events: EventPayload[] = [];
     const directory = await mkdtemp(join(tmpdir(), "joko-pi-output-limit-"));
     const translator = new PiEventTranslator({ context: context(directory, events, []), artifactDirectory: directory,
@@ -647,15 +647,25 @@ describe("PiEventTranslator", () => {
     expect(events).toContainEqual(expect.objectContaining({ type: "message_complete", blocks: [{ kind: "text", text: "partial reply" }],
       usage: expect.objectContaining({ outputTokens: 2, totalTokens: 7 }) }));
     expect(events.some(event => event.type === "error" || event.type === "done")).toBe(false);
+    if (outcome === "compaction failed") {
+      await translator.translate({ type: "compaction_start", reason: "overflow" } as PiRpcEvent);
+      await translator.translate({ type: "compaction_end", reason: "overflow", willRetry: false, aborted: false,
+        errorMessage: "Truncated response recovery failed after one compact-and-retry attempt." } as PiRpcEvent);
+      expect(events.filter(event => event.type === "error")).toMatchObject([
+        { terminal: false, error: { code: "PI_COMPACTION_FAILED" } }
+      ]);
+    }
     if (outcome === "recovered") {
       await translator.translate({ type: "message_end", message: { role: "assistant", stopReason: "stop",
         content: [{ type: "text", text: "subsequent complete reply" }] } } as unknown as PiRpcEvent);
     }
     await translator.translate({ type: "agent_settled" } as PiRpcEvent);
-    expect(events.filter(event => event.type === "error")).toEqual(outcome === "limit" ? [
+    const limited = outcome === "limit" || outcome === "compaction failed";
+    expect(events.filter(event => event.type === "error" && event.terminal)).toEqual(limited ? [
       { type: "error", terminal: true, error: expect.objectContaining({ code: "OUTPUT_LIMIT", retryable: false, stateMayHaveChanged: true }) }
     ] : []);
-    expect(events.at(-1)).toEqual({ type: "done", outcome: outcome === "limit" ? "failed" : outcome === "aborted" ? "aborted" : "completed" });
+    expect(events.filter(event => event.type === "error")).toHaveLength(outcome === "compaction failed" ? 2 : limited ? 1 : 0);
+    expect(events.at(-1)).toEqual({ type: "done", outcome: limited ? "failed" : outcome === "aborted" ? "aborted" : "completed" });
   });
 
   it.each([

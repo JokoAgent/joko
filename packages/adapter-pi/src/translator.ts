@@ -403,7 +403,10 @@ export class PiEventTranslator {
             metadata
           );
           if (errorMessage !== undefined) {
-            this.#lastOutcome = "failed";
+            // Pi may try to compact after a truncated reply. Its recovery
+            // diagnostic is nonterminal. Keep the final length stop until
+            // agent_settled, unless another assistant response replaces it.
+            if (this.#finalOutputLimit === undefined) this.#lastOutcome = "failed";
             await this.#emitError("PI_COMPACTION_FAILED", errorMessage, false, metadata);
           }
         } finally {

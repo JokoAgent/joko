@@ -1582,6 +1582,21 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
 
   let compactionParent: { entryId: string | null; reason: string } | undefined;
   pi.on("session_before_compact", (event, ctx) => {
+    // Pi omits a truncated attempt before preparing its automatic retry.
+    // A small retention budget can leave only the original prompt to
+    // summarize. Do not spend another request rewriting that sole input.
+    if (ctx.mode === "rpc" && event.reason === "overflow" && event.willRetry) {
+      const visible = event.branchEntries.filter(entry => entry.type === "message" && entry.message.role !== "system");
+      const last = visible.at(-1);
+      const { messagesToSummarize, turnPrefixMessages, previousSummary } = event.preparation;
+      if (visible.length === 2 && visible[0]?.type === "message" && visible[0].message.role === "user"
+        && last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "length"
+        && !previousSummary && !messagesToSummarize.length && turnPrefixMessages.length === 1
+        && turnPrefixMessages[0]?.role === "user") {
+        compactionParent = undefined;
+        return { cancel: true };
+      }
+    }
     compactionParent = ctx.mode === "rpc"
       ? { entryId: ctx.sessionManager.getLeafId(), reason: event.reason } : undefined;
   });

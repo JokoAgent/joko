@@ -18,6 +18,37 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("only cancels an automatic length retry that would summarize the sole user message", () => {
+    const start = MANAGED_BRIDGE_SOURCE.indexOf("let compactionParent");
+    const end = MANAGED_BRIDGE_SOURCE.indexOf('pi.on("session_compact_failed"', start);
+    expect(start).toBeGreaterThan(0);
+    const js = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2023 }
+    }).outputText;
+    let before!: (event: object, ctx: object) => unknown;
+    new Function("pi", js)({ on(name: string, handler: typeof before) {
+      expect(name).toBe("session_before_compact");
+      before = handler;
+    } });
+    const context = { mode: "rpc", sessionManager: { getLeafId: () => "original" } };
+    const prompt = { role: "user" };
+    const partial = { type: "message", message: { role: "assistant", stopReason: "length" } };
+    const branchEntries = [{ type: "message", message: { role: "system" } }, { type: "message", message: prompt },
+      partial, { type: "context_edit", replacement: null }];
+    const preparation = { messagesToSummarize: [], turnPrefixMessages: [prompt] };
+    const request = { branchEntries, preparation, reason: "overflow", willRetry: true };
+    expect(before(request, context)).toEqual({ cancel: true });
+    for (const change of [{ reason: "manual" }, { reason: "threshold" }, { willRetry: false },
+      { branchEntries: [branchEntries[1], { type: "message", message: { role: "assistant", stopReason: "error" } }] },
+      { branchEntries: [partial, ...branchEntries] },
+      { preparation: { ...preparation, messagesToSummarize: [prompt, partial.message] } },
+      { preparation: { ...preparation, turnPrefixMessages: [prompt, partial.message] } },
+      { preparation: { ...preparation, previousSummary: "Earlier work" } }]) {
+      expect(before({ ...request, ...change }, context)).toBeUndefined();
+    }
+    expect(before(request, { mode: "interactive" })).toBeUndefined();
+  });
+
   it("blocks shell desktop input in the serialized bridge before reading the Full Access policy", async () => {
     const fragment = (start: string, end: string) => {
       const i = MANAGED_BRIDGE_SOURCE.indexOf(start), j = MANAGED_BRIDGE_SOURCE.indexOf(end, i);
