@@ -27,8 +27,10 @@ async function authorizePhoneScreen(owner: PairedClient, extensionId: string, se
   await setup({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await get()).revision } });
   const attempt = await get(), attemptId = attempt.setup?.attemptId;
   if (!attemptId) throw new Error("No screen permission request for the original plugin.");
-  await setup({ case: "submitExtensionSetupInteraction", value: { extensionId, expectedRevision: attempt.revision, attemptId,
-    fieldId: EXTENSION_LIVE_SCREEN_PERMISSION, value: { case: "confirmed", value: true } } });
+  for (const fieldId of ["runtime-card-preview", EXTENSION_LIVE_SCREEN_PERMISSION]) {
+    await setup({ case: "submitExtensionSetupInteraction", value: { extensionId, expectedRevision: (await get()).revision, attemptId,
+      fieldId, value: { case: "confirmed", value: true } } });
+  }
   await setup({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: (await get()).revision, attemptId } });
   const expectedRevision = (await get()).revision;
   const screens = await waitFor(list, items => !!items.length, "the running screen on the diagnostic task", 25_000);
@@ -70,6 +72,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
   if (platform === "android" && !browser) throw new Error("The original screen plugin requires a local Chrome executable.");
   let armed = false;
   let requested = false;
+  let publishLantern = false;
   const callId = "phone-" + randomUUID();
   let requestId: string | undefined;
   let rejection: "no-result" | "rejected" | "invalid-result" = "no-result";
@@ -79,6 +82,12 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     providerUsage: { promptTokens: 31, completionTokens: 6 },
     providerResponder: ({ request }) => {
       const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
+      if (publishLantern) {
+        const name = tools?.find(tool => tool.function?.name?.endsWith("publish_card"))?.function?.name;
+        if (!name) throw new Error("Missing the approved card tool on the diagnostic task.");
+        publishLantern = false;
+        return { kind: "tool", name, arguments: {}, callId: "publish-lantern-card" };
+      }
       if (armed && !requested && tools?.some(tool => tool.function?.name === helper)
         && JSON.stringify(request.body["messages"] ?? []).includes(diagnosticsPrompt)) {
         requested = true;
@@ -102,7 +111,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
     const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
     const catalogDirectory = join(fixture.rootDirectory, "catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: platform === "android" });
+    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: platform === "android", phoneShortcut: platform === "android" });
     const installed = await installLibraryExtension({ catalogDirectory }, owner);
     const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
@@ -137,6 +146,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
     let screenConnection: string | undefined;
+    let originalShortcut: { cardId: string; revision: string; connectionId: string } | undefined;
     return {
       inputs,
       async pairingCode() {
@@ -177,6 +187,9 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (rows().length !== 2 || rows().some(row => row.body.files?.length) || store.listRuns({ sessionId: task }).length !== 2) {
           throw new Error("Enabling recording must not attach or dispatch anything.");
         }
+        // Publish from the next explicit share, preserving the original usage sample
+        // and three-turn limit. Viewing the card must never run the model again.
+        publishLantern = platform === "android";
       },
       async verifyShare() {
         await waitFor(async () => rows().length, count => count >= 3, "the phone's explicit share", 25_000);
@@ -207,6 +220,19 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (phone().id !== current.id || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) {
           throw new Error("Viewing a plugin screen changed the original phone or dispatched a task.");
         }
+      },
+      verifyShortcut(expected: "ready" | "closed") {
+        const current = phone();
+        const shortcuts = fixture.application.extensionCards?.listTaskShortcuts(task, current.id) ?? [];
+        const item = shortcuts[0];
+        if (!screen || publishLantern || current.id !== screenConnection || !connections.taskActivity.hasConnectionTaskView(task, current)
+          || shortcuts.length !== 1 || !item || item.actionId !== "lantern" || item.icon !== "gamepad" || item.pending
+          || item.label !== "Open lantern · Play" || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3)
+          throw new Error("The paired task no longer owns the installed shortcut.");
+        if (expected === "ready") originalShortcut = { cardId: item.cardId, revision: item.revision, connectionId: current.id };
+        else if (!originalShortcut || originalShortcut.cardId !== item.cardId || originalShortcut.revision !== item.revision
+          || originalShortcut.connectionId !== current.id)
+          throw new Error("Viewing a phone preview changed its original card, revision or connection.");
       },
       async prepareInvitations() {
         phone();

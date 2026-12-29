@@ -81,6 +81,8 @@ const evidenceSteps = {
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
   "view-plugin-screen": { action: "plugin-screen", assertions: ["original-phone-and-task", "exclusive-read-only-view",
     "native-60-fps-hd-selection", "avc-key-and-button-delta", "touch-recovers-rotated-key", "released-original-screen", "no-extra-run"] },
+  "play-plugin-shortcut": { action: "plugin-shortcut", assertions: ["installed-card-and-header", "localized-guide",
+    "script-from-original-snapshot", "touch-changes-state", "minimize-resume-preserves-document", "original-card-and-task-no-extra-run"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
     "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
   "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
@@ -114,6 +116,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "group-html-inline" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
+  | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -1086,7 +1089,8 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
-        || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "read-group-html")
+        || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
+        || failedStep === "read-group-html")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1261,6 +1265,12 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await second.verifyScreen("released");
     await completeStep();
 
+    await beginStep("play-plugin-shortcut");
+    second.verifyShortcut("ready");
+    await playAndroidShortcut(title);
+    second.verifyShortcut("closed");
+    await completeStep();
+
     await beginStep("withdraw-account-invitation");
     await returnToAndroidTasks();
     const labels = await second.prepareInvitations();
@@ -1363,6 +1373,59 @@ async function verifyAndroidDiagramPinch() {
   await observeDiagramNode("diagram-restored", (width, height) =>
     Math.abs(width - initial.across) <= 2 && Math.abs(height - initial.down) <= 2);
   await tap("Back to Files");
+}
+
+async function playAndroidShortcut(title: string): Promise<void> {
+  const header = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Open lantern · Play");
+  const task = (item: AndroidUiNode) => !!item.resourceId?.endsWith("task.header.title") && shows(item, title);
+  const showTask = () => waitFor(nodes, items => items.some(task) && items.some(header)
+    && !items.some(item => shows(item, "Minimize")), "the original task and its lantern shortcut", 25_000);
+  const open = async () => {
+    const items = await showTask();
+    await interaction("tap", () => tapNode(items.find(header)!));
+  };
+  await open();
+  await waitFor(nodes, items => items.some(item => shows(item, "Glow 1"))
+    && items.some(item => shows(item, "Tap the lantern to change its colour."))
+    && items.some(item => item.enabled && shows(item, "Start")), "the installed card's English guide");
+  await screenshot("shortcut-guide");
+  await tap("Start");
+  await assertAndroidWebViewText("Blue lantern", "shortcut-blue");
+  await interaction("tap", async () => {
+    const items = await nodes();
+    const key = items.find(item => item.enabled && shows(item, "Blue lantern"));
+    if (key) return tapNode(key);
+    // Some WebViews expose only the native toolbar to UiAutomation. Confirm
+    // both adjacent words below it in the same frame before touching them.
+    const toolbar = items.find(item => item.enabled && shows(item, "Minimize"));
+    if (!toolbar) throw new Error("Missing the active shortcut toolbar.");
+    const frame = await screenshot("shortcut-blue");
+    const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true));
+    const hits = words.filter(word => word.text === "blue" && word.y > toolbar.bounds.y2).filter(word =>
+      words.some(next => next.text === "lantern" && next.x >= word.x + word.w && next.x < word.x + word.w + word.h
+        && Math.abs(next.y - word.y) < word.h / 2));
+    if (hits.length !== 1) throw new Error("Expected one rendered blue lantern below the shortcut toolbar.");
+    const hit = hits[0]!;
+    await adb("shell", "input", "tap", String(Math.round(hit.x + hit.w / 2)), String(Math.round(hit.y + hit.h / 2)));
+  });
+  await assertAndroidWebViewText("Gold lantern", "shortcut-gold", "Blue lantern");
+  await tap("Minimize");
+  await showTask();
+  await screenshot("shortcut-minimized");
+  await open();
+  await waitFor(nodes, items => items.some(item => shows(item, "Glow 1"))
+    && items.some(item => item.enabled && shows(item, "Guide")) && !items.some(item => shows(item, "Opening plugin preview…")),
+    "the first click resumed without a second dispatch");
+  await assertAndroidWebViewText("Gold lantern", "shortcut-restored", "Blue lantern");
+  await tap("Guide");
+  await tap("Resume");
+  const close = await waitFor(async () => {
+    const items = await nodes(), minimize = items.find(item => item.enabled && shows(item, "Minimize"));
+    return minimize && items.find(item => item.enabled && shows(item, "Close") && item.bounds.x1 >= minimize.bounds.x2
+      && item.bounds.y1 < minimize.bounds.y2 && item.bounds.y2 > minimize.bounds.y1);
+  }, Boolean, "the native Close beside Minimize");
+  await interaction("tap", () => tapNode(close!));
+  await showTask();
 }
 
 async function observePluginScreen(name: "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated") {

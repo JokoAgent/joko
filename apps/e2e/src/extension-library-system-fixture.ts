@@ -298,8 +298,9 @@ export function requireInstalledLibraryExtension(catalog: {
 }
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
-  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
-  const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk } = options;
+  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean;
+    readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
+  const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -331,7 +332,9 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
             ...(desktopForms && { form: true }),
-            ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
+            ...(liveScreens && { runtime: { html: "runtime/index.html", liveScreens: true,
+              ...(phoneShortcut && { card: { mobilePreview: true } }),
+              tools: phoneShortcut ? [{ name: "publish_card", description: "Open the lantern", inputSchema: { type: "object" }, readOnly: true }] : [] } }),
             ...(taskSdk && { runtime: { html: "runtime/index.html", tasks: {},
               tools: [{ name: "run_plugin_tasks", description: "Start the requested task in the plugin workspace.", inputSchema: { type: "object" }, readOnly: false }] } }),
             ...(cardFixtureUri && { runtime: { html: "runtime/index.html", card: {},
@@ -490,7 +493,7 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
     await mkdir(runtime, { recursive: true });
     await Promise.all([
       writeFile(join(runtime, "index.html"), '<script defer src="screens.js"></script>'),
-      writeFile(join(runtime, "screens.js"), LIVE_SCREEN_SCRIPT)
+      writeFile(join(runtime, "screens.js"), LIVE_SCREEN_SCRIPT + (phoneShortcut ? PHONE_SHORTCUT_SCRIPT : ""))
     ]);
   }
   if (taskSdk) {
@@ -570,6 +573,29 @@ joko.onHostMessage(async message => {
     ]);
   }
 }
+
+const PHONE_SHORTCUT_SCRIPT = `
+let delivered = 0;
+joko.tools.register("publish_card", async ({ callId }) => {
+  const published = await joko.card.update({ callId, html:
+    '<button data-joko-task-shortcut="gamepad" data-joko-task-shortcut-title="Play" data-joko-action="lantern">Open lantern</button>' });
+  return { ok: published.ok, result: { published: published.ok } };
+});
+joko.onHostMessage(async message => {
+  if (message.actionId !== "lantern" || !message.clickId || !message.supportsPreview) return;
+  const bytes = text => new TextEncoder().encode(text);
+  const guide = { title: "Lantern", howto: "Tap the lantern to change its colour." };
+  const action = 'const button = document.querySelector("button");' +
+    'button.onclick = () => { button.textContent = "Gold lantern"; };' +
+    'requestAnimationFrame(() => { button.textContent = "Blue lantern"; });';
+  await joko.card.preview({ clickId: message.clickId, immersive: true, play: true,
+    html: '<style>button{position:fixed;inset:0;border:0;background:white;color:black;font:bold 28px sans-serif}</style>' +
+      '<button></button><script src="lantern.js"></script>',
+    files: [{ path: "game.json", bytes: bytes(JSON.stringify(guide)) },
+      { path: "locales/en.json", bytes: bytes(JSON.stringify({ _meta: { title: "Glow " + (++delivered) } })) },
+      { path: "lantern.js", bytes: bytes(action) }] });
+});
+`;
 
 const LIVE_SCREEN_SCRIPT = `
 let owner, lease, transferred = false, inputCount = 0;
