@@ -7,6 +7,7 @@ import { createCaptureInk } from "./region-capture-ink.js";
 import { markSize } from "./region-capture-annotations.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
+import { RecordingAudioError } from "./region-capture-inputs.js";
 import { beginRegionRecording, mp4RecordingType } from "./region-capture-live.js";
 import { mountRecordingControls } from "./region-recording-controls.js";
 
@@ -85,6 +86,8 @@ const chinese = {
   fitWidth: "适应宽度", fit: "适应窗口", actual: "原始大小",
   automatic: "自动滚动", manual: "停止滚动", manualHint: "请手动滚动", autoFailed: "无法自动滚动，请手动滚动或检查辅助功能权限。",
   playbackFailed: "无法预览录制内容，仍可保存文件。", videoFailed: "无法录制 MP4，请检查权限或尝试 WebM。",
+  systemAudioFailed: "无法录制电脑声音。请检查权限，或关闭电脑声音。", microphoneFailed: "无法使用麦克风。请检查权限和输入设备，或关闭麦克风。",
+  audioInterrupted: "录音已中断。点击完成保留片段。", systemRetry: "请检查电脑录音权限。", microphoneRetry: "请检查麦克风和输入权限。",
   interrupted: "录制中断，请检查屏幕或音频权限后继续或完成录制。", countdown: "即将录制",
   pause: "暂停", resume: "继续", finish: "完成", scrolling: "滚动选区内的窗口", joining: "请减小滚动距离以对齐画面",
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
@@ -98,6 +101,9 @@ const english = {
   select: "Choose a window", closed: "The action did not complete.",
   saved: "Saved", copied: "Copied", playbackFailed: "Preview unavailable. You can still save the recording.",
   videoFailed: "Could not record MP4. Check permissions or try WebM.",
+  systemAudioFailed: "Computer audio unavailable. Check access or turn off computer audio.",
+  microphoneFailed: "Microphone unavailable. Check access and the input device, or turn off the microphone.",
+  audioInterrupted: "Audio lost. Finish this clip.", systemRetry: "Check computer audio access.", microphoneRetry: "Check microphone access.",
   interrupted: "Capture interrupted. Check screen or audio access, then resume or finish.", countdown: "Starting in",
   pause: "Pause", resume: "Resume", scrolling: "Scroll within the selected area", joining: "Scroll a shorter distance to align the frames",
   recording: "Recording", recordingFailed: "The selected screen or audio could not be recorded."
@@ -475,6 +481,12 @@ for (const action of ["copy", "save", "pin", "attach", "ask", "translate", "expl
   });
 }
 
+function recordingFailure(error, fallback, compact = false) {
+  if (!(error instanceof RecordingAudioError)) return fallback;
+  if (compact) return error.source === "microphone" ? copy.microphoneRetry : copy.systemRetry;
+  return error.source === "microphone" ? copy.microphoneFailed : copy.systemAudioFailed;
+}
+
 async function startRecording(format) {
   if (busy || mode !== "edit" || !canRecord || region.adjusting || heldPointer !== undefined) return;
   ink.finishText();
@@ -488,6 +500,11 @@ async function startRecording(format) {
   const systemAudio = video && element("system-audio").checked;
   try {
     const capture = await bridge.startLive(format, microphone, systemAudio);
+    if (capture.error === "systemAudioFailed") {
+      activeRecording = undefined;
+      notice(copy.systemAudioFailed);
+      return;
+    }
     if (format === "scroll" && capture.scrollPreview) {
       recording.preview = mountScrollPreview(element("scroll-preview"));
       element("copy-scroll").textContent = element("copy").textContent;
@@ -529,8 +546,9 @@ async function startRecording(format) {
       readSystemAudio: capture.systemAudioToken ? token => bridge.readSystemAudio(token) : undefined,
       pauseLive: paused => bridge.pauseLive(paused),
       countdown: count => { element("live-status").textContent = copy.countdown + " " + count; },
-      interrupted: () => {
+      interrupted: source => {
         if (recording !== activeRecording || recording.paused || recording.finishing) return;
+        if (recording.runtime && source) recording.audioInterrupted = true;
         if (format === "scroll") void finishRecording();
         else void toggleRecordingPause(true);
       },
@@ -549,13 +567,13 @@ async function startRecording(format) {
       finish: () => { setTimeout(() => { if (activeRecording === recording) void finishRecording(); }, 0); }
     });
     element("pause").disabled = element("finish").disabled = false;
-  } catch {
+  } catch (error) {
     await bridge.endLive(false).catch(() => undefined);
     recording.preview?.dispose();
     recording.markup?.dispose();
     activeRecording = undefined;
     changeMode("edit");
-    if (!recording.abort.signal.aborted) notice(format === "mp4" ? copy.videoFailed : copy.recordingFailed);
+    if (!recording.abort.signal.aborted) notice(recordingFailure(error, format === "mp4" ? copy.videoFailed : copy.recordingFailed));
   } finally { busy = false; }
 }
 
@@ -670,7 +688,7 @@ element("auto-scroll").addEventListener("click", () => {
 });
 async function toggleRecordingPause(interrupted = false) {
   const record = activeRecording;
-  if (!record?.runtime || record.finishing || record.changing) return;
+  if (!record?.runtime || record.finishing || record.changing || record.audioInterrupted && record.paused) return;
   record.changing = true;
   element("pause").disabled = true;
   const pause = interrupted || !record.paused;
@@ -678,14 +696,14 @@ async function toggleRecordingPause(interrupted = false) {
   try {
     await record.runtime.pause(pause);
     record.paused = pause;
-    if (interrupted) element("live-status").textContent = copy.interrupted;
-  } catch {
+    if (interrupted) element("live-status").textContent = record.audioInterrupted ? copy.audioInterrupted : copy.interrupted;
+  } catch (error) {
     record.paused = true;
-    element("live-status").textContent = copy.interrupted;
+    element("live-status").textContent = record.audioInterrupted ? copy.audioInterrupted : recordingFailure(error, copy.interrupted, true);
   } finally {
     record.changing = false;
     if (!pageHidden && record === activeRecording) {
-      element("pause").disabled = false;
+      element("pause").disabled = !!record.audioInterrupted;
       element("auto-scroll").disabled = record.paused;
       element("pause").textContent = record.paused ? copy.resume : copy.pause;
       if (record.finishAfterChange) void finishRecording();

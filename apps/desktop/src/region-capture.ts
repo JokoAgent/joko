@@ -594,7 +594,7 @@ export class DesktopRegionCapture {
       || (!video && (microphone || systemAudio)) || !display || !selection || !selected || surface.output || this.#live !== undefined || this.#actionPending) {
       throw new Error("Select one display region before recording.");
     }
-    if (systemAudio && this.#monitor && !this.#monitor.supports()) throw new Error("Recording audio is unavailable.");
+    if (systemAudio && this.#monitor && !this.#monitor.supports()) return { error: "systemAudioFailed" as const };
     const crop = regionCaptureCrop(selection, display.bounds);
     if (!crop) throw new Error("The display region changed.");
     const region = { x: display.bounds.x + crop.x, y: display.bounds.y + crop.y, width: crop.width, height: crop.height };

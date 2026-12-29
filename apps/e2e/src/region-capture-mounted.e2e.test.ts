@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { screenshotTranslationMenu } from "@joko/contracts";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
@@ -400,7 +402,7 @@ mounted("keeps pinned capture gestures and shortcuts separate from the selection
   expect(errors).toEqual([]);
 });
 
-mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from the packaged capture page", { timeout: 90_000 }, async () => {
+async function openRecordingFixture() {
   fixture = await RealPiSystemFixture.start({ webDirectory: directory! });
   browser = await chromium.launch({ executablePath: executable!, headless: true });
   const page = await browser.newPage();
@@ -432,7 +434,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
       return { png: new Uint8Array(await blob!.arrayBuffer()), width, height };
     };
     const audioTracks: MediaStreamTrack[] = [];
-    const evidence = { actions: [] as { action: string; data: number[] }[], modes: [] as string[], audioTracks,
+    const evidence = { actions: [] as { action: string; data: number[] }[], modes: [] as string[], audioTracks, denied: "",
       moves: [] as [boolean, number, number][],
       draw: (origin: number) => { frameOrigin = origin; draw(origin); } };
     const action = async (name: string, bytes: Uint8Array) => {
@@ -461,14 +463,17 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
         if (options.audio === true) stream.addTrack(await audio());
         return stream;
       },
-      getUserMedia: async (options: MediaStreamConstraints) =>
-        options.audio === true && options.video === false ? new MediaStream([await audio()]) : new MediaStream()
+      getUserMedia: async (options: MediaStreamConstraints) => {
+        if (evidence.denied === "microphone") throw new Error("private diagnostic");
+        return options.audio === true && options.video === false ? new MediaStream([await audio()]) : new MediaStream();
+      }
     } });
     let preview: Uint8Array | undefined;
     Object.assign(window, { regionTest: evidence, jokoRegionCapture: {
       read: async () => ({ ...await initial(), mode: "screen", locale: "en", dark: false, attachAvailable: true }),
       select: initial, startLive: (mode: string) => {
         evidence.modes.push(mode);
+        if (evidence.denied === "system") return { error: "systemAudioFailed" };
         return { selection, width, height, shortcutStops: false, autoScroll: mode === "scroll", scrollPreview: mode === "scroll" };
       },
       autoScroll: async (command: string) => {
@@ -519,6 +524,70 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
     await page.goto(`${fixture!.baseUrl}/region-capture.html`);
     await page.getByRole("button", { name: "Full screen", exact: true }).click();
   };
+  return { page, open, evidence };
+}
+
+mounted("identifies denied recording sources and preserves the clip when audio stops", { timeout: 60_000 }, async () => {
+  const { page, open, evidence } = await openRecordingFixture();
+  await open();
+  await page.getByRole("combobox", { name: "Video format" }).selectOption("video");
+  await page.getByText("Audio", { exact: true }).click();
+  await page.getByRole("checkbox", { name: "Microphone" }).check();
+  await page.getByRole("checkbox", { name: "Computer audio" }).check();
+  const record = page.getByRole("button", { name: "Record video", exact: true });
+  const denied = async (value: string) => page.evaluate(source => { Reflect.get(window, "regionTest").denied = source; }, value);
+  await denied("system");
+  await record.click();
+  await page.getByText("Computer audio unavailable. Check access or turn off computer audio.", { exact: true }).waitFor();
+  expect((await evidence()).audioStates).toEqual([]);
+  await denied("microphone");
+  await record.click();
+  await page.getByText("Microphone unavailable. Check access and the input device, or turn off the microphone.", { exact: true }).waitFor();
+  expect((await evidence()).audioStates).toEqual(["ended"]);
+  expect((await evidence()).actions).toEqual([]);
+  await denied("");
+  await record.click();
+  await page.getByText("Recording · 1s", { exact: true }).waitFor();
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  const resume = page.getByRole("button", { name: "Resume", exact: true });
+  await pause.click();
+  await page.setViewportSize({ width: 270, height: 71 });
+  const checkStatus = async (label: string) => {
+    expect(await page.locator("#live-status").evaluate(node => node.scrollWidth <= node.clientWidth
+      && node.getBoundingClientRect().bottom <= window.innerHeight)).toBe(true);
+    if (!process.env.RUNNER_TEMP) return;
+    const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "region-capture");
+    await mkdir(directory, { recursive: true });
+    await page.screenshot({ path: join(directory, label + "-270.png"), animations: "disabled" });
+  };
+  await denied("microphone");
+  await resume.click();
+  await page.getByText("Check microphone access.", { exact: true }).waitFor();
+  await checkStatus("microphone-denied");
+  expect(await resume.isEnabled()).toBe(true);
+  expect((await evidence()).audioStates).toEqual(["ended", "ended", "ended", "ended"]);
+  await denied("");
+  await resume.click();
+  await page.getByText("Recording · 2s", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const track = Reflect.get(window, "regionTest").audioTracks.at(-1) as MediaStreamTrack;
+    track.stop();
+    track.dispatchEvent(new Event("ended"));
+  });
+  await page.getByText("Audio lost. Finish this clip.", { exact: true }).waitFor();
+  await checkStatus("audio-ended");
+  expect(await resume.isDisabled()).toBe(true);
+  expect((await evidence()).audioStates).toEqual(Array(6).fill("ended"));
+  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.locator("#playback").waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect.poll(async () => (await evidence()).actions.length).toBe(1);
+  expect(Buffer.from((await evidence()).actions[0]!.data).readUInt32BE(0)).toBe(0x1a45dfa3);
+});
+
+mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from the packaged capture page", { timeout: 90_000 }, async () => {
+  const { page, open, evidence } = await openRecordingFixture();
   await open();
   await page.getByRole("button", { name: "Scrolling capture" }).click();
   await page.getByText("Scroll within the selected area · 90 px").waitFor();

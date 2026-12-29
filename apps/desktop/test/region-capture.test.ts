@@ -285,7 +285,9 @@ it("admits a Linux monitor only after the original video grant and retires it be
   await expect(call("systemAudio", "fake")).rejects.toThrow();
   await call("endLive", false);
   audio.supports.mockReturnValueOnce(false);
-  await expect(call("startLive", "video", false, true)).rejects.toThrow();
+  await expect(call("startLive", "video", false, true)).resolves.toEqual({ error: "systemAudioFailed" });
+  expect(await display()).toEqual({});
+  expect(audio.start).not.toHaveBeenCalled();
   const first = await call("startLive", "mp4", true, true) as { systemAudioToken: string };
   expect(first.systemAudioToken).toBeTruthy();
   await expect(call("systemAudio", first.systemAudioToken)).rejects.toThrow();

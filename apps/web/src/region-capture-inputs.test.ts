@@ -76,7 +76,7 @@ it.each(["malformed", "oversize", "timeout", "denied", "no grant"])("never start
   const f = linuxRecording();
   if (fault === "denied") f.readSystemAudio.mockRejectedValue(new Error("denied"));
   else f.readSystemAudio.mockResolvedValue(new Uint8Array(fault === "timeout" ? 0 : fault === "oversize" ? 38_408 : 7));
-  const refused = expect(f.inputs.open(fault === "no grant" ? undefined : "original")).rejects.toThrow();
+  const refused = expect(f.inputs.open(fault === "no grant" ? undefined : "original")).rejects.toMatchObject({ source: "system" });
   await vi.advanceTimersByTimeAsync(4_000);
   await refused;
   expect(f.start).not.toHaveBeenCalled();
@@ -90,9 +90,39 @@ it("interrupts a live recording once if its owner cannot read any more monitor s
   await f.inputs.open("original");
   f.readSystemAudio.mockResolvedValue(new Uint8Array());
   await vi.advanceTimersByTimeAsync(4_000);
-  expect(f.interrupted).toHaveBeenCalledOnce();
-  expect(() => f.inputs.check()).toThrow();
+  expect(f.interrupted).toHaveBeenCalledExactlyOnceWith("system");
+  expect(() => f.inputs.check()).toThrow("System audio is unavailable.");
   f.inputs.close();
+});
+
+it("keeps the original mix on a denied monitor restart and admits only the next interval", async () => {
+  const f = linuxRecording();
+  await f.inputs.open("original");
+  let delayed!: (bytes: Uint8Array) => void;
+  f.readSystemAudio.mockImplementationOnce(() => new Promise(resolve => { delayed = resolve; }));
+  await vi.advanceTimersByTimeAsync(25);
+  f.inputs.release();
+  const denied = track(), next = track(), mic = track();
+  for (const screen of [denied, next]) {
+    f.getDisplayMedia.mockResolvedValueOnce({ getVideoTracks: () => [screen], getAudioTracks: () => [], getTracks: () => [screen] });
+  }
+  f.getUserMedia.mockResolvedValueOnce({ getAudioTracks: () => [mic], getTracks: () => [mic] });
+  f.readSystemAudio.mockRejectedValueOnce(new Error("private diagnostic"));
+  await expect(f.inputs.open("denied")).rejects.toMatchObject({ source: "system", message: "System audio is unavailable." });
+  expect(denied.stop).toHaveBeenCalledOnce();
+  expect(f.getUserMedia).toHaveBeenCalledOnce();
+  expect(f.inputs.audio).toBe(f.mixed);
+  await f.inputs.open("fresh");
+  delayed(new Uint8Array(16));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.readSystemAudio.mock.calls.map(args => args[0])).toEqual(["original", "original", "denied", "fresh"]);
+  expect(f.inputs.audio).toBe(f.mixed);
+  expect(f.start).toHaveBeenCalledTimes(2);
+  expect([...f.channels[0]!]).toEqual([0.75, 1]);
+  expect(f.interrupted).not.toHaveBeenCalled();
+  f.inputs.check();
+  f.inputs.close();
+  expect([next, mic, f.mixed].every(item => item.readyState === "ended")).toBe(true);
 });
 
 it("releases a microphone delivered after the original capture has closed", async () => {
@@ -134,7 +164,7 @@ it("keeps the encoder track, releases both audio devices, and drops late interru
   expect(inputs.audio).toBe(mixed);
   inputs.release();
   expect([a.screen, a.system, a.mic].every(t => t.readyState === "ended")).toBe(true);
-  await expect(inputs.open()).rejects.toThrow("denied");
+  await expect(inputs.open()).rejects.toMatchObject({ source: "microphone", message: "Microphone is unavailable." });
   expect(b.screen.readyState).toBe("ended");
   expect(b.system.readyState).toBe("ended");
   await inputs.open();
@@ -143,7 +173,7 @@ it("keeps the encoder track, releases both audio devices, and drops late interru
   a.mic.dispatchEvent(new Event("ended"));
   expect(interrupted).not.toHaveBeenCalled();
   c.mic.dispatchEvent(new Event("ended"));
-  expect(interrupted).toHaveBeenCalledOnce();
+  expect(interrupted).toHaveBeenCalledExactlyOnceWith("microphone");
   inputs.close();
   expect([c.screen, c.system, c.mic, mixed].every(t => t.readyState === "ended")).toBe(true);
 });

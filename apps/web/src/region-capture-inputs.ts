@@ -1,3 +1,11 @@
+type RecordingAudioSource = "microphone" | "system";
+
+export class RecordingAudioError extends Error {
+  constructor(readonly source: RecordingAudioSource) {
+    super(source === "microphone" ? "Microphone is unavailable." : "System audio is unavailable.");
+  }
+}
+
 /** The encoder keeps a stable audio track across pauses. Each capture interval
  * owns fresh device tracks, all of which are stopped before leaving it. */
 export class RecordingInputs {
@@ -8,12 +16,13 @@ export class RecordingInputs {
   private mix: MediaStreamAudioDestinationNode | undefined;
   private closed = false;
   private monitorReady = false;
+  private failedSource: RecordingAudioSource | undefined;
 
   constructor(private readonly video: HTMLVideoElement, private readonly options: {
     microphone: boolean;
     systemAudio: boolean;
     readSystemAudio?: (grant: string) => Promise<Uint8Array>;
-    interrupted: () => void;
+    interrupted: (source?: RecordingAudioSource) => void;
   }) {}
 
   get audio() { return this.mix?.stream.getAudioTracks()[0]; }
@@ -22,18 +31,22 @@ export class RecordingInputs {
     if (this.closed || this.interval) throw new Error("Recording input is unavailable.");
     const read = this.options.readSystemAudio;
     if (read && (!this.options.systemAudio || !systemAudioToken) || !read && systemAudioToken !== undefined) {
-      throw new Error("The system audio grant is unavailable.");
+      throw new RecordingAudioError("system");
     }
     const interval = this.interval = new AbortController();
     const { signal } = interval;
-    const own = (stream: MediaStream) => {
+    const own = (stream: MediaStream, source: RecordingAudioSource) => {
       if (signal.aborted) {
         for (const track of stream.getTracks()) track.stop();
         signal.throwIfAborted();
       }
       for (const track of stream.getTracks()) {
         this.inputs.add(track);
-        track.addEventListener("ended", this.options.interrupted, { once: true, signal });
+        const audio = stream.getAudioTracks().includes(track);
+        track.addEventListener("ended", () => {
+          if (audio) this.failedSource = source;
+          this.options.interrupted(audio ? source : undefined);
+        }, { once: true, signal });
       }
       return stream;
     };
@@ -49,12 +62,24 @@ export class RecordingInputs {
 
     let deadline: number | undefined;
     try {
-      const display = own(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: this.options.systemAudio && !read }));
+      const display = own(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: this.options.systemAudio && !read }), "system");
       if (!display.getVideoTracks().some(track => track.readyState === "live")) throw new Error("The selected display is unavailable.");
-      if (read && systemAudioToken) await this.connectMonitor(() => read(systemAudioToken), signal);
-      else if (this.options.systemAudio) connect(display);
+      try {
+        if (read && systemAudioToken) await this.connectMonitor(() => read(systemAudioToken), signal);
+        else if (this.options.systemAudio) connect(display);
+      } catch {
+        signal.throwIfAborted();
+        throw new RecordingAudioError("system");
+      }
       signal.throwIfAborted();
-      if (this.options.microphone) connect(own(await navigator.mediaDevices.getUserMedia({ audio: true, video: false })));
+      if (this.options.microphone) {
+        try {
+          connect(own(await navigator.mediaDevices.getUserMedia({ audio: true, video: false }), "microphone"));
+        } catch {
+          signal.throwIfAborted();
+          throw new RecordingAudioError("microphone");
+        }
+      }
       this.video.srcObject = display;
       await Promise.race([
         Promise.all([this.video.play(), this.context?.resume()]),
@@ -91,7 +116,7 @@ export class RecordingInputs {
         signal.removeEventListener("abort", stop);
         drain();
         if (!started) reject(new Error("System audio is unavailable."));
-        else if (!signal.aborted) this.options.interrupted();
+        else if (!signal.aborted) this.options.interrupted("system");
       };
       const waitForSamples = () => {
         window.clearTimeout(deadline);
@@ -136,13 +161,15 @@ export class RecordingInputs {
   }
 
   check() {
-    if (!this.interval || this.options.readSystemAudio && !this.monitorReady
-      || [...this.inputs].some(track => track.readyState !== "live")) throw new Error("Recording input ended.");
+    if (this.failedSource) throw new RecordingAudioError(this.failedSource);
+    if (this.interval && this.options.readSystemAudio && !this.monitorReady) throw new RecordingAudioError("system");
+    if (!this.interval || [...this.inputs].some(track => track.readyState !== "live")) throw new Error("Recording input ended.");
   }
 
   release() {
     this.interval?.abort();
     this.interval = undefined;
+    this.failedSource = undefined;
     for (const track of this.inputs) track.stop();
     this.inputs.clear();
     for (const node of this.nodes) node.disconnect();

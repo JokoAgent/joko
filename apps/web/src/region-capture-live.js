@@ -187,6 +187,7 @@ export async function beginRegionRecording(format, grant, options) {
           }
         }
         pauseTime += performance.now() - pausedAt;
+        lastStatus = -1;
         lastFrameAt = undefined;
         if (recorder?.state === "paused") recorder.resume();
         paused = false;
