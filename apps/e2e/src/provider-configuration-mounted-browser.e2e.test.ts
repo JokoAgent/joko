@@ -540,6 +540,51 @@ describe("mounted Provider configuration", () => {
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 
+  mountedIt("detects a prefixed deployment with a fresh key and reuses its directory only after choosing the preset", { timeout: 90_000 }, async () => {
+    const calls: { path: string; auth?: string }[] = [];
+    const server = createServer((request, response) => {
+      const path = request.url ?? "";
+      calls.push({ path, auth: request.headers.authorization });
+      response.setHeader("Content-Type", "application/json");
+      if (path === "/team/api/v1/settings/public") response.end(JSON.stringify({ code: 0, data: {
+        version: "1", backend_mode_enabled: true, subscription_enabled: true, hide_ccs_import_button: false } }));
+      else if (path === "/team/v1/sub2api/billing") response.end(JSON.stringify({ object: "sub2api.key_billing", schema_version: 1 }));
+      else if (path === "/team/v1/models") response.end(JSON.stringify({ data: [{ id: "local-text", name: "Team chat", context_window: 65_536 }] }));
+      else { response.statusCode = 404; response.end("{}"); }
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback listener");
+      const endpoint = "http://127.0.0.1:" + address.port + "/team/v1";
+      const { page, inspector, providers, errors } = await openPresets("codex", "Detect deployment");
+      await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
+      await page.locator(".provider-add-wizard__custom").click();
+      const editor = page.locator(".provider-editor-modal");
+      await editor.getByLabel("Display name").first().fill("Team deployment");
+      await editor.getByLabel("Base URL").fill(endpoint);
+      await editor.locator('input[type="password"]').fill("typed-preview-key");
+      await editor.getByRole("button", { name: "Use detected settings" }).waitFor();
+      expect(providers.listManaged("codex")).toEqual([]);
+      expect(calls).toHaveLength(9);
+      expect(calls.every(call => call.path.startsWith("/team/"))).toBe(true);
+      expect(calls.find(call => call.path.endsWith("/settings/public"))?.auth).toBeUndefined();
+      expect(calls.find(call => call.path.endsWith("/billing"))?.auth).toBe("Bearer typed-preview-key");
+      await editor.getByRole("button", { name: "Use detected settings" }).click();
+      await editor.locator(".provider-model-preview__results label", { hasText: "Team chat" }).click();
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await editor.waitFor({ state: "hidden" });
+      expect(calls.filter(item => item.path === "/team/v1/models")).toEqual([{ path: "/team/v1/models", auth: "Bearer typed-preview-key" }]);
+      const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.displayName === "Team deployment")!;
+      expect(saved.runtimes).toMatchObject([{ backendId: "codex", catalogPresetId: "sub2api", endpoint,
+        models: [{ modelId: "local-text", contextWindowTokens: 65_536n, contextWindowVerified: true }] }]);
+      await page.locator(".provider-master-row", { hasText: "Team deployment" }).dblclick();
+      expect(await editor.getByLabel("Base URL").inputValue()).toBe(endpoint);
+      expect(await editor.getByRole("button", { name: "Use detected settings" }).count()).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+
   mountedIt("saves a discovered model from the original directory after a draft key edit and reopens its inherited limits", { timeout: 90_000 }, async () => {
     const calls: string[] = [];
     const server = createServer((request, response) => {

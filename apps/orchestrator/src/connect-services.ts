@@ -241,6 +241,7 @@ import { discoveredManagedModel, ProviderAuthUnsupportedError, validateProviderC
 import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
 import { publicDiscoveryDefaults } from "./provider-model-metadata.js";
 import { fetchProviderModels, ProviderModelDiscoveryError, safeDiscoveryBaseUrl, shouldAppendCodexClientVersion } from "./provider-model-discovery.js";
+import { deploymentRoot, detectProviderDeployment } from "./provider-deployment.js";
 import { testProviderEndpointConnection } from "./provider-connection-test.js";
 import type { DiagnosticsBundleService } from "./diagnostics-bundle.js";
 import type {
@@ -6024,7 +6025,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
           || (backend.adapterKind === "codex"
             && (api ?? "openai-responses") === "openai-responses"
             && shouldAppendCodexClientVersion(endpoint.toString(), api));
-        const models = await fetchProviderModels({
+        const detection = request.route?.detectDeployment ? await detectProviderDeployment({
+          endpoint: endpoint.href, api, apiKey, signal: context.signal, assertCurrent
+        }) : undefined;
+        const models = detection?.models ?? await fetchProviderModels({
           baseUrl: endpoint.toString(),
           modelsEndpoint,
           ...(useClientVersion ? { sub2apiClientVersion: CODEX_APP_SERVER_VERSION } : {}),
@@ -6072,7 +6076,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
           keyless: request.authentication.case === "keyless",
           ...(captured && original ? { savedHeaders: { providerId: original.providerId, revision: original.revision, bindings: captured.bindings } } : {})
         }, offered);
-        return { previewId, models: offered.map(model => ({ ...mapProviderModelConfiguration(model), defaultEffort: model.defaultEffort })) };
+        return { previewId, detectedPresetIds: detection?.detectedPresetIds ?? [], catalogUnavailable: detection?.catalogUnavailable ?? false,
+          models: offered.map(model => ({ ...mapProviderModelConfiguration(model), defaultEffort: model.defaultEffort })) };
       } catch (error) {
         if (!(error instanceof ProviderModelDiscoveryError)) throw error;
         throw new ConnectError(error.message, error.code === "unauthorized" ? Code.FailedPrecondition : Code.Unavailable);
@@ -13267,6 +13272,9 @@ function providerDraftRoute(dependencies: ConnectServiceDependencies, route: con
     modelsEndpoint = catalog.toString();
   }
   const { probe, savedHeaders } = route;
+  if (route.detectDeployment && (probe || savedHeaders || modelsEndpoint !== undefined || !deploymentRoot(route.endpoint))) {
+    throw invalidArgument("Deployment detection requires a new connection and its default directory.");
+  }
   if (probe) {
     if (probe.modelId.length > 512 || /[\u0000-\u001f\u007f]/u.test(probe.modelId)) throw invalidArgument("Invalid probe model.");
     const path = probe.requestPath;
@@ -13286,7 +13294,7 @@ function providerDraftRoute(dependencies: ConnectServiceDependencies, route: con
   const purpose = "provider-draft:" + createHash("sha256").update(JSON.stringify([
     backendId, backend.instanceGeneration, api, endpoint.toString(), modelsEndpoint,
     savedHeaders && [savedHeaders.providerId, savedHeaders.revision.toString(), captured?.bindings],
-    probe && [probe.modelId, probe.requestPath]
+    probe && [probe.modelId, probe.requestPath], route.detectDeployment
   ])).digest("hex");
   return { backend, api, endpoint, modelsEndpoint, purpose, captured };
 }
@@ -13295,6 +13303,9 @@ function authorizeProviderDraft(dependencies: ConnectServiceDependencies, reques
   connection: ConnectionRecord, signal: AbortSignal) {
   const { backend, api, endpoint, modelsEndpoint, purpose, captured } = providerDraftRoute(dependencies, request.route);
   const { authentication: auth } = request;
+  if (request.route?.detectDeployment && auth.case !== "credentialUploadTicketId" && auth.case !== "keyless") {
+    throw invalidArgument("Deployment detection cannot use a saved credential.");
+  }
   const credentials = dependencies.credentials;
   let saved: NativeCredentialDescriptor | undefined;
   let apiKey: string | undefined;

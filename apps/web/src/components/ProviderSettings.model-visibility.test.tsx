@@ -186,7 +186,9 @@ describe("ProviderSettings model visibility", () => {
     const snapshot = { ...base, backends };
     const saveProvider = vi.fn<AppController["saveProvider"]>(async () => undefined);
     const saveCredential = vi.fn<AppController["saveCredential"]>(async () => undefined);
-    const previewProviderModels = vi.fn<NonNullable<AppController["previewProviderModels"]>>(async () => [configuredModel("discovered-model", "Discovered model")]);
+    const previewProviderModels = vi.fn<NonNullable<AppController["previewProviderModels"]>>(async () => ({
+      models: [configuredModel("discovered-model", "Discovered model")], detectedPresetIds: [], catalogUnavailable: false
+    }));
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);

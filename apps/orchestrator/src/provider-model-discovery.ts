@@ -39,6 +39,8 @@ export interface ProviderModelDiscoverySpec {
   readonly headers?: Readonly<Record<string, string>>;
   /** Retain purpose facts for speech configuration and capability withdrawals. */
   readonly includeNonChat?: boolean;
+  /** Inspect the first directory page once, before protocol filtering, during new-connection detection. */
+  readonly inspectDeploymentDirectory?: (value: unknown) => void;
   readonly signal?: AbortSignal;
 }
 
@@ -495,7 +497,8 @@ export async function fetchProviderModelCatalog(
   for (let count = 1; count <= MAXIMUM_DISCOVERY_PAGES; count += 1) {
     let page: Awaited<ReturnType<typeof fetchModelPage>>;
     try {
-      page = await fetchModelPage(current.toString(), headers, signal, fetchImpl, count === 1 && canRetryWithoutVersion ? ordinaryCatalog.href : undefined);
+      page = await fetchModelPage(current.toString(), headers, signal, fetchImpl, count === 1 && canRetryWithoutVersion ? ordinaryCatalog.href : undefined,
+        count === 1 ? spec.inspectDeploymentDirectory : undefined);
       if (count === 1 && page.url !== sourceUrl) {
         endpoint = current = new URL(page.url);
         visited.add(page.url);
@@ -591,7 +594,7 @@ export async function fetchProviderModelCatalog(
       officialModelsEndpoint(endpoint.href, "https://ollama.com/v1/models")
       || officialModelsEndpoint(endpoint.href, "https://inference.hinoki.security/v1/models")
     );
-    if (staticEmptyAllowed) {
+    if (staticEmptyAllowed || spec.inspectDeploymentDirectory) {
       emptyAllowed = true;
     } else if (listedIds.size === 0 && endpoint.pathname === "/v1/models" && endpoint.search === "") {
       try {
@@ -687,7 +690,7 @@ function catalogHasContinuation(value: unknown, bounds: { pages: number; models:
 }
 
 async function fetchModelPage(url: string, headers: Readonly<Record<string, string>>, signal: AbortSignal, fetchImpl: typeof fetch,
-  fallback?: string): Promise<{ value: unknown; link: string; url: string }> {
+  fallback?: string, inspect?: (value: unknown) => void): Promise<{ value: unknown; link: string; url: string }> {
   let response: Response;
   try {
     signal.throwIfAborted();
@@ -702,30 +705,28 @@ async function fetchModelPage(url: string, headers: Readonly<Record<string, stri
   }
   if (fallback !== undefined && (response.status === 404 || response.status === 405)) {
     await response.body?.cancel().catch(() => undefined);
-    return fetchModelPage(fallback, headers, signal, fetchImpl);
+    return fetchModelPage(fallback, headers, signal, fetchImpl, undefined, inspect);
   }
   if (response.status === 401 || response.status === 403) {
     throw new ProviderModelDiscoveryError("unauthorized");
   }
   if (!response.ok) throw new ProviderModelDiscoveryError("unavailable");
-  const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAXIMUM_RESPONSE_BYTES) {
-    throw new ProviderModelDiscoveryError("invalid_response");
-  }
   let body: string;
   try {
-    body = await readBoundedResponse(response);
+    body = await readBoundedResponse(response, inspect ? 8 * MAXIMUM_RESPONSE_BYTES : MAXIMUM_RESPONSE_BYTES);
   } catch {
     throw new ProviderModelDiscoveryError("invalid_response");
   }
   try {
-    return { value: JSON.parse(body) as unknown, link: response.headers.get("link") ?? "", url };
+    const value: unknown = JSON.parse(body);
+    if (inspect && Buffer.byteLength(body) <= MAXIMUM_RESPONSE_BYTES) inspect(value);
+    return { value, link: response.headers.get("link") ?? "", url };
   } catch {
     throw new ProviderModelDiscoveryError("invalid_response");
   }
 }
 
-async function readBoundedResponse(response: Response, limit = MAXIMUM_RESPONSE_BYTES): Promise<string> {
+export async function readBoundedResponse(response: Response, limit = MAXIMUM_RESPONSE_BYTES): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > limit) {
     await response.body?.cancel().catch(() => undefined);

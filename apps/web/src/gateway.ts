@@ -10613,6 +10613,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       apiCompatibility: protoProviderCompatibility(runtime.compatibility),
       endpoint: runtime.endpoint,
       modelsEndpoint: runtime.modelsEndpoint || undefined,
+      detectDeployment: runtime.detectDeployment === true,
       savedHeaders: runtime.savedHeaders,
       ...(modelId === undefined ? {} : { probe: { modelId, requestPath: runtime.requestPath || undefined } })
     });
@@ -10633,7 +10634,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const { scope, route, authentication } = await this.authorizeProviderDraft(runtime, secret, signal);
     const response = await createClient(SettingsService, scope.transport).previewProviderModels({ draft: { route, authentication } }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return response.models.map(model => ({ ...mapProviderModelConfiguration(model), previewId: response.previewId }));
+    return { models: response.models.map(model => ({ ...mapProviderModelConfiguration(model), previewId: response.previewId })),
+      detectedPresetIds: response.detectedPresetIds, catalogUnavailable: response.catalogUnavailable };
   }
 
   async testProviderDraftConnection(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal) {

@@ -1,4 +1,4 @@
-import { capabilityNames, preferredPublicProviderInterface, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
+import { capabilityNames, isProviderLoopbackHost, preferredPublicProviderInterface, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
 import type { BackendView, ProviderCompatibilityView, ProviderLoginMethodView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
 import { compatibilityForWireProtocol, emptyProviderModel, emptyProviderRuntime, providerEndpointOrigin, supportsProviderField } from "./provider-runtime-draft.js";
 import presets from "./provider-presets.json" with { type: "json" };
@@ -141,6 +141,80 @@ export const providerPresets: readonly ProviderPreset[] = [...presets.map(withPo
 ].sort((a, b) => vendorKey(a).localeCompare(vendorKey(b), "en") || globalRegionRank(a) - globalRegionRank(b));
 
 const selfHostedEndpoint = "https://{endpoint}/v1";
+const deployments = new Set(["lmstudio", "litellm", "vllm", "llamacpp", "sub2api"]);
+
+function providerAddress(raw: string): string | undefined {
+  if (!providerEndpointOrigin(raw) || /[{}?#]/u.test(raw)) return;
+  return new URL(raw).href.replace(/\/+$/u, "");
+}
+
+function matchesResource(template: string, address: string): boolean {
+  if (!template.includes("{") || template.includes("{endpoint}") || new URL(address).port) return false;
+  if (template === "https://{resource}.openai.azure.com/openai/v1") {
+    return /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.(?:openai|cognitiveservices)\.azure\.com\/openai(?:\/v1)?$/u.test(address);
+  }
+  const expected = template.split("/"), actual = address.split("/");
+  return expected.length === actual.length && expected.every((segment, i) =>
+    /^\{\w+\}$/u.test(segment) ? /^[a-zA-Z0-9_-]+$/u.test(actual[i]!) : segment === actual[i]);
+}
+
+function templateRuntime(preset: ProviderPreset, address: string): PresetRuntime | undefined {
+  const source = catalogSources.get(preset.id) ?? preset.id;
+  const group = modelCatalog.get(source)?.find(entry => matchesResource(entry.endpoint, address));
+  if (group) return { baseUrl: address, wireProtocol: group.api };
+  const runtime = Object.values(preset.runtimes).find(item => matchesResource(item.baseUrl, address));
+  return runtime && { ...runtime, baseUrl: address };
+}
+
+export function officialProviderMatches(raw: string, presets: readonly ProviderPreset[] = providerPresets): readonly ProviderPreset[] {
+  const address = providerAddress(raw);
+  if (!address || isProviderLoopbackHost(new URL(address).hostname)) return [];
+  return presets.filter(preset => {
+    const runtimes = Object.values(preset.runtimes);
+    if (deployments.has(preset.id) || runtimes.some(spec => spec.baseUrl.includes("{endpoint}")
+      || providerEndpointOrigin(spec.baseUrl) && isProviderLoopbackHost(new URL(spec.baseUrl).hostname))) return false;
+    if (runtimes.some(spec => spec.baseUrl.includes("{"))) return !!templateRuntime(preset, address);
+    if (preset.models.some(model => model.route && providerAddress(model.route.baseUrl) === address)) return true;
+    return runtimes.some(spec => {
+      const base = providerAddress(spec.baseUrl);
+      if (!base) return false;
+      if (base === address || preset.id === "together" && base === "https://api.together.ai/v1" && address === "https://api.together.xyz/v1") return true;
+      const declared = publicProviderInterfaces(preset.id, base);
+      return declared.length > 0 && publicProviderInterfaces(preset.id, address).some(profile => declared.some(item => item.baseUrl === profile.baseUrl));
+    });
+  });
+}
+
+/** Rebind only the selected runtime. A suggestion must never move a draft key
+ * to a different origin, including a preset's default loopback address. */
+export function detectedProviderPreset(preset: ProviderPreset, backend: BackendView, draft: ProviderRuntimeConfigurationView): ProviderPreset | undefined {
+  const kind = presetBackend(backend.id);
+  const address = providerAddress(draft.endpoint);
+  const runtime = kind && preset.runtimes[kind];
+  if (!kind || !runtime || !address) return;
+  let bound = runtime;
+  if (deployments.has(preset.id)) {
+    if (/\/(?:messages|completions|responses|models)$/u.test(address)) return;
+    const root = address.replace(/\/v1$/u, "");
+    const template = new URL(runtime.baseUrl.replace("{endpoint}", "deployment.invalid"));
+    if (!["/", "/v1"].includes(template.pathname)) return;
+    const baseUrl = root + (template.pathname === "/" ? "" : template.pathname);
+    bound = { ...runtime, baseUrl, modelsUrl: runtime.modelsUrl && baseUrl + "/models" };
+  } else {
+    if (!officialProviderMatches(address, [preset]).length) return;
+    const template = templateRuntime(preset, address);
+    if (template) bound = template;
+    else if (preset.id === "together" && address === "https://api.together.xyz/v1") bound = { ...runtime, baseUrl: address };
+    else {
+      const profile = preferredPublicProviderInterface(publicProviderInterfaces(preset.id, address), address, kind);
+      if (profile) bound = { ...runtime, baseUrl: profile.baseUrl, wireProtocol: profile.api };
+    }
+  }
+  const origin = providerEndpointOrigin(address);
+  if (origin !== providerEndpointOrigin(bound.baseUrl) || bound.modelsUrl && origin !== providerEndpointOrigin(bound.modelsUrl)) return;
+  const result = { ...preset, authMethod: draft.keyless ? "none" : "apiKey", runtimes: { [kind]: bound } };
+  return supportsProviderPreset(result, backend) ? result : undefined;
+}
 const defaultProtocol: Readonly<Record<PresetBackend, string>> = {
   "claude-code": "anthropic-messages",
   codex: "openai-responses",
@@ -280,7 +354,8 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
   const origin = providerEndpointOrigin(endpoint);
   const groups = modelCatalog.get(catalogSources.get(id) ?? id) ?? [];
   const suggestions: ProviderModelConfigurationView[] = [];
-  for (const group of groups) {
+  for (const entry of groups) {
+    const group = matchesResource(entry.endpoint, endpoint) ? { ...entry, endpoint } : entry;
     const exactEndpoint = group.endpoint.replace(/\/+$/u, "") === endpoint.replace(/\/+$/u, "");
     if (!exactEndpoint && (origin === undefined || providerEndpointOrigin(group.endpoint) !== origin
       || !supportsProviderField(backend, "modelEndpoint"))) continue;

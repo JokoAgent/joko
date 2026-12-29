@@ -5886,6 +5886,7 @@ export interface SettingsView {
 }
 
 export interface ProviderDraftRuntime extends ProviderRuntimeConfigurationView {
+  readonly detectDeployment?: boolean;
   readonly savedHeaders?: { readonly providerId: string; readonly revision: bigint };
 }
 
@@ -7639,7 +7640,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void>;
   reviewProviderUpdate?(draft: ProviderDraft, signal: AbortSignal): Promise<{ busyCount: number; interruptionReviewId: string }>;
   reviewProviderRemoval?(providerId: string, logoutBackendId: string | undefined, signal: AbortSignal): Promise<{ busyCount: number; interruptionReviewId: string }>;
-  previewProviderModels?(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal): Promise<readonly ProviderModelConfigurationView[]>;
+  previewProviderModels?(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal): Promise<{
+    readonly models: readonly ProviderModelConfigurationView[]; readonly detectedPresetIds: readonly string[]; readonly catalogUnavailable: boolean;
+  }>;
   testProviderDraftConnection?(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal): Promise<ProviderConnectionTestView>;
   testProviderConnection?(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal): Promise<ProviderConnectionTestView>;
   localProviderImport?: LocalProviderImportApi;

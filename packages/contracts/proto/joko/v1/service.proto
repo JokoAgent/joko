@@ -3079,6 +3079,9 @@ message ProviderDraftRoute {
   ProviderDraftHeaders saved_headers = 5;
   // Present only for a connection test. The upload ticket includes the exact probe.
   ProviderDraftProbe probe = 6;
+  // Only for a new connection. Binds an uploaded key to bounded, same-origin
+  // deployment identification in addition to the model directory.
+  bool detect_deployment = 7;
 }
 
 message ProviderDraftHeaders {
@@ -3114,6 +3117,10 @@ message PreviewProviderModelsResponse {
   repeated ProviderModelConfiguration models = 1;
   // References the host's discovery facts for this connection and catalog.
   string preview_id = 2;
+  // More than one match is a conflict. Never select one by response order.
+  repeated string detected_preset_ids = 3;
+  // A deployment may be recognized even when its model directory is unavailable.
+  bool catalog_unavailable = 4;
 }
 
 message ReviewProviderUpdateRequest {

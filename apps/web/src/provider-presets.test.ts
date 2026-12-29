@@ -1,6 +1,8 @@
 import { capabilityNames, publicModelNativeApi, publicModelRecommendedBackend, publicProviderModel, providerInterfaceProfiles } from "@joko/contracts";
 import { expect, it } from "vitest";
 import type { BackendView, ProviderModelConfigurationView } from "./model.js";
+import { detectedProviderPreset, officialProviderMatches } from "./provider-presets.js";
+import { emptyProviderRuntime } from "./provider-runtime-draft.js";
 import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, providerModelInterfaceOptions, providerPresetMatches, providerPresetName, providerPresetRuntime, providerPresets, updateProviderPresetEndpoint } from "./provider-presets.js";
 
 const base: Omit<BackendView, "id" | "name"> = {
@@ -15,6 +17,36 @@ const pi: BackendView = { ...base, id: "pi", name: "Pi", providerRuntimeSupport:
 const codex: BackendView = { ...base, id: "codex", name: "Codex", providerRuntimeSupport: {
   protocols: ["openaiResponses", "openaiCompletions"], fields: ["modelEndpoint", "modelInputModalities"]
 } };
+
+it("recognizes complete official preset addresses and conflicting plans without inferring an identity from a host or port", () => {
+  const deepseek = providerPresets.find(item => item.id === "deepseek")!;
+  expect(officialProviderMatches("https://API.DEEPSEEK.COM:443///", [deepseek, { ...deepseek, id: "another" }]).map(p => p.id))
+    .toEqual(["deepseek", "another"]);
+  for (const address of ["https://api.deepseek.com.evil.test", "https://api.deepseek.com/unknown", "https://api.deepseek.com/?token=x",
+    "https://user@api.deepseek.com", "https://gateway.test/team/v1", "http://127.0.0.1:1234/v1"]) expect(officialProviderMatches(address)).toEqual([]);
+  for (const preset of providerPresets) for (const runtime of Object.values(preset.runtimes)) {
+    if (!runtime.baseUrl.startsWith("https://") || runtime.baseUrl.includes("{") || runtime.baseUrl.includes("?")) continue;
+    expect(officialProviderMatches(runtime.baseUrl).map(p => p.id), runtime.baseUrl).toContain(preset.id);
+  }
+  for (const [endpoint, id] of [
+    ["https://api.together.xyz/v1", "together"],
+    ["https://acme.openai.azure.com/openai/v1", "azure-openai-responses"],
+    ["https://gateway.ai.cloudflare.com/v1/account/team/compat", "cloudflare-ai-gateway"]
+  ] as const) {
+    const matches = officialProviderMatches(endpoint);
+    expect(matches.map(item => item.id)).toEqual([id]);
+    const bound = detectedProviderPreset(matches[0]!, codex, { ...emptyProviderRuntime(codex), endpoint })!;
+    expect(providerPresetRuntime(bound, codex)?.endpoint).toBe(endpoint);
+    expect(Object.keys(bound.runtimes)).toEqual(["codex"]);
+  }
+  expect(officialProviderMatches("https://acme.openai.azure.com:8443/openai/v1")).toEqual([]);
+  for (const id of ["lmstudio", "litellm", "llamacpp", "vllm", "sub2api"]) {
+    const item = providerPresets.find(p => p.id === id)!;
+    const endpoint = "https://gateway.test/team/v1";
+    const bound = detectedProviderPreset(item, codex, { ...emptyProviderRuntime(codex), endpoint })!;
+    expect(providerPresetRuntime(bound, codex)).toMatchObject({ endpoint, keyless: false, catalogPresetId: id });
+  }
+});
 
 it("keeps Ainestra Cloud and Open Design discovery on the declared runtime and never invents chat seeds", () => {
   for (const [id, root, protocols] of [

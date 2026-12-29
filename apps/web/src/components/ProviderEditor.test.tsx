@@ -24,7 +24,7 @@ function provider(): ProviderConfigurationView {
 async function render(configuration: ProviderConfigurationView) {
   const saveCredential = vi.fn(async () => undefined); const saveProvider = vi.fn(async (_configuration: ProviderConfigurationView) => undefined);
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  const previewProviderModels = vi.fn(async (): Promise<ProviderDraftRuntime["models"]> => []);
+  const previewProviderModels = vi.fn(async () => ({ models: [] as ProviderDraftRuntime["models"], detectedPresetIds: [] as string[], catalogUnavailable: false }));
   const reviewProviderUpdate = vi.fn(async (_draft: ProviderConfigurationView) => ({ busyCount: 0, interruptionReviewId: "" }));
   const testProviderDraftConnection = vi.fn(async (_runtime: ProviderDraftRuntime, _key: string, modelId: string,
     _signal: AbortSignal): Promise<ProviderConnectionTestView> => ({
@@ -53,6 +53,56 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it("debounces new-provider detection, cancels changed origins and applies only a chosen preset without dropping manual fields", async () => {
+    const backend: BackendView = { ...backends[0]!, id: "codex", name: "Codex", providerRuntimeSupport: {
+      protocols: ["openaiResponses", "openaiCompletions"], fields: ["keyless", "modelEndpoint"] } };
+    const saveProvider = vi.fn(async (_value: ProviderConfigurationView) => undefined);
+    const saveCredential = vi.fn(async () => undefined);
+    let release!: () => void;
+    const preview = vi.fn(async (_runtime: ProviderDraftRuntime, key: string, _signal: AbortSignal) => {
+      if (key === "old-key") await new Promise<void>(resolve => { release = resolve; });
+      return { models: [], detectedPresetIds: key === "old-key" ? ["litellm"] : key === "conflict" ? ["lmstudio", "llamacpp"] : ["vllm"], catalogUnavailable: false };
+    });
+    const container = document.createElement("div"); document.body.append(container);
+    const root = createRoot(container); roots.push(root);
+    vi.useFakeTimers();
+    const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    try {
+      await act(async () => root.render(<ProviderEditor open backends={[backend]} credentials={[]} providerIds={[]}
+        previewProviderModels={preview} saveCredential={saveCredential} saveProvider={saveProvider}
+        onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
+      const endpoint = control<HTMLInputElement>("Base URL", "input");
+      const key = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+      await fill(control("Display name", "input"), "Custom relay");
+      await fill(endpoint, "https://first.example.test/team/v1");
+      await fill(key, "old-key");
+      await tick(399);
+      expect(preview).not.toHaveBeenCalled();
+      await tick(1);
+      expect(preview.mock.calls[0]![0].detectDeployment).toBe(true);
+      await fill(endpoint, "https://second.example.test/team/v1");
+      expect(preview.mock.calls[0]![2].aborted).toBe(true);
+      expect(key.value).toBe("");
+      await fill(key, "conflict"); await tick(400);
+      await act(async () => release());
+      expect(document.body.textContent).toContain("Multiple providers");
+      expect(document.body.textContent).not.toContain("Use detected settings");
+      await fill(key, "fresh"); await tick(400);
+      await act(async () => button("Keep custom settings").click());
+      expect(document.body.textContent).not.toContain("Use detected settings");
+      await fill(key, "last"); await tick(400);
+      await fill(control("Model ID", "input"), "custom-id");
+      await fill([...document.querySelectorAll("label")].findLast(item => item.querySelector("span")?.textContent === "Display name")!
+        .querySelector<HTMLInputElement>("input")!, "Custom model");
+      await act(async () => button("Use detected settings").click());
+      expect(saveCredential).not.toHaveBeenCalled();
+      expect(key.value).toBe("last");
+      await act(async () => button("Save").click());
+      expect(saveProvider.mock.calls[0]![0]).toMatchObject({ name: "Custom relay", runtimes: [{ catalogPresetId: "vllm",
+        endpoint: "https://second.example.test/team/v1", compatibility: "openaiCompletions", keyless: false, models: [{ modelId: "custom-id", name: "Custom model" }] }] });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("discards a late image review after the Backend changes without saving the draft or its key", async () => {
     const { saveProvider, saveCredential, updateBackends, reviewProviderUpdate } = await render(provider());
     const supported = backends.map(backend => ({ ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
@@ -109,7 +159,7 @@ describe("Provider runtime editor", () => {
     const picked = { ...initial.runtimes[0]!.models[0]!, modelId: "discovered", name: "Listed", contextWindowTokens: 98_304,
       contextWindowVerified: true, contextWindowMaxTokens: 131_072, previewId: "original-discovery",
       inheritedFields: ["name", "contextWindowTokens", "maximumOutputTokens"] as const };
-    previewProviderModels.mockResolvedValue([picked]);
+    previewProviderModels.mockResolvedValue({ models: [picked], detectedPresetIds: [], catalogUnavailable: false });
     await act(async () => button("List available models").click());
     await act(async () => document.querySelector<HTMLInputElement>('.provider-model-preview__results input[type="checkbox"]')!.click());
     const card = document.querySelectorAll(".provider-model-card")[1]!;

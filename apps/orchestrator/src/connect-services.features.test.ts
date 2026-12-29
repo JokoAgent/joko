@@ -329,6 +329,96 @@ describe("Connect typed feature boundaries", () => {
     } finally { vi.unstubAllGlobals(); store.close(); }
   });
 
+  it("detects deployments inside the typed draft scope and keeps conflicting identities, account membership and authority separate", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-provider-detect-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const store = new OperationalStore(":memory:");
+    store.upsertBackend({ id: "pi", adapterKind: "pi", instanceGeneration: 1, displayName: "Pi", version: "1", health: "healthy",
+      installationState: "installed", authenticationState: "not_required", models: [], tools: [], diagnostics: [],
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      providerRuntimeSupport: { protocols: ["openai-completions"], fields: ["keyless", "models_endpoint"] } });
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
+    const services = createConnectServices(stubApplication({ store, providers, credentials }));
+    const endpoint = "https://gateway.example.test/team/v1";
+    const route = create(contract.ProviderDraftRouteSchema, { backendId: "pi", endpoint, detectDeployment: true,
+      apiCompatibility: contract.ProviderApiCompatibility.OPENAI_COMPLETIONS });
+    const key = "test-detection-secret";
+    const upload = async (detectDeployment = true) => {
+      const { ticket } = await invoke<contract.BeginProviderDraftUploadResponse>(services.credential.beginProviderDraftUpload,
+        create(contract.BeginProviderDraftUploadRequestSchema, { route: { ...route, detectDeployment } }));
+      credentials.upload(ticket!.ticketId, key, connection.id);
+      return ticket!.ticketId;
+    };
+    const preview = (ticket?: string, target = route) => invoke<contract.PreviewProviderModelsResponse>(services.settings.previewProviderModels,
+      create(contract.PreviewProviderModelsRequestSchema, { draft: { route: target, authentication: ticket
+        ? { case: "credentialUploadTicketId", value: ticket } : { case: "keyless", value: true } } }));
+    const directory = { data: [{ id: "listed" }, { id: "vectors" }] };
+    let responses: Record<string, unknown> = {
+      "/v1/models": directory,
+      "/health/readiness/details": { status: "healthy", litellm_version: "1", success_callbacks: [] },
+      "/v1/model/info": { data: [
+        { model_name: "internal-only", model_info: {}, litellm_params: {} },
+        ...[4096, 8192].map(max_input_tokens => ({ model_name: "listed", litellm_params: { secret: key },
+          model_info: { mode: "chat", max_input_tokens, max_output_tokens: 1024 } })),
+        { model_name: "vectors", model_info: { mode: "embedding" }, litellm_params: {} }
+      ] }
+    };
+    const upstream = vi.fn<typeof fetch>(async url => {
+      const path = new URL(String(url)).pathname.slice("/team".length);
+      return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", upstream);
+    try {
+      await expect(preview(await upload(false))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(preview(undefined, { ...route, endpoint: "http://localhost:3000/team/v1/messages" })).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(preview(undefined, { ...route, modelsEndpoint: "/other" })).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(preview()).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(upstream).not.toHaveBeenCalled();
+      const ticket = await upload();
+      const lite = await preview(ticket);
+      expect(lite.detectedPresetIds).toEqual(["litellm"]);
+      expect(lite.models.map(item => item.modelId)).toEqual(["listed"]);
+      expect(lite.models[0]).toMatchObject({ contextWindowTokens: 128_000n, contextWindowVerified: false });
+      expect(lite.models[0]!.maximumOutputTokens).toBe(1024n);
+      expect(lite.previewId).toBeTruthy();
+      expect(JSON.stringify(lite, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(key);
+      await expect(preview(ticket)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(upstream).toHaveBeenCalledTimes(9);
+      for (const [url, options] of upstream.mock.calls) {
+        expect(String(url)).toMatch(/^https:\/\/gateway\.example\.test\/team\//u);
+        expect(options).toMatchObject({ method: "GET", redirect: "error" });
+        const path = new URL(String(url)).pathname.slice("/team".length);
+        const isPublic = ["/version", "/lmstudio-greeting", "/api/v1/settings/public"].includes(path);
+        expect(new Headers(options?.headers).get("authorization")).toBe(isPublic ? null : "Bearer " + key);
+      }
+      responses = { "/v1/models": directory, "/api/v1/models": { models: [
+        { key: "library", type: "llm", publisher: "local", loaded_instances: [{ id: "listed" }], max_context_length: 32_768 },
+        { key: "vectors", type: "embedding", publisher: "local", loaded_instances: [] }] } };
+      upstream.mockClear();
+      const loopback = { ...route, endpoint: "http://localhost:1234/team/v1/" };
+      const lm = await preview(undefined, loopback);
+      expect(lm.detectedPresetIds).toEqual(["lmstudio"]);
+      expect(lm.models.map(item => [item.modelId, item.contextWindowTokens])).toEqual([["listed", 32768n]]);
+      expect(upstream).toHaveBeenCalledTimes(6);
+      expect(upstream.mock.calls.every(([, options]) => !new Headers(options?.headers).has("authorization"))).toBe(true);
+      responses = {
+        "/v1/models": { data: [{ id: "listed", root: "root", owned_by: "vllm", max_model_len: 32000 }] },
+        "/version": { version: "1" }, "/props": { default_generation_settings: {}, build_info: "fixture", total_slots: 0 },
+        "/api/v1/settings/public": { code: 0, data: { version: "1", hide_ccs_import_button: false,
+          backend_mode_enabled: true, subscription_enabled: true } },
+        "/v1/sub2api/billing": { object: "sub2api.key_billing", schema_version: 1 }
+      };
+      expect((await preview(await upload())).detectedPresetIds).toEqual(["sub2api", "llamacpp", "vllm"]);
+      responses["/props"] = { default_generation_settings: {}, build_info: "fixture", total_slots: "0" };
+      expect((await preview(undefined, loopback)).detectedPresetIds).toEqual(["vllm"]);
+      delete responses["/v1/models"];
+      expect(await preview(await upload())).toMatchObject({ detectedPresetIds: ["sub2api"], catalogUnavailable: true, models: [] });
+      expect(credentials.list()).toEqual([]);
+      expect(providers.list()).toEqual([]);
+    } finally { vi.unstubAllGlobals(); store.close(); }
+  });
+
   it("binds saved headers and one-shot draft probes to the original runtime without retaining or returning secrets", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-provider-draft-")); cleanupPaths.push(root);
     const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });

@@ -4926,7 +4926,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       onChoose={(entry) => { setAddWizardOpen(false); selectProviderItem(`provider:${entry.id}`); setLoginFromAddWizard(true); setLoginTarget(entry); }}
       onChoosePreset={(definition, name) => { setAddWizardOpen(false); setEditor({ definition, name }); }}
       onChooseRuntime={chooseManagedRuntime} onCustom={() => { setAddWizardOpen(false); setEditor("new"); }} />
-    <ProviderEditor open={editor !== undefined} provider={configurationEditor} preset={presetEditor}
+    <ProviderEditor open={editor !== undefined} provider={configurationEditor} preset={presetEditor} locale={controller.state.effectiveLocale}
       credentials={snapshot.settings.credentials} providerIds={[...providers.map(item => item.id), ...snapshot.providers.map(item => item.id)]}
       backends={snapshot.backends} saveCredential={controller.saveCredential} saveProvider={controller.saveProvider} previewProviderModels={controller.previewProviderModels}
       reviewProviderUpdate={controller.reviewProviderUpdate}
