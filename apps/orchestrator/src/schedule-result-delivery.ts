@@ -64,9 +64,7 @@ interface Grant {
   readonly pinnedBinding?: string;
 }
 interface Job {
-  /** Existing pending jobs may have been admitted with just one card. */
-  readonly card?: ScheduleCardRecord;
-  readonly cards?: readonly ScheduleCardRecord[];
+  readonly cards: readonly ScheduleCardRecord[];
   readonly scheduleId: string;
   readonly runId: string;
   readonly kind: ScheduleDeliveryKind;
@@ -91,9 +89,6 @@ function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 function receipts(history: ScheduleRunRecord) { return object(object(history.detail)["resultDelivery"]); }
-function taskCards(job: Job): readonly ScheduleCardRecord[] {
-  return job.cards ?? (job.card ? [job.card] : []);
-}
 
 /** Consent and pending work are node-private. Each occurrence joins the index
  * in its admission transaction. Recovery never infers consent from old runs. */
@@ -284,7 +279,7 @@ export class ScheduleResultDelivery {
       for (const { kind, grant, revision, eligible } of captured) {
         if (receipts(history)[kind] !== undefined) continue;
         let job: Job = { scheduleId: schedule.id, runId, kind, route: grant.route, grantRevision: revision,
-          sessionId, sessionBinding: binding ?? "", attempts: 0 };
+          sessionId, sessionBinding: binding ?? "", attempts: 0, cards: [] };
         const originalTask = schedule.sessionId !== undefined ? session.id === schedule.sessionId
           : session.automationOrigin?.scheduleId === schedule.id && session.automationOrigin.runId === runId;
         if (!eligible || !binding || !originalTask || !this.#current(schedule.id, kind, revision, true)) {
@@ -363,16 +358,15 @@ export class ScheduleResultDelivery {
     };
   }
 
-  #saveCard(job: Job, card: ScheduleCardRecord, expected = taskCards(job), controls?: FeishuTaskControls) {
+  #saveCard(job: Job, card: ScheduleCardRecord, expected = job.cards, controls?: FeishuTaskControls) {
     return this.store.transaction(store => {
       const current = store.findSetting<Job>("service", pendingScope, jobKey("channel", job.runId))?.value;
       if (!current || current.grantRevision !== job.grantRevision || current.sessionBinding !== job.sessionBinding ||
-        current.part || operationBodyHash(taskCards(current)) !== operationBodyHash(expected)) {
+        current.part || operationBodyHash(current.cards) !== operationBodyHash(expected)) {
         throw new ScheduleCardError("CARD_ROUTE_CHANGED", "The card delivery is no longer active.");
       }
       const cards = [...expected.filter(item => item.id !== card.id), card];
-      const { card: _legacy, ...rest } = current;
-      this.#save({ ...rest, cards });
+      this.#save({ ...current, cards });
       const previous = store.findSetting<CardBinding>("service", callbackScope, card.id)?.value;
       const outcome = card.operations.at(-1)?.state;
       if (card.terminal) {
@@ -418,7 +412,7 @@ export class ScheduleResultDelivery {
     if (this.#cardCalls.has(job.runId)) throw new ScheduleCardError("CARD_OPERATION_PENDING", "A task card operation is already in progress.");
     if (!this.channels) throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "Messaging is unavailable.");
     const binding = input.cardId && this.store.findSetting<CardBinding>("service", callbackScope, input.cardId);
-    const request = prepareScheduleCard(job.runId, taskCards(job), input, this.now(), terminal, binding ? binding.value.used : []);
+    const request = prepareScheduleCard(job.runId, job.cards, input, this.now(), terminal, binding ? binding.value.used : []);
     if (request.replay) return request.replay;
     const pending = request.record("unknown");
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
@@ -469,7 +463,7 @@ export class ScheduleResultDelivery {
 
   #settleCard(job: Job, history: ScheduleRunRecord) {
     const failed = history.status === "failed";
-    const card = taskCards(job).find(item => !item.terminal && item.entityId && item.expiresAt > this.now()
+    const card = job.cards.find(item => !item.terminal && item.entityId && item.expiresAt > this.now()
       && !item.operations.some(operation => operation.state === "unknown")
       && (failed || history.status === "success" && item.streaming));
     if (!card) return false;

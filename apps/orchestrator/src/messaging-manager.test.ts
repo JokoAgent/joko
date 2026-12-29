@@ -4421,6 +4421,8 @@ describe("MessagingManager", () => {
 
   it.each(["failed", "uncertain", "revoked", "multiple", "mixed"] as const)("fences a scheduled Feishu task card across recovery and a %s terminal update", async outcome => {
     const { fixture: { store }, transport, sessionId, service, schedule, runId } = await runningCardSchedule();
+    const pending = () => store.getSetting("service", "schedule.result-delivery.pending.v1", "channel:" + runId).value;
+    expect(pending()).toMatchObject({ cards: [] });
     let delivery = service();
     const current = vi.fn(), signal = new AbortController().signal;
     const send = (args: Record<string, unknown>, task = sessionId) => delivery.taskCard(task, runId, parseScheduleCard(args), signal, current);
@@ -4430,6 +4432,7 @@ describe("MessagingManager", () => {
     expect(() => parseScheduleCard({ ...start, card: { actions: [{ name: "send" }] } })).toThrow();
     const first = await send(start);
     expect(first).toMatchObject({ cardId: expect.stringMatching(/^[a-f0-9]{48}$/), revision: 1 });
+    expect(pending()).toMatchObject({ cards: [{ id: first.cardId, revision: 1 }] });
     expect(JSON.stringify(store.listSettings("service", "schedule.result-delivery.pending.v1").map(row => row.value))).not.toContain("Private progress");
     delivery = service();
     await expect(send(start)).resolves.toEqual(first);
@@ -4442,6 +4445,7 @@ describe("MessagingManager", () => {
       const another = { op: "create", operationId: "another", card: { title: "Next report" } };
       const second = await send(another);
       expect(second.cardId).not.toBe(first.cardId);
+      expect(pending()).toMatchObject({ cards: [{ id: first.cardId, revision: 1 }, { id: second.cardId, revision: 1 }] });
       delivery = service();
       await expect(send(another)).resolves.toEqual(second);
       await expect(send(start)).resolves.toEqual(first);
