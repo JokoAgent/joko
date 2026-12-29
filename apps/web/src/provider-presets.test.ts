@@ -16,6 +16,23 @@ const codex: BackendView = { ...base, id: "codex", name: "Codex", providerRuntim
   protocols: ["openaiResponses", "openaiCompletions"], fields: ["modelEndpoint", "modelInputModalities"]
 } };
 
+it("keeps Ainestra Cloud and Open Design discovery on the declared runtime and never invents chat seeds", () => {
+  for (const [id, root, protocols] of [
+    ["ainestra-cloud", "https://api.ainestracloud.com", ["openaiResponses", "openaiResponses", "openaiCompletions"]],
+    ["open-design", "https://amr-link.open-design.ai", ["anthropic", "openaiCompletions", "openaiCompletions"]]
+  ] as const) {
+    const preset = providerPresets.find(item => item.id === id)!;
+    for (const [index, backend] of [claude, codex, pi].entries()) {
+      const support = backend.providerRuntimeSupport!;
+      const runtime = providerPresetRuntime(preset, { ...backend, providerRuntimeSupport: { ...support, fields: [...support.fields, "modelsEndpoint"] } });
+      expect(runtime).toMatchObject({ catalogPresetId: id, compatibility: protocols[index], keyless: false, models: [],
+        endpoint: protocols[index] === "anthropic" ? root : root + "/v1", modelsEndpoint: root + "/v1/models" });
+      expect(providerPresetRuntime(preset, { ...backend, providerRuntimeSupport: { ...support,
+        protocols: support.protocols.filter(protocol => protocol !== protocols[index]) } })).toBeUndefined();
+    }
+  }
+});
+
 it("offers Command Code through the selected Backend's native protocol with its shared model directory", () => {
   const preset = providerPresets.find(item => item.id === "command-code")!;
   for (const [backend, expected] of [[claude, "anthropic"], [codex, "openaiResponses"], [pi, "openaiCompletions"]] as const) {

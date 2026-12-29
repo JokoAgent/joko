@@ -485,6 +485,32 @@ describe("mounted Provider configuration", () => {
     return { backendId, inspector, providers: fixture.application.providers!, add, errors, page, setProtocols };
   }
 
+  for (const backend of ["claude-code", "codex", "pi"] as const) {
+    mountedIt(`saves Ainestra and Open Design discovery routes for ${backend} with a manually selected model`, { timeout: 90_000 }, async () => {
+      const { add, providers, inspector, errors } = await openPresets(backend, "Custom discovery");
+      for (const [id, label, origin, api] of [
+        ["ainestra-cloud", "Ainestra Cloud", "https://api.ainestracloud.com", backend === "pi" ? "openai-completions" : "openai-responses"],
+        ["open-design", "Open Design", "https://amr-link.open-design.ai", backend === "claude-code" ? "anthropic-messages" : "openai-completions"]
+      ] as const) {
+        const key = `mounted-${id}-test`, modelId = "selected-chat";
+        const endpoint = api === "anthropic-messages" ? origin : origin + "/v1";
+        await add(label, key, async editor => {
+          expect(await editor.locator('input[type="url"]').first().inputValue()).toBe(endpoint);
+          expect(await editor.locator(".provider-model-card").count()).toBe(0);
+          await editor.getByRole("button", { name: "Add model", exact: true }).click();
+          await editor.getByLabel("Model ID", { exact: true }).fill(modelId);
+          await editor.getByLabel("Display name").last().fill("Selected chat");
+        });
+        const settings = (await inspector.clients.settings.getSettings({})).settings!;
+        const saved = settings.providers.find(item => item.providerId === id)!;
+        expect(saved.runtimes).toMatchObject([{ backendId: backend, catalogPresetId: id, endpoint,
+          modelsEndpoint: origin + "/v1/models", credentialOrigin: origin, models: [{ modelId }] }]);
+        expect(providers.resolveInferenceRoute(backend, id, modelId)).toMatchObject({ modelId, api, baseUrl: endpoint });
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+
   mountedIt("keeps both saved IDs behind one verified Flash choice and edits only the chosen member", { timeout: 90_000 }, async () => {
     const providerId = "flash-alias-fixture", label = "Flash alias fixture", base = "https://api.deepseek.com";
     const current = "deepseek-flash", previous = "deepseek-v4-flash", backendId = "codex";
