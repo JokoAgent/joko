@@ -9,7 +9,7 @@
  * 有序/无序列表(含嵌套)、表格、引用、分隔线,以及显式分页符约定
  * `<!-- pagebreak -->`(独占一行)。
  *
- * 未覆盖(有意):图片、脚注、HTML 内联。这些要么需要外部资源解析(与路径边界
+ * 未覆盖(有意):图片、脚注、换行以外的 HTML 内联。这些要么需要外部资源解析(与路径边界
  * 冲突),要么在 Word 里没有对应的语义结构;遇到时降级成纯文本,不静默丢内容。
  */
 
@@ -29,6 +29,7 @@ import {
   type IParagraphOptions,
   type ParagraphChild,
 } from 'docx';
+import { decodeHTMLStrict } from 'entities';
 import { marked, type Token, type Tokens } from 'marked';
 
 import {
@@ -63,6 +64,20 @@ const HEADING_BY_DEPTH = [
 
 /** 独占一行的分页符约定。大小写不敏感,允许注释内前后空格。 */
 const PAGE_BREAK_RE = /^<!--\s*pagebreak\s*-->$/i;
+const LINE_BREAK_RE = /^<br\s*\/?>$/i;
+const LEADING_BREAK_RE = /^<br\s*\/?>[ \t]*(?:\r?\n|$)/i;
+
+function decodePlainText(text: string): string {
+  return text.replace(/&(?:#[0-9]{1,7}|#[xX][\da-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]+);/g, reference => {
+    const decoded = decodeHTMLStrict(reference);
+    // Keep references that would make the WordprocessingML invalid as literal text.
+    const code = decoded.charCodeAt(0);
+    if (code === 0xfffe || code === 0xffff || (code < 32 && code !== 9 && code !== 10 && code !== 13)) {
+      return reference;
+    }
+    return decoded;
+  });
+}
 
 interface InlineStyle {
   bold?: boolean;
@@ -132,6 +147,11 @@ function inlineRuns(
       case 'br':
         out.push(new TextRun({ text: '', break: 1 }));
         break;
+      case 'html':
+        out.push(LINE_BREAK_RE.test(token.raw)
+          ? new TextRun({ text: '', break: 1 })
+          : new TextRun({ text: token.raw, ...style }));
+        break;
       case 'image': {
         // 图片不内嵌(要读外部字节,与路径边界冲突),降级成「alt (url)」文本,
         // 让用户至少知道这里原本有张图、图在哪。
@@ -148,7 +168,8 @@ function inlineRuns(
         }
         const text =
           (token as { text?: string; raw?: string }).text ?? (token as { raw?: string }).raw ?? '';
-        if (text.length > 0) out.push(new TextRun({ text, ...style }));
+        const plain = token.type === 'text' && (token as Tokens.Text).escaped === false;
+        if (text.length > 0) out.push(new TextRun({ text: plain ? decodePlainText(text) : text, ...style }));
         break;
       }
     }
@@ -199,7 +220,10 @@ function listParagraphs(
     const marker = numbering ? { numbering } : { bullet: { level } };
     let markerWritten = false;
     const writeMarker = (children: ParagraphChild[]): void => {
-      out.push(new Paragraph({ children, ...marker, spacing: { after: 60 } }));
+      const content = item.task
+        ? [new TextRun({ text: item.checked ? '☑ ' : '☐ ' }), ...children]
+        : children;
+      out.push(new Paragraph({ children: content, ...marker, spacing: { after: 60 } }));
       markerWritten = true;
     };
 
@@ -392,10 +416,18 @@ function blocksFromTokens(
         );
         break;
       case 'html': {
-        const raw = ((token as Tokens.HTML).raw ?? '').trim();
+        const block = token.raw.trim();
+        let raw = block;
+        while (LEADING_BREAK_RE.test(raw)) {
+          out.push(new Paragraph({ children: [], ...quoteStyle }));
+          raw = raw.replace(LEADING_BREAK_RE, '').trimStart();
+        }
+        if (!raw) break;
         if (PAGE_BREAK_RE.test(raw)) {
           out.push(new Paragraph({ children: [new PageBreak()] }));
-        } else if (raw.length > 0) {
+        } else if (raw !== block) {
+          out.push(...blocksFromTokens(marked.lexer(raw), ctx, inQuote));
+        } else {
           // 其它 HTML 不解释,原样落成文本,避免静默吞掉用户写的内容。
           out.push(new Paragraph({ children: [new TextRun({ text: raw })] }));
         }

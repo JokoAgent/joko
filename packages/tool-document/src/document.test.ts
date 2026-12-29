@@ -7,6 +7,43 @@ import JSZip from "jszip";
 import { expect, it, vi } from "vitest";
 import { DocumentOutputError, markdownToDocxBuffer, publishDocumentOutput, readDocumentInput, type DocumentPathAuthorizer } from "./index.js";
 
+it("preserves Markdown task state, line breaks and literal text in editable Word output", async () => {
+  const markdown = [
+    "- [x] **Approved**",
+    "",
+    "  Keep the original.",
+    "",
+    "- [ ] Send",
+    "  1. [X] Attach",
+    "  2. [ ] Review",
+    "- Ordinary",
+    "",
+    "Before",
+    "",
+    "<br>",
+    "<BR />",
+    "After **one<br>two**",
+    "",
+    "| Item |",
+    "| --- |",
+    "| R&amp;D<br/>&#65; &copy; &#x1F331; &lt;br&gt; &amp;lt; |",
+    "",
+    "Literal `<br> &amp;` and <kbd>Tab</kbd> and \\&lt; &unknown; &amp &#1; &#xFFFF;",
+    "",
+    "```",
+    "&gt;",
+    "```"
+  ].join("\n");
+  const zip = await JSZip.loadAsync(await markdownToDocxBuffer(markdown));
+  const xml = await zip.file("word/document.xml")!.async("string");
+  const visible = xml.replaceAll("<w:br/>", "\n").replace(/<w:p\/>|<\/w:p>/g, "|").replace(/<[^>]*>/g, "");
+  expect(visible).toContain("☑ Approved|Keep the original.|☐ Send|☑ Attach|☐ Review|Ordinary|");
+  expect(visible).toContain("Before|||After one\ntwo|");
+  expect(visible).toContain("R&amp;D\nA © 🌱 &lt;br&gt; &amp;lt;|");
+  expect(visible).toContain("Literal &lt;br&gt; &amp;amp; and &lt;kbd&gt;Tab&lt;/kbd&gt; and &amp;lt; &amp;unknown; &amp;amp &amp;#1; &amp;#xFFFF;");
+  expect(visible).toContain("&amp;gt;");
+});
+
 it("builds editable Word structure and publishes it only inside the task root", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-document-"));
   const outside = await mkdtemp(join(tmpdir(), "joko-document-outside-"));
