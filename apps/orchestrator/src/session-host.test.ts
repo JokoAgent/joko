@@ -9376,6 +9376,62 @@ describe("SessionHost", () => {
     expect(adapter.sendCalls).toBe(1);
   });
 
+  it.each(["sent", "retired", "revoked", "rejected", "unknown"] as const)(
+    "steers a queued task message into only its original native turn (%s)", async outcome => {
+      let active: AdapterContext | undefined, captures = 0;
+      const sent: string[] = [];
+      const adapter = new class extends FakeBackendAdapter {
+        captureSteerTurnId(id: string, owner: import("@joko/core").NativeTurnOwner) {
+          if (active?.sessionId !== id || active.inputQueueItemId !== owner.queueItemId || active.inputAttemptId !== owner.attemptId) return undefined;
+          captures++;
+          return outcome === "retired" && captures > 1 ? undefined : "original-turn";
+        }
+        override async send(input: PromptInput, context: AdapterContext) {
+          if (input.text === "foreground") { active = context; return; }
+          sent.push(input.disposition + ":" + input.text);
+          if (input.disposition === "steer") {
+            if (outcome === "sent") return;
+            throw new JokoError({ code: "NATIVE_STEER_NOT_ACTIVE", message: "The original turn ended.", phase: "dispatch",
+              retryable: false, stateMayHaveChanged: outcome === "unknown", recovery: "Check the task history." });
+          }
+          await super.send(input, context);
+        }
+      }(PI_LIKE_PROFILE);
+      const { host, store, connection } = await createFixture(adapter);
+      const open = async (title: string) => (await host.createSession({ operationId: "create-" + title, connection, targetId: "target-one",
+        title, fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const senderSessionId = await open("Sender"), sessionId = await open("Recipient");
+      const prompt = (text: string): PromptInput => ({ text, images: [], files: [], mentions: [], disposition: "prompt" });
+      const running = host.enqueueInput({ operationId: "foreground", connection, sessionId, prompt: prompt("foreground") }).value;
+      await eventually(() => store.getQueueItem(running.queueItemId).state === "backend_accepted");
+      const enqueue = (text: string) => host.enqueueServiceInput({ sessionId, operationId: "handoff-" + text, source: "system",
+        originSessionId: senderSessionId, taskMessageOrigin: { senderSessionId }, prompt: prompt(text) }).value.queueItemId;
+      const older = enqueue("older"), selected = enqueue("selected");
+      await host.currentQueueDrain(sessionId);
+      const item = () => store.getQueueItem(selected);
+      const original = item();
+      const receipt = await host.steerQueuedTaskMessage(original, () => {
+        if (outcome === "revoked" && captures >= 3) throw new Error("The controller went away.");
+      });
+      expect(receipt).toBe(outcome === "sent" ? "STEERED" : outcome === "unknown" ? "STEER_UNCERTAIN" : "NO_ACTIVE_TURN");
+      expect(item()).toMatchObject({ runId: original.runId, operationId: original.operationId, state: outcome === "sent" ? "completed"
+        : outcome === "unknown" ? "dispatch_unknown" : "accepted", disposition: ["sent", "unknown"].includes(outcome) ? "steer" : "prompt" });
+      expect(store.getQueueControl(sessionId).paused).toBe(outcome === "unknown");
+      expect(store.getQueueItem(older).state).toBe("accepted");
+      expect(store.getQueueItem(running.queueItemId).state).toBe("backend_accepted");
+      expect(sent).toEqual(["retired", "revoked"].includes(outcome) ? [] : ["steer:selected"]);
+      await active!.emit({ type: "done", outcome: "completed" });
+      if (outcome === "unknown") {
+        await host.currentQueueDrain(sessionId);
+        expect(item().state).toBe("dispatch_unknown");
+        expect(sent).toEqual(["steer:selected"]);
+      } else {
+        await eventually(() => item().state === "completed" && store.getQueueItem(older).state === "completed");
+        expect(sent.filter(text => text.startsWith("prompt:"))).toEqual(outcome === "sent" ? ["prompt:older"] : ["prompt:older", "prompt:selected"]);
+      }
+    }
+  );
+
   it("skips an individually held queue head until the original owner releases it", async () => {
     const adapter = new SessionReferenceCaptureFakeAdapter();
     const { host, store, connection } = await createFixture(adapter);

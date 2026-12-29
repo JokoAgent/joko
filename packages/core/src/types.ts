@@ -405,6 +405,8 @@ export interface NativeSteerTarget extends NativeTurnOwner {
   readonly allowManualPause: boolean;
   readonly workerReport?: true;
   readonly assignmentWorkerId?: string;
+  /** Existing task handoff selected by its sender or receiving task. */
+  readonly taskQueueItemId?: string;
   /** Present when the Lead selected a previously admitted queue item for this turn. */
   readonly queueSelectionOperationId?: string;
 }

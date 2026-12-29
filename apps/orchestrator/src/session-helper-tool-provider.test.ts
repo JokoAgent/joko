@@ -58,12 +58,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(78);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(78);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(79);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(79);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(44);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(45);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -76,7 +76,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 44 },
+        { name: "control", tool_count: 45 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -121,6 +121,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "update_session_queued_message",
       "cancel_session_queued_message",
       "move_session_queued_message",
+      "steer_session_queued_message",
       "hold_session_queued_message",
       "release_session_queue_hold",
       "control_session",
@@ -1617,6 +1618,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     let review: (() => void) | undefined;
     const queueAction = vi.fn(async (id: string, value: import("@joko/contracts").TaskControlPeerQueueAction) => {
       const result = await there.provider.executeRemoteTaskChange(id, { case: "queueAction", value }, vi.fn(), origin);
+      if (result.case === "failure" && result.value === TaskControlPeerFailure.MESSAGE_HELD) throw new TaskControlError("MESSAGE_HELD");
+      if (result.case === "failure" && result.value === TaskControlPeerFailure.RETRY_NOT_STARTED) throw new TaskControlError("RETRY_NOT_STARTED");
       if (result.case !== "queueResult") throw new TaskControlError("PRECONDITION_FAILED");
       if (value.action.case === "updateDigest") review?.();
       return result.value;
@@ -1641,7 +1644,11 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await callNested(there.provider, "cancel_session_queued_message", {
       session_id: "session-a", queued_message_id
     }, context("session-b", "target-b")))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    const steer = () => callNested(provider, "steer_session_queued_message", { session_id, queued_message_id }, input);
+    const steerQueuedTaskMessage = vi.fn(async () => "NO_ACTIVE_TURN");
+    Object.assign(there.hostState, { steerQueuedTaskMessage });
     origin.controllerDeviceId = "substitute";
+    expect(errorData(await steer())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(errorData(await update("confidential"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(JSON.stringify(queueAction.mock.calls)).not.toContain("confidential");
     origin.controllerDeviceId = "desktop";
@@ -1661,6 +1668,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(resultData(await hold(queued_message_id))).toMatchObject({ session_id, held: true });
     expect(resultData(await hold(second["queued_message_id"]!))).toMatchObject({ session_id, held: true });
     expect(read().held).toBe(true);
+    expect(errorData(await steer())).toMatchObject({ errorCode: "MESSAGE_HELD" });
+    expect(steerQueuedTaskMessage).not.toHaveBeenCalled();
     expect(errorData(await callNested(provider, "release_session_queue_hold", { session_id, queued_message_id }, input)))
       .toMatchObject({ errorCode: "NOT_AUTHORIZED" });
     expect(resultData(await callNested(there.provider, "list_session_queue", { session_id: "session-a" }))).toMatchObject({
@@ -1669,6 +1678,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a", queued_message_id })))
       .toMatchObject({ released: true });
     expect(read().held).toBeFalsy();
+    expect(resultData(await steer())).toMatchObject({ session_id, queued_message_id, delivery: "queued", reason: "NO_ACTIVE_TURN" });
+    expect(steerQueuedTaskMessage).toHaveBeenCalledWith(expect.objectContaining({ id: queued_message_id, body: expect.objectContaining({ text: "edited" }) }), expect.any(Function));
     expect(there.store.getQueueItem(second["queued_message_id"]!).held).toBe(true);
     expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a" })))
       .toMatchObject({ released: true });
@@ -1680,7 +1691,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(resultData(await cancel())).toMatchObject({ session_id, cancelled: true });
     expect(read().state).toBe("cancelled");
     expect(resultData(await control("resume"))).toMatchObject({ result: { queuePaused: false } });
-    expect(errorData(await control("retry"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(errorData(await control("retry"))).toMatchObject({ errorCode: "RETRY_NOT_STARTED" });
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "no-active-turn" });
     there.store.createRun({ id: "active", sessionId: "session-a", source: "user", state: "running", createdAt: NOW + 100, startedAt: NOW + 100 });
     const steered = resultData(await callNested(provider, "steer_session", { session_id, message: "here" }, input)) as Record<string, string>;

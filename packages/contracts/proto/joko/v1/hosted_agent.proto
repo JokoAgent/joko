@@ -561,6 +561,7 @@ message TaskControlPeerQueueAction {
     string compact = 10;
     bool retry = 11;
     bool hold = 12;
+    bool steer = 13;
   }
 }
 
@@ -581,7 +582,17 @@ message TaskControlPeerQueueResult {
     bool compacted = 7;
     string retry_queue_item_id = 8;
     bool held = 9;
+    TaskControlPeerQueueSteer steer = 10;
   }
+}
+
+enum TaskControlPeerQueueSteer {
+  TASK_CONTROL_PEER_QUEUE_STEER_UNSPECIFIED = 0;
+  TASK_CONTROL_PEER_QUEUE_STEER_STEERED = 1;
+  TASK_CONTROL_PEER_QUEUE_STEER_NO_ACTIVE_TURN = 2;
+  TASK_CONTROL_PEER_QUEUE_STEER_STEER_UNSUPPORTED = 3;
+  TASK_CONTROL_PEER_QUEUE_STEER_INPUT_BOUNDARY_BUSY = 4;
+  TASK_CONTROL_PEER_QUEUE_STEER_STEER_UNCERTAIN = 5;
 }
 
 enum TaskControlPeerFailure {
@@ -602,6 +613,10 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_RUNTIME_CONFLICT = 14;
   TASK_CONTROL_PEER_FAILURE_ROUTE_UNAVAILABLE = 15;
   TASK_CONTROL_PEER_FAILURE_WORKTREE_UNAVAILABLE = 16;
+  TASK_CONTROL_PEER_FAILURE_MESSAGE_HELD = 17;
+  TASK_CONTROL_PEER_FAILURE_RETRY_NOT_STARTED = 18;
+  TASK_CONTROL_PEER_FAILURE_UNSUPPORTED_CAPABILITY = 19;
+  TASK_CONTROL_PEER_FAILURE_MESSAGE_CONSUMING = 20;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

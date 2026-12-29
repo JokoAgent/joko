@@ -4,7 +4,7 @@ import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as reso
 
 import { create } from "@bufbuild/protobuf";
 import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, TaskControlPeerModelQuerySchema,
-  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, TaskControlPeerQueueQuerySchema, TaskControlPeerQueueUpdateSchema,
+  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, TaskControlPeerQueueQuerySchema, TaskControlPeerQueueUpdateSchema, TaskControlPeerQueueSteer,
   type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
@@ -638,6 +638,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "steer_session_queued_message",
+    "control",
+    "Steer an existing handoff into the original active turn on this or an authorized computer. Release a held message first. If delivery is uncertain, check history before retrying.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA }, ["session_id", "queued_message_id"]),
+    false
+  ),
+  nestedTool(
     "hold_session_queued_message",
     "control",
     "Pause your pending handoff or a task message in your own queue. Other messages keep moving. Use deviceId::sessionId across computers.",
@@ -1079,7 +1086,7 @@ type HelperHost = Pick<
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
-  | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "pinLocalCodexSteer"
+  | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "pinLocalCodexSteer" | "steerQueuedTaskMessage"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
@@ -1853,6 +1860,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "cancel_session_queued_message":
       case "move_session_queued_message":
       case "hold_session_queued_message":
+      case "steer_session_queued_message":
       case "release_session_queue_hold":
       case "control_session":
       case "stop_session_turn": return this.#controlQueue(name, input, caller, context, signal);
@@ -3337,9 +3345,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           case "INVALID_ARGS": return reject(PeerFailure.INVALID_ARGS);
           case "NOT_AUTHORIZED":
           case "PERMISSION_DENIED": return reject(PeerFailure.PERMISSION_DENIED);
-          case "RETRY_NOT_STARTED":
-          case "MESSAGE_CONSUMING":
-          case "UNSUPPORTED_CAPABILITY":
+          case "RETRY_NOT_STARTED": return reject(PeerFailure.RETRY_NOT_STARTED);
+          case "MESSAGE_CONSUMING": return reject(PeerFailure.MESSAGE_CONSUMING);
+          case "MESSAGE_HELD": return reject(PeerFailure.MESSAGE_HELD);
+          case "UNSUPPORTED_CAPABILITY": return reject(PeerFailure.UNSUPPORTED_CAPABILITY);
           case "PRECONDITION_FAILED": return reject(PeerFailure.PRECONDITION_FAILED);
           case "HOST_NOT_READY": return reject(PeerFailure.HOST_NOT_READY);
         }
@@ -3768,7 +3777,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         action = { case: "move", value: Math.min(position, 0xffff_ffff) };
       } else {
         assertKeys(input, ["session_id", "queued_message_id"]);
-        action = name === "hold_session_queued_message" ? { case: "hold", value: true } : { case: "cancel", value: true };
+        action = name === "hold_session_queued_message" ? { case: "hold", value: true }
+          : name === "steer_session_queued_message" ? { case: "steer", value: true } : { case: "cancel", value: true };
       }
     }
     const host = this.#requireHost();
@@ -3795,6 +3805,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "paused": return { session_id, action: input["action"], result: { executionPaused: result.value, queuePaused: result.value } };
       case "compacted": return { session_id, action: "compact", result: { status: "requested", noop: !result.value } };
       case "retryQueueItemId": return { session_id, action: "retry", result: { status: "requested", queued_message_id: result.value } };
+      case "steer": return result.value === TaskControlPeerQueueSteer.STEERED ? { session_id, queued_message_id, delivery: "steered" }
+        : { session_id, queued_message_id, delivery: "queued", reason: TaskControlPeerQueueSteer[result.value] };
       case "cancelled": case "updated": case "position": case "held": return { session_id, queued_message_id, [result.case]: result.value };
       default: throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
     }

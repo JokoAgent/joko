@@ -3,7 +3,7 @@ import { create, equals, fromBinary, isMessage, toBinary } from "@bufbuild/proto
 import {
   taskControlLimits as limits, taskControlRequestLimit as requestLimit, projectPreviewRequestLimit as projectPreviewLimit,
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
-  TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
+  TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerQueueSteer, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
   type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
   type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt,
@@ -82,6 +82,10 @@ const errors = {
   WORKTREE_UNAVAILABLE: "The requested checkout could not be created on the task computer.",
   FORK_UNSUPPORTED_HISTORY: "Choose a settled native message or an explicit handoff model.",
   TASK_BUSY: "The remote task still has active or queued work.",
+  MESSAGE_HELD: "Release this message in the task queue before steering it.",
+  MESSAGE_CONSUMING: "The original queued message is already being delivered.",
+  RETRY_NOT_STARTED: "The task computer could not safely retry the original input.",
+  UNSUPPORTED_CAPABILITY: "The task computer does not support the requested operation.",
   CHECKPOINT_UNAVAILABLE: "The task computer could not confirm a complete workspace checkpoint.",
   REWIND_INCOMPLETE: "The original turn may have stopped. Inspect the remote task and files before retrying.",
   INVALID_ARGS: "The remote computer rejected the task parameters.",
@@ -107,6 +111,10 @@ function failure(code: Failure) {
     case Failure.WORKTREE_UNAVAILABLE: return new TaskControlError("WORKTREE_UNAVAILABLE");
     case Failure.FORK_UNSUPPORTED_HISTORY: return new TaskControlError("FORK_UNSUPPORTED_HISTORY");
     case Failure.TASK_BUSY: return new TaskControlError("TASK_BUSY");
+    case Failure.MESSAGE_HELD: return new TaskControlError("MESSAGE_HELD");
+    case Failure.MESSAGE_CONSUMING: return new TaskControlError("MESSAGE_CONSUMING");
+    case Failure.RETRY_NOT_STARTED: return new TaskControlError("RETRY_NOT_STARTED");
+    case Failure.UNSUPPORTED_CAPABILITY: return new TaskControlError("UNSUPPORTED_CAPABILITY");
     case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
     case Failure.REWIND_INCOMPLETE: return new TaskControlError("REWIND_INCOMPLETE");
     case Failure.RUNTIME_CONFLICT: return new TaskControlError("CONFLICT");
@@ -154,7 +162,7 @@ function validQueueAction(input: TaskControlPeerQueueAction) {
     case "updateDigest": return selected && /^[a-f0-9]{64}$/u.test(action.value);
     case "update": return selected && !action.value.$unknown?.length && uuid.test(action.value.token)
       && !!action.value.message.trim() && action.value.message.length <= 262_144 && !action.value.message.includes("\0");
-    case "cancel": case "hold": return selected && action.value;
+    case "cancel": case "hold": case "steer": return selected && action.value;
     case "move": return selected;
     case "setPaused": return !queueItemId;
     case "retry": case "stopTurn": return !queueItemId && action.value;
@@ -170,6 +178,8 @@ function validQueueResult({ action }: TaskControlPeerQueueAction, { applied, $un
     case "update": return applied.case === "updated" && applied.value;
     case "cancel": return applied.case === "cancelled" && applied.value;
     case "hold": return applied.case === "held" && applied.value;
+    case "steer": return applied.case === "steer" && [TaskControlPeerQueueSteer.STEERED, TaskControlPeerQueueSteer.NO_ACTIVE_TURN,
+      TaskControlPeerQueueSteer.STEER_UNSUPPORTED, TaskControlPeerQueueSteer.INPUT_BOUNDARY_BUSY, TaskControlPeerQueueSteer.STEER_UNCERTAIN].includes(applied.value);
     case "move": return applied.case === "position" && applied.value <= action.value;
     case "setPaused": return applied.case === "paused" && applied.value === action.value;
     case "retry": return applied.case === "retryQueueItemId" && localTask(applied.value);

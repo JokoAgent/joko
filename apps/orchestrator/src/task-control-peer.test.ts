@@ -3,7 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
-  TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema, TaskControlPeerQueueActionSchema,
+  TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema, TaskControlPeerQueueActionSchema, TaskControlPeerQueueSteer,
   TaskControlPeerProjectActionSchema, TaskControlPeerProjectDraftSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
@@ -119,6 +119,18 @@ it("binds queue writes to the original action and rejects malformed edits before
     original, result: { case: "queueResult", value: { applied: { case: "position", value: 0 } } }
   })));
   await expect(send("task", move)).resolves.toMatchObject({ applied: { case: "position", value: 0 } });
+  const steer = create(TaskControlPeerQueueActionSchema, { ...input, action: { case: "steer", value: true } });
+  for (const value of [TaskControlPeerQueueSteer.UNSPECIFIED, 1000 as TaskControlPeerQueueSteer, TaskControlPeerQueueSteer.STEER_UNCERTAIN]) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "queueResult", value: { applied: { case: "steer", value } } }
+    })));
+    if (value === TaskControlPeerQueueSteer.STEER_UNCERTAIN) await expect(send("task", steer)).resolves.toMatchObject({ applied: { case: "steer", value } });
+    else await expect(send("task", steer)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "failure", value: TaskControlPeerFailure.MESSAGE_HELD }
+  })));
+  await expect(send("task", steer)).rejects.toMatchObject({ code: "MESSAGE_HELD" });
 });
 
 it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {

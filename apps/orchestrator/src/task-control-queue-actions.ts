@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { create } from "@bufbuild/protobuf";
 import {
-  TaskControlPeerQueueActionSchema, TaskControlPeerQueueResultSchema, type TaskControlPeerQueueAction, type TaskControlPeerQueueResult
+  TaskControlPeerQueueActionSchema, TaskControlPeerQueueResultSchema, TaskControlPeerQueueSteer, type TaskControlPeerQueueAction, type TaskControlPeerQueueResult
 } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
@@ -13,7 +13,7 @@ import { activeTurn } from "./task-history-list.js";
 import { taskServiceInputOrigin } from "./task-message-origin.js";
 
 type QueueHost = Pick<SessionHost, "abort" | "enqueueServiceInput"> &
-  Partial<Pick<SessionHost, "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain">>;
+  Partial<Pick<SessionHost, "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerQueuedTaskMessage">>;
 export type QueueAction = Exclude<TaskControlPeerQueueAction["action"], { case: undefined }>;
 type Applied = TaskControlPeerQueueResult["applied"];
 const stale = () => new SessionHelperError("PRECONDITION_FAILED", "The original queued input or its authority changed.");
@@ -110,9 +110,16 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
   const sent = origin?.senderSessionId === sender && (owner
     ? origin.senderDeviceId === owner.device && !!body && typeof body === "object" && "pairedQueueOwner" in body && body.pairedQueueOwner === owner.id
     : !origin.senderDeviceId);
-  const incoming = !owner && sender === id && (action.case === "move" || action.case === "hold") && !!origin && !origin.senderPartnerId;
+  const incoming = !owner && sender === id && (action.case === "move" || action.case === "hold" || action.case === "steer") && !!origin && !origin.senderPartnerId;
   if (!sent && !incoming) throw new SessionHelperError("NOT_AUTHORIZED", "Only an authorized task may change this queued message.");
   if (item.state !== "accepted") throw new SessionHelperError("MESSAGE_CONSUMING", "The message is being consumed or has already left the queue.");
+  if (action.case === "steer") {
+    if (item.held) throw new SessionHelperError("MESSAGE_HELD", "Resume the original queued message before steering.");
+    if (!host.steerQueuedTaskMessage) return { case: "steer", value: TaskControlPeerQueueSteer.STEER_UNSUPPORTED };
+    const outcome = await host.steerQueuedTaskMessage(item, check);
+    if (outcome === "MESSAGE_CONSUMING") throw new SessionHelperError("MESSAGE_CONSUMING", "The original message has left the queue.");
+    return { case: "steer", value: TaskControlPeerQueueSteer[outcome] };
+  }
   if (item.editLocked || store.getQueueControl(id).interactionLocked || item.body.nativeSteerTarget) throw stale();
   const change = { queueItemId, expectedRevision: item.revision, traceId };
   if (action.case === "update" || action.case === "updateDigest") {

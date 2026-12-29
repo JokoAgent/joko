@@ -1255,6 +1255,7 @@ export class SessionHost {
   }>();
   readonly #draining = new Set<string>();
   readonly #drainSettlements = new Map<string, Promise<void>>();
+  readonly #taskQueueSteers = new Map<string, { readonly bodyHash: string; readonly check: () => void }>();
   readonly #queueLockWakeups = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #pendingInteractions = new Map<string, PendingInteraction>();
   readonly #pageApprovals = new Set<{ sessionId: string; generation: number; backendInstanceGeneration: number }>();
@@ -5254,6 +5255,14 @@ export class SessionHost {
 
   private isOriginalSteerCurrent(sessionId: string, target: NonNullable<PromptInput["nativeSteerTarget"]>): boolean {
     const session = this.#store.getSession(sessionId);
+    if (target.taskQueueItemId) {
+      const authority = this.#taskQueueSteers.get(target.taskQueueItemId);
+      if (!authority || !this.isOwnerInboxToolTask(session) || target.assignmentWorkerId || target.workerReport || target.queueSelectionOperationId) return false;
+      const item = this.#store.getQueueItem(target.taskQueueItemId);
+      if (item.sessionId !== sessionId || item.bodyHash !== authority.bodyHash || item.held
+        || !taskServiceInputOrigin(this.#store, sessionId, item.operationId)) return false;
+      try { authority.check(); } catch { return false; }
+    }
     if (target.queueSelectionOperationId) {
       const selected = this.#store.selectedCollaborationSteer(target.queueSelectionOperationId);
       if (!selected || selected.sessionId !== sessionId || (target.assignmentWorkerId
@@ -5262,8 +5271,8 @@ export class SessionHost {
     }
     const run = this.#store.findRun(target.runId)?.descriptor;
     const eligible = target.assignmentWorkerId ? this.isCurrentWorkerAssignment(sessionId, target.assignmentWorkerId, target.queueItemId)
-      : target.workerReport ? this.isOrdinaryLocalSession(session) : this.isOrdinaryLocalCodexSession(session);
-    const live = run && eligible ? this.captureForegroundSteer(session, run, Boolean(target.assignmentWorkerId || target.workerReport)) : undefined;
+      : target.workerReport || target.taskQueueItemId ? this.isOrdinaryLocalSession(session) : this.isOrdinaryLocalCodexSession(session);
+    const live = run && eligible ? this.captureForegroundSteer(session, run, Boolean(target.assignmentWorkerId || target.workerReport || target.taskQueueItemId)) : undefined;
     return live !== undefined && live.queueItemId === target.queueItemId && live.attemptId === target.attemptId
       && live.generation === target.generation && live.nativeTurnId === target.nativeTurnId;
   }
@@ -5273,12 +5282,12 @@ export class SessionHost {
       const current = store.getQueueItem(item.id);
       if (current.revision !== item.revision || current.state !== "accepted") return true;
       const target = current.body.nativeSteerTarget;
-      const collaboration = target?.workerReport || target?.assignmentWorkerId;
-      if (collaboration && (current.editLocked || store.getQueueControl(item.sessionId).interactionLocked)) return false;
+      const service = target?.workerReport || target?.assignmentWorkerId || target?.taskQueueItemId;
+      if (service && (current.editLocked || store.getQueueControl(item.sessionId).interactionLocked)) return false;
       const attempt = current.attemptId === undefined ? undefined : store.getAttempt(current.attemptId).descriptor;
       const currentGeneration = store.getSession(item.sessionId).descriptor.binding.generation;
       const retired = attempt !== undefined && attempt.generation !== currentGeneration;
-      if (!retired && collaboration && this.retainCollaborationInput(current)) return true;
+      if (!retired && service && this.retainServiceSteer(current)) return true;
       const error = inactiveSteerTarget(target).publicError;
       const traceId = `dispatch:${item.id}:original-steer-retired`;
       store.updateQueueState({ queueItemId: item.id, state: "failed", error, traceId,
@@ -5308,7 +5317,10 @@ export class SessionHost {
     return true;
   }
 
-  private retainCollaborationInput(item: QueueItemRecord, error?: PublicError): boolean {
+  private retainServiceSteer(item: QueueItemRecord, error?: PublicError): boolean {
+    if (item.body.nativeSteerTarget?.taskQueueItemId === item.id) {
+      return !!taskServiceInputOrigin(this.#store, item.sessionId, item.operationId) && this.#store.retainInactiveServiceSteer(item, error);
+    }
     const id = item.body.nativeSteerTarget?.assignmentWorkerId;
     if (!id) return this.#store.retainWorkerReportAsPrompt(item, error, (origin, source) => pairedReportStillAuthorized(this.#store, origin, source));
     const operation = this.#store.getOperation(item.operationId);
@@ -5615,6 +5627,11 @@ export class SessionHost {
 
   captureCollaborationSteer(sessionId: string, workerId?: string):
     { target: NonNullable<PromptInput["nativeSteerTarget"]> } | { reason: "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" } {
+    return this.captureServiceSteer(sessionId, "collaboration", workerId);
+  }
+
+  private captureServiceSteer(sessionId: string, source: "collaboration" | "task", workerId?: string):
+    { target: NonNullable<PromptInput["nativeSteerTarget"]> } | { reason: "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" } {
     const session = this.#store.getSession(sessionId), controls = this.#store.getQueueControl(sessionId);
     const local = workerId ? !session.descriptor.remoteWorkspace && !this.#store.getTarget(session.descriptor.targetId).descriptor.remoteWorkspace
       : this.isOrdinaryLocalSession(session);
@@ -5626,9 +5643,53 @@ export class SessionHost {
       const target = this.captureForegroundSteer(session, descriptor, true);
       if (!target) continue;
       if (workerId && !this.isCurrentWorkerAssignment(sessionId, workerId, target.queueItemId)) continue;
-      return { target: { ...target, allowManualPause: false, ...(workerId ? { assignmentWorkerId: workerId } : { workerReport: true }) } };
+      return { target: { ...target, allowManualPause: false, ...(workerId ? { assignmentWorkerId: workerId } : source === "collaboration" && { workerReport: true }) } };
     }
     return { reason: "NO_ACTIVE_TURN" };
+  }
+
+  /** Select the admitted handoff in place. A native receipt never takes over its foreground Run. */
+  async steerQueuedTaskMessage(item: QueueItemRecord, check: () => void):
+    Promise<"STEERED" | "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" | "STEER_UNCERTAIN" | "MESSAGE_CONSUMING"> {
+    this.#assertOpen();
+    check();
+    const { sessionId, id } = item;
+    const current = this.#store.getQueueItem(id);
+    if (current.sessionId !== sessionId || current.state !== "accepted" || current.revision !== item.revision) return "MESSAGE_CONSUMING";
+    if (!this.isOwnerInboxToolTask(this.#store.getSession(sessionId)) || !taskServiceInputOrigin(this.#store, sessionId, current.operationId)) {
+      return "STEER_UNSUPPORTED";
+    }
+    if (current.held || current.editLocked || current.disposition !== "prompt" || current.body.nativeSteerTarget || this.#taskQueueSteers.has(id)) {
+      return "INPUT_BOUNDARY_BUSY";
+    }
+    const selection = this.captureServiceSteer(sessionId, "task");
+    if ("reason" in selection) {
+      if (selection.reason === "NO_ACTIVE_TURN") this.requestQueueDrain(sessionId);
+      return selection.reason;
+    }
+    check();
+    const selected = this.#store.editQueueItem({ queueItemId: id, expectedRevision: current.revision,
+      body: { ...current.body, disposition: "steer", nativeSteerTarget: { ...selection.target, taskQueueItemId: id } },
+      traceId: `task-queue:${id}:steer` });
+    // The admission survives a disconnected controller or host restart. The
+    // selection does not. Recheck the live grant again at the actual send.
+    this.#taskQueueSteers.set(id, { bodyHash: selected.bodyHash, check });
+    try {
+      await this.drain(sessionId);
+      const result = this.#store.getQueueItem(id);
+      if (result.state === "dispatch_unknown") {
+        const control = this.#store.getQueueControl(sessionId);
+        if (!control.paused) this.#store.setQueuePaused({ sessionId, paused: true, expectedRevision: control.revision, traceId: `task-queue:${id}:uncertain` });
+        return "STEER_UNCERTAIN";
+      }
+      if (result.bodyHash === selected.bodyHash && result.state === "completed" && result.backendAcceptedAt !== undefined) return "STEERED";
+      if (result.state !== "accepted") return "MESSAGE_CONSUMING";
+      if (result.bodyHash !== selected.bodyHash) return result.disposition === "prompt" ? "NO_ACTIVE_TURN" : "INPUT_BOUNDARY_BUSY";
+      this.retainServiceSteer(result);
+      return "INPUT_BOUNDARY_BUSY";
+    } finally {
+      this.#taskQueueSteers.delete(id);
+    }
   }
 
   async dispatchSelectedCollaborationSteer(operationId: string): Promise<void> {
@@ -21328,12 +21389,12 @@ export class SessionHost {
         this.#providerGroups?.service.turnSettled(sessionId, false);
         this.#providerGroups?.reporter.leasesChanged();
       }
-      const collaborationSteer = nativeSteer?.workerReport || nativeSteer?.assignmentWorkerId;
+      const serviceSteer = nativeSteer?.workerReport || nativeSteer?.assignmentWorkerId || nativeSteer?.taskQueueItemId;
       if (item.disposition === "steer" && error instanceof JokoError && !uncertain
-        && (collaborationSteer && ["COLLABORATION_REPORT_TURN_ENDED", "COLLABORATION_ASSIGNMENT_TURN_ENDED", "PI_STEER_REQUIRES_ACTIVE_RUN", "NATIVE_STEER_NOT_ACTIVE", "CODEX_ACTIVE_TURN_REQUIRED"].includes(failure.code)
+        && (serviceSteer && ["COLLABORATION_REPORT_TURN_ENDED", "COLLABORATION_ASSIGNMENT_TURN_ENDED", "TASK_MESSAGE_TURN_ENDED", "PI_STEER_REQUIRES_ACTIVE_RUN", "NATIVE_STEER_NOT_ACTIVE", "CODEX_ACTIVE_TURN_REQUIRED"].includes(failure.code)
           || dispatchPreparation.phase === "sending" && failure.code === "PI_STEER_REQUIRES_ACTIVE_RUN" && this.#extensionTargetSteerFallback)
         && this.#store.transaction(store => {
-          if (!(collaborationSteer ? this.retainCollaborationInput(item, failure) : this.#extensionTargetSteerFallback?.requeue(item, failure))) return false;
+          if (!(serviceSteer ? this.retainServiceSteer(item, failure) : this.#extensionTargetSteerFallback?.requeue(item, failure))) return false;
           removeNativeDispatchRecoveryEntry(store, sessionId, run.descriptor.id);
           return true;
         })) return true;
@@ -27847,9 +27908,11 @@ export function withSessionReferenceCapability(descriptor: BackendDescriptor): B
 
 function inactiveSteerTarget(target?: PromptInput["nativeSteerTarget"]): JokoError {
   return new JokoError({
-    code: target?.assignmentWorkerId ? "COLLABORATION_ASSIGNMENT_TURN_ENDED" : target?.workerReport ? "COLLABORATION_REPORT_TURN_ENDED" : "CODEX_ACTIVE_TURN_REQUIRED",
+    code: target?.assignmentWorkerId ? "COLLABORATION_ASSIGNMENT_TURN_ENDED" : target?.workerReport ? "COLLABORATION_REPORT_TURN_ENDED"
+      : target?.taskQueueItemId ? "TASK_MESSAGE_TURN_ENDED" : "CODEX_ACTIVE_TURN_REQUIRED",
     message: target?.assignmentWorkerId ? "The Worker turn selected for this assignment is no longer active."
       : target?.workerReport ? "The original Lead turn selected for this report is no longer active."
+      : target?.taskQueueItemId ? "The original turn selected for this task message is no longer available."
       : "The original Codex turn selected for steering is no longer active.",
     phase: "dispatch", retryable: false, stateMayHaveChanged: false,
     recovery: "Select the current turn or send the input as a new prompt."
