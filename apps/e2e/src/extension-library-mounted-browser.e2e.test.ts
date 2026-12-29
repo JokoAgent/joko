@@ -859,10 +859,16 @@ describe("mounted Extension Library main-view bridge", () => {
       agent = await RunningPeerAgent.start({ product: pi, target, recentPath: join(pi.rootDirectory, "peer-recent.json") });
       await authorizePeer(controller, target);
       const peer = requiredRoute((await waitForPeer(controller.clients, target.deviceId)).route);
+      const sibling = join(await realpath(pi.rootDirectory), "peer-project");
+      const selected = process.platform === "win32" ? sibling : sibling + " ";
+      if (selected !== sibling) await mkdir(sibling);
       const created = await submit(controller.clients.operation, controller.connectionId,
-        createPeerTargetMutation("pi", "Plugin peer project", peer, join(pi.rootDirectory, "peer-project"), true));
+        createPeerTargetMutation("pi", "Plugin peer project", peer, selected, true));
       expect(created.state, created.error?.message).toBe(OperationState.SUCCEEDED);
       if (created.result?.payload.case !== "target") throw new Error("Missing the approved peer project.");
+      expect(created.result.payload.value.location?.kind).toMatchObject({ case: "devicePeer",
+        value: { targetDeviceId: target.deviceId, workspaceRootDisplay: selected } });
+      expect(await realpath(selected)).toBe(selected);
       const { targetId, workspaceId } = created.result.payload.value;
       const trust = await submit(controller.clients.operation, controller.connectionId, create(OperationMutationSchema, {
         payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } }
@@ -906,7 +912,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const activePath = join(peerSessions, basename(binding.opaqueRef));
       const original = await readFile(activePath);
       expect(JSON.parse(original.toString().split("\n")[0]!)).toMatchObject({
-        type: "session", id: binding.nativeSessionId, cwd: join(pi.rootDirectory, "peer-project")
+        type: "session", id: binding.nativeSessionId, cwd: selected
       });
       for (const mutation of [archiveMutation(sessionId, true), deleteMutation(sessionId, true)]) {
         const receipt = await submit(controller.clients.operation, controller.connectionId, mutation);
@@ -933,6 +939,7 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(await readFile(join(peerSessions, saved[0]!))).toEqual(original);
       await expect(readFile(activePath)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(readFile(binding.opaqueRef)).rejects.toMatchObject({ code: "ENOENT" });
+      if (selected !== sibling) expect(await readdir(sibling)).toEqual([]);
     } finally {
       try { await browser?.close(); browser = undefined; }
       finally {
