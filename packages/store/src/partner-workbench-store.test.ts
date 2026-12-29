@@ -23,6 +23,21 @@ function fixture() {
 }
 
 describe("current-v1 workbench authority", () => {
+  it("persists separate POSIX project and review references with trailing spaces", async () => {
+    const { store, root } = fixture();
+    const plain = "/workspace/sample", selected = plain + " ";
+    const first = await store.addProject("owner", 1n, plain);
+    const second = await store.addProject("owner", first.revision, selected, { root: selected, device: "2", inode: "17" });
+    const saved = await store.setJudgment("owner", second.revision, { taskId: "item:review", title: "Review", verdict: "done",
+      project: selected, ref: selected + "/notes ", next: null });
+    expect(await new PartnerWorkbenchStore(root).read("owner")).toEqual(saved);
+    expect(saved.projects.map(item => item.path)).toEqual([selected, plain]);
+    expect(saved.judgments).toMatchObject([{ project: selected, ref: selected + "/notes " }]);
+    expect((await store.removeProject("owner", saved.revision, selected)).projects).toEqual(first.projects);
+    for (const invalid of ["C:\\workspace\\sample ", " /workspace/sample", "/workspace/sample\n", "/workspace/../sample "])
+      expect(() => store.addProject("owner", saved.revision + 1n, invalid)).toThrow();
+  });
+
   it("keeps the last complete authority and removes its own temporary file when atomic replacement fails", async () => {
     const { root, home, store } = fixture();
     const state = await store.addProject("owner", 1n, join(root, "project")); const file = join(home, "workbench.json");

@@ -500,12 +500,14 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-autonomy.test.ts src/partner-task-outputs.test.ts src/session-navigation-coordinator.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-messaging.test.ts -t 'observes only current hidden Partner channels|shares only owner DMs'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-connect-service.test.ts -t 'maps bounded task output metadata|does not publish task output metadata|serves an accepted sealed Task output'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-workbench-manager.test.ts -t 'observes only bound project labels|projects owned routines|paired Worker out of project workbench|project observation when a paired Worker'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-workbench-manager.test.ts -t 'observes only bound project labels|projects owned routines|paired Worker out of project workbench|project observation when a paired Worker|grants the exact selected POSIX project'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-home-projects.test.ts
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/partner-workbench-store.test.ts
       - name: Check Partner activity and original navigation on Web and Mobile
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerAutonomyPanel.test.tsx src/components/PartnerGlanceComputers.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerAutonomyPanel.test.tsx src/components/PartnerGlanceComputers.test.tsx src/components/PartnerWorkbench.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerGlanceSheet.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/home-navigation.test.ts -t 'reads a hidden channel inline|filters hidden Partner channels|only claims displayed, generation-matched tasks'
       - name: Recover the original visible Partner reply and private thread

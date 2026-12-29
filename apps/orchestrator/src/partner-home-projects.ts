@@ -17,7 +17,8 @@ export class PartnerHomeProjects {
     if (!home?.remoteWorkspace || !this.remote(target)) throw new Error("This execution computer has no project authority.");
     const accountHome = paths.dirname(paths.dirname(paths.dirname(paths.dirname(home.remoteWorkspace.workspaceRoot))));
     const value = raw === "~" ? accountHome : /^~[\\/]/u.test(raw) ? paths.join(accountHome, raw.slice(2)) : raw;
-    if (!value.trim() || value.length > 32_768 || /[\u0000-\u001f\u007f]/u.test(value) || !paths.isAbsolute(value)) throw new Error("Choose an absolute project directory on the execution computer.");
+    if (!value.trim() || paths === win32 && value !== value.trim() || value.length > 32_768
+      || /[\u0000-\u001f\u007f]/u.test(value) || !paths.isAbsolute(value)) throw new Error("Choose an absolute project directory on the execution computer.");
     const normalized = paths.normalize(value);
     if (normalized === paths.parse(normalized).root || same(normalized, accountHome, paths) || within(normalized, paths.join(accountHome, ".joko"), paths)) {
       throw new Error("Choose a specific project outside managed application data.");
@@ -61,7 +62,7 @@ export class PartnerHomeProjects {
     if (!within(actual, approved, paths)) throw new Error("The reference resolves outside the selected project.");
     const stat = await authority.files.stat(actual); authority.assertCurrent(); assertCurrent();
     if (stat.kind !== "directory" && stat.kind !== "file") throw new Error("The project reference is unavailable.");
-    return { actual, project: approved, relativePath: paths.relative(approved, actual).replaceAll("\\", "/"), directory: stat.kind === "directory", authority, stat };
+    return { actual, project: approved, relativePath: paths.relative(approved, actual).split(paths.sep).join("/"), directory: stat.kind === "directory", authority, stat };
   }
   async read(target: TargetDescriptor, project: string, raw: string, assertCurrent: () => void) {
     const resolved = await this.resolve(target, project, raw, assertCurrent);

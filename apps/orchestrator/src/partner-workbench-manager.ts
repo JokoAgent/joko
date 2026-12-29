@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { lstat, open, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, relative, resolve, win32 } from "node:path";
+import { basename, extname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 
 import { isInternalContinuation, buildPartnerWorkbenchDigest, boundNativeSessionPreview, derivePartnerWorkbenchTaskState, derivePartnerWorkbenchAutomationState,
   partnerWorkbenchGroup, PARTNER_WORKBENCH_RECENT_WINDOW_MS, redactSecrets,
@@ -454,7 +454,7 @@ export class PartnerWorkbenchManager {
       if (this.#referenceWorkspaces.get(workspaceId) === referenceScope) { this.#workspaces.unregister(workspaceId); this.#referenceWorkspaces.delete(workspaceId); }
       throw error;
     }
-    return { kind: "file", value: actual, workspaceId, relativePath: relative(actualProject, actual).replaceAll("\\", "/"), directory: metadata.isDirectory(), approval };
+    return { kind: "file", value: actual, workspaceId, relativePath: relative(actualProject, actual).split(sep).join("/"), directory: metadata.isDirectory(), approval };
   }
 
   /** One durable effect identity owns creation and dispatch. An ambiguous
@@ -845,7 +845,7 @@ export class PartnerWorkbenchManager {
       const remote = this.#remote(owner);
       if (remote) { try { this.#remoteProjects!.normalize(remote, path); } catch { return; } }
       else if (!isAbsolute(path) || partnerWorkbenchProjectForDirectory(path, [this.#environment.managedDataDirectory], this.#environment.caseInsensitive) !== undefined) return;
-      const previous = options.get(path) ?? { path, name: path.split(/[\\/]/u).filter(Boolean).at(-1) || path, taskCount: 0, nativeCount: 0, automationCount: 0, repository, granted: state.projects.some((item) => item.path === path) };
+      const previous = options.get(path) ?? { path, name: projectDisplayName(path), taskCount: 0, nativeCount: 0, automationCount: 0, repository, granted: state.projects.some((item) => item.path === path) };
       options.set(path, { ...previous, [key]: previous[key] + 1, repository: previous.repository || repository });
     };
     let olderCount = 0;
@@ -984,7 +984,7 @@ export class PartnerWorkbenchManager {
     }));
     const briefs = await Promise.all(available.slice(0, 8).map(async (project) => {
       try { const remote = this.#remote(owner); return remote ? await this.#remoteProjects!.brief(remote, project, () => this.#assertScope(owner, project)) : await this.#briefs.read(project, () => this.#assertScope(owner, project)); }
-      catch { this.#assertOwner(owner); unavailableSources.push(basename(project)); return undefined; }
+      catch { this.#assertOwner(owner); unavailableSources.push(projectDisplayName(project)); return undefined; }
     }));
     await this.#assertScopeAfter(owner, "");
     if (this.#grants.get(owner.partnerId)?.revision !== state.revision) throw new PartnerWorkbenchError("WORKBENCH_OWNER_CHANGED", "The workbench changed while loading. Reload its current state.");
@@ -998,9 +998,9 @@ export class PartnerWorkbenchManager {
       let repository = false;
       if (!remote) try { const git = await lstat(resolve(path, ".git")); repository = git.isDirectory() || git.isFile(); } catch { /* A configured project need not contain Git. */ }
       const previous = options.get(path);
-      options.set(path, { ...(previous ?? { path, name: basename(path), taskCount: 0, nativeCount: 0, automationCount: 0, granted: state.projects.some((item) => item.path === path) }), repository: previous?.repository === true || repository });
+      options.set(path, { ...(previous ?? { path, name: projectDisplayName(path), taskCount: 0, nativeCount: 0, automationCount: 0, granted: state.projects.some((item) => item.path === path) }), repository: previous?.repository === true || repository });
     }
-    for (const project of state.projects) if (!options.has(project.path)) options.set(project.path, { path: project.path, name: basename(project.path), taskCount: 0, nativeCount: 0, automationCount: 0, repository: false, granted: true });
+    for (const project of state.projects) if (!options.has(project.path)) options.set(project.path, { path: project.path, name: projectDisplayName(project.path), taskCount: 0, nativeCount: 0, automationCount: 0, repository: false, granted: true });
     const outputOwners = [...backgrounds.filter((item) => item.sessionId !== undefined && available.includes(item.project)).sort((left, right) => right.createdAt - left.createdAt).map((item) => item.sessionId!),
       ...ownDelegations.keys(), ...independent.keys(), owner.sessionId];
     const seenOutputs = new Set<string>();
@@ -1057,7 +1057,7 @@ export class PartnerWorkbenchManager {
   }> {
     const remote = this.#remote(owner);
     const projects = await Promise.all(state.projects.map(async (project): Promise<PartnerWorkbenchProjectView> => ({
-      path: project.path, addedAt: project.addedAt, name: basename(project.path) || project.path,
+      path: project.path, addedAt: project.addedAt, name: projectDisplayName(project.path),
       exists: await this.#checkProject(owner, project.path)
         .then(() => !!remote || currentPartnerWorkbenchProjectRoot(project, this.#environment.caseInsensitive) !== undefined)
         .catch(() => false)
@@ -1078,7 +1078,7 @@ export class PartnerWorkbenchManager {
     }));
     const view: PartnerWorkbenchStateView = { owner, state, channels: this.#channels(owner.partnerId), projects: [...projects, ...foreign.flatMap(computer => computer.projects.map(project => ({
       path: project.path, addedAt: project.addedAt,
-      name: project.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? project.path, exists: false, readOnly: true,
+      name: projectDisplayName(project.path), exists: false, readOnly: true,
       sourceComputerId: computer.deviceId, sourceComputerName: computer.deviceName })))], ...collected, tasks: [...collected.tasks, ...carried] };
     return { view, sources };
   }
@@ -1107,6 +1107,10 @@ export class PartnerWorkbenchManager {
     }
     return current;
   }
+}
+
+function projectDisplayName(path: string): string {
+  return (path.startsWith("/") ? posix : win32).basename(path) || path;
 }
 
 function unavailable(): PartnerWorkbenchError { return new PartnerWorkbenchError("WORKBENCH_UNAVAILABLE", "An active local partner canonical task is required."); }

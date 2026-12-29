@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { lstat, stat, realpath } from "node:fs/promises";
-import { isAbsolute, join, parse, relative, resolve } from "node:path";
+import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { nodeProjectHomeDirectorySuffix } from "@joko/contracts";
 import type { PartnerWorkbenchLocalProjectIdentity, PartnerWorkbenchProject } from "@joko/core";
 
 export class PartnerWorkbenchProjectError extends Error {
@@ -96,8 +97,9 @@ export function partnerWorkbenchProjectForDirectory(directory: string, projects:
 }
 
 export function validatePartnerWorkbenchReference(ref: string, projects: readonly string[], caseInsensitive: boolean): string | undefined {
-  const value = ref.trim();
-  if (!value || value.length > 2_000 || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  const value = /^https:\/\//iu.test(ref.trim()) ? ref.trim() : ref;
+  if (!value || value.length > 2_000 || /[\u0000-\u001f\u007f]/u.test(ref)
+    || process.platform === "win32" && value !== value.trim()) return undefined;
   if (/^https:\/\//iu.test(value)) {
     try {
       const url = new URL(value);
@@ -108,12 +110,14 @@ export function validatePartnerWorkbenchReference(ref: string, projects: readonl
 }
 
 function expandProjectPath(raw: string, home: string): string {
-  const value = raw.trim();
-  if (!value || value.length > 32_768 || /[\u0000-\u001f\u007f]/u.test(value)) throw new PartnerWorkbenchProjectError("PROJECT_PATH_INVALID", "A valid project directory is required.");
-  return value === "~" || value.startsWith("~/") ? join(home, value.slice(1)) : value;
+  const windows = process.platform === "win32";
+  if (!raw.trim() || windows && raw !== raw.trim() || raw.length > 32_768 || /[\u0000-\u001f\u007f]/u.test(raw))
+    throw new PartnerWorkbenchProjectError("PROJECT_PATH_INVALID", "A valid project directory is required.");
+  const suffix = nodeProjectHomeDirectorySuffix(raw, windows);
+  return suffix === undefined ? raw : join(home, suffix);
 }
 function same(left: string, right: string, insensitive: boolean): boolean { return insensitive ? left.toLowerCase() === right.toLowerCase() : left === right; }
 function inside(child: string, parent: string, insensitive: boolean): boolean {
   const part = relative(insensitive ? parent.toLowerCase() : parent, insensitive ? child.toLowerCase() : child);
-  return part === "" || part !== ".." && !part.startsWith("..\\") && !part.startsWith("../") && !isAbsolute(part);
+  return part === "" || part !== ".." && !part.startsWith(".." + sep) && !isAbsolute(part);
 }

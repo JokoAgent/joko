@@ -62,6 +62,26 @@ class CatalogAdapter extends FakeBackendAdapter {
 }
 
 describe("Partner workbench service and Queue ownership", () => {
+  it.runIf(process.platform !== "win32")("grants the exact selected POSIX project and leaves its plain sibling unapproved", async () => {
+    const f = await fixture(), selected = f.project + " ";
+    mkdirSync(selected);
+    writeFileSync(join(selected, "README.md"), "Selected path");
+    writeFileSync(join(f.project, "README.md"), "Other path");
+    const initial = await f.workbench.readState(f.partner.id);
+    const added = await f.workbench.addProject(initial.owner, initial.state.revision, selected);
+    expect(added.acceptedProject).toBe(selected);
+    const approved = () => f.host.extraDirectories.listForTarget(f.partner.homeTargetId);
+    expect(approved()).toMatchObject([{ path: selected, access: "read_write" }]);
+    await expect(f.workbench.readProjectFile(added.owner, join(selected, "README.md"))).resolves.toMatchObject({ text: "Selected path" });
+    await expect(f.workbench.readProjectFile(added.owner, join(f.project, "README.md"))).rejects.toMatchObject({ code: "WORKBENCH_INVALID" });
+    await expect(f.workbench.removeProject(added.owner, added.state.revision, f.project)).rejects.toMatchObject({ code: "WORKBENCH_PROJECT_NOT_FOUND" });
+    const literal = join(selected, "literal\\notes.md");
+    writeFileSync(literal, "literal");
+    await expect(f.workbench.resolveReference(added.owner, literal)).resolves.toMatchObject({ relativePath: "literal\\notes.md" });
+    await f.workbench.removeProject(added.owner, added.state.revision, selected);
+    expect(approved()).toEqual([]);
+  });
+
   it("reads one question and answer across overlapping 120-event windows and flags a clipped message body", async () => {
     const f = await fixture();
     const { owner } = await grant(f);

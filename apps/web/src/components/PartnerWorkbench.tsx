@@ -11,7 +11,7 @@ import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
 import { Button, IconButton, Pill, Spinner, cx, formatRelativeTime } from "./ui.js";
 import type { Translator } from "./types.js";
-import { RoutineRunStatus } from "@joko/contracts";
+import { projectDirectoryLabel, RoutineRunStatus } from "@joko/contracts";
 import { PartnerRoutineDialog } from "./PartnerRoutineDialog.js";
 import { CodeHostPullRequestSummary, codeHostPullRequestStateLabel } from "./CodeHostPullRequestSummary.js";
 import { PartnerWorkspaceResources } from "./PartnerWorkspaceResources.js";
@@ -214,7 +214,7 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
     if (!accept(result)) return;
     const project = result.projects.find((item) => item.path === result.acceptedProject);
     if (project === undefined) throw new Error(t("workbench.projectUnavailable"));
-    const text = t("workbench.handoverMessage", { name: project.name, path: project.path });
+    const text = t("workbench.handoverMessage", { name: projectDirectoryLabel(project.name), path: projectDirectoryLabel(project.path) });
     drafts.messages.set(`handover:${project.path}`, text); setPendingHandover({ project: project.path, text }); setAdding(false); onSelectProject(project.path);
     await send(text);
     if (current()) { drafts.messages.delete(`handover:${project.path}`); setPendingHandover(undefined); setSent(t("workbench.sent")); setRefresh((value) => value + 1); }
@@ -249,7 +249,7 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
       await controller.resolvePartnerWorkbenchReference(view!.owner, ref, signal);
       if (current()) setReferenceDirectory({ path: result.value, relativePath: result.relativePath!, entries });
     } else if (/\.(md|mdx|txt)$/iu.test(result.value)) {
-      const grant = workbenchProjectForPath(view, ref.trim()) ?? workbenchProjectForPath(view, result.value);
+      const grant = workbenchProjectForPath(view, ref) ?? workbenchProjectForPath(view, result.value);
       if (grant === undefined || !hasWorkbenchProjectGrant(currentView.current, grant)) throw new Error(t("workbench.projectUnavailable"));
       const preview = await controller.readPartnerWorkbenchDocument(view!.owner, ref, signal);
       if (current() && !signal.aborted && hasWorkbenchProjectGrant(currentView.current, grant)) setDocumentPreview({ ...preview, key, grant });
@@ -400,21 +400,21 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
         {picking ? <section className="partner-workbench__picker">
           <h3>{t("workbench.handOver", { name: partner?.displayName ?? "" })}</h3><p className="muted">{t("workbench.grantHelp", { name: partner?.displayName ?? "" })}</p>
           <div className="partner-workbench__options" role="radiogroup" aria-label={t("workbench.projects")}>
-            {(showMoreProjects ? projectOptions : projectOptions.slice(0, 8)).map((option) => <button key={option.path} type="button" role="radio" aria-checked={pathDraft === option.path} disabled={disabled} onClick={() => setPathDraft(option.path)} className={cx("partner-workbench__option", pathDraft === option.path && "is-selected")}><strong>{option.name}</strong><small>{option.path}</small><span>{t("workbench.projectCounts", { tasks: option.taskCount, native: option.nativeCount, automation: option.automationCount })}{option.repository && <Pill>{t("workbench.repository")}</Pill>}</span></button>)}
+            {(showMoreProjects ? projectOptions : projectOptions.slice(0, 8)).map((option) => <button key={option.path} type="button" role="radio" aria-checked={pathDraft === option.path} disabled={disabled} onClick={() => setPathDraft(option.path)} className={cx("partner-workbench__option", pathDraft === option.path && "is-selected")}><strong>{projectDirectoryLabel(option.name)}</strong><small>{projectDirectoryLabel(option.path)}</small><span>{t("workbench.projectCounts", { tasks: option.taskCount, native: option.nativeCount, automation: option.automationCount })}{option.repository && <Pill>{t("workbench.repository")}</Pill>}</span></button>)}
           </div>
           {projectOptions.length > 8 && <Button disabled={disabled} onClick={() => setShowMoreProjects(!showMoreProjects)}>{showMoreProjects ? t("workbench.lessProjects") : t("workbench.moreProjects")}</Button>}
           <label className="field"><span>{t("workbench.projectPath")}</span><input value={pathDraft} maxLength={32_768} disabled={disabled} placeholder={t("projects.serverPathPlaceholder")} onChange={(event) => setPathDraft(event.target.value)} /></label>
           <div className="partner-workbench__actions">{session.remoteWorkspace === undefined && localProjectPickerOwner(controller) !== undefined ? <Button disabled={disabled} onClick={pickFolder}><FolderOpen aria-hidden="true" />{t("projects.browseLocal")}</Button> : <Button disabled={disabled} onClick={() => browse(pathDraft)}><FolderOpen aria-hidden="true" />{t("projects.browseService")}</Button>}
             {view.projects.length > 0 && <Button disabled={busy !== undefined} onClick={() => setAdding(false)}>{t("common.cancel")}</Button>}
-            <Button tone="primary" disabled={disabled || pathDraft.trim() === "" || currentProjects.length >= 50} onClick={() => handOver(pathDraft.trim())}>{busy === "handover" ? t("common.working") : t("workbench.handOverAction")}</Button></div>
-          {directoryListing !== undefined && <section className="partner-workbench__directory"><strong>{directoryListing.path}</strong><div>{directoryListing.directories.map((entry) => <Button key={entry.path} disabled={disabled} onClick={() => browse(entry.path)}><FolderOpen aria-hidden="true" />{entry.name}</Button>)}</div><div className="partner-workbench__actions"><Button disabled={disabled} onClick={() => browse(directoryListing.parentPath)}>{t("projects.browseServiceParent")}</Button><Button disabled={disabled} onClick={() => { setPathDraft(directoryListing.path); setDirectoryListing(undefined); }}>{t("projects.browseServiceChoose")}</Button></div></section>}
+            <Button tone="primary" disabled={disabled || pathDraft.trim() === "" || currentProjects.length >= 50} onClick={() => handOver(pathDraft)}>{busy === "handover" ? t("common.working") : t("workbench.handOverAction")}</Button></div>
+          {directoryListing !== undefined && <section className="partner-workbench__directory"><strong>{projectDirectoryLabel(directoryListing.path)}</strong><div>{directoryListing.directories.map((entry) => <Button key={entry.path} disabled={disabled} onClick={() => browse(entry.path)}><FolderOpen aria-hidden="true" />{projectDirectoryLabel(entry.name)}</Button>)}</div><div className="partner-workbench__actions"><Button disabled={disabled} onClick={() => browse(directoryListing.parentPath)}>{t("projects.browseServiceParent")}</Button><Button disabled={disabled} onClick={() => { setPathDraft(directoryListing.path); setDirectoryListing(undefined); }}>{t("projects.browseServiceChoose")}</Button></div></section>}
         </section> : <div className="partner-workbench__projects">
           <Button className={selectedProject === undefined ? "is-selected" : ""} onClick={() => onSelectProject(undefined)}>{t("workbench.allProjects")}</Button>
-          {view.projects.map((project) => <span className={cx("partner-workbench__project", !project.readOnly && selectedProject === project.path && "is-selected")} key={`${project.sourceComputerId ?? "current"}:${project.path}`}><button type="button" title={project.path} disabled={project.readOnly} onClick={() => onSelectProject(project.path)}>{project.name}{project.readOnly ? <span> · {project.sourceComputerName} · {t("partners.readOnly")}</span> : !project.exists && <span> · {t("workbench.missing")}</span>}</button>{!project.readOnly && <IconButton label={t("workbench.removeProject", { name: project.name })} disabled={disabled} onClick={() => { void act("remove", async (signal) => { const result = await controller.removePartnerWorkbenchProject(view.owner, view.revision, project.path, signal); if (accept(result) && selectedProject === project.path) onSelectProject(undefined); }); }}><X aria-hidden="true" /></IconButton>}</span>)}
+          {view.projects.map((project) => <span className={cx("partner-workbench__project", !project.readOnly && selectedProject === project.path && "is-selected")} key={`${project.sourceComputerId ?? "current"}:${project.path}`}><button type="button" title={projectDirectoryLabel(project.path)} disabled={project.readOnly} onClick={() => onSelectProject(project.path)}>{projectDirectoryLabel(project.name)}{project.readOnly ? <span> · {project.sourceComputerName} · {t("partners.readOnly")}</span> : !project.exists && <span> · {t("workbench.missing")}</span>}</button>{!project.readOnly && <IconButton label={t("workbench.removeProject", { name: projectDirectoryLabel(project.name) })} disabled={disabled} onClick={() => { void act("remove", async (signal) => { const result = await controller.removePartnerWorkbenchProject(view.owner, view.revision, project.path, signal); if (accept(result) && selectedProject === project.path) onSelectProject(undefined); }); }}><X aria-hidden="true" /></IconButton>}</span>)}
           {currentProjects.length < 50 && <IconButton label={t("workbench.addProject")} disabled={disabled} onClick={() => { setPathDraft(""); setAdding(true); }}><Plus aria-hidden="true" /></IconButton>}
         </div>}
         {picking && view.projects.some(project => project.readOnly) && <div className="partner-workbench__projects">{view.projects.filter(project => project.readOnly).map(project =>
-          <span className="partner-workbench__project" key={`${project.sourceComputerId}:${project.path}`} title={project.path}><span>{project.name} · {project.sourceComputerName} · {t("partners.readOnly")}</span></span>)}</div>}
+          <span className="partner-workbench__project" key={`${project.sourceComputerId}:${project.path}`} title={projectDirectoryLabel(project.path)}><span>{projectDirectoryLabel(project.name)} · {project.sourceComputerName} · {t("partners.readOnly")}</span></span>)}</div>}
         {pendingHandover !== undefined && <section className="partner-workbench__judgment"><p>{t("workbench.handoverPending")}</p><p>{pendingHandover.text}</p><Button disabled={disabled} onClick={() => { void act("handover-send", async () => { await send(pendingHandover.text); if (current()) { drafts.messages.delete(`handover:${pendingHandover.project}`); setPendingHandover(undefined); setSent(t("workbench.sent")); } }); }}>{t("common.retry")}</Button></section>}
         {understanding && <p className="partner-workbench__notice"><Spinner />{t("workbench.understanding", { name: partner?.displayName ?? "" })}</p>}
         {GROUPS.map((group) => {
@@ -457,4 +457,6 @@ function hasWorkbenchProjectGrant(view: PartnerWorkbenchView | undefined, grant:
 }
 
 function messageOf(cause: unknown, t: Translator): string { return cause instanceof Error ? cause.message : t("error.unexpected"); }
-function fileName(path: string): string { return path.split(/[\\/]/u).at(-1) ?? path; }
+function fileName(path: string): string {
+  return projectDirectoryLabel((path.startsWith("/") ? path.split("/") : path.split(/[\\/]/u)).at(-1) ?? path);
+}

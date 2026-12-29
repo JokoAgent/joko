@@ -18,6 +18,18 @@ function fixture() {
 }
 
 describe("Partner home project authority", () => {
+  it("uses the peer's separators for literal names and keeps nearby projects separate", async () => {
+    const f = fixture();
+    expect(f.projects.normalize(f.home, "/work/project ")).toBe("/work/project ");
+    expect(f.projects.projectFor(f.home, "/work/project /notes", ["/work/project"])).toBeUndefined();
+    const literal = "literal\\notes.md";
+    await expect(f.projects.resolve(f.home, "/work/project", literal, () => undefined))
+      .resolves.toMatchObject({ actual: "/work/project/" + literal, relativePath: literal });
+    const binding = f.home.remoteWorkspace!;
+    const windows = { ...f.home, remoteWorkspace: { ...binding, workspaceRoot: "C:\\home\\.joko\\partner-homes\\authority\\partner" } };
+    expect(() => f.projects.normalize(windows, "C:\\work\\project ")).toThrow("absolute project directory");
+  });
+
   it("checks and reads the execution computer's real directory without probing a same-named service path", async () => {
     const f = fixture();
     expect(await f.projects.check(f.home, "/work/project", () => undefined)).toBe("/work/project");

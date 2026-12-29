@@ -197,12 +197,14 @@ function parseJudgment(value: unknown): PartnerWorkbenchJudgment {
   return {
     taskId: text(value.taskId, PARTNER_WORKBENCH_TASK_ID_MAX), project: projectPath(value.project),
     title: text(value.title, PARTNER_WORKBENCH_TITLE_MAX), verdict: value.verdict as PartnerWorkbenchJudgment["verdict"], next,
-    ...(value.ref === undefined ? {} : { ref: text(value.ref, PARTNER_WORKBENCH_REF_MAX) }), updatedAt: timestamp(value.updatedAt)
+    ...(value.ref === undefined ? {} : { ref: typeof value.ref === "string" && value.ref.startsWith("/")
+      ? projectPath(value.ref, PARTNER_WORKBENCH_REF_MAX) : text(value.ref, PARTNER_WORKBENCH_REF_MAX) }), updatedAt: timestamp(value.updatedAt)
   };
 }
 
-function projectPath(value: unknown): string {
-  const path = text(value, MAX_PATH);
+function projectPath(value: unknown, max = MAX_PATH): string {
+  const path = typeof value === "string" && value.startsWith("/") ? value : text(value, max);
+  if (path.length > max || CONTROL.test(path)) throw invalidState();
   const paths = path.startsWith("/") ? posix : win32;
   if (!paths.isAbsolute(path) || paths.normalize(path) !== path) throw new PartnerWorkbenchStoreError("invalid", "A resolved absolute project directory is required.");
   return path;

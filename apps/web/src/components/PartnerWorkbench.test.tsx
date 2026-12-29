@@ -25,6 +25,25 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+it("hands over the exact selected POSIX project without silently granting its plain sibling", async () => {
+  const f = fixture(false);
+  const path = "/work/project ", name = "project ";
+  const projectOptions = [path.trimEnd(), path].map(item => ({ path: item, name: item.slice(6), taskCount: 1,
+    nativeCount: 0, automationCount: 0, repository: false, granted: false }));
+  f.app.getPartnerWorkbench.mockResolvedValue({ ...f.view, projectOptions });
+  f.app.addPartnerWorkbenchProject.mockResolvedValue({ ...f.view, revision: 2n,
+    projects: [{ path, name, exists: true, addedAt: 1_000 }], acceptedProject: path });
+  const ui = await mount(f);
+  const choices = ui.host.querySelectorAll<HTMLButtonElement>(".partner-workbench__option");
+  expect(choices).toHaveLength(2);
+  await click(choices[1]!);
+  expect(ui.host.querySelector("input")!.value).toBe(path);
+  await click(button(ui.host, t("workbench.handOverAction")));
+  expect(f.app.addPartnerWorkbenchProject.mock.calls[0]?.[2]).toBe(path);
+  expect(choices[1]!.textContent).toContain(JSON.stringify(path));
+  expect(f.app.send.mock.calls[0]?.[1]).toMatchObject({ text: expect.stringContaining(JSON.stringify(path)) });
+});
+
 it("grants the selected project before sending a plain human Queue message and keeps a failed handover for retry", async () => {
   const f = fixture(false);
   f.app.send.mockRejectedValueOnce(new Error("Queue unavailable"));
