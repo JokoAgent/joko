@@ -581,6 +581,20 @@ message TaskControlPeerExecutionState {
   TaskControlPeerQueueBlock queue_block = 3;
 }
 
+message TaskControlPeerStop {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_NO_ACTIVE_TURN = 1;
+    STATUS_WAITING_FOR_SAFE_POINT = 2;
+    STATUS_REQUESTED = 3;
+    STATUS_UNCONFIRMED = 4;
+  }
+  Status status = 1;
+  optional uint64 generation = 2;
+  // Only for unconfirmed requests. Never contains native error details.
+  optional string reason = 3;
+}
+
 message TaskControlPeerQueueResult {
   oneof applied {
     string update_token = 1;
@@ -588,8 +602,7 @@ message TaskControlPeerQueueResult {
     bool cancelled = 3;
     uint32 position = 4;
     TaskControlPeerExecutionState execution = 5;
-    // Zero means there was no active turn.
-    uint64 stopped_generation = 6;
+    TaskControlPeerStop stop = 6;
     bool compacted = 7;
     string retry_queue_item_id = 8;
     bool held = 9;

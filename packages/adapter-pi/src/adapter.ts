@@ -1998,6 +1998,16 @@ export class PiBackendAdapter implements
   }
 
   async #abortNativeRun(runtime: PiRuntime, context: AdapterContext, stillCompacting?: () => boolean): Promise<void> {
+    if (context.gracefulStop) {
+      context.assertRunControlCurrent?.();
+      const previous = runtime.abortRequested;
+      try { await this.#requestNativeAbort(runtime, context.signal); }
+      catch (error) {
+        if (this.#runtimes.get(runtime.key) === runtime) runtime.abortRequested = previous;
+        throw error;
+      }
+      return;
+    }
     const clearResponse = await runtime.transport.request(
       { type: "clear_queue" },
       {
@@ -7621,6 +7631,7 @@ export class PiBackendAdapter implements
       "session.portable_transfer",
       "turn.stream",
       "turn.abort",
+      "turn.graceful_stop",
       "turn.steer",
       "turn.follow_up",
       "input.text",
@@ -7688,7 +7699,7 @@ export class PiBackendAdapter implements
             ...(key === "permission.modes" ? { options: ["ask", "auto", "bypassPermissions"] } : {})
           }];
         }
-        const upstreamMissing = key === "model.fast_mode" || key === "turn.graceful_stop";
+        const upstreamMissing = key === "model.fast_mode";
         const optionalCommand = compatibility.status === "compatible"
           ? compatibility.report.unsupportedCommands.find((command) => capabilitiesForMissingCommand(command).includes(key))
           : undefined;

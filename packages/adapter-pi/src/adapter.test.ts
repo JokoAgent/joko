@@ -4166,6 +4166,30 @@ describe("PiBackendAdapter", () => {
     }
   });
 
+  it("requests a graceful task stop from Pi without clearing queued prompts or replacing its process", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "joko-pi-soft-stop-"));
+    const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-soft-stop-home-"));
+    const processes: ScriptedPiProcess[] = [];
+    const adapter = createPiAdapter({ agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0-run-control",
+      processFactory: (spec) => { const child = new ScriptedPiProcess(spec); processes.push(child); return child as unknown as PiProcessHandle; } });
+    const target: TargetDescriptor = { id: "stop-target", backendId: "pi", displayName: "Stop", workspaceRoot: workspace,
+      managed: true, trusted: true };
+    const context = makeContext(target, []);
+    try {
+      const binding = await adapter.createSession({ target, fastMode: false, permissionMode: "ask" }, context);
+      const check = vi.fn();
+      const request = { ...context, binding, gracefulStop: true as const, assertRunControlCurrent: check };
+      await adapter.abort(request);
+      expect(check).toHaveBeenCalled();
+      expect(processes).toHaveLength(1);
+      const interrupts = () => processes[0]!.commands.filter(command => ["clear_queue", "abort"].includes(String(command.type)));
+      expect(interrupts()).toMatchObject([{ type: "abort" }]);
+      check.mockImplementationOnce(() => { throw new Error("Run retired"); });
+      await expect(adapter.abort(request)).rejects.toThrow("Run retired");
+      expect(interrupts()).toHaveLength(1);
+    } finally { await adapter.dispose(); }
+  });
+
   it("does not send a Pi interrupt once the original Run retires during queue clearing", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-run-control-home-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-run-control-workspace-"));

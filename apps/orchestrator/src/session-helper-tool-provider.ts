@@ -61,6 +61,7 @@ import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-messa
 import { sendTaskHandoff, taskHandoffReceipt } from "./session-helper-task-message.js";
 import { prepareTaskHandoffFiles, taskFilePaths } from "./session-helper-task-files.js";
 import { taskCreations } from "./session-helper-task-creation.js";
+import { taskStopPayload } from "./task-turn-stop.js";
 import { admitSilentReturn, dispatchReceipt, setTurnNotification, supportsQuietTurn } from "./task-dispatch-receipt.js";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
@@ -689,7 +690,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "stop_session_turn",
     "control",
-    "Request interruption of another task's active turn without closing or deleting the task. Use deviceId::sessionId across computers.",
+    "Request a soft interruption of another task's current turn. Waits for active tools to finish. If unconfirmed, check get_session_runtime before taking any other action. Use deviceId::sessionId across computers.",
     objectSchema({ session_id: TASK_BATCH_SCHEMA.items }, ["session_id"]),
     false
   ),
@@ -3856,8 +3857,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           queued_message_id, action, check, signal)
       : await applyQueueAction(this.#store, host, id, caller.id, queued_message_id, action, check);
     switch (result.case) {
-      case "stoppedGeneration": return result.value === 0n ? { session_id, status: "no-active-turn" }
-        : { session_id, status: "requested", turn_generation: Number(result.value) };
+      case "stop": return { session_id, ...taskStopPayload(result.value) };
       case "execution": return { session_id, action: input["action"], result: { executionPaused: result.value.executionPaused, queuePaused: result.value.queuePaused,
         ...(result.value.queueBlock && { queueBlock: queueBlockPayload(result.value.queueBlock) }) } };
       case "compacted": return { session_id, action: "compact", result: { status: "requested", noop: !result.value } };

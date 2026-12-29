@@ -1796,7 +1796,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ target_session_id: session_id, wake_kind: "already-active", steered: true });
     expect(there.hostState.steerTaskMessage).toHaveBeenLastCalledWith(expect.anything(), expect.any(Function), false);
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "requested" });
-    expect(there.hostState.abort).toHaveBeenCalledWith("session-a", "active");
+    expect(there.hostState.abort).toHaveBeenCalledWith("session-a", "active", expect.any(Function), expect.objectContaining({ gracefulStop: true }));
   });
 
   it("reads a paired task queue only through the issuing owner and discards a late page after access changes", async () => {
@@ -1963,7 +1963,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.sessionRuntimeFallbackEnabled).toHaveBeenCalled();
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id: "session-b" })))
       .toMatchObject({ status: "requested", turn_generation: 7 });
-    expect(hostState.abort).toHaveBeenCalledWith("session-b", "active-run-b");
+    expect(hostState.abort).toHaveBeenCalledWith("session-b", "active-run-b", expect.any(Function), expect.objectContaining({ gracefulStop: true }));
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id: "session-c" })))
       .toMatchObject({ status: "no-active-turn" });
   });
@@ -3248,6 +3248,7 @@ describe("SessionHelperToolBridgeProvider", () => {
         capabilities: new Map([
           ["input.text", supported("input.text")],
           ["turn.abort", supported("turn.abort")],
+          ["turn.graceful_stop", supported("turn.graceful_stop")],
           ["turn.steer", supported("turn.steer")]
         ]),
         models: [],
@@ -3538,6 +3539,7 @@ function fixture(
     authenticationState: "authenticated",
     capabilities: new Map([
       ["turn.abort", supported("turn.abort")],
+      ["turn.graceful_stop", supported("turn.graceful_stop")],
       ["turn.steer", supported("turn.steer")],
       ["session.resume", supported("session.resume")]
     ]),

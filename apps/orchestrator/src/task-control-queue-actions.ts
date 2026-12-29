@@ -14,6 +14,7 @@ import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "
 import { helperQueueStates, queueHeadBlock } from "./task-control-runtime.js";
 import { activeTurn } from "./task-history-list.js";
 import { taskServiceInputOrigin } from "./task-message-origin.js";
+import { requestTaskStop } from "./task-turn-stop.js";
 
 type QueueHost = Pick<SessionHost, "abort" | "enqueueServiceInput"> &
   Partial<Pick<SessionHost, "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerQueuedTaskMessage">>;
@@ -58,15 +59,7 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
   const backend = store.getBackend(task.backendId).descriptor;
   const traceId = "session-helper:queue:" + randomUUID();
   switch (action.case) {
-    case "stopTurn": {
-      if (!backend.capabilities.get("turn.abort")?.supported) {
-        throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The target Backend does not advertise turn.abort.");
-      }
-      const active = activeTurn(store, id);
-      if (!active) return { case: "stoppedGeneration", value: 0n };
-      await host.abort(id, active.descriptor.id);
-      return { case: "stoppedGeneration", value: BigInt(task.binding.generation) };
-    }
+    case "stopTurn": return { case: "stop", value: await requestTaskStop(store, host, id, check) };
     case "setPaused": {
       const current = store.getQueueControl(id);
       if (current.interactionLocked || current.resumeOnUserInput || current.pauseReason) throw stale();

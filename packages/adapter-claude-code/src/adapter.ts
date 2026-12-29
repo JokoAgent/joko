@@ -2551,6 +2551,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     turn.mcpCallCancellation.abort();
     const interruptConfirmation = turn.interruptConfirmation ??= deferred<void>();
     void interruptConfirmation.promise.catch(() => undefined);
+    const unconfirmed = async () => {
+      if (!context.gracefulStop) return this.#retireAfterUncertainStop(runtime);
+      // The soft request did not establish a terminal result. Leave the
+      // original stream in charge of settling its own foreground turn.
+      if (turn.interruptConfirmation === interruptConfirmation) delete turn.interruptConfirmation;
+      interruptConfirmation.resolve(undefined);
+    };
     let wakeTaskIds: readonly string[] = [];
     let nativeWakeTaskIds: readonly string[] = [];
     let wakeStopResults = Promise.resolve<PromiseSettledResult<void>[]>([]);
@@ -2582,17 +2589,17 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         turnAbortUnknown("The native interrupt did not complete within its bounded deadline.")
       );
     } catch (error) {
-      await this.#retireAfterUncertainStop(runtime);
+      await unconfirmed();
       if (error instanceof JokoError && error.publicError.code === "TURN_ABORT_UNKNOWN") throw error;
       throw turnAbortUnknown("The native interrupt outcome is unknown.")();
     }
     if (!this.#matchesContext(runtime, context)) {
-      await this.#retireAfterUncertainStop(runtime);
+      await unconfirmed();
       throw turnAbortUnknown("The native runtime changed before interrupt confirmation.")();
     }
     if (receipt === undefined || !Array.isArray(receipt.still_queued)
       || receipt.still_queued.length > 0) {
-      await this.#retireAfterUncertainStop(runtime);
+      await unconfirmed();
       throw turnAbortUnknown(
         receipt === undefined
           ? "The native interrupt did not return an authoritative receipt."
@@ -2602,7 +2609,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const [stopResults, childStopResults] = await Promise.all([wakeStopResults, managedStopResults]);
     if (stopResults.some((result) => result.status === "rejected")
       || childStopResults.some((result) => result.status === "rejected")) {
-      await this.#retireAfterUncertainStop(runtime);
+      await unconfirmed();
       throw turnAbortUnknown("One or more native delegated tasks could not be stopped authoritatively.")();
     }
     const cleanup = this.#closeManagedTurnChildren(runtime, turn, managedChildren);
@@ -6887,7 +6894,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         const requestId = `native-policy-${randomUUID()}`, options = { signal, requestId, toolUseID: _toolUseId ?? input.tool_use_id };
         const answer = await this.#requestInteraction(runtime, turn, { id: interactionId(runtime, requestId), kind: "permission", title: "Allow native tool?",
           toolName: input.tool_name, summary: permissionSummary(input.tool_name, toolInput, options, this.#projection, input.cwd), risk: permissionRisk(input.tool_name),
-          choices: ["allow_once", "deny_once"] }, signal);
+          choices: ["allow_once", "deny_once"] }, signal, options.toolUseID);
         if (permissionSelection(answer) !== "allow_once") return denied("The owner denied this native operation.");
         const currentScope = await directoryDecision(result.authorizationRevision);
         if (currentScope?.behavior === "deny") return denied(currentScope.message);
@@ -7008,7 +7015,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       risk: permissionRisk(toolName),
       choices: ["allow_once", "allow_for_session", "deny_once"]
     };
-    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal);
+    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal, options.toolUseID);
     try { turn.context.nativeToolAuthorization?.assertCurrent(authorizationRevision); } catch { return { behavior: "deny", message: "The originating delegated task authority changed while permission was pending." }; }
     if (!this.#isTurnCurrent(runtime, turn) || options.signal.aborted) {
       return { behavior: "deny", message: "The permission request expired." };
@@ -7097,7 +7104,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       prompt: "Answer or skip each question to continue the native turn.",
       fields
     };
-    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal);
+    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal, options.toolUseID);
     if (decision.kind === "cancelled" && decision.questionDenial) {
       return { behavior: "deny", message: decision.questionDenial };
     }
@@ -7144,7 +7151,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       choices: ["execute", "stay", "refine"],
       ...(editable ? { editable: true } : {})
     };
-    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal);
+    const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal, options.toolUseID);
     if (decision.kind === "plan_review" && decision.decision === "execute"
       && this.#isTurnCurrent(runtime, turn) && !options.signal.aborted) {
       return { behavior: "allow", updatedInput: decision.editedPlan === undefined ? input : { ...input, plan: decision.editedPlan } };
@@ -7162,9 +7169,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     runtime: NativeRuntime,
     turn: ActiveTurn,
     interaction: InteractionPayload,
-    signal: AbortSignal
+    signal: AbortSignal,
+    toolCallId?: string
   ): Promise<InteractionDecision> {
-    const decision = await raceAbort(turn.context.requestInteraction(interaction, { signal }), signal);
+    const decision = await raceAbort(turn.context.requestInteraction(interaction, { signal, ...(toolCallId && { toolCallId }) }), signal);
     if (decision === undefined) return { kind: "cancelled" };
     if (!this.#isTurnCurrent(runtime, turn)) return { kind: "cancelled" };
     return decision;
@@ -8816,6 +8824,7 @@ function capabilityManifest(
     "session.preview",
     "turn.stream",
     "turn.abort",
+    "turn.graceful_stop",
     "input.text",
     "input.mention",
     "model.list",

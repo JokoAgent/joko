@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { isAcpMediaFailure, modelWindowRequiresRebuild } from "@joko/contracts";
 import { readTaskMessageOrigin, taskServiceInputOrigin } from "./task-message-origin.js";
+import { observeTaskTurn, observeToolQuestion, retireTaskStops } from "./task-turn-stop.js";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { taskReplyAddress } from "./task-reply.js";
@@ -374,7 +375,7 @@ interface ActiveBackendSideEffectLease {
 }
 
 type CompleteOperationInTransaction = (finalize: (store: OperationalStore) => void) => void;
-type RunAbortOptions = { readonly beforeAbort: () => void } | {
+type RunAbortOptions = { readonly beforeAbort: () => void } | { readonly gracefulStop: true; readonly signal: AbortSignal } | {
   readonly ownerStop: true;
   readonly messageEdit?: { readonly messageId: string; readonly eventId: string; readonly attemptId: string };
   readonly completeBeforeDispatch?: CompleteOperationInTransaction;
@@ -6843,10 +6844,12 @@ export class SessionHost {
 
   private async controlRun(sessionId: string, runId: string, action: "abort" | "abortRetry",
     assertAuthority?: () => void, options?: RunAbortOptions): Promise<void> {
+    const graceful = options && "gracefulStop" in options ? options : undefined;
     const original = this.#store.getRun(runId).descriptor;
     if (original.sessionId !== sessionId) throw new StoreError("Run does not belong to the task.");
     const originalQueue = this.#store.findQueueItemByRunId(sessionId, runId);
     const assertRun = () => {
+      graceful?.signal.throwIfAborted();
       assertAuthority?.();
       const run = this.#store.getRun(runId).descriptor;
       const queue = this.#store.findQueueItemByRunId(sessionId, runId);
@@ -6888,8 +6891,10 @@ export class SessionHost {
         return;
       }
     }
-    const active = (action === "abort" ? this.fencedProviderAuthenticationCleanupOwner(stored, runId) : undefined)
+    // A soft request cannot reactivate a cold Session or replace its process.
+    const active = graceful ? this.#active.get(sessionId) : (action === "abort" ? this.fencedProviderAuthenticationCleanupOwner(stored, runId) : undefined)
       ?? await this.activate(sessionId);
+    if (!active) throw new StoreError("The original native turn is no longer active.");
     const lease = this.beginActiveBackendSideEffect(sessionId, active);
     try {
       const assertRunControlCurrent = () => {
@@ -6912,7 +6917,8 @@ export class SessionHost {
         && original.source === "system" && original.parentRunId === undefined && originalQueue.state === "backend_accepted"
         && context.target.remoteWorkspace === undefined && this.isOrdinaryLocalCodexSession(lease.stored)
         ? { onNativeInterruptDispatch: () => objectiveStop(originalQueue) } : {};
-      await active.adapter[action]({ ...context, ...stopInput, ...objectiveControl, assertRunControlCurrent });
+      await active.adapter[action]({ ...context, ...stopInput, ...objectiveControl, assertRunControlCurrent,
+        ...(graceful && { gracefulStop: true as const, signal: AbortSignal.any([context.signal, graceful.signal]) }) });
       this.assertActiveBackendSideEffectLease(lease);
     } finally {
       lease.release();
@@ -16495,6 +16501,7 @@ export class SessionHost {
     for (const turn of this.#checkoutTurns.values()) turn.finish();
     this.#checkoutTurns.clear();
     this.#stopObservingVolatileStateRetirement();
+    retireTaskStops(this.#store);
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();
     this.#pairedCodexQueue.close();
@@ -19582,6 +19589,35 @@ export class SessionHost {
     return { phase: preparation.phase, settled: preparation.settled };
   }
 
+  /** A reservation still outside the Adapter can be withdrawn atomically.
+   * During send, only Codex has a separate authoritative pre-write fence. */
+  stopTaskPreparation(item: QueueItemRecord, check: () => void): boolean {
+    const preparation = this.#dispatchPreparations.get(item.sessionId);
+    if (preparation?.queueItemId !== item.id || preparation.nativeTurnDispatched
+      || item.disposition !== "prompt" || item.state !== "dispatching" || !item.attemptId) return false;
+    const stored = this.#store.getSession(item.sessionId);
+    if (!this.isOwnerInboxToolTask(stored)) return false;
+    if (preparation.phase !== "pre-send") {
+      return this.stopCodexBeforeDispatch(stored, this.#store.getRun(item.runId).descriptor, item, check,
+        complete => this.#store.transaction(complete));
+    }
+    const attemptId = item.attemptId;
+    this.#store.transaction(store => {
+      check();
+      const current = store.getQueueItem(item.id);
+      if (current.revision !== item.revision || current.attemptId !== attemptId || current.runId !== item.runId) {
+        throw new StoreError("The original task reservation changed.");
+      }
+      store.cancelQueueItem({ queueItemId: item.id, traceId: "soft-stop:" + item.runId });
+      store.finishAttempt(attemptId);
+      this.#runtimeHandoffs.releaseUndispatchedInjection(item.sessionId, item.id);
+      releaseUndispatchedWorktreeMergedRefreshNotice(store, item.sessionId, item.id);
+      removeNativeDispatchRecoveryEntry(store, item.sessionId, item.runId);
+    });
+    preparation.cancellation.abort();
+    return true;
+  }
+
   /** Observe admission already in progress without waking a held queue. */
   currentQueueDrain(sessionId: string): Promise<void> | undefined {
     return this.#drainSettlements.get(sessionId);
@@ -22373,18 +22409,15 @@ export class SessionHost {
         );
         return emission;
       },
-      requestInteraction: (interaction, options) => runtimePolicy === "review_read_only"
-        ? Promise.reject(new StoreError("Reviewer runtime interactions are disabled."))
-        : this.requestInteraction(
-            sessionId,
-            generation,
-            backendInstanceGeneration,
-            interaction,
-            runId,
-            attemptId,
-            operationId,
-            options?.signal
-          ),
+      requestInteraction: (interaction, options) => {
+        if (runtimePolicy === "review_read_only") return Promise.reject(new StoreError("Reviewer runtime interactions are disabled."));
+        const answer = this.requestInteraction(sessionId, generation, backendInstanceGeneration,
+          interaction, runId, attemptId, operationId, options?.signal);
+        if (runId && options?.toolCallId) {
+          observeToolQuestion(this.#store, sessionId, runId, attemptId, generation, interaction.id, options.toolCallId);
+        }
+        return answer;
+      },
       artifactCapacityBytes: this.#artifactStore.maximumBlobBytes,
       ...(backend.adapterKind !== "pi" || target.remoteWorkspace !== undefined || runtimePolicy !== undefined ? {} : {
         readNativeHistoryProjection: (identity: { readonly nativeEntryId: string; readonly projectionKind: string; readonly contentIndex: number }): EventPayload | undefined => {
@@ -23208,6 +23241,7 @@ export class SessionHost {
   }
 
   #retireVolatileState(event: PersistedEvent): void {
+    observeTaskTurn(this.#store, event);
     if (event.payload.type === "queue_update") {
       const queueItemId = event.payload.itemId;
       if (queueItemId === undefined || (!this.#inputHandoffQueueScopes.has(queueItemId) && !this.#protectedMessagingPrompts.has(queueItemId))) return;

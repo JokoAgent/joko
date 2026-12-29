@@ -6749,6 +6749,22 @@ describe("ClaudeCodeAdapter", () => {
     )).rejects.toMatchObject({ publicError: { code: "SESSION_NOT_ATTACHED" } });
   });
 
+  test("requests a graceful task stop from Claude without retiring an unconfirmed Query", async () => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+    const adapter = adapterFor(runtime, { interruptTimeoutMs: 20 });
+    const binding = await adapter.createSession(createInput(), contextFor().context);
+    const active = contextFor(binding, { operationId: "soft-timeout" });
+    await adapter.send(textPrompt("work"), active.context);
+    const query = runtime.queries[0]!;
+    query.interruptHandler = () => new Promise(() => undefined);
+    await expect(adapter.abort({ ...active.context, gracefulStop: true })).rejects.toMatchObject({
+      publicError: { code: "TURN_ABORT_UNKNOWN" }
+    });
+    expect(query.closeCalls).toBe(0);
+    expect(query.params.options.abortController.signal.aborted).toBe(false);
+    expect(runtime.queries).toHaveLength(1);
+  });
+
   test("bounds an interrupt that never settles and retires the uncertain Query", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime, { interruptTimeoutMs: 20 });

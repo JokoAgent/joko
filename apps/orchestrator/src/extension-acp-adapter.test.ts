@@ -1225,6 +1225,22 @@ it("does not publish another ACP message after cancellation during a segment flu
   } finally { gate.release(); await f.adapter.dispose(); }
 });
 
+it("requests a graceful task stop from ACP without closing the writer after five seconds", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  try {
+    await f.start();
+    await f.send();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await f.adapter.abort({ ...f.context, gracefulStop: true });
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(f.methods.filter(name => name === "session/cancel")).toHaveLength(1);
+    expect(f.closeProcess).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    f.finish("cancelled");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "aborted" }));
+  } finally { vi.useRealTimers(); await f.adapter.dispose(); }
+});
+
 it("replaces one bound ACP plan per prompt without admitting foreign, malformed, duplicate or late snapshots", async () => {
   const f = acpLifecycleFixture();
   const update = (body: object, sessionId = "native") => f.receive({ method: "session/update", params: { sessionId, update: body } });
@@ -1237,6 +1253,7 @@ it("replaces one bound ACP plan per prompt without admitting foreign, malformed,
     await vi.waitFor(() => expect(f.emit).toHaveBeenCalledOnce());
     const first = f.emit.mock.calls[0]![0];
     if (first.type !== "tool_start") throw new Error("Expected the first plan snapshot.");
+    expect(f.emit.mock.calls[0]![1]?.fields["runtimeActivity"]).toBe("snapshot");
     const identity = { callId: first.callId, name: "update_plan", nativeHistory: {} };
     expect(first).toEqual({ ...identity, type: "tool_start", input: JSON.stringify({ plan: [
       { step: "Inspect", status: "in_progress" }, { step: "Test", status: "pending" }
@@ -1732,7 +1749,8 @@ it.each(["ask", "bypassPermissions"] as const)("cancels a same-chunk ACP permiss
       update: { sessionUpdate: "plan", entries: [{ content: "Before reply" }] }
     } }, { result: { stopReason: "end_turn" } }, permissionRequest(703));
     await vi.waitFor(() => expect(f.replies).toHaveLength(1));
-    expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start" }));
+    expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start", name: "update_plan" }),
+      { namespace: "acp.plan", fields: { runtimeActivity: "snapshot" } });
     expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
     expect(f.requestInteraction).not.toHaveBeenCalled();
     expect(f.replies).toEqual([{ id: 703, result: { outcome: { outcome: "cancelled" } } }]);
@@ -1757,7 +1775,8 @@ it.each(["draining", "next prompt"] as const)("rejects an old human approval whe
       f.emit.mockImplementationOnce(() => block.pending);
       f.receive({ method: "session/update", params: { sessionId: "native",
         update: { sessionUpdate: "plan", entries: [{ content: "Before reply" }] } } });
-      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start" })));
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start", name: "update_plan" }),
+        { namespace: "acp.plan", fields: { runtimeActivity: "snapshot" } }));
     }
     f.finish("end_turn");
     if (phase === "next prompt") {

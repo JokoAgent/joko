@@ -4,6 +4,7 @@ import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
   TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema, TaskControlPeerQueueActionSchema, TaskControlPeerQueueSteer,
+  TaskControlPeerStop_Status as StopStatus,
   TaskControlPeerProjectActionSchema, TaskControlPeerProjectDraftSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
@@ -109,6 +110,24 @@ it("binds queue writes to the original action and rejects malformed edits before
     value: { token: "other", message: "private" } } }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
   expect(f.methods.dispatch).not.toHaveBeenCalled();
   const move = create(TaskControlPeerQueueActionSchema, { ...input, action: { case: "move", value: 4 } });
+  const stop = create(TaskControlPeerQueueActionSchema, { ...input, queueItemId: "", action: { case: "stopTurn", value: true } });
+  for (const [valid, value] of [
+    [true, { status: StopStatus.NO_ACTIVE_TURN }],
+    [true, { status: StopStatus.WAITING_FOR_SAFE_POINT, generation: 1n }],
+    [true, { status: StopStatus.REQUESTED, generation: 5n }],
+    [true, { status: StopStatus.UNCONFIRMED, generation: 2n, reason: "provider-confirmation-timeout" }],
+    [false, { status: StopStatus.NO_ACTIVE_TURN, generation: 1n }],
+    [false, { status: StopStatus.REQUESTED, generation: 0n }],
+    [false, { status: StopStatus.WAITING_FOR_SAFE_POINT }],
+    [false, { status: StopStatus.UNCONFIRMED, generation: 1n, reason: "private application detail" }],
+    [false, { status: StopStatus.UNSPECIFIED }]
+  ] as const) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "queueResult", value: { applied: { case: "stop", value } } }
+    })));
+    if (valid) await expect(send("task", stop)).resolves.toMatchObject({ applied: { case: "stop", value } });
+    else await expect(send("task", stop)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
   for (const applied of [{ case: "position", value: 5 }, { case: "cancelled", value: true }] as const) {
     f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
       original, result: { case: "queueResult", value: { applied } }

@@ -982,7 +982,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     turn.controller.abort();
     context.onNativeInterruptDispatch?.();
     await session.owner.transport.notify("session/cancel", { sessionId: session.binding.nativeSessionId! });
-    if (session.turn !== turn) return;
+    if (session.turn !== turn || context.gracefulStop) return;
     turn.cancelTimer = setTimeout(() => { void this.stop(context.sessionId, session, true).catch(() => undefined); }, STOP_GRACE_MS);
     turn.cancelTimer.unref?.();
   }
@@ -1695,7 +1695,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       turn.plan = { callId, input };
       const snapshot = { callId, name: "update_plan", input, nativeHistory: {} };
       await turn.context.emit(previous === undefined ? { type: "tool_start", ...snapshot }
-        : { type: "tool_update", ...snapshot, output: "", outputMode: "replace" });
+        : { type: "tool_update", ...snapshot, output: "", outputMode: "replace" },
+      { namespace: "acp.plan", fields: { runtimeActivity: "snapshot" } });
       return;
     }
     if (kind === "context_compacted") {
@@ -2051,11 +2052,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       } else {
         session.waitingForInteractionAnswer += 1;
         try {
+          const toolCallId = owner === session.binding.nativeSessionId ? safeIdentifier(tool?.["toolCallId"]) : undefined;
           decision = await turn.context.requestInteraction({
             id: `acp-permission-${randomUUID()}`, kind: "permission", title, toolName: title,
             summary: displayAcpValue(tool?.["rawInput"]) || title, risk: "medium",
             choices: ["allow_once", "deny_once"]
-          }, { signal: turn.controller.signal });
+          }, { signal: turn.controller.signal, ...(toolCallId && { toolCallId }) });
         } finally {
           session.waitingForInteractionAnswer = Math.max(0, session.waitingForInteractionAnswer - 1);
         }

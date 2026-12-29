@@ -11,6 +11,7 @@ import type { OperationalStore, QueueItemRecord } from "@joko/store";
 import type { SessionHost, SessionRuntimeMutationResult } from "./session-host.js";
 import type { SessionRuntimePatch, SessionRuntimeProfile } from "./session-runtime-control.js";
 import { activeTurn } from "./task-history-list.js";
+import { taskStopState } from "./task-turn-stop.js";
 import { isSharedQueueItemVisible } from "./task-sharing-visibility.js";
 
 export const helperQueueStates = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
@@ -101,7 +102,8 @@ export function readRuntime(store: OperationalStore, host: Pick<SessionHost, "ge
     baseline: profile(runtime.baseline), phase, source: latest?.source ?? "user", attention: task.attention?.kind,
     turnGeneration: BigInt(task.binding.generation), startedAtMs: latest?.startedAt === undefined ? undefined : BigInt(latest.startedAt),
     lastActivityAtMs: BigInt(last?.emittedAt ?? task.updatedAt), activeState: active?.state,
-    gracefulStopState: !active ? "idle" : backend.capabilities.get("turn.abort")?.supported ? "available" : "unsupported",
+    gracefulStopState: !active ? "idle" : taskStopState(store, active.id, active.activeAttemptId, task.binding.generation)
+      ?? (backend.capabilities.get("turn.graceful_stop")?.supported ? "available" : "unsupported"),
     handoffState: runtime.handoffState, fallbackEnabled: host.sessionRuntimeFallbackEnabled(),
     queuePaused: control.paused, executionPaused: control.executionPaused, queueBlock
   } } });
@@ -136,7 +138,7 @@ export function validRuntimeReceipt(sessionId: string, change: RuntimeCommand, v
       && (state.handoffState === undefined || ["pending", "closed", "effect", "ready", "unknown"].includes(state.handoffState))
       && (state.activeState === undefined
         ? state.gracefulStopState === "idle" && ["idle", "completed", "failed", "queued", "archived"].includes(state.phase)
-        : ["available", "unsupported"].includes(state.gracefulStopState)
+        : ["available", "unsupported", "waiting-for-safe-point", "requesting", "requested", "unconfirmed"].includes(state.gracefulStopState)
           && ["running", "waiting", "retrying", "dispatch_unknown"].includes(state.activeState)
           && state.phase === (state.activeState === "waiting" ? "needs-interaction" : "running"));
   }

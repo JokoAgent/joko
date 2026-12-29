@@ -2335,7 +2335,7 @@ describe("CodexBackendAdapter", () => {
     ]);
   });
 
-  it("fails closed without an aborted terminal when a yielded Stop acknowledgement is unknown", async () => {
+  it.each([false, true])("fails closed without an aborted terminal when a yielded Stop acknowledgement is unknown (soft=%s)", async soft => {
     const setup = await createSetup();
     const events: EventPayload[] = [];
     const binding = await setup.adapter.createSession(
@@ -2364,9 +2364,15 @@ describe("CodexBackendAdapter", () => {
       return nativeRequest(method, params, options);
     });
 
-    await expect(setup.adapter.abort(owner)).rejects.toMatchObject({
+    await expect(setup.adapter.abort({ ...owner, ...(soft && { gracefulStop: true as const }) })).rejects.toMatchObject({
       publicError: { code: "CODEX_YIELD_CONTINUATION_STOP_UNKNOWN", stateMayHaveChanged: true }
     });
+    if (soft) {
+      expect(events.filter(event => event.type === "done" || event.type === "error" && event.terminal)).toEqual([]);
+      expect(setup.fake.transport).toBe(transport);
+      expect(transport.requests.filter(request => request.method === "turn/interrupt")).toHaveLength(1);
+      return;
+    }
     expect(events.filter((event) => event.type === "done")).toEqual([
       { type: "done", outcome: "failed" }
     ]);

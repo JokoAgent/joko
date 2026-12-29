@@ -2601,6 +2601,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         if (runtime.yieldContinuation !== yieldClaim) return;
         yieldTurnId = yieldClaim.continuationTurnId;
         if (yieldTurnId === undefined) {
+          if (context.gracefulStop) {
+            yieldClaim.stopRequested = originalStopRequested ?? false;
+            throw yieldContinuationStopUnknown();
+          }
           throw await this.#failYieldContinuationStop(runtime, yieldClaim, runtime.hostGeneration);
         }
       }
@@ -2621,6 +2625,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         this.#assertRuntimeFence(runtime, yieldClaim.context, response.hostGeneration);
       } catch {
         if (controlDenied !== undefined) throw controlDenied;
+        if (context.gracefulStop) {
+          if (runtime.yieldContinuation === yieldClaim) yieldClaim.stopRequested = originalStopRequested ?? false;
+          throw yieldContinuationStopUnknown();
+        }
         throw await this.#failYieldContinuationStop(runtime, yieldClaim, hostGeneration);
       }
       if (runtime.yieldContinuation !== yieldClaim) return;
@@ -5761,7 +5769,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               }
               await emit(event, {
                 namespace: "codex.app_server",
-                fields: { method, ...(event.type === "message_complete" && event.nativeHistory?.identity
+                fields: { method, ...(method === "turn/plan/updated" && { runtimeActivity: "snapshot" }),
+                  ...(event.type === "message_complete" && event.nativeHistory?.identity
                   ? { [NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD]: true } : {}) }
               });
               if (learningTurn?.confirmFileChange && method === "item/completed" && event.type === "tool_result"
@@ -5926,7 +5935,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
             const outcome = await Promise.race([
               Promise.resolve().then(() => requestContext.requestInteraction(
                 interaction.payload,
-                { signal: abort.signal }
+                { signal: abort.signal, ...(rootRequest && isJsonObject(params) && typeof params["itemId"] === "string"
+                  && { toolCallId: params["itemId"] }) }
               )).then(
                 (decision) => ({ kind: "decision" as const, decision }),
                 () => ({ kind: "cancelled" as const })
@@ -7389,6 +7399,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       "session.rewind_to_start",
       "turn.stream",
       "turn.abort",
+      "turn.graceful_stop",
       "turn.steer",
       "input.text",
       "input.file",

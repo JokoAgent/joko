@@ -19,6 +19,7 @@ import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
 import * as contract from "@joko/contracts";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { applyQueueAction } from "./task-control-queue-actions.js";
+import { requestTaskStop, taskStopPayload, taskStopState } from "./task-turn-stop.js";
 import { sendTaskHandoff } from "./session-helper-task-message.js";
 import {
   JokoError,
@@ -9438,6 +9439,129 @@ describe("SessionHost", () => {
     expect(claim).toHaveBeenCalledTimes(1);
     expect(adapter.sendCalls).toBe(1);
   });
+
+  it.each(["pre-send", "in-flight", "late acceptance"] as const)(
+    "requests a graceful task stop against only the active admission reservation (%s)", async mode => {
+      const capture = new GatedWorkspaceRunCapture();
+      const sending = new AsyncGate();
+      let prompts = 0, interrupts = 0;
+      const adapter = new class extends FakeBackendAdapter {
+        override async send() { ++prompts; sending.enter(); await sending.wait; }
+        override async abort(context: AdapterContext) { context.assertRunControlCurrent!(); ++interrupts; }
+      }(PI_LIKE_PROFILE);
+      const { host, store, connection } = await createFixture(adapter, { workspaceCapture: capture });
+      const backend = store.getBackend(adapter.id).descriptor;
+      const key = "turn.graceful_stop";
+      store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set(key, { key, supported: true }) });
+      const sessionId = (await host.createSession({ operationId: "create", connection, targetId: "target-one",
+        title: "Graceful admission", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const row = host.enqueueInput({ operationId: "foreground", connection, sessionId,
+        prompt: { text: "work", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await capture.beforeRunGate.entered;
+      try {
+        if (mode !== "pre-send") {
+          capture.beforeRunGate.release();
+          await sending.entered;
+        }
+        if (mode === "late acceptance") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const stop = requestTaskStop(store, host, sessionId, () => {}).then(taskStopPayload);
+        expect(interrupts).toBe(0);
+        if (mode === "late acceptance") await vi.advanceTimersByTimeAsync(5001);
+        capture.beforeRunGate.release();
+        sending.release();
+        await host.currentQueueDrain(sessionId);
+        if (mode === "late acceptance") {
+          expect(await stop).toMatchObject({ status: "unconfirmed", reason: "provider-acceptance-timeout" });
+          expect(await requestTaskStop(store, host, sessionId, () => {}).then(taskStopPayload)).toEqual(await stop);
+        } else expect(await stop).toMatchObject({ status: "requested" });
+        expect(prompts).toBe(mode === "pre-send" ? 0 : 1);
+        expect(interrupts).toBe(mode === "in-flight" ? 1 : 0);
+        expect(store.getQueueItem(row.queueItemId).state).toBe(mode === "pre-send" ? "cancelled" : "backend_accepted");
+      } finally {
+        capture.beforeRunGate.release();
+        sending.release();
+        vi.useRealTimers();
+      }
+    });
+
+  it.each(["tools", "permission", "retired", "revoked", "failed", "timeout"] as const)(
+    "requests a graceful task stop only at the original native safe point (%s)", async mode => {
+      let active!: AdapterContext, sends = 0, authorized = true;
+      const adapter = new class extends FakeBackendAdapter {
+        override async send(_input: PromptInput, context: AdapterContext) { active = context; }
+        override async abort(context: AdapterContext) {
+          expect(context.gracefulStop).toBe(true);
+          context.assertRunControlCurrent!();
+          ++sends;
+          if (mode === "failed") throw new Error("never expose this native failure");
+          if (mode === "timeout") await new Promise<void>(resolve => {
+            context.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+      }(PI_LIKE_PROFILE);
+      const { host, store, connection } = await createFixture(adapter);
+      const backend = store.getBackend(adapter.id).descriptor;
+      const key = "turn.graceful_stop";
+      store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set(key, { key, supported: true }) });
+      const sessionId = (await host.createSession({ operationId: "create", connection, targetId: "target-one",
+        title: "Graceful", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const input = host.enqueueInput({ operationId: "foreground", connection, sessionId,
+        prompt: { text: "work", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => store.getQueueItem(input.queueItemId).state === "backend_accepted");
+      await host.currentQueueDrain(sessionId);
+      const state = () => taskStopState(store, input.runId, input.attemptId, active.generation);
+      const stop = () => requestTaskStop(store, host, sessionId, () => {
+        if (!authorized) throw new Error("Owner revoked");
+      }).then(taskStopPayload);
+      const start = (callId: string) => active.emit({ type: "tool_start", callId, name: "Read", input: "{}" });
+      const finish = (callId: string) => active.emit({ type: "tool_result", callId, name: "Read", output: "file", isError: false });
+      await active.emit({ type: "tool_start", callId: "status", name: "update_plan", input: "{}" },
+        { namespace: "native.plan", fields: { runtimeActivity: "snapshot" } });
+      if (mode === "failed" || mode === "timeout") {
+        if (mode === "timeout") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const first = stop(), second = stop();
+          if (mode === "timeout") await vi.advanceTimersByTimeAsync(5001);
+          const unknown = { status: "unconfirmed", turn_generation: active.generation,
+            reason: mode === "timeout" ? "provider-confirmation-timeout" : "provider-request-failed" };
+          expect(await first).toEqual(unknown);
+          expect(await second).toEqual(unknown);
+          expect(await stop()).toEqual(unknown);
+          expect(state()).toBe("unconfirmed");
+          expect(sends).toBe(1);
+        } finally { vi.useRealTimers(); }
+        return;
+      }
+      await start("first");
+      await start("second");
+      const waiting = { status: "waiting-for-safe-point", turn_generation: active.generation };
+      expect(await stop()).toEqual(waiting);
+      expect(await stop()).toEqual(waiting);
+      expect(state()).toBe("waiting-for-safe-point");
+      if (mode === "retired") {
+        await active.emit({ type: "done", outcome: "completed" });
+        expect(state()).toBeUndefined();
+        await expect(stop()).resolves.toEqual({ status: "no-active-turn" });
+        expect(sends).toBe(0);
+        return;
+      }
+      await finish("first");
+      await finish("unrelated");
+      expect(sends).toBe(0);
+      if (mode === "revoked") authorized = false;
+      if (mode === "permission") {
+        const ask = (id: string) => active.requestInteraction({ id, kind: "permission", title: "Read?",
+          toolName: "Read", summary: "Check permission", risk: "low", choices: ["allow_once", "deny_once"] }, { toolCallId: id });
+        void ask("other");
+        await new Promise(resolve => setImmediate(resolve));
+        expect(sends).toBe(0);
+        void ask("second");
+      } else await finish("second");
+      await eventually(() => state() === (mode === "revoked" ? "unconfirmed" : "requested"));
+      if (mode !== "revoked") expect(await stop()).toEqual({ status: "requested", turn_generation: active.generation });
+      expect(sends).toBe(mode === "revoked" ? 0 : 1);
+      expect(store.getQueueItem(input.queueItemId).state).toBe("backend_accepted");
+    });
 
   it.each(["strict sent", "strict retired", "strict rejected", "strict unknown", "prefer sent", "prefer retired", "prefer rejected", "prefer unknown"] as const)(
     "binds a new task steer to the exact native turn and honors the requested fallback (%s)", async mode => {

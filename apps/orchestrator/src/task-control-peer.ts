@@ -16,6 +16,7 @@ import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { validModelPage, validModelQuery, validNewTask } from "./task-control-models.js";
 import { validHandoffReceipt } from "./session-helper-worktree.js";
+import { validTaskStop } from "./task-turn-stop.js";
 import { validProjectAction, validProjectResult } from "./task-control-projects.js";
 import { validProjectPage, validProjectQuery } from "./session-helper-projects.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
@@ -197,7 +198,7 @@ function validQueueResult({ action }: TaskControlPeerQueueAction, { applied, $un
         : (!queueBlock || validQueueBlock(queueBlock)) && (queuePaused ? queueBlock?.code === "DISPATCH_UNKNOWN" : !executionPaused);
     }
     case "retry": return applied.case === "retryQueueItemId" && localTask(applied.value);
-    case "stopTurn": return applied.case === "stoppedGeneration" && applied.value <= BigInt(Number.MAX_SAFE_INTEGER);
+    case "stopTurn": return applied.case === "stop" && validTaskStop(applied.value);
     case "compact": return applied.case === "compacted";
     default: return false;
   }

@@ -105,6 +105,9 @@ export interface AdapterContext {
   readonly runtimeCommandHandoff?: (placement: "before" | "after" | "defer") => string;
   /** Private authority of the requested Run and Attempt for an interrupt. */
   readonly assertRunControlCurrent?: () => void;
+  /** Request a native soft interruption only. Never clear queued input or
+   * retire the transport if the provider does not confirm the request. */
+  readonly gracefulStop?: true;
   /** Private authority for publishing a replacement on behalf of an
    * admitted next input. Recheck before writing the new native history. */
   readonly assertContextRebuildCurrent?: () => void;
@@ -157,7 +160,7 @@ export interface AdapterContext {
   readonly emit: (payload: EventPayload, metadata?: AdapterEventMetadata) => Promise<void>;
   readonly requestInteraction: (
     interaction: InteractionPayload,
-    options?: { readonly signal?: AbortSignal }
+    options?: { readonly signal?: AbortSignal; readonly toolCallId?: string }
   ) => Promise<InteractionDecision>;
   /** Register a completed native plan with the owning Run's settlement. The
    * callback opens the Interaction synchronously before queued input can claim. */
