@@ -128,6 +128,7 @@ type EvidenceStep = {
   assertions: { name: string; passed: true }[];
   actions: { type: EvidenceAction; startedAfterMs: number; elapsedMs: number; result: EvidenceResult }[];
   screenshots: { file: string; sha256: string; capturedAfterMs: number }[];
+  hierarchy?: { reads: number; elapsedMs: number };
 };
 type AndroidEvidence = {
   schemaVersion: 1;
@@ -449,8 +450,9 @@ async function runNativeScenario(): Promise<void> {
       await tap("Add Joko node");
       // The tab click can return while accessibility still exposes Nearby.
       // Wait for the actual add page before searching its scrollable viewport.
-      await waitNode(node => node.enabled && (node.text === "Connect to Joko" || node.contentDescription === "Connect to Joko"), "the connection method choices");
-      await tap("Manual configuration", true);
+      const connectionMethods = new AndroidScreen();
+      await connectionMethods.wait(node => node.enabled && (node.text === "Connect to Joko" || node.contentDescription === "Connect to Joko"), "the connection method choices");
+      await connectionMethods.tap("Manual configuration", true);
       await scrollToNode(node => node.enabled && (node.text === "Joko node address"
         || node.contentDescription === "Joko node address"), "the expanded manual node address");
       await waitForInitialNodeAddress(() => mobileChallengeId === undefined);
@@ -538,8 +540,9 @@ async function runNativeScenario(): Promise<void> {
   expect(terminalRequests.some(row => row.method === "WatchDeviceTerminal")).toBe(true);
   expect(terminalRequests.some(row => row.method === "ClaimDeviceTerminalView" && row.status === 200)).toBe(true);
   await tap("Back");
-  await waitNode(item => item.clickable && shows(item, "Open terminal"), "the original Desktop detail after closing the terminal");
-  await tap("Back to Devices");
+  const device = new AndroidScreen();
+  await device.wait(item => item.clickable && shows(item, "Open terminal"), "the original Desktop detail after closing the terminal");
+  await device.tap("Back to Devices");
   await tap("Back to Joko");
   await completeStep();
 
@@ -550,19 +553,21 @@ async function runNativeScenario(): Promise<void> {
   if (!screen) throw new Error("The isolated native viewport was unavailable.");
   const screenWidth = Number(screen[1]);
   const headerLabels = ["Back to Tasks", "Remote Desktop", "Files", "Task actions"];
-  const headerNodes = await waitFor(nodes, (items) => items.some((node) => node.text === taskName)
+  const header = new AndroidScreen();
+  const headerNodes = await waitFor(() => header.refresh(), (items) => items.some((node) => node.text === taskName)
     && headerLabels.every((label) => items.some((node) => node.contentDescription === label)), "visible native task header", 25_000);
   await screenshot("header");
   const title = headerNodes.find((node) => node.text === taskName)!;
   const headerControls = headerLabels.map((label) => headerNodes.find((node) => node.contentDescription === label)!);
   assertTaskHeaderBounds(title, headerControls, screenWidth);
-  await waitNode((node) => node.contentDescription === "Attach" && node.enabled && node.clickable, "file attachment on the existing task");
+  await header.wait((node) => node.contentDescription === "Attach" && node.enabled && node.clickable, "file attachment on the existing task");
   await verifyAndroidToolFocus();
   await completeStep();
   await beginStep("task-actions-menu");
-  await waitNode((node) => node.contentDescription === "Files" && node.enabled && node.clickable,
+  const taskActions = new AndroidScreen();
+  await taskActions.wait((node) => node.contentDescription === "Files" && node.enabled && node.clickable,
     "authorized Files action in the original task header", 45_000);
-  await tap("Task actions");
+  await taskActions.tap("Task actions");
   await inspectTaskActions(screenWidth);
   await tap("Cancel");
   await completeStep();
@@ -619,8 +624,9 @@ async function runNativeScenario(): Promise<void> {
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, secondNativePairedDraft);
   await waitForDraftText(secondNativePairedDraft);
   const routes = await pairedDraft.writeRoutes(pairedDraftRevision, "images");
+  const references = new AndroidScreen();
   for (const label of [`Task link ${pairedTaskLinkLabel}`, `Project link ${pairedProjectLinkLabel}`, "Workspace path images"]) {
-    await waitNode(node => node.enabled && (node.contentDescription === label || node.text === label), label);
+    await references.wait(node => node.enabled && (node.contentDescription === label || node.text === label), label);
   }
   await fill("Task message", nativePairedRouteEdit);
   pairedDraftRevision = await pairedDraft.waitForMobileRouteEdit(routes.draft, routes.revision);
@@ -679,8 +685,9 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
   await beginStep("open-image-gallery");
   await tap("Workspace image", true);
-  await waitNode((node) => node.text === "pixel.png" || node.contentDescription?.includes("pixel.png") === true, "native image gallery");
-  await waitNode((node) => node.contentDescription === "Copy image" && node.enabled, "native gallery decode readiness");
+  const gallery = new AndroidScreen();
+  await gallery.wait((node) => node.text === "pixel.png" || node.contentDescription?.includes("pixel.png") === true, "native image gallery");
+  await gallery.wait((node) => node.contentDescription === "Copy image" && node.enabled, "native gallery decode readiness");
   const galleryOpenedAt = Date.now();
   await waitFor(nodes, (items) => Date.now() - galleryOpenedAt >= 13_000
     && items.some((node) => node.text === "pixel.png")
@@ -728,8 +735,9 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
   await beginStep("close-image-gallery");
   await tap("Workspace image", true);
-  await waitNode((node) => node.contentDescription === "Copy image" && node.enabled, "gallery restored before explicit native close");
-  await tap("Close");
+  const closeGallery = new AndroidScreen();
+  await closeGallery.wait((node) => node.contentDescription === "Copy image" && node.enabled, "gallery restored before explicit native close");
+  await closeGallery.tap("Close");
   await waitNode((node) => node.text === taskName, "task restored after closing the gallery");
   await screenshot("resource-links");
   await completeStep();
@@ -742,9 +750,10 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
   await beginStep("open-canonical-file");
   await tap("README.md:2:4", true, true);
-  await waitNode((node) => node.text?.includes("focus line") === true, "canonical file contents");
+  const canonical = new AndroidScreen();
+  await canonical.wait((node) => node.text?.includes("focus line") === true, "canonical file contents");
   await screenshot("file-opened");
-  await waitNode((node) => node.text === "Line 2" || node.contentDescription === "Line 2", "canonical file line focus");
+  await canonical.wait((node) => node.text === "Line 2" || node.contentDescription === "Line 2", "canonical file line focus");
   await completeStep();
   await beginStep("copy-file-source");
   await tap("Source");
@@ -763,8 +772,9 @@ async function runNativeScenario(): Promise<void> {
   await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
   await connectSavedAndroidNode();
   await openFixtureTask();
-  await waitNode((node) => node.text === taskName, "restored native task title");
-  await waitNode((node) => node.enabled && node.clickable && (node.contentDescription === "Files" || node.text === "Files"),
+  const restored = new AndroidScreen();
+  await restored.wait((node) => node.text === taskName, "restored native task title");
+  await restored.wait((node) => node.enabled && node.clickable && (node.contentDescription === "Files" || node.text === "Files"),
     "restored task Files action", 45_000);
   // The header can appear before the paired editor is ready. Observe the cold
   // install before moving the timeline, then check it again after the gesture.
@@ -818,8 +828,9 @@ async function runNativeScenario(): Promise<void> {
   await beginStep("system-back-from-files");
   await tap("Back to Files");
   await tap("Back to Task");
-  await waitNode((node) => node.text === taskName, "original task before opening Files");
-  await tap("Files");
+  const fileMenu = new AndroidScreen();
+  await fileMenu.wait((node) => node.text === taskName, "original task before opening Files");
+  await fileMenu.tap("Files");
   await waitNode((node) => node.contentDescription === "Open directory html-guide" && node.enabled, "task Files root contents");
   await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
   await waitFor(nodes, (items) => items.some(node => node.text === taskName)
@@ -836,8 +847,13 @@ async function runNativeScenario(): Promise<void> {
   await beginStep("browse-workspace-html");
   const detailsAddress = "html-guide/details.html#chapter";
   const isAddressField = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Page address";
-  const waitAddress = (value: string) => waitNode((node) => isAddressField(node) && (node.text ?? "") === value,
+  const waitAddress = (value: string, page = new AndroidScreen()) => page.wait((node) => isAddressField(node) && (node.text ?? "") === value,
     value === "" ? "cleared HTML address field" : "HTML display path " + value);
+  const verifyPage = async (value: string, text: string, frame: EvidenceScreenshot) => {
+    const page = new AndroidScreen();
+    await waitAddress(value, page);
+    await assertAndroidWebViewText(text, frame, undefined, page.current());
+  };
   const chapter = "Workspace guide chapter";
   const refreshedChapter = "Refreshed Workspace guide chapter";
   await tap("Preview file large.html");
@@ -845,23 +861,18 @@ async function runNativeScenario(): Promise<void> {
   // The link is created only after the external local script and its JSON
   // request both succeed, beyond the inline document limit.
   await tapWorkspaceGuideLink(isAddressField, "html-guide/large.html", "html-large-link");
-  await waitAddress("html-guide/assets/large.htm#chapter");
-  await assertAndroidWebViewText("Large workspace chapter", "html-large-chapter");
+  await verifyPage("html-guide/assets/large.htm#chapter", "Large workspace chapter", "html-large-chapter");
   await tap("Previous page");
-  await waitAddress("html-guide/large.html");
-  await assertAndroidWebViewText("Open the guide", "html-large-back");
+  await verifyPage("html-guide/large.html", "Open the guide", "html-large-back");
   await tap("Back to Files");
   await tap("Preview file index.html");
   await waitAddress("html-guide/index.html");
   await tapWorkspaceGuideLink(isAddressField);
-  await waitAddress(detailsAddress);
-  await assertAndroidWebViewText(chapter, "html-guide-chapter");
+  await verifyPage(detailsAddress, chapter, "html-guide-chapter");
   await tap("Previous page");
-  await waitAddress("html-guide/index.html");
-  await assertAndroidWebViewText("Open the guide", "html-guide-back");
+  await verifyPage("html-guide/index.html", "Open the guide", "html-guide-back");
   await tap("Next page");
-  await waitAddress(detailsAddress);
-  await assertAndroidWebViewText(chapter, "html-guide-forward");
+  await verifyPage(detailsAddress, chapter, "html-guide-forward");
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
     `<meta name="viewport" content="width=device-width"><h1 id="chapter">${refreshedChapter}</h1>`);
   try {
@@ -877,8 +888,7 @@ async function runNativeScenario(): Promise<void> {
       }, (node) => node !== undefined, "Refresh in the native HTML navigation row", 15_000);
       await tapNode(refresh!);
     });
-    await waitAddress(detailsAddress);
-    await assertAndroidWebViewText(refreshedChapter, "html-guide");
+    await verifyPage(detailsAddress, refreshedChapter, "html-guide");
   } catch (error) {
     await screenshot("html-guide-refresh-error").catch(() => undefined);
     const observed = await nodes(Date.now() + 5_000).catch(() => []);
@@ -943,8 +953,7 @@ async function runNativeScenario(): Promise<void> {
       await assertAndroidWebViewText("Isolated website fixture", "html-website");
       expect(websiteEvidence.requestsWithCredentials).toBe(0);
       await tap("Previous page");
-      await waitAddress(detailsAddress);
-      await assertAndroidWebViewText(refreshedChapter, "html-guide-returned");
+      await verifyPage(detailsAddress, refreshedChapter, "html-guide-returned");
     } catch (error) {
       await screenshot("html-website-render-error").catch(() => undefined);
       const observed = await nodes(Date.now() + 5_000).catch(() => []);
@@ -1070,7 +1079,9 @@ async function runNativeScenario(): Promise<void> {
   let recoverHome = false;
   for (const [label, verify] of proofs) {
     try {
-      if (recoverHome) {
+      // The computer proof performs its own mandatory stop and saved-node
+      // reconnect before pairing the other node. Do not start it twice.
+      if (recoverHome && label !== "paired computer actions") {
         // A failed assertion still fails the job. Reopen the same app and saved
         // node so the next independent task can provide its own receipt.
         await stopAndroidApplication();
@@ -1122,8 +1133,9 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await tap("Open menu");
     await tap("Switch or add Joko node", true);
     await tap("Add Joko node");
-    await waitNode(item => shows(item, "Connect to Joko"), "the second node's configuration");
-    await tap("Manual configuration", true);
+    const connectionMethods = new AndroidScreen();
+    await connectionMethods.wait(item => shows(item, "Connect to Joko"), "the second node's configuration");
+    await connectionMethods.tap("Manual configuration", true);
     await tap("HTTPS / WSS", true);
     await fill("Joko node address", origin, true);
     await fill("Trusted node invitation or public key", publicKey, true, true);
@@ -1141,13 +1153,15 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await tap("Usage and quotas", true);
     const computer = (url: string) => (item: AndroidUiNode) => item.enabled && item.clickable
       && item.contentDescription?.endsWith(" · " + url) === true;
-    await waitNode(item => shows(item, "Choose automatically") && item.enabled && item.clickable, "the automatic usage action");
-    await scrollToNode(computer(first.baseUrl), "the first paired computer's usage action");
-    await scrollToNode(computer(origin), "the second paired computer's usage action", "later", undefined, true);
-    await tap("All paired computers", true);
-    await scrollToNode(item => shows(item, "Today’s tokens"), "one daily ledger across paired computers", "later", undefined, true);
+    const sourcePicker = new AndroidScreen();
+    await sourcePicker.wait(item => shows(item, "Choose automatically") && item.enabled && item.clickable, "the automatic usage action");
+    await sourcePicker.scroll(computer(first.baseUrl), "the first paired computer's usage action");
+    await sourcePicker.scroll(computer(origin), "the second paired computer's usage action", "later", undefined, true);
+    await sourcePicker.tap("All paired computers", true);
+    const daily = new AndroidScreen();
+    await daily.scroll(item => shows(item, "Today’s tokens"), "one daily ledger across paired computers", "later", undefined, true);
     for (const address of [first.baseUrl, origin]) {
-      await scrollToNode(item => item.text?.includes(" · " + address + " · ") === true,
+      await daily.scroll(item => item.text?.includes(" · " + address + " · ") === true,
         "a successful timestamped receipt from the original computer", "later", undefined, true);
     }
     await screenshot("usage-all");
@@ -1159,10 +1173,11 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
       "the weekly usage comparison", "earlier");
     await interaction("tap", () => tapNode(automatic));
     const authorize = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Let widgets choose among these computers");
-    await scrollToNode(authorize, "the explicit automatic widget action", "later", undefined, true);
-    await scrollToNode(item => item.text?.includes(" · " + origin + " · ") === true,
+    const widget = new AndroidScreen();
+    await widget.scroll(authorize, "the explicit automatic widget action", "later", undefined, true);
+    await widget.scroll(item => item.text?.includes(" · " + origin + " · ") === true,
       "the automatically chosen computer's timestamped receipt", "earlier", undefined, true);
-    await scrollToNode(item => shows(item, ledger), "the exact automatically selected ledger", "later", undefined, true);
+    await widget.scroll(item => shows(item, ledger), "the exact automatically selected ledger", "later", undefined, true);
     await screenshot("usage-automatic");
     const grant = await scrollToNode(authorize, "the widget permission action");
     await interaction("tap", () => tapNode(grant));
@@ -1188,13 +1203,14 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     const row = await waitNode(item => installed(item) && item.contentDescription === original.contentDescription
       && item.resourceId === original.resourceId, "the second computer's original package action");
     await interaction("tap", () => tapNode(row));
-    await waitFor(nodes, items => items.some(item => item.clickable && shows(item, "Back to Extensions"))
+    const management = new AndroidScreen();
+    await waitFor(() => management.refresh(), items => items.some(item => item.clickable && shows(item, "Back to Extensions"))
       && items.some(item => shows(item, extension))
       && items.some(item => item.text?.includes(" · " + origin + " · ") === true),
     "the original computer and package in the detail header", 25_000);
     const remove = (item: AndroidUiNode) => item.clickable && shows(item, "Remove package");
-    await scrollToNode(remove, "management actions for the installed package", "later", undefined, true);
-    await waitNode(item => item.enabled && remove(item), "the original computer's enabled removal action");
+    await management.scroll(remove, "management actions for the installed package", "later", undefined, true);
+    await management.wait(item => item.enabled && remove(item), "the original computer's enabled removal action");
     await screenshot("extension-source");
     await completeStep();
 
@@ -1221,13 +1237,15 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await tap("Send");
     await second.verifyPrompt();
     await second.verifyRequest();
-    await waitNode(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
-    await waitNode(item => item.checked === true && shows(item, "Stop recording automatically after 24 hours"),
+    const requestCard = new AndroidScreen();
+    await requestCard.wait(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
+    await requestCard.wait(item => item.checked === true && shows(item, "Stop recording automatically after 24 hours"),
       "automatic stop selected on the original request");
-    await tap("Enable recording");
-    await waitNode(item => item.enabled && shows(item, "Share diagnostics"), "separate consent after enabling recording");
-    await waitNode(item => shows(item, "Since recording started"), "the current recording scope");
-    await waitNode(item => /^About [1-9][0-9]* KB$/u.test(item.text ?? ""), "the nonempty redacted journal estimate");
+    await requestCard.tap("Enable recording");
+    const consentCard = new AndroidScreen();
+    await consentCard.wait(item => item.enabled && shows(item, "Share diagnostics"), "separate consent after enabling recording");
+    await consentCard.wait(item => shows(item, "Since recording started"), "the current recording scope");
+    await consentCard.wait(item => /^About [1-9][0-9]* KB$/u.test(item.text ?? ""), "the nonempty redacted journal estimate");
     await second.verifyRecording();
     await screenshot("diagnostics-recording");
     await tap("Share diagnostics");
@@ -1248,11 +1266,13 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await observePluginScreen("plugin-screen-preview");
     await tap("Display settings");
     await tap("60 FPS");
-    await waitNode(item => item.enabled && shows(item, "Control screen"), "the reopened 60 FPS viewer");
-    await tap("Display settings");
+    const frameRate = new AndroidScreen();
+    await frameRate.wait(item => item.enabled && shows(item, "Control screen"), "the reopened 60 FPS viewer");
+    await frameRate.tap("Display settings");
     await tap("HD", true);
-    await waitNode(item => item.enabled && shows(item, "Control screen"), "the decoded AVC stream before granting control");
-    await tap("Control screen");
+    const decoded = new AndroidScreen();
+    await decoded.wait(item => item.enabled && shows(item, "Control screen"), "the decoded AVC stream before granting control");
+    await decoded.tap("Control screen");
     await waitNode(item => item.enabled && shows(item, "Stop controlling"), "the explicitly controlled virtual phone");
     await observePluginScreen("plugin-screen-key");
     await tap("Home");
@@ -1282,8 +1302,9 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     const retained = "Revoke invitation " + labels.retained;
     const actionable = (label: string) => (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, label)
       && item.bounds.x1 < item.bounds.x2 && item.bounds.y1 < item.bounds.y2;
-    await scrollToNode(actionable(selected), "selected original invitation", "later", undefined, true);
-    await scrollToNode(actionable(retained), "second original invitation", "later", undefined, true);
+    const invitations = new AndroidScreen();
+    await invitations.scroll(actionable(selected), "selected original invitation", "later", undefined, true);
+    await invitations.scroll(actionable(retained), "second original invitation", "later", undefined, true);
     // Both actions must belong to one hierarchy. A previous scroll can leave
     // a valid-looking tap coordinate over a different account action.
     const revoke = await waitFor(async () => {
@@ -1465,11 +1486,13 @@ async function observePluginScreen(name: "plugin-screen-preview" | "plugin-scree
   return observed;
 }
 
-async function returnToAndroidTasks(): Promise<void> {
-  if ((await nodes()).some(item => item.enabled && item.clickable && shows(item, "Back to Tasks"))) {
-    await tap("Back to Tasks", true);
+async function returnToAndroidTasks(): Promise<AndroidScreen> {
+  const view = new AndroidScreen();
+  if ((await view.refresh()).some(item => item.enabled && item.clickable && shows(item, "Back to Tasks"))) {
+    await view.tap("Back to Tasks", true);
   }
-  await waitNode(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the paired Android Home");
+  await view.wait(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the paired Android Home");
+  return view;
 }
 
 async function stopAndroidApplication(): Promise<void> {
@@ -1488,8 +1511,9 @@ async function connectSavedAndroidNode(): Promise<void> {
     await interaction("tap", () => tapNode(tab));
     let nearbyBounds: string | undefined;
     let retapped = false;
+    const savedNodes = new AndroidScreen();
     await waitFor(async () => {
-      const tree = await nodes();
+      const tree = await savedNodes.refresh();
       if (tree.some(item => shows(item, "Recheck"))) return true;
       const saved = tree.find(savedTab);
       const bounds = saved && tree.some(item => shows(item, "Nearby Joko nodes")) ? JSON.stringify(saved.bounds) : undefined;
@@ -1502,9 +1526,9 @@ async function connectSavedAndroidNode(): Promise<void> {
     }, Boolean, "the saved connection panel after restart", 25_000);
     // Before the second pairing there is only one saved profile. Verify it
     // before ever sending a connect action. Never retry that action.
-    await scrollToNode(item => shows(item, origin), "the original saved node address");
+    await savedNodes.scroll(item => shows(item, origin), "the original saved node address");
     const connect = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Connect");
-    await scrollToNode(connect, "the saved profile's enabled Connect button", "later", undefined, true);
+    await savedNodes.scroll(connect, "the saved profile's enabled Connect button", "later", undefined, true);
     const buttons = (await nodes()).filter(connect);
     expect(buttons).toHaveLength(1);
     await interaction("tap", () => tapNode(buttons[0]!));
@@ -1532,8 +1556,8 @@ async function tapAndroidPdfControl(mode: "pdf-field" | "pdf-open"): Promise<voi
 
 async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {
   await beginStep("unlock-protected-workspace-pdf");
-  await returnToAndroidTasks();
-  await openFixtureTask(taskName, true).catch(async error => {
+  const home = await returnToAndroidTasks();
+  await openFixtureTask(taskName, true, home).catch(async error => {
     await screenshot("pdf-task-list-error").catch(() => undefined);
     throw error;
   });
@@ -1640,11 +1664,12 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
     && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === recoveryPreviousReply))).toBe(true);
   const recoveryQueue = async () => (await manager.clients.queue.getQueueControl({ sessionId: recoveryTask })).queueControl!;
   expect((await submit(manager.clients.operation, manager.connectionId, pauseQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
-  await returnToAndroidTasks();
-  await openFixtureTask(recoveryTitle);
+  const home = await returnToAndroidTasks();
+  await openFixtureTask(recoveryTitle, false, home);
   try {
-    await waitNode(item => shows(item, recoveryTitle), "the original recovery task after opening the home row");
-    await scrollToNode(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input", "earlier", "task.timeline", true);
+    const conversation = new AndroidScreen();
+    await conversation.wait(item => shows(item, recoveryTitle), "the original recovery task after opening the home row");
+    await conversation.scroll(item => shows(item, recoveryPreviousReply), "the latest visible reply before staging the native input", "earlier", "task.timeline", true);
   } catch (error) {
     await screenshot("recovery-anchor-error").catch(() => undefined);
     throw error;
@@ -1775,10 +1800,11 @@ async function verifyAndroidReadingAppearance(current: OrchestratorE2eFixture, m
 async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string): Promise<void> {
   await beginStep("open-original-runtime-handoff");
   const handoff = await provisionNativeHandoff(current, manager, backendId);
-  await returnToAndroidTasks();
-  await openFixtureTask(nativeHandoffTaskTitle);
-  await waitNode(item => shows(item, nativeHandoffTaskTitle), "the original task that owns the handoff");
-  await scrollToNode(item => shows(item, nativeHandoffReply), "the original continuation reply", "later", "task.timeline");
+  const home = await returnToAndroidTasks();
+  await openFixtureTask(nativeHandoffTaskTitle, false, home);
+  const handoffTask = new AndroidScreen();
+  await handoffTask.wait(item => shows(item, nativeHandoffTaskTitle), "the original task that owns the handoff");
+  await handoffTask.scroll(item => shows(item, nativeHandoffReply), "the original continuation reply", "later", "task.timeline");
   const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
@@ -2233,35 +2259,39 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
   };
   // The file action appears beside the picker after the private copy commits.
   // The gallery below it can push the entire slider outside the accessibility viewport.
-  await waitNode(retained, "the copied system photo in wallpaper settings").catch(captureFailure);
+  const imported = new AndroidScreen();
+  await imported.wait(retained, "the copied system photo in wallpaper settings").catch(captureFailure);
 
   for (const [theme, level, image] of [
     ["light", 12, 12], ["light", 90, 90], ["light", 0, 0], ["light", 90, "restored"],
     ["dark", 12, 12], ["dark", 0, 0], ["dark", 90, 90]
   ] as const) {
     const appearance = `${theme === "light" ? "Light" : "Dark"} appearance`;
-    await tap(appearance, true);
+    await imported.tap(appearance, true);
     const { bounds } = await scrollToNode(slider, "the native wallpaper visibility track", "later", undefined, true, true)
       .catch(captureFailure);
     const inset = 10 * density;
     const x = Math.round(bounds.x1 + inset + (bounds.x2 - bounds.x1 - 2 * inset) * level / 100);
     await interaction("tap", () => adb("shell", "input", "tap", String(x), String(Math.round((bounds.y1 + bounds.y2) / 2))));
-    await waitNode(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
-    await scrollToNode(retained, "the original photo is retained", "earlier", undefined, true, true).catch(captureFailure);
+    const setting = new AndroidScreen();
+    await setting.wait(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
+    await setting.scroll(retained, "the original photo is retained", "earlier", undefined, true, true).catch(captureFailure);
     // The back button is above the picker in the same ScrollView. Avoid dragging across the sliders.
-    const back = await scrollToNode(node => node.enabled && node.clickable && shows(node, "Back to Joko"),
+    const back = await setting.scroll(node => node.enabled && node.clickable && shows(node, "Back to Joko"),
       "the top of wallpaper settings", "earlier", undefined, false, true).catch(captureFailure);
     await interaction("tap", () => tapNode(back));
-    await waitNode(node => node.enabled && shows(node, "Open menu"), "Home after leaving wallpaper settings").catch(captureFailure);
-    await openFixtureTask(title);
-    await waitNode(node => shows(node, title), "the original wallpaper reading task after opening the home row");
+    const home = new AndroidScreen();
+    await home.wait(node => node.enabled && shows(node, "Open menu"), "Home after leaving wallpaper settings").catch(captureFailure);
+    await openFixtureTask(title, false, home);
+    const reading = new AndroidScreen();
+    await reading.wait(node => shows(node, title), "the original wallpaper reading task after opening the home row");
     const codeSample = (node: AndroidUiNode) => [node.text, node.contentDescription].some(value => /(?:^|\s)CEDAR(?:\s|$)/u.test(value ?? ""));
-    let code = await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true)
+    let code = await reading.scroll(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true)
       .catch(captureFailure);
     if (level === 90) {
       // The WebView reports a visible fragment of CEDAR even when the quote above it has been clipped.
       // Place the original code line high in the timeline, leaving room for the quote above and table and formula below.
-      const { bounds } = await waitNode(node => node.enabled && node.scrollable === true && node.resourceId?.endsWith("task.timeline") === true,
+      const { bounds } = await reading.wait(node => node.enabled && node.scrollable === true && node.resourceId?.endsWith("task.timeline") === true,
         "the original wallpaper task viewport");
       const height = bounds.y2 - bounds.y1;
       const x = Math.round(bounds.x1 + (bounds.x2 - bounds.x1) * 0.028);
@@ -2272,10 +2302,10 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
         const start = Math.round(bounds.y1 + height * (offset > 0 ? 0.3 : 0.7));
         const end = Math.round(start + Math.max(-height * 0.4, Math.min(height * 0.4, offset)));
         await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), "450"));
-        code = await waitNode(codeSample, "the original code sample after placing the reading frame");
+        code = await reading.wait(codeSample, "the original code sample after placing the reading frame");
       }
     }
-    expect((await nodes()).some(node => node.text === "Showing source. Open again to retry rendering.")).toBe(false);
+    expect((reading.current() ?? await nodes()).some(node => node.text === "Showing source. Open again to retry rendering.")).toBe(false);
     const name: WallpaperFrame = `wallpaper-${theme}-${image}`;
     const observation = await waitFor(async () => {
       const frame = await screenshot(name);
@@ -2307,9 +2337,10 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
   const label = "Test provider in the native model source filters";
   const filter = await (name === "new-task-model-favorites" ? scrollToNode(testProvider, label) : waitNode(testProvider, label));
   await interaction("tap", () => tapNode(filter));
-  await waitNode(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
+  const favorites = new AndroidScreen();
+  await favorites.wait(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
   const saved = (node: AndroidUiNode) => node.enabled && node.clickable && /Test Text.*Saved favorite/u.test(node.contentDescription ?? "");
-  await waitNode(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
+  await favorites.wait(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
   const mediumFast = (node: AndroidUiNode) => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "");
   const mediumFastLabel = "native favorite with medium effort and fast mode";
   const results = "new-task-model-results";
@@ -2319,9 +2350,9 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
     if (name === "new-task-model-favorites") {
       // The first row can be visible through a sliver of the nested list.
       // Expose the list from the form gutter before swiping inside it.
-      await scrollToNode(node => mediumFast(node) || node.resourceId?.endsWith(submit) === true,
+      await favorites.scroll(node => mediumFast(node) || node.resourceId?.endsWith(submit) === true,
         "the second favorite or the end of the model panel", "later", form, false, true);
-      await scrollToNode(mediumFast, mediumFastLabel, "later", results, true, true);
+      await favorites.scroll(mediumFast, mediumFastLabel, "later", results, true, true);
     }
     const visible = await waitFor(nodes, items => items.some(mediumFast), mediumFastLabel, 15_000);
     expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
@@ -2419,12 +2450,14 @@ async function assertGroupHtmlTitle(title: string, name: EvidenceScreenshot): Pr
   }, passed => passed, "legible HTML heading " + title, 25_000);
 }
 
-async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot, excludedText?: string): Promise<void> {
+async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot, excludedText?: string,
+  initial?: readonly AndroidUiNode[]): Promise<void> {
   let visible: { found: boolean; excluded: boolean };
   try {
     const deadline = Date.now() + 10_000;
     visible = await waitFor(async () => {
-      const items = await nodes(deadline);
+      const items = initial ?? await nodes(deadline);
+      initial = undefined;
       return { found: items.some(node => shows(node, expectedText)),
         excluded: excludedText !== undefined && items.some(node => shows(node, excludedText)) };
     }, item => item.found, "rendered " + expectedText, 10_000);
@@ -2714,7 +2747,13 @@ async function nodes(deadline?: number): Promise<readonly AndroidUiNode[]> {
 }
 
 async function nativeHierarchy(deadline?: number): Promise<readonly AndroidUiNode[]> {
+  const step = activeStep, started = elapsed();
   const output = await adbUntil(deadline, "exec-out", "uiautomator", "dump", "/dev/tty");
+  if (step) {
+    const timing = step.hierarchy ??= { reads: 0, elapsedMs: 0 };
+    timing.reads++;
+    timing.elapsedMs += elapsed() - started;
+  }
   const parsed = parseAndroidUiNodes(normalizeNativeXmlAttributes(output));
   if (parsed.truncated) throw new Error("The native Android hierarchy exceeded its bounded node budget.");
   return parsed.nodes;
@@ -2806,74 +2845,112 @@ async function captureTransportIdentityFailure(current: OrchestratorE2eFixture, 
   if (isPrePairing()) await screenshot('connection-identity-error');
 }
 
-async function waitNode(predicate: (node: AndroidUiNode) => boolean, label: string, timeoutMs = 25_000): Promise<AndroidUiNode> {
-  const found = await waitFor(async () => (await nodes()).find(predicate), (node) => node !== undefined, label, timeoutMs).catch(async (error) => {
-    if (label === "native gallery decode readiness" || label === "canonical file contents" || label === "canonical file line focus" || label === "native file source copy completion" || label === "restored canonical file contents"
-      || label === "restored native task title" || label === "persisted native task input" || label === "restored task Files action"
-      || label === "restored canonical file line focus") {
-      await screenshot(label === "native gallery decode readiness" ? "gallery-error" : label.startsWith("restored")
-        || label === "persisted native task input" ? "restored-error" : "file-error");
-      const observed = (await nodes()).map((node) => ({ text: node.text?.slice(0, 240),
-        label: node.contentDescription?.slice(0, 240), enabled: node.enabled, bounds: node.bounds })).slice(0, 80);
-      throw new Error("Native resource surface unavailable: " + label + ". Fixture resource nodes: " + JSON.stringify(observed));
+// Only share one hierarchy within an explicit group of same-screen observations.
+// A missing node still gets its own fresh poll and budget. A swipe or other
+// recorded input invalidates the entire view, including off-screen coordinates.
+class AndroidScreen {
+  #items?: readonly AndroidUiNode[];
+  #step: EvidenceStep | undefined;
+  #actionCount = 0;
+
+  current(): readonly AndroidUiNode[] | undefined {
+    return this.#step === activeStep && this.#actionCount === activeStep?.actions.length ? this.#items : undefined;
+  }
+
+  async refresh(): Promise<readonly AndroidUiNode[]> {
+    this.#step = activeStep;
+    this.#actionCount = activeStep?.actions.length ?? 0;
+    this.#items = await nodes();
+    return this.#items;
+  }
+
+  async tap(label: string, scroll = false): Promise<void> {
+    const initial = this.current();
+    await interaction("tap", () => tapSurface(label, scroll, false, initial));
+  }
+
+  async wait(predicate: (node: AndroidUiNode) => boolean, label: string, timeoutMs = 25_000): Promise<AndroidUiNode> {
+    const visible = this.current()?.find(predicate);
+    if (visible) return visible;
+    const found = await waitFor(async () => (await this.refresh()).find(predicate), (node) => node !== undefined, label, timeoutMs).catch(async (error) => {
+      if (label === "native gallery decode readiness" || label === "canonical file contents" || label === "canonical file line focus" || label === "native file source copy completion" || label === "restored canonical file contents"
+        || label === "restored native task title" || label === "persisted native task input" || label === "restored task Files action"
+        || label === "restored canonical file line focus") {
+        await screenshot(label === "native gallery decode readiness" ? "gallery-error" : label.startsWith("restored")
+          || label === "persisted native task input" ? "restored-error" : "file-error");
+        const observed = (await nodes()).map((node) => ({ text: node.text?.slice(0, 240),
+          label: node.contentDescription?.slice(0, 240), enabled: node.enabled, bounds: node.bounds })).slice(0, 80);
+        throw new Error("Native resource surface unavailable: " + label + ". Fixture resource nodes: " + JSON.stringify(observed));
+      }
+      throw error;
+    });
+    if (!found) throw new Error("The expected native Android surface was unavailable: " + label);
+    return found;
+  }
+
+  async scroll(
+    predicate: (node: AndroidUiNode) => boolean,
+    label: string,
+    direction: "earlier" | "later" = "later",
+    scrollContainerId?: string,
+    searchBothDirections = false,
+    swipeGutter = false,
+  ): Promise<AndroidUiNode> {
+    const hasBounds = ({ bounds }: AndroidUiNode) => bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1;
+    const visibleTarget = (node: AndroidUiNode) => hasBounds(node) && predicate(node);
+    const scrollViewport = (node: AndroidUiNode) => node.scrollable && node.enabled && hasBounds(node)
+      && (scrollContainerId === undefined || node.resourceId?.endsWith(scrollContainerId) === true);
+    let items = this.current() ?? await this.refresh();
+    if (scrollContainerId !== undefined && !items.some(visibleTarget) && !items.some(scrollViewport)) {
+      items = await waitFor(() => this.refresh(), visible => visible.some(visibleTarget) || visible.some(scrollViewport), label, 25_000);
     }
-    throw error;
-  });
-  if (!found) throw new Error("The expected native Android surface was unavailable: " + label);
-  return found;
+    const directions = searchBothDirections ? [direction, direction === "earlier" ? "later" : "earlier"] : [direction];
+    for (const seek of directions) for (let attempt = 0; attempt < 7; attempt += 1) {
+      const node = items.find(visibleTarget);
+      if (node) return node;
+      const viewport = items.filter(scrollViewport)
+        .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
+          - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];
+      if (!viewport) break;
+      const width = viewport.bounds.x2 - viewport.bounds.x1;
+      const x = Math.round(viewport.bounds.x1 + width * (swipeGutter ? 0.028 : 0.5));
+      const inset = Math.max(1, Math.round((viewport.bounds.y2 - viewport.bounds.y1) * (swipeGutter ? 0.27 : 0.15)));
+      // Stay inside the observed app viewport: a bottom-edge swipe invokes Home.
+      const top = viewport.bounds.y1 + inset;
+      const bottom = viewport.bounds.y2 - inset;
+      const [start, end] = seek === "earlier" ? [top, bottom] : [bottom, top];
+      await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), swipeGutter ? "450" : "300"));
+      items = await this.refresh();
+    }
+    const target = items.find(visibleTarget);
+    return target ?? this.wait(visibleTarget, label);
+  }
 }
 
-async function scrollToNode(
-  predicate: (node: AndroidUiNode) => boolean,
-  label: string,
-  direction: "earlier" | "later" = "later",
-  scrollContainerId?: string,
-  searchBothDirections = false,
-  swipeGutter = false,
-): Promise<AndroidUiNode> {
-  const hasBounds = ({ bounds }: AndroidUiNode) => bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1;
-  const visibleTarget = (node: AndroidUiNode) => hasBounds(node) && predicate(node);
-  const scrollViewport = (node: AndroidUiNode) => node.scrollable && node.enabled && hasBounds(node)
-    && (scrollContainerId === undefined || node.resourceId?.endsWith(scrollContainerId) === true);
-  let items = await nodes();
-  if (scrollContainerId !== undefined && !items.some(visibleTarget) && !items.some(scrollViewport)) {
-    items = await waitFor(nodes, visible => visible.some(visibleTarget) || visible.some(scrollViewport), label, 25_000);
-  }
-  const directions = searchBothDirections ? [direction, direction === "earlier" ? "later" : "earlier"] : [direction];
-  for (const seek of directions) for (let attempt = 0; attempt < 7; attempt += 1) {
-    const node = items.find(visibleTarget);
-    if (node) return node;
-    const viewport = items.filter(scrollViewport)
-      .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
-        - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];
-    if (!viewport) break;
-    const width = viewport.bounds.x2 - viewport.bounds.x1;
-    const x = Math.round(viewport.bounds.x1 + width * (swipeGutter ? 0.028 : 0.5));
-    const inset = Math.max(1, Math.round((viewport.bounds.y2 - viewport.bounds.y1) * (swipeGutter ? 0.27 : 0.15)));
-    // Stay inside the observed app viewport: a bottom-edge swipe invokes Home.
-    const top = viewport.bounds.y1 + inset;
-    const bottom = viewport.bounds.y2 - inset;
-    const [start, end] = seek === "earlier" ? [top, bottom] : [bottom, top];
-    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), swipeGutter ? "450" : "300"));
-    items = await nodes();
-  }
-  const target = items.find(visibleTarget);
-  return target ?? waitNode(visibleTarget, label);
+function waitNode(...args: Parameters<AndroidScreen["wait"]>): Promise<AndroidUiNode> {
+  return new AndroidScreen().wait(...args);
+}
+
+function scrollToNode(...args: Parameters<AndroidScreen["scroll"]>): Promise<AndroidUiNode> {
+  return new AndroidScreen().scroll(...args);
 }
 
 async function tap(label: string, scroll = false, leadingText = false): Promise<void> {
   await interaction("tap", () => tapSurface(label, scroll, leadingText));
 }
 
-async function openFixtureTask(title = taskName, revealOlder = false): Promise<void> {
+async function openFixtureTask(title = taskName, revealOlder = false, home = new AndroidScreen()): Promise<void> {
   const match = (item: AndroidUiNode) => item.enabled && item.clickable && item.contentDescription === "Open task " + title;
   if (revealOlder) {
-    await waitNode(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the loaded Partner roster");
-    await scrollToNode(match, "the older original task after importing two other projects", "later", undefined, true);
+    await home.wait(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the loaded Partner roster");
+    await home.scroll(match, "the older original task after importing two other projects", "later", undefined, true);
   }
   let previousBounds: string | undefined;
+  // The preceding Home check may supply the first sample, never the second.
+  let initial = home.current();
   const task = await waitFor(async () => {
-    const items = await nodes();
+    const items = initial ?? await nodes();
+    initial = undefined;
     const addPartner = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Create Partner or group");
     const matches = items.filter(match);
     const row = matches.length === 1 ? matches[0] : undefined;
@@ -2892,10 +2969,10 @@ async function openFixtureTask(title = taskName, revealOlder = false): Promise<v
   await interaction("tap", () => tapNode(task!));
 }
 
-async function tapSurface(label: string, scroll: boolean, leadingText: boolean): Promise<void> {
+async function tapSurface(label: string, scroll: boolean, leadingText: boolean, initial?: readonly AndroidUiNode[]): Promise<void> {
   const observedResources: string[] = [];
   for (let attempt = 0; attempt < (scroll ? 14 : 1); attempt += 1) {
-    const candidates = await nodes();
+    const candidates = attempt === 0 && initial ? initial : await nodes();
     if (label === "Workspace image") {
       const resources = candidates.filter((entry) => (entry.text + " " + entry.contentDescription).includes("README.md")
         || (entry.text + " " + entry.contentDescription).includes("Workspace image"));
