@@ -6,7 +6,8 @@ import type { AppSnapshot, ConnectionProfile, OperationApi, PartnerProfileView, 
   UsageHistorySummaryView, ProviderAccountUsageWindowView } from "./model.js";
 import { appendMenuProviderGroups, menuProviderKey } from "./desktop-menu-bar-routes.js";
 import { menuQuotaPools } from "./desktop-menu-bar-quotas.js";
-import type { SubscriptionQuotaPool } from "@joko/contracts";
+import { isProviderSharingBackendId, type MenubarFact, type ProviderSharingApi, type SubscriptionQuotaPool } from "@joko/contracts";
+import { readSharedMenuQuotas, sharedMenuQuotaAt, type SharedMenuQuotas } from "./desktop-menu-bar-shared-usage.js";
 import type { TaskModelGroupsApi } from "./provider-group-settings.js";
 import { selectedMachineProfileIds } from "./machine-federation.js";
 import { newSessionProviderModel } from "./new-session-provider-model.js";
@@ -24,6 +25,7 @@ export interface DesktopMenuBarSource {
 }
 export interface DesktopMenuBarUsage { readonly history: UsageHistoryView; readonly tasks: readonly UsageReportEntryView[];
   readonly subscriptionPools?: readonly SubscriptionQuotaPool[];
+  readonly sharedQuotas?: SharedMenuQuotas;
   readonly modelSources?: readonly TaskModelGroupSource[]; readonly accountRefreshFailed?: boolean; readonly pluginQuotas?: DesktopPluginQuotas }
 interface UsageReading { readonly value?: DesktopMenuBarUsage; readonly failed?: boolean }
 export interface DesktopMenuBarRoute { readonly source: DesktopMenuBarSource; readonly sessionId: string; readonly generation: bigint;
@@ -62,12 +64,13 @@ export function desktopMenuBarSources(state: ControllerState): readonly DesktopM
 
 /** The caller binds one original gateway and checks its identity after every await and before every page. */
 export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageHistory" | "getUsageReport"> & Partial<Pick<OperationApi, "refreshProviderAccountUsage" | "pluginEngineAccounts">>
+  & { providerSharingApi?: () => Pick<ProviderSharingApi, "list" | "insights"> }
   & { providerGroupSettingsApi?: () => { readonly taskModels?: Pick<TaskModelGroupsApi, "list"> } | undefined },
   signal: AbortSignal, isCurrent: () => boolean, providers: readonly ProviderRuntimeView[] = [], refresh = true, remote = false): Promise<DesktopMenuBarUsage> {
   const check = (): void => { signal.throwIfAborted(); if (!isCurrent()) throw new Error("The menu bar usage owner changed."); };
   let accountRefreshFailed = false;
   for (const provider of refresh ? providers : []) {
-    if (provider.authenticationState !== "authenticated" || !provider.capabilities.has(capabilityNames.providerAccountUsage)) continue;
+    if (isProviderSharingBackendId(provider.backendId) || provider.authenticationState !== "authenticated" || !provider.capabilities.has(capabilityNames.providerAccountUsage)) continue;
     check();
     try { await api.refreshProviderAccountUsage!(provider.backendId, provider.id); }
     catch { check(); accountRefreshFailed = true; }
@@ -88,7 +91,9 @@ export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageH
     }
     pageToken = page.nextPageToken;
   } while (pageToken);
-  const pluginQuotas = await readDesktopPluginQuotas(api.pluginEngineAccounts?.(), providers, refresh, remote, signal, check);
+  const pluginQuotas = await readDesktopPluginQuotas(api.pluginEngineAccounts?.(),
+    providers.filter(provider => !isProviderSharingBackendId(provider.backendId)), refresh, remote, signal, check);
+  const sharedQuotas = await readSharedMenuQuotas(api, providers, signal, check);
   check();
   let modelSources: readonly TaskModelGroupSource[] | undefined;
   let subscriptionPools: readonly SubscriptionQuotaPool[] | undefined;
@@ -103,7 +108,7 @@ export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageH
     catch { modelSources = undefined; }
     check();
   }
-  return { history, tasks, pluginQuotas, subscriptionPools, ...(modelSources ? { modelSources } : {}), ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
+  return { history, tasks, pluginQuotas, subscriptionPools, sharedQuotas, ...(modelSources ? { modelSources } : {}), ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
 }
 
 async function opaque(kind: string, parts: readonly unknown[]): Promise<string> {
@@ -208,6 +213,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     aliasCounts.set(preferenceId, (aliasCounts.get(preferenceId) ?? 0) + 1);
     aliasCounts.set(localId, (aliasCounts.get(localId) ?? 0) + 1);
   };
+  const sharedRecovery = new Map<string, MenubarFact>();
   const directories: { snapshot: AppSnapshot; catalog: readonly TaskModelGroupSource[]; ids: Map<string, string[]> }[] = [];
   for (const source of displayed) {
     const current = input.readings.get(desktopMenuBarSourceKey(source)), reading = current?.value;
@@ -229,7 +235,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       if (provider.authenticationState === "authenticated" || provider.authenticationState === "notRequired") {
         ids.set(menuProviderKey(provider.backendId, provider.id), providerIds);
       }
-      const usage = provider.accountUsage, reportedBuckets = usage?.buckets ?? [];
+      const received = isProviderSharingBackendId(provider.backendId);
+      const usage = received ? undefined : provider.accountUsage, reportedBuckets = usage?.buckets ?? [];
       const codexSubscription = provider.kind === "subscription" && codexRoutes.has(JSON.stringify([provider.backendId, provider.id]));
       const genericBucket = codexSubscription ? codexMenuBarBucket(reportedBuckets, input.now) : undefined;
       const buckets = codexSubscription ? [] : reportedBuckets;
@@ -237,7 +244,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       // Layout source IDs survive reconnects; native action IDs retain the exact live authority.
       const actionId = model ? await opaque("provider-action", [desktopMenuBarSourceKey(source), provider.backendId, provider.id, model.modelId]) : undefined;
       if (actionId && model) providerRoutes.set(actionId, { source, backendId: provider.backendId, providerId: provider.id, modelId: model.modelId });
-      if (provider.capabilities.has(capabilityNames.providerEngineAccounts)) {
+      if (!received && provider.capabilities.has(capabilityNames.providerEngineAccounts)) {
         if (!provider.capabilities.has(capabilityNames.providerEngineAccountUsage)) continue;
         const remote = source.epoch !== undefined;
         const route = pluginQuotaRoute(provider.backendId, remote ? undefined : provider.id);
@@ -279,6 +286,22 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
         if (actionId) detailActions.set(id, { id: actionId, name: provider.name });
         const consuming = source.snapshot.sessions.some(session => ["running", "waiting", "retrying"].includes(session.state)
           && session.backendId === provider.backendId && session.model?.providerId === provider.id);
+        if (received && !current?.failed && ["notRequired", "authenticated"].includes(provider.authenticationState)) {
+          const route = menuProviderKey(provider.backendId, provider.id);
+          const accounts = reading?.sharedQuotas?.get(route);
+          const adapter = source.snapshot.models.find(model => model.source?.kind === "share" && model.backendId === provider.backendId
+            && model.providerId === provider.id && model.available && model.routingEnabled !== false)?.source?.nativeAdapterKind;
+          const shared = accounts && adapter && sharedMenuQuotaAt(accounts, adapter, input.now, locale);
+          if (shared) {
+            sources.push({ id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
+              brand: text(provider.name), account: null, plan: null, windows: shared.windows, credits: null, creditsUnlimited: false,
+              separateWindowBalances: shared.single && singleClaudeRoutes.get(route) === true,
+              prepaidUsd: null, updatedAtMs: shared.observed, consuming,
+              ...(source.epoch === undefined ? {} : { device: { id: source.profile.id, name: text(source.profile.name) } }) });
+            if (shared.recovery) sharedRecovery.set(id, shared.recovery);
+            continue;
+          }
+        }
         if (!row) {
           sources.push({ kind: "payg", id, providerId: actionId ?? id, logoSvg: MARK, name: text(provider.name), billing: provider.kind === "subscription" ? "subscription" : "api", consuming });
           continue;
@@ -364,6 +387,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       return generated === undefined ? at : at === null ? generated : Math.min(at, generated);
     }, null), harnessLogos: { first: MARK, second: MARK, other: MARK }, uiStrings, t,
     ...(local.length === 0 ? { gate: "connection" as const } : {}) });
+  for (const [id, fact] of sharedRecovery) view.details[id]?.facts.push(fact);
   const factCounts = new Map(Object.values(view.details).map(detail => [detail.id, detail.facts.length]));
   if (!view.gate) {
     for (const { snapshot, catalog, ids } of directories) appendMenuProviderGroups(view, locale, snapshot, catalog, ids);
@@ -540,7 +564,8 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
           return [id, { value: { ...value, pluginQuotas } }] as const;
         }
         // A replaced or unauthorized source must lose the identities it used to expose.
-        const value = temporarilyUnavailable(result.reason) ? prior : prior && { ...prior, pluginQuotas: undefined };
+        const value = prior && { ...prior, sharedQuotas: undefined,
+          pluginQuotas: temporarilyUnavailable(result.reason) ? prior.pluginQuotas : undefined };
         return [id, { value, failed: true }] as const;
       })));
       timer = window.setTimeout(() => { void round(); }, 30_000);

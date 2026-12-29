@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { GetReceivedProviderShareInsightsResponseSchema, ListProviderSharesResponseSchema } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, ListTaskModelGroupsResponseSchema, PluginEngineAccountPoolSchema, projectMenubarSetup, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
@@ -192,6 +193,71 @@ it.each(["local", "device", "share"] as const)("announces both live Claude windo
   expect((await project("en", identity, expired)).accessibilityLabel).toBe("Subscription, 10% left");
   expect((await project("en", identity, { ...provider, authenticationState: "unknown" })).accessibilityLabel).toBe("Subscription, 10% left");
   expect((await project("en", identity, { ...provider, capabilities: new Set() })).accessibilityLabel).toBe("Subscription, 10% left");
+});
+
+it("reads only authorized anonymous shared quota and forecasts the entire pool without exporting grants", async () => {
+  const base = actionableSource(), backendId = "shared-provider-" + "a".repeat(32);
+  const shared = { ...provider, backendId, accountUsage: undefined, authenticationState: "notRequired" as const, capabilities: new Set<string>() };
+  const node = { ...base, snapshot: { ...base.snapshot, providers: [shared], backends: [{ ...base.snapshot.backends[0]!, id: backendId }],
+    models: [{ ...base.snapshot.models[0]!, backendId, source: { kind: "share" as const, nativeAdapterKind: "claude-agent-sdk-stdio",
+      groupMemberCount: 0, grouped: false, displayName: "Shared", nodeId: "private-node", nodeName: "Office" } }] } };
+  const grant = { joinId: "private-join", shareId: "private-share", memberId: "private-member", generation: 1n,
+    backendId, providerId: shared.id, accessRevision: 7n, state: "active", visibility: { quota: true } };
+  const directory = (value = grant) => create(ListProviderSharesResponseSchema, { received: [value] });
+  const account = (planType: string, short: number, week: number, reset: number) => ({ state: "ready", usage: {
+    providerId: "shared-provider", planType, observedAt: timestampFromMs(now),
+    primaryWindow: { usedPercent: short, windowMinutes: 300, resetAt: timestampFromMs(now + reset * 60_000) },
+    secondaryWindow: { usedPercent: week, windowMinutes: 10_080, resetAt: timestampFromMs(now + 48 * 3_600_000) }
+  } });
+  const list = vi.fn(async () => directory());
+  const readings = (accounts: ReturnType<typeof account>[], quotaPartial = false) => create(GetReceivedProviderShareInsightsResponseSchema, {
+    insights: { visibility: { quota: true }, quotaStatus: "ready", usageStatus: "disabled", accounts, quotaPartial }
+  });
+  const insights = vi.fn(async () => readings([account("private-plan", 80, 90, 15)]));
+  const api = { providerSharingApi: () => ({ list, insights }), getUsageHistory: async () => usage().history,
+    getUsageReport: async () => ({ entries: [], summary: summary(), totalGroups: 0, nextPageToken: "" }) };
+  const signal = new AbortController().signal;
+  const project = async (failed = false) => {
+    const value = await readDesktopMenuBarUsage(api, signal, () => true, [shared], false);
+    const { view } = await projectDesktopMenuBar({ sources: [node], now, locale: "en", settings: DEFAULT_MENUBAR_SETTINGS,
+      readings: new Map([[desktopMenuBarSourceKey(node), { value, failed }]]) });
+    expect(JSON.stringify(view)).not.toMatch(/private-|shared-provider-/u);
+    const cell = view.sources[0]!;
+    return { cell, detail: view.details[cell.id]! };
+  };
+  const single = await project();
+  expect(insights).toHaveBeenCalledExactlyOnceWith(grant.joinId, false, signal);
+  expect(single.cell.accessibilityLabel).toBe("Subscription, 5-hour, 20% left, Weekly, 10% left");
+  const members = [account("pro", 100, 40, 15), account("max", 100, 88, 85)];
+  insights.mockResolvedValueOnce(readings(members));
+  const pool = await project();
+  expect(pool.cell).toMatchObject({ value: "0", fill: 0 });
+  expect(pool.cell.accessibilityLabel).not.toContain("Weekly");
+  expect(pool.detail.facts).toContainEqual(expect.objectContaining({ label: "Next recovery", value: "+20%", sub: "15m" }));
+  insights.mockResolvedValueOnce(readings([account("pro", 30, 40, 15), members[1]!]));
+  expect((await project()).cell.value).toBe("20");
+  const first = account("pro", 20, 90, 15), second = account("max", 25, 90, 60);
+  first.usage.secondaryWindow.resetAt = timestampFromMs(now + 60 * 60_000);
+  second.usage.secondaryWindow.resetAt = timestampFromMs(now + 90 * 60_000);
+  insights.mockResolvedValueOnce(readings([first, second]));
+  expect((await project()).detail.facts).toContainEqual(expect.objectContaining({ label: "Next recovery", value: "+90%" }));
+  insights.mockResolvedValueOnce(readings([account("pro", 0, 40, -1), { ...second, state: "offline" }]));
+  expect((await project()).cell.fill).toBeNull();
+  insights.mockResolvedValueOnce(readings([{ ...first, usage: { ...first.usage, providerId: "foreign" } }]));
+  expect((await project()).cell.fill).toBeNull();
+  insights.mockResolvedValueOnce(readings(members, true));
+  expect((await project()).cell.fill).toBeNull();
+  list.mockResolvedValueOnce(directory()).mockResolvedValueOnce(directory({ ...grant, accessRevision: 8n }));
+  expect((await project()).cell.fill).toBeNull();
+  insights.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+  expect((await project()).cell.fill).toBeNull();
+  expect((await project(true)).cell.fill).toBeNull();
+  insights.mockClear();
+  for (const row of [{ ...grant, state: "paused" }, { ...grant, providerId: "other" }, { ...grant, visibility: { quota: false } }]) {
+    list.mockResolvedValueOnce(directory(row));
+    expect((await project()).cell.fill).toBeNull();
+  }
+  expect(insights).not.toHaveBeenCalled();
 });
 
 it("folds only matching live owner subscription quotas, preserving the local action and independent usage", async () => {
