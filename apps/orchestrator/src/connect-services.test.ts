@@ -133,6 +133,35 @@ describe("Connect service composition", () => {
     } finally { await sessionHost.dispose(); store.close(); }
   });
 
+  it("keeps a pinned private channel out of the owner task catalog while preserving its exact session event", async () => {
+    const store = new OperationalStore(":memory:");
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const sessionHost = new SessionHost(store, {} as ArtifactStore, [adapter]);
+    try {
+      await sessionHost.initialize();
+      const backendId = adapter.id, targetId = "local", sessionId = "channel";
+      store.upsertTarget({ id: targetId, backendId, displayName: "Local", workspaceRoot: process.cwd(), managed: false, trusted: true });
+      store.createSession({ id: sessionId, backendId, targetId, title: "Private", binding: { opaqueRef: "native/private", generation: 1 },
+        pinned: false, hidden: true, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+      const deps = { store, sessionHost } as unknown as ConnectServiceDependencies;
+      const pin = store.updateSession(sessionId, { pinned: true });
+      const event = store.listEvents({ sessionId, order: "desc", limit: 1 })[0]!;
+      expect(event.payload.type).toBe("session_changed");
+      expect(eventWithServiceCursor(event, deps, 1n, "ownerCatalog")).toMatchObject({
+        cursor: { sequence: event.globalCursor },
+        payload: { kind: { case: "projectionInvalidated", value: { scope: "owner", minimumRevision: { value: pin.revision } } } }
+      });
+      expect(eventWithServiceCursor(event, deps, 1n, "node").payload?.kind).toMatchObject({
+        case: "sessionChanged", value: { session: { sessionId, pinned: true, hidden: true, displayName: "Private" } }
+      });
+      store.updateSession(sessionId, { hidden: false });
+      const shown = store.listEvents({ sessionId, order: "desc", limit: 1 })[0]!;
+      expect(eventWithServiceCursor(shown, deps, 1n, "ownerCatalog").payload?.kind).toMatchObject({
+        case: "sessionChanged", value: { session: { sessionId, pinned: true, hidden: false } }
+      });
+    } finally { await sessionHost.dispose(); store.close(); }
+  });
+
   it("projects explicit owner dialogue rewind on the wire and recovers only the original dialogue receipt", async () => {
     const store = new OperationalStore(":memory:");
     const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE,

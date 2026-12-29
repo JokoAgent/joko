@@ -10122,15 +10122,17 @@ export function eventWithServiceCursor(item: PersistedEvent, dependencies: Conne
   const context = eventContext(item, dependencies, projection === "sharedTask");
   const mapped = toProtoEvent(withObservedNativeUserPresentation(item, context.session?.descriptor.binding,
     () => dependencies.store.findLatestNativeSessionChange(item.sessionId)), context);
-  const deleted = projection === "ownerCatalog" && item.payload.type === "session_changed" && context.session?.descriptor.deletedAt !== undefined
-    ? context.session : undefined;
+  // The owner snapshot excludes hidden sessions. An incremental pin or title event
+  // must not insert a private channel into the catalog as an ordinary task.
+  const removed = projection === "ownerCatalog" && item.payload.type === "session_changed"
+    && (context.session?.descriptor.deletedAt !== undefined || context.session?.descriptor.hidden) ? context.session : undefined;
   return create(contract.EventSchema, {
     ...mapped,
-    ...(deleted === undefined ? {} : { payload: create(contract.EventPayloadSchema, { kind: {
+    ...(removed === undefined ? {} : { payload: create(contract.EventPayloadSchema, { kind: {
       case: "projectionInvalidated", value: create(contract.ProjectionInvalidatedEventSchema, {
         reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT,
         scope: "owner",
-        minimumRevision: toProtoRevision(deleted.revision)
+        minimumRevision: toProtoRevision(removed.revision)
       })
     } }) }),
     cursor: toProtoEventCursor(item.globalCursor, generation, item.emittedAt)
