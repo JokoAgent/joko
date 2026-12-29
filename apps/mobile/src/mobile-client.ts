@@ -1846,10 +1846,27 @@ export class MobileClient {
     };
     await read(api, () => source.list(signal), requireSource);
     await this.composerDrafts?.flush(); await this.newTaskDrafts?.flush(); requireSource();
-    await this.#connectSavedWithAttempt(profileId, { caller: signal }); requireSource();
+    // The roster has just proved the saved connection and its group membership.
+    // Reconnecting that same live owner would retire its stream and read the
+    // unrelated selected task before the group can be opened.
+    const observed = source.observation()?.snapshot;
+    const matchesOwner = (credential: PairedCredential, snapshot: Snapshot | undefined) => {
+      if (!observed || !snapshot?.server || mobilePartnerRosterSourceKey(credential) !== source.sourceKey) return false;
+      const owner = this.#pairedPartnerAuthorityKey(credential, snapshot.server, snapshot);
+      return !!owner && owner === this.#pairedPartnerAuthorityKey(credential, snapshot.server, observed);
+    };
+    const active = this.#partnerPrivateContext();
+    if (this.#entryAttempt || !active || !matchesOwner(active.credential, this.#state.owner)) {
+      await this.#connectSavedWithAttempt(profileId, { caller: signal, beforeAdopt: (credential, snapshot) => {
+        requireSource();
+        if (!matchesOwner(credential, snapshot)) throw new Error("The Partner group source changed before node adoption.");
+      } });
+      requireSource();
+    }
     const context = this.#partnerPrivateContext(), currentApi = this.partnerGroupApi(), directory = this.partnerDirectoryTransport();
-    if (!context || !currentApi || !directory || this.#activeProfileId !== profileId
-      || mobilePartnerRosterSourceKey(context.credential) !== source.sourceKey) throw new Error("The Partner group source was not adopted by this node.");
+    if (!context || !currentApi || !directory || !matchesOwner(context.credential, this.#state.owner)) {
+      throw new Error("The Partner group source was not adopted by this node.");
+    }
     const requireCurrent = (): void => {
       requireSource();
       if (this.#credential !== context.credential || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey
@@ -5694,7 +5711,7 @@ export class MobileClient {
     return this.#pairedPartnerAuthorityKey(credential, node, owner);
   }
 
-  #pairedPartnerAuthorityKey(credential: PairedCredential, node: NodeIdentity, owner: NonNullable<MobileState["owner"]>): string | undefined {
+  #pairedPartnerAuthorityKey(credential: PairedCredential, node: Pick<NodeIdentity, "serverId" | "apiVersion">, owner: NonNullable<MobileState["owner"]>): string | undefined {
     if (node.serverId !== credential.serverId || owner.server?.serverId !== credential.serverId
       || owner.server.apiVersion !== node.apiVersion) return undefined;
     const connections = owner.connections.filter((item) => item.connectionId === credential.connectionId);

@@ -3390,6 +3390,61 @@ describe("paired Partner group sources", () => {
     expect(vi.mocked(network.inspect).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(saved.storage.loadCredential).mock.invocationCallOrder[0]!);
     expect((await second.list(signal)).groups[0]?.members[1]?.status).toBe(PartnerGroupMemberStatus.PAUSED);
   });
+  it("reopens the original group without reconnecting the active node or loading a different task", async () => {
+    const { network, saved, app, calls } = fixture();
+    await saved.storage.saveSelection(credential.profileId, "session");
+    await app.start();
+    try {
+      expect(app.state.selectedId).toBe("session");
+      const signal = new AbortController().signal;
+      const selection = await app.openPartnerGroupRosterSource(credential.profileId, "same-group", signal);
+      const original = app.partnerGroupApi()!;
+      vi.mocked(network.readSession).mockClear().mockRejectedValue(new Error("An unrelated task is unavailable."));
+      vi.mocked(network.readOwner).mockClear();
+      const reopened = await app.openPartnerGroupRosterSource(credential.profileId, "same-group", signal, selection.sourceKey);
+      expect(app.partnerGroupSourceClaimCurrent(reopened)).toBe(true);
+      expect(reopened).toMatchObject({ groupId: "same-group", ownerKey: original.ownerKey, receiptScope: selection.receiptScope });
+      expect(original.connectionSignal?.aborted).toBe(false);
+      expect(network.readSession).not.toHaveBeenCalled();
+      expect(network.readOwner).toHaveBeenCalled();
+      expect(calls.get(credential.profileId)!.at(-1)?.get).toHaveBeenCalledWith("same-group", undefined, signal);
+      expect(app.state.selectedId).toBe("session");
+      expect(app.state.status).toBe("connected");
+    } finally { app.dispose(); }
+  });
+
+  it("rejects a replaced owner between the saved group proof and the active node read", async () => {
+    const { network, app } = fixture();
+    await app.start();
+    try {
+      const read = vi.mocked(network.readOwner);
+      const original = read.getMockImplementation()!;
+      let adopting = false;
+      const factory = network.partnerGroupApi!;
+      network.partnerGroupApi = (...args) => {
+        const api = factory(...args);
+        return { ...api, get: async (...request) => {
+          const detail = await api.get(...request);
+          adopting = true;
+          return detail;
+        } };
+      };
+      read.mockImplementation(async (...args) => {
+        const owner = await original(...args);
+        return !adopting ? owner : { ...owner, snapshot: create(SnapshotSchema, {
+          ...owner.snapshot, generation: owner.snapshot.generation + 1n
+        }) };
+      });
+      // Owner and task belong to the same replacement generation. Only the
+      // earlier group proof distinguishes it from the originally selected one.
+      vi.mocked(network.readSession).mockResolvedValue(create(SnapshotSchema, { ...snapshot, generation: snapshot.generation + 1n }));
+      const open = app.openPartnerGroupRosterSource(otherCredential.profileId, "same-group", new AbortController().signal);
+      await expect(open).rejects.toThrow(/group source changed before node adoption/u);
+      expect(app.state.activeProfileId).toBe(credential.profileId);
+      expect(app.state.status).toBe("connected");
+    } finally { app.dispose(); }
+  });
+
   it("adopts the exact original Group owner and creation receipt scope while refusing forged or other-source claims", async () => {
     const { app, calls } = fixture(); await app.start(); const signal = new AbortController().signal;
     const selected = await app.openPartnerGroupRosterSource(otherCredential.profileId, "same-group", signal);
