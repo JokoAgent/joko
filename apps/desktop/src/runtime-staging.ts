@@ -764,6 +764,8 @@ export async function copyRegularTree(
     readonly limits?: RuntimeTreeLimits;
     readonly skip?: (relativePath: string) => boolean;
     readonly allowContainedLinks?: boolean;
+    /** Only for the compiled Joko dist trees in the Node runtime. */
+    readonly workspaceRuntime?: boolean;
   } = {}
 ): Promise<RuntimeTreeAudit> {
   const canonicalSource = await assertCanonicalDirectory(sourceRoot);
@@ -812,6 +814,8 @@ export async function copyRegularTree(
           continue;
         }
         if (!info.isFile()) throw new Error(`Orchestrator runtime source contains a special file: ${sourcePath}`);
+        // Check the actual entry first so build metadata cannot disguise a link.
+        if (options.workspaceRuntime && /(?:\.d\.[cm]?ts(?:\.map)?|\.tsbuildinfo)$/u.test(entry.name)) continue;
         files += 1;
         bytes += info.size;
         if (files > maximumFiles) throw new Error("Orchestrator runtime exceeds the file-count limit while copying.");

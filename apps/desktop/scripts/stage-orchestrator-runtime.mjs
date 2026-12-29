@@ -188,7 +188,7 @@ async function copyCandidateApplication() {
     flag: "wx",
     mode: 0o644
   });
-  await copyRegularTree(join(source, "dist"), join(candidateRoot, "dist"));
+  await copyRegularTree(join(source, "dist"), join(candidateRoot, "dist"), { workspaceRuntime: true });
 }
 
 async function overlayWorkspacePackages() {
@@ -203,7 +203,7 @@ async function overlayWorkspacePackages() {
       });
     }
     await rewriteRuntimePackageManifestFile(join(packageRoot, "package.json"), descriptor.name);
-    if (descriptor.candidatePath !== ".") await copyRegularTree(join(sourcePackageRoot, "dist"), join(packageRoot, "dist"));
+    if (descriptor.candidatePath !== ".") await copyRegularTree(join(sourcePackageRoot, "dist"), join(packageRoot, "dist"), { workspaceRuntime: true });
     if (descriptor.name === "@joko/contracts") {
       await copyRegularTree(join(sourcePackageRoot, "proto"), join(packageRoot, "proto"));
     }

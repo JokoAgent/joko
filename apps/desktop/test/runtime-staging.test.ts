@@ -110,7 +110,7 @@ describe("isolated Orchestrator runtime staging", () => {
     const destination = resolve(runtimeRoot, "node_modules/@joko/personal-development");
     mkdirSync(destination, { recursive: true });
     const source = resolve(import.meta.dirname, "../../../packages/personal-development");
-    await copyRegularTree(resolve(source, "dist"), resolve(destination, "dist"));
+    await copyRegularTree(resolve(source, "dist"), resolve(destination, "dist"), { workspaceRuntime: true });
     writeFileSync(resolve(destination, "package.json"), JSON.stringify({ name: "@joko/personal-development", type: "module", exports: { ".": "./dist/index.js" } }));
     const inspected = await auditPersonalDevelopmentRuntimeAssets(runtimeRoot, process.platform, process.arch);
     expect(inspected.runnerEntry.startsWith(destination)).toBe(true);
@@ -364,6 +364,28 @@ describe("isolated Orchestrator runtime staging", () => {
     ].join(delimiter), [repository])).toBe(
       [system, external].join(delimiter)
     );
+  });
+
+  it("stages workspace runtime files without TypeScript declarations while enforcing the original copy and audit limits", async () => {
+    const root = temporaryDirectory("compiler-output");
+    const source = resolve(root, "dist"), staged = resolve(root, "runtime");
+    mkdirSync(resolve(source, "nested"), { recursive: true });
+    const retained = ["entry.js", "entry.js.map", "nested/tool.mjs", "nested/host.exe", "nested/prompt.md", "nested/rules.json"];
+    const omitted = ["entry.d.ts", "entry.d.ts.map", "nested/tool.d.mts", "nested/tool.d.mts.map",
+      "nested/loader.d.cts", "nested/loader.d.cts.map", ".tsbuildinfo"];
+    for (const name of [...retained, ...omitted]) writeFileSync(resolve(source, name), name);
+    const limits = { maximumFiles: retained.length };
+    const copied = await copyRegularTree(source, staged, { workspaceRuntime: true, limits });
+    expect(copied.files).toBe(retained.length);
+    await expect(auditRegularRuntimeTree(staged, limits)).resolves.toEqual(copied);
+    for (const name of retained) expect(readFileSync(resolve(staged, name), "utf8")).toBe(name);
+    for (const name of omitted) expect(existsSync(resolve(staged, name))).toBe(false);
+    await expect(copyRegularTree(source, resolve(root, "dependency"))).resolves.toMatchObject({ files: retained.length + omitted.length });
+    writeFileSync(resolve(source, "overflow.js"), "export {};");
+    await expect(copyRegularTree(source, resolve(root, "overflow"), { workspaceRuntime: true, limits })).rejects.toThrow(/file-count limit/u);
+    await expect(auditRegularRuntimeTree(staged, { maximumFiles: retained.length - 1 })).rejects.toThrow(/file-count limit/u);
+    symlinkSync(temporaryDirectory("outside-declarations"), resolve(source, "nested", "escape.d.ts"), "junction");
+    await expect(copyRegularTree(source, resolve(root, "unsafe"), { workspaceRuntime: true })).rejects.toThrow(/symlink or junction/u);
   });
 
   it("audits regular bounded trees and rejects links and size overruns", async () => {
