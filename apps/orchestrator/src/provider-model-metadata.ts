@@ -89,6 +89,10 @@ export function refreshDiscoveredModel(model: PiManagedModel, update: PiModelDis
   if (Object.hasOwn(update, "tokenQuote") && !update.tokenQuote) delete discoveredMetadata.tokenQuote;
   if (Object.hasOwn(update, "magpieBaseUrl") && !update.magpieBaseUrl) delete discoveredMetadata.magpieBaseUrl;
   if (update.efforts !== undefined && update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
+  if (update.inputModalities !== undefined && update.supportsAudioInput === undefined) delete discoveredMetadata.supportsAudioInput;
+  if (update.supportsAudioInput === false && discoveredMetadata.inputModalities !== undefined) {
+    discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "audio");
+  }
   if (update.supportsImages === false && update.inputModalities === undefined && discoveredMetadata.inputModalities !== undefined) {
     discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "image");
   }
@@ -129,8 +133,10 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
   const levels = metadata.efforts;
   const thinkingLevelMap = levels === undefined ? undefined : Object.fromEntries(
     thinkingLevels.map(level => [level, levels.includes(level) ? (level === "off" ? metadata.reasoningOffEffort ?? level : level) : null]));
-  const reportedInput = metadata.supportsImages === false ? metadata.inputModalities?.filter(value => value !== "image")
-    : metadata.supportsImages === true ? [...new Set([...(metadata.inputModalities ?? ["text"]), "image"])] : metadata.inputModalities;
+  const declared = metadata.supportsAudioInput === false ? metadata.inputModalities?.filter(value => value !== "audio")
+    : metadata.supportsAudioInput === true ? [...new Set([...(metadata.inputModalities ?? ["text"]), "audio"])] : metadata.inputModalities;
+  const reportedInput = metadata.supportsImages === false ? declared?.filter(value => value !== "image")
+    : metadata.supportsImages === true ? [...new Set([...(declared ?? ["text"]), "image"])] : declared;
   const input = reportedInput?.filter((value): value is "text" | "image" => value === "text" || value === "image");
   const result: PiManagedModel = {
     ...base, id: model.id, discoveredMetadata: live, metadataOverrides: model.metadataOverrides,

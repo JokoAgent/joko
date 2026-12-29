@@ -24,6 +24,7 @@ export interface DiscoveredProviderModelMetadata {
   readonly reasoningOffEffort?: "none";
   readonly defaultEffort?: string | null;
   readonly supportsImages?: boolean;
+  readonly supportsAudioInput?: boolean;
   readonly supportsTools?: boolean;
   readonly supportsFastMode?: boolean;
 }
@@ -230,10 +231,14 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   const reasoning = isRecord(record["reasoning"]) ? record["reasoning"] : {};
   const modalities = isRecord(record["modalities"]) ? record["modalities"] : {};
   const declaredImages = record["supports_image_input"] ?? info["supports_vision"] ?? capabilities["vision"];
-  const inputTypes = catalogModalities(modalities["input"] ?? architecture["input_modalities"] ?? record["input_modalities"], openCode !== undefined);
-  const input = openCode && declaredImages === false ? inputTypes?.filter(type => type !== "image") : inputTypes;
+  const declaredAudio = record["supports_audio_input"] ?? info["supports_audio_input"];
+  const inputTypes = catalogModalities(modalities["input"] !== undefined ? modalities["input"]
+    : architecture["input_modalities"] ?? record["input_modalities"], openCode !== undefined);
+  const input = openCode ? inputTypes?.filter(type => !(declaredImages === false && type === "image")
+    && !(declaredAudio === false && type === "audio")) : inputTypes;
   const output = catalogModalities(modalities["output"] ?? architecture["output_modalities"] ?? record["output_modalities"], openCode !== undefined);
   if (input) result["inputModalities"] = input;
+  if (typeof declaredAudio === "boolean") result["supportsAudioInput"] = declaredAudio;
   if (output) result["outputModalities"] = output;
   const maximum = contextTokens(record["max_context_window"] ?? record["contextWindowMax"]);
   if (maximum !== undefined && (workingWindow === undefined || maximum >= workingWindow)) result["contextWindowMax"] = maximum;
@@ -298,13 +303,16 @@ function openCodeDirectory(value: string | undefined): "zen" | "go" | undefined 
   try {
     const url = new URL(value);
     if (url.origin !== "https://opencode.ai" || url.username || url.password) return undefined;
-    const path = /^\/(?:zen|inference)(\/go)?\/v1\/models\/?$/u.exec(url.pathname);
-    return path ? path[1] ? "go" : "zen" : undefined;
+    const path = url.pathname.replace(/\/$/u, "");
+    if (path === "/zen/go/v1/models" || path === "/inference/go/v1/models" || path === "/inference/go/openai/v1/models") return "go";
+    if (path === "/zen/v1/models" || path === "/inference/v1/models" || path === "/inference/openai/v1/models") return "zen";
+    return undefined;
   } catch { return undefined; }
 }
 
 function catalogModalities(value: unknown, mimeTypes: boolean): readonly string[] | undefined {
-  if (!mimeTypes || !Array.isArray(value) || value.length > 16 || !value.every(item => typeof item === "string")) return stringList(value);
+  if (!mimeTypes) return stringList(value);
+  if (!Array.isArray(value) || value.length > 128 || !value.every(item => typeof item === "string")) return undefined;
   const types = value.flatMap(item => {
     const mime = /^([a-z0-9.+-]+)\/[a-z0-9.+-]+$/u.exec(item);
     return mime ? (["image", "audio", "video"].includes(mime[1]!) ? [mime[1]!] : []) : [item];

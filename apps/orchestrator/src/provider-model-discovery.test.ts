@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { piProviderModel, validatePiManagedProvider } from "@joko/adapter-pi";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
 import { publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration, withPresetCapacity } from "./provider-model-metadata.js";
 
@@ -173,7 +174,7 @@ describe("Provider model discovery", () => {
     const row = { id: "go-model", modalities: { input: ["text", "application/pdf", "image/png", "image/jpeg"], output: ["text"] },
       capabilities: { reasoning: { supported: true, effort: ["none", "low", "high"] } }, supported_parameters: ["tools"] };
     const read = (url: string, value = row) => parseProviderModels({ data: [value] }, url)[0]?.metadata;
-    for (const path of ["zen/go", "inference/go"]) {
+    for (const path of ["zen/go", "inference/go", "inference/go/openai"]) {
       const url = `https://opencode.ai/${path}/v1/models`;
       expect(read(url)).toMatchObject({ efforts: ["off", "low", "high"], inputModalities: ["text", "image"], supportsImages: true });
       const managed = refreshDiscoveredModel({ id: row.id }, read(url)!);
@@ -187,6 +188,41 @@ describe("Provider model discovery", () => {
     expect(relay).not.toHaveProperty("inputModalities");
     expect(relay).not.toHaveProperty("efforts");
   });
+
+  it.each(["zen", "zen/go", "inference", "inference/go", "inference/openai", "inference/go/openai"])(
+    "folds long OpenCode MIME lists before applying the modality limit at %s", product => {
+      const baseUrl = "https://opencode.ai/" + product + "/v1";
+      const source = baseUrl + "/models";
+      const formats = Array.from({ length: 124 }, (_, i) => "image/fmt-" + i);
+      const input = ["text", ...formats, "audio/wav", "video/mp4", "application/pdf"];
+      const read = (fields: Record<string, unknown>, types: unknown = input) =>
+        parseProviderModels({ data: [{ id: "multimedia", modalities: { input: types, output: ["text", ...formats, "video/mp4"] },
+          input_modalities: ["text"], ...fields }] }, source)[0]!.metadata;
+      const full = read({})!;
+      expect(full).toMatchObject({ supportsImages: true, inputModalities: ["text", "image", "audio", "video"],
+        outputModalities: ["text", "image", "video"] });
+      const initial = refreshDiscoveredModel({ id: "multimedia" }, full);
+      expect(initial).toMatchObject({ input: ["text", "image"], declaredInputModalities: ["text", "image", "audio", "video"] });
+      for (const fields of [{ supports_audio_input: false }, { model_info: { supports_audio_input: false } }]) {
+        expect(read(fields)?.inputModalities).toEqual(["text", "image", "video"]);
+        expect(read({ ...fields, supports_image_input: false })?.inputModalities).toEqual(["text", "video"]);
+        const withdrawal = parseProviderModels({ data: [{ id: "multimedia", ...fields }] }, source)[0]!.metadata!;
+        const updated = refreshDiscoveredModel(initial, withdrawal);
+        expect(updated.declaredInputModalities).toEqual(["text", "image", "video"]);
+        const saved = JSON.parse(JSON.stringify(updated)) as typeof updated;
+        const provider = { id: "opencode-discovery", baseUrl, api: "openai-completions" as const,
+          apiKeyEnv: "OPENCODE_TEST_KEY", models: [saved] };
+        validatePiManagedProvider(provider);
+        expect(piProviderModel(provider, saved)).toMatchObject({ supportsImages: true, declaredInputModalities: ["text", "image", "video"] });
+        const reloaded = refreshDiscoveredModel(saved, full);
+        expect(reloaded.declaredInputModalities).toEqual(["text", "image", "audio", "video"]);
+      }
+      for (const list of [[...input, "image/jpg"], Array.from({ length: 17 }, (_, i) => "modality_" + i), ["text", 1], null]) {
+        expect(read({}, list)?.inputModalities).toBeUndefined();
+        expect(read({}, list)?.supportsImages).toBeUndefined();
+      }
+      expect(read({}, Array.from({ length: 16 }, (_, i) => "modality_" + i))?.inputModalities).toHaveLength(16);
+    });
 
   it.each([["anthropic-messages", "messages"], ["openai-responses", "responses"], ["openai-completions", "chat"]])(
     "filters every Command Code model page by the selected %s interface without deriving withdrawals", async (api, expected) => {
@@ -240,7 +276,7 @@ describe("Provider model discovery", () => {
     expect(read(vercel, { type: "language", pricing: { input: "2e-6", output: "8e-6" } })?.prices).toEqual({ input: 2, output: 8 });
     expect(read(vercel, { type: "embedding", pricing })).toBeUndefined();
     const text = { input: { price: 2, unit: "mtok", cache: { read: 0, write: 3 } }, output: { price: "8" } };
-    for (const product of ["zen", "zen/go", "inference", "inference/go"]) {
+    for (const product of ["zen", "zen/go", "inference", "inference/go", "inference/openai", "inference/go/openai"]) {
       const base = "https://opencode.ai/" + product + "/v1/";
       expect(read(base + "models", { type: "decision", cost: { text } })).toEqual({ baseUrl: base, prices: { input: 2, output: 8, cacheRead: 0, cacheWrite: 3 } });
       expect(read(base + "models", { cost: { text: { ...text, input: { ...text.input, unit: "seconds" } } } })?.prices).toEqual({ output: 8 });
