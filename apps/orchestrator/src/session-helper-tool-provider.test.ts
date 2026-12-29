@@ -3015,6 +3015,84 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.enqueueServiceInput).toHaveBeenCalledOnce();
   });
 
+  it("shares only authorized task creation receipts and never duplicates an unconfirmed first prompt", async () => {
+    const { store, hostState, provider } = fixture();
+    let active = true;
+    const another = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost,
+      canSendTaskMessage: () => active });
+    const send = (args = {}, owner = provider) => callNested(owner, "send_to_session", { message: "Initial", idempotency_key: "same", ...args });
+    for (const idempotency_key of ["  ", 42, "a".repeat(161)]) {
+      expect(errorData(await send({ idempotency_key }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    const [first, second] = (await Promise.all([send(), send({ message: "Changed", idempotency_key: " same " }, another)])).map(resultData);
+    expect(first).toMatchObject({ target_session_id: "created-1", wake_kind: "created" });
+    expect(second).toEqual(first);
+    expect(resultData(await send({ title: "Retry" }))).toEqual(first);
+    active = false;
+    expect(errorData(await send({}, another))).toMatchObject({ errorCode: "NEEDS_OWNER_REQUEST" });
+    expect(hostState.createServiceSession).toHaveBeenCalledOnce();
+    expect(store.listQueueItems({ sessionId: "created-1" }).map(row => row.body.text)).toEqual(["Initial"]);
+    for (let n = 0; n < 2; ++n) {
+      expect(resultData(await send({ target_session_id: "created-1" }))).toMatchObject({ target_session_id: "created-1" });
+    }
+    expect(store.listQueueItems({ sessionId: "created-1" })).toHaveLength(3);
+    hostState.enqueueServiceInput.mockImplementationOnce(() => { throw new Error("Cannot enqueue"); });
+    for (let n = 0; n < 2; ++n) {
+      expect(errorData(await send({ idempotency_key: "lost" }))).toMatchObject({
+        errorCode: "CREATED_NOT_DELIVERED", data: { target_session_id: "created-2" }
+      });
+    }
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+    expect(hostState.enqueueServiceInput).toHaveBeenCalledTimes(4);
+    expect(store.listQueueItems({ sessionId: "created-2" })).toEqual([]);
+  });
+
+  it("pins a lost paired creation receipt to the original owner and checks the route before replay", async () => {
+    const { store, hostState } = fixture();
+    const connect = (id: string) => store.createConnection({ id, deviceId: id, name: "Desktop", authKeyDigest: id, pairedAt: NOW });
+    let active = true, connection = connect("original");
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const prepareCreate = vi.fn(async () => ({ token: "secret", replySupported: false }));
+    const createTask = vi.fn(async () => { throw new TaskControlError("REMOTE_RESULT_UNKNOWN"); });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+      localModels: () => ({ choices: [], captureDirect: vi.fn() }),
+      taskControl: () => ({ apply: vi.fn(), message: { assertCurrent() { if (!active) throw new Error("Revoked"); },
+        prepare: vi.fn(), deliver: vi.fn(), prepareCreate, createTask } })
+    });
+    const owner = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" } };
+    const send = async (input: BridgeToolCallContext = owner) => errorData(await callNested(provider, "send_to_session", {
+      message: "Create once", device: "office", idempotency_key: "same"
+    }, input));
+    expect(await send({ ...owner, ...context() })).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    const first = await send();
+    expect(first).toMatchObject({ errorCode: "DELIVERY_UNKNOWN", data: { target_session_id: expect.stringMatching(/^office::/u) } });
+    expect(await send()).toEqual(first);
+    active = false;
+    expect(await send()).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    active = true;
+    connection = connect("replacement");
+    expect(await send()).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(prepareCreate).toHaveBeenCalledOnce();
+    expect(createTask).toHaveBeenCalledOnce();
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+  });
+
+  it("applies the latest delegation limit to actual creation origins and leaves existing task delivery available", async () => {
+    const { store, hostState } = fixture();
+    let depth = 1;
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost, maxDelegationDepth: () => depth });
+    const send = (caller: string, args = {}) => callNested(provider, "send_to_session", { message: "Delegate", ...args }, context(caller));
+    expect(resultData(await send("session-a"))).toMatchObject({ target_session_id: "created-1" });
+    expect(errorData(await send("created-1"))).toMatchObject({
+      errorCode: "RATE_LIMITED", data: { breaker_reason: "delegation_depth_limit", current: 1, limit: 1 }
+    });
+    expect(resultData(await send("created-1", { target_session_id: "session-a" }))).toMatchObject({ target_session_id: "session-a" });
+    depth = 0;
+    expect(resultData(await send("created-1"))).toMatchObject({ target_session_id: "created-2" });
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+  });
+
   it("creates a visible Backend task with inherited execution settings and fails closed for mismatched Backends, unknown roots, or Worktree errors", async () => {
     const { store, provider, hostState, roots } = fixture();
     expect(errorData(await callNested(provider, "send_to_session", { message: "no checkout", base_ref: "origin/topic" })))
@@ -3544,7 +3622,7 @@ function fixture(
   }) => {
     const sessionId = input.operationId.startsWith("peer-create-") ? serviceSessionIdForOperation(input.operationId) : `created-${++serviceSequence}`;
     const execution = store.runOperation(
-      { id: input.operationId, kind: "create_session_handoff", body: { targetId: input.targetId } },
+      { id: input.operationId, kind: "create_session_handoff", body: { targetId: input.targetId, serviceKind: "session_handoff" } },
       (transactionStore) => {
         const backendId = input.runtimeBackendId ?? transactionStore.getTarget(input.targetId).descriptor.backendId;
         createSession(transactionStore, {

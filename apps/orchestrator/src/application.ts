@@ -1599,6 +1599,7 @@ export async function createOrchestratorApplication(
   }, sessionHostForHelperTools, providerGroups?.taskModels);
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
+    maxDelegationDepth: () => runtimeGovernance.agentResource().maxDelegationDepth,
     taskGroupReplies,
     scheduleNotifications: () => scheduleRunNotifications,
     taskArchive: () => startupTaskArchive,

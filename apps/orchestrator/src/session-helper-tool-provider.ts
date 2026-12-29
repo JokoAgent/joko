@@ -60,6 +60,7 @@ import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } fr
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
 import { sendTaskHandoff, taskHandoffReceipt } from "./session-helper-task-message.js";
 import { prepareTaskHandoffFiles, taskFilePaths } from "./session-helper-task-files.js";
+import { taskCreations } from "./session-helper-task-creation.js";
 import { admitSilentReturn, dispatchReceipt, setTurnNotification, supportsQuietTurn } from "./task-dispatch-receipt.js";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
@@ -956,6 +957,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
       target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
+      idempotency_key: { type: "string", minLength: 1, maxLength: 160,
+        description: "Reuse the same key to retry creation of the same task on this computer or another computer. Existing tasks ignore the key. After CREATED_NOT_DELIVERED or DELIVERY_UNKNOWN, inspect the original task and queue before sending again." },
       file_paths: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 4096 },
         description: "Attach snapshots of ordinary files in this task's workspace to an existing local task. Use absolute paths, up to 30 MiB total. Do not combine with receipt_status." },
       delivery: { type: "string", enum: ["queue", "steer"],
@@ -1158,6 +1161,7 @@ export interface SessionHelperToolProviderOptions {
     readMessages?(ids: readonly string[], signal?: AbortSignal): Promise<unknown>;
   } | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
+  readonly maxDelegationDepth?: () => number;
   readonly isPartnerCanonicalTask?: (sessionId: string) => boolean;
 }
 
@@ -1241,6 +1245,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #scheduleNotifications: SessionHelperToolProviderOptions["scheduleNotifications"];
   readonly #captureAssistantHandoff: SessionHelperToolProviderOptions["captureAssistantHandoff"];
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
+  readonly #maxDelegationDepth: () => number;
   readonly #isPartnerCanonicalTask: NonNullable<SessionHelperToolProviderOptions["isPartnerCanonicalTask"]>;
   readonly #confirmationSecret = randomBytes(32);
 
@@ -1277,6 +1282,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#scheduleNotifications = options.scheduleNotifications;
     this.#captureAssistantHandoff = options.captureAssistantHandoff;
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
+    this.#maxDelegationDepth = options.maxDelegationDepth ?? (() => 4);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
     if (new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size !== SESSION_HELPER_NESTED_TOOLS.length) {
       throw new Error("The task helper catalog contains a duplicate tool name.");
@@ -4810,11 +4816,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   async #sendToSession(
-    input: Readonly<Record<string, unknown>>,
+    args: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
     context: BridgeToolCallContext,
     signal?: AbortSignal
   ): Promise<unknown> {
+    const { idempotency_key: rawKey, ...input } = args;
     assertKeys(input, [
       "target_session_id",
       "device", "provider_device_id", "provider_id", "model_group",
@@ -4830,6 +4837,46 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       "fast"
     ]);
     const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
+    const key = optionalText(typeof rawKey === "string" ? rawKey.trim() : rawKey, "idempotency_key", 160);
+    if (input["target_session_id"] !== undefined) return this.#deliverToSession(input, caller, context, message, signal);
+    if (input["file_paths"] !== undefined) taskFilePaths(input["file_paths"], false);
+    if (input["receipt_status"] !== undefined || input["delivery"] !== undefined && input["delivery"] !== "queue") {
+      throw new SessionHelperError("INVALID_ARGS", "Delivery options and receipts require an existing task.");
+    }
+    const device = modelLocation(input)?.device ?? "local";
+    const host = this.#requireHost();
+    const owner = key && device !== "local" ? this.#taskControlOwner(caller, context, signal) : undefined;
+    const route = owner && this.#taskControl?.(owner.connection, device)?.message;
+    const check = () => {
+      context.assertCurrent?.();
+      const current = this.#requireCaller(context);
+      if (host !== this.#host() || current.createdAt !== caller.createdAt || current.permissionMode !== caller.permissionMode
+        || current.planMode !== caller.planMode || isExtensionTaskControlled(this.#store, current.id)
+        || !this.#canSendTaskMessage(current, undefined)) {
+        throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before creating a task.");
+      }
+      if (owner) {
+        owner.assertCurrent();
+        if (!route || !this.#canSelectModels(current, context)) throw new SessionHelperError("PERMISSION_DENIED", "The task computer is unavailable.");
+        try { route.assertCurrent(); }
+        catch { throw new SessionHelperError("REMOTE_ACCESS_REVOKED", "The original paired task route is no longer available."); }
+      }
+    };
+    check();
+    try {
+      return await taskCreations(this.#store).run({
+        caller: caller.id, device, key, maxDepth: this.#maxDelegationDepth, signal,
+        ...(owner && { authority: historyScopeDigest([owner.connection.id, caller.id, device]) }),
+        execute: (current, allocated) => this.#deliverToSession(input, caller, context, message, current, allocated)
+      });
+    } finally {
+      // A replay still belongs to the original caller and paired grant.
+      if (key) check();
+    }
+  }
+
+  async #deliverToSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext,
+    message: string, signal?: AbortSignal, allocated?: (sessionId: string) => void): Promise<unknown> {
     const targetAddress = input["target_session_id"] === undefined ? undefined : inboxBatchIds([input["target_session_id"]], true);
     const targetSessionId = targetAddress?.ids[0];
     const paths = taskFilePaths(input["file_paths"], targetAddress?.device === "local");
@@ -5087,7 +5134,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       };
       assertServiceScope();
     }
-    if (useWorktree || selection || dialogue) {
+    {
       const original = assertServiceScope;
       assertServiceScope = () => {
         signal?.throwIfAborted();
@@ -5109,13 +5156,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       assertServiceScope();
     }
     const operationId = randomUUID();
-    const managed = dialogue && this.#peerDialogues && host.validateTarget && assertServiceScope
+    const managed = dialogue && this.#peerDialogues && host.validateTarget
       ? await provisionPeerDialogue(this.#store, this.#peerDialogues, selectedBackend, operationId,
         host.validateTarget.bind(host), assertServiceScope) : undefined;
     if (dialogue && !managed) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This host cannot create an independent dialogue.");
     const destination = managed?.target.descriptor ?? target;
     if (managed) {
-      const previous = assertServiceScope!;
+      const previous = assertServiceScope;
       assertServiceScope = () => {
         previous();
         if (this.#store.findTarget(destination.id)?.revision !== managed.target.revision) {
@@ -5126,7 +5173,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const created = await host.createServiceSession({
       operationId,
       serviceKind: "session_handoff",
-      ...(assertServiceScope ? { assertServiceScope } : {}),
+      assertServiceScope,
       targetId: destination.id,
       title,
       ...(modelGroup ? { savedModelGroupId: modelGroup } : {}),
@@ -5140,9 +5187,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       planMode: sameBackend || providerId || modelGroup ? caller.planMode : false,
       ...(useWorktree ? { worktree: { refreshRemote: true, ...(sourceRef && { sourceRef }) } } : {})
     }).catch(async (error: unknown) => {
-      await managed?.discard();
+      const admitted = this.#store.findOperation<{ sessionId: string }>(operationId);
+      if (admitted?.kind === "create_session_handoff" && admitted.status === "completed" && admitted.response?.sessionId) {
+        allocated?.(admitted.response.sessionId);
+      } else await managed?.discard();
       throw error;
     });
+    allocated?.(created.value.sessionId);
     const session = this.#store.getSession(created.value.sessionId).descriptor;
     assertServiceScope?.();
     const queued = host.enqueueServiceInput({
