@@ -670,7 +670,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/workspace-files.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/config.test.ts -t 'uses adaptive M4 effort'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-code-host-context.test.ts src/extension-cards/sanitizer.test.ts src/collaboration-tool-provider.test.ts src/pi-provider-auth-supervisor.test.ts src/connect-services.audit.test.ts -t 'declared review slots|valid review declarations|identifies the addressed Worker|returns a durable starting flow|re-samples content-free runtime activity'
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/device-ssh-host.test.ts test/remote-desktop-clipboard.test.ts test/remote-desktop-host.test.ts test/remote-desktop-linux-privacy.test.ts src/away-guard.test.ts src/away-guard-service.test.ts src/away-guard-lock-keys.test.ts src/credential-decrypt-cache.test.ts test/keep-awake-controller.test.ts test/keep-awake-settings-coordinator.test.ts test/remote-desktop-privacy-screen.test.ts src/remote-settings-navigation.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/device-ssh-host.test.ts test/remote-desktop-clipboard.test.ts test/remote-desktop-host.test.ts test/remote-desktop-linux-privacy.test.ts src/away-guard.test.ts src/away-guard-service.test.ts src/away-guard-image.test.ts src/away-guard-lock-keys.test.ts src/credential-decrypt-cache.test.ts test/keep-awake-controller.test.ts test/keep-awake-settings-coordinator.test.ts test/remote-desktop-privacy-screen.test.ts src/remote-settings-navigation.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-windows.test.ts test/remote-desktop-privacy-input.test.ts test/remote-desktop-input.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SettingsPage.keep-awake.test.tsx src/components/SettingsSearch.test.tsx src/use-remote-settings-navigation.test.tsx
@@ -778,7 +778,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-computer-usage.test.ts src/mobile-usage-choice.test.ts src/mobile-home-surfaces.test.ts src/mobile-message-run-facts.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts src/connection-storage.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|routes shared quota|automatic usage|widget usage|cold iOS widget|authorized Android home widgets|cancelled or revoked late usage|all-computer reads'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts src/connection-storage.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|retries only the failed usage routes|routes shared quota|automatic usage|widget usage|cold iOS widget|authorized Android home widgets|cancelled or revoked late usage|all-computer reads'
       - name: Verify Web and Mobile account sharing, invitation withdrawal and the original computer
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
@@ -2060,7 +2060,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/desktop exec vitest run test/preload-deep-link.test.ts test/setup-appearance-host.test.ts test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-preload.log"
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/away-guard.test.ts src/away-guard-service.test.ts src/away-guard-lock-keys.test.ts test/remote-desktop-privacy-screen.test.ts test/remote-desktop-privacy-input.test.ts test/remote-desktop-windows.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-privacy-input.log"
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/away-guard.test.ts src/away-guard-service.test.ts src/away-guard-image.test.ts src/away-guard-lock-keys.test.ts test/remote-desktop-privacy-screen.test.ts test/remote-desktop-privacy-input.test.ts test/remote-desktop-windows.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-privacy-input.log"
 
       - name: Check the packaged voice entry and managed stop recovery
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope != 'windows-native' }}
