@@ -80,7 +80,7 @@ const PI_MANAGED_BRIDGE_PACKAGES = {
   ],
   [PI_TELEMETRY_PACKAGE]: ["package.json", "README.md", "dist"]
 } as const;
-const PI_PUBLISHED_SSH_FILES = {
+const PI_PUBLISHED_RUNTIME_FILES = {
   [PUBLISHED_PI_PACKAGE_NAME]: ["package.json", "dist/bundle", "dist/modes/interactive/theme", "dist/modes/interactive/assets",
     "dist/core/export-html", "docs", "examples", "README.md", "CHANGELOG.md"],
   ...PI_MANAGED_BRIDGE_PACKAGES,
@@ -593,9 +593,11 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     const rewrittenArgs = [...spec.args];
     const remotePathPiEntry = binding.kind === "ssh" && spec.command === "pi"
       ? await resolveRemotePathPi(startupAuthority, controlCwd) : undefined;
-    const publishedSshPiRoot = binding.kind === "ssh" && spec.command === process.execPath
-      ? spec.args[0] === PUBLISHED_PI_LOCAL_CLI ? PUBLISHED_PI_PACKAGE_ROOT : await resolvePublishedPiBundleRoot(spec.args[0])
-      : undefined;
+    // Only the pinned local CLI gets the package snapshot on a paired Device.
+    // A user-supplied path still follows the single-link resource checks.
+    const publishedPiRoot = spec.command !== process.execPath ? undefined
+      : spec.args[0] === PUBLISHED_PI_LOCAL_CLI ? PUBLISHED_PI_PACKAGE_ROOT
+      : binding.kind === "ssh" ? await resolvePublishedPiBundleRoot(spec.args[0]) : undefined;
     const compatibilityAssets: RemoteCompatibilityAsset[] = [];
     let trustedRunnerScriptSha256: string | undefined;
     let recordedManagedSupport = false;
@@ -603,10 +605,10 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     for (let index = 0; index < rewrittenArgs.length; index += 1) {
       const value = rewrittenArgs[index];
       if (value === undefined || !isAbsolute(value)) continue;
-      if (index === 0 && publishedSshPiRoot !== undefined) {
-        const snapshot = await snapshotPublishedSshPi(publishedSshPiRoot);
+      if (index === 0 && publishedPiRoot !== undefined) {
+        const snapshot = await snapshotPublishedPi(publishedPiRoot);
         const destination = targetPaths.join(remoteRuntime, "assets", `${snapshot.digest}-pi-runtime`);
-        stagingPlans.push({ local: publishedSshPiRoot, remote: destination, snapshot });
+        stagingPlans.push({ local: publishedPiRoot, remote: destination, snapshot });
         rewrittenArgs[index] = targetPaths.join(destination, ...PI_PUBLISHED_ENTRY.split("/"));
         compatibilityAssets.push({ role: "entrypoint", name: "pi-runtime", digest: snapshot.digest });
         continue;
@@ -724,7 +726,7 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     }
 
     let commandSnapshot: LocalAssetSnapshot | undefined;
-    if (publishedSshPiRoot === undefined && isAbsolute(spec.command) && !/^(?:node|electron)(?:\.exe)?$/iu.test(basename(spec.command))) {
+    if (publishedPiRoot === undefined && isAbsolute(spec.command) && !/^(?:node|electron)(?:\.exe)?$/iu.test(basename(spec.command))) {
       const standaloneRelease = binding.kind === "ssh" && basename(spec.command) === "pi"
         && (await lstat(spec.command)).size > MAXIMUM_SYNC_FILE_BYTES;
       commandSnapshot = standaloneRelease
@@ -745,7 +747,7 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
       throw new Error("Remote Pi managed runner source is unavailable.");
     }
     const trustedRunnerDigest = trustedRunnerScriptSha256 ?? "0".repeat(64);
-    const command = publishedSshPiRoot !== undefined || remotePathPiEntry !== undefined ? "node" : remoteCommand(
+    const command = publishedPiRoot !== undefined || remotePathPiEntry !== undefined ? "node" : remoteCommand(
       spec.command,
       rewrittenArgs,
       remoteRuntime,
@@ -1717,7 +1719,7 @@ function parseRemoteAuthorityEnvelope(value: unknown): RemoteAuthorityEnvelope {
   if (!isPlainRecord(value)) throw new Error("Remote Pi authority envelope failed its schema fence.");
   assertExactKeys(value, [
     "format", "targetId", "routeIdentity", "recoveryIdentity", "spawnIdentity", "runtimeGeneration",
-    "compatibilityHash", "childProcessLaunchHash", "trustedRunnerScriptSha256", "identity", "launchHash", "pid",
+    "compatibilityHash", "trustedRunnerScriptSha256", "identity", "launchHash", "childProcessLaunchHash", "pid",
     "processStartIdentity", "startedAt", "epoch", "issuedAt", "attestation"
   ]);
   if (value["format"] !== 1) throw new Error("Remote Pi authority envelope format is unsupported.");
@@ -1727,6 +1729,8 @@ function parseRemoteAuthorityEnvelope(value: unknown): RemoteAuthorityEnvelope {
   if (!/^[a-f0-9]{64}$/u.test(attestation)) {
     throw new Error("Remote Pi authority attestation is invalid.");
   }
+  // The broker binds the JSON bytes of authorityBody plus its attestation.
+  // Preserve that field order when validating the control and saving recovery.
   return {
     format: 1,
     targetId: exactBoundedText(value["targetId"], 512, "target identity"),
@@ -1735,10 +1739,10 @@ function parseRemoteAuthorityEnvelope(value: unknown): RemoteAuthorityEnvelope {
     spawnIdentity: exactDigest(value["spawnIdentity"], "spawn identity"),
     runtimeGeneration: nonnegativeSafeInteger(value["runtimeGeneration"], "runtime generation"),
     compatibilityHash: exactDigest(value["compatibilityHash"], "compatibility hash"),
-    childProcessLaunchHash: exactDigest(value["childProcessLaunchHash"], "child process launch hash"),
     trustedRunnerScriptSha256: exactDigest(value["trustedRunnerScriptSha256"], "trusted runner script hash"),
     identity: exactShortIdentity(value["identity"]),
     launchHash: exactDigest(value["launchHash"], "launch hash"),
+    childProcessLaunchHash: exactDigest(value["childProcessLaunchHash"], "child process launch hash"),
     pid: positiveSafeInteger(value["pid"], "process id"),
     processStartIdentity: exactDigest(value["processStartIdentity"], "process start identity"),
     startedAt,
@@ -3611,10 +3615,10 @@ function compatibilityAssetRole(
   return undefined;
 }
 
-async function snapshotPublishedSshPi(root: string): Promise<LocalAssetSnapshot> {
+async function snapshotPublishedPi(root: string): Promise<LocalAssetSnapshot> {
   // Keep the bundle's external imports and the managed bridge's published
   // option resolver alongside the bundle, using the installed dependency bytes.
-  const packages = await snapshotPublishedPiPackages(root, PI_PUBLISHED_SSH_FILES);
+  const packages = await snapshotPublishedPiPackages(root, PI_PUBLISHED_RUNTIME_FILES);
   return createLocalAssetSnapshot([
     { path: "", kind: "directory", mode: 0o700 },
     ...packages,

@@ -5552,10 +5552,11 @@ export class PiBackendAdapter implements
     const sshLaunch = context.target.remoteWorkspace?.kind === "ssh";
     const configuredBundle = sshLaunch && this.#command !== process.execPath
       ? await resolvePublishedPiBundleRoot(this.#command) : undefined;
-    // The SSH runtime owns its policy bridge and relative support files as one tree.
+    // Both remote transports stage the policy bridge with its relative imports.
+    const remoteLaunch = context.target.remoteWorkspace !== undefined;
     const bridgeWrites = [
-      sshLaunch ? provisionManagedBridge(runtimeDirectory) : Promise.resolve(generationBridgePath),
-      sshLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : Promise.resolve(generationSubagentPath)
+      remoteLaunch ? provisionManagedBridge(runtimeDirectory) : Promise.resolve(generationBridgePath),
+      remoteLaunch && managedSubagentToolsEnabled ? provisionManagedSubagent(runtimeDirectory) : Promise.resolve(generationSubagentPath)
     ] as const;
     stagedWrites.push(...bridgeWrites);
     const [bridgePath, subagentPath] = await Promise.all(bridgeWrites);
@@ -5907,7 +5908,7 @@ export class PiBackendAdapter implements
       assertLaunchCurrent?.();
       // Recheck the route immediately before handing staged credentials to the launcher.
       this.#assertProviderAuthenticationNotRevoked(options, profile.providerId);
-      if (sshLaunch && !hosted) context.assertExtraDirectoriesCurrent?.(context.extraDirectories ?? []);
+      if (remoteLaunch && !hosted) context.assertExtraDirectoriesCurrent?.(context.extraDirectories ?? []);
       const process = await this.#processFactory({
         command: configuredBundle === undefined ? this.#command : globalThis.process.execPath,
         args,

@@ -219,7 +219,7 @@ describe("RemotePiProcessFactory", () => {
     }
     expect(files.text(files.paths.join(receipt.remoteSessionsRoot, "native.jsonl"))).toBe(testNativeSession());
   });
-  it.each(["ready", "handshake disconnected"] as const)("routes a Win32 Device-peer Pi broker through the reserved Node locator with native target paths (%s)", async state => {
+  it.each(["ready", "handshake disconnected", "unbound authority", "hardlinked custom CLI"] as const)("routes a Win32 Device-peer Pi broker through the reserved Node locator with native target paths (%s)", async state => {
     const fixture = await mkdtemp(join(tmpdir(), "joko-remote-pi-peer-win32-"));
     temporaryDirectories.push(fixture);
     const runtime = join(fixture, "runtime");
@@ -241,7 +241,7 @@ describe("RemotePiProcessFactory", () => {
     await files.mkdir(binding.workspaceRoot, { recursive: true });
     await files.mkdir("C:\\Users\\maker", { recursive: true });
     const requests: RemoteProcessStartRequest[] = [];
-    const remoteProcess = new SignalOnlyRemoteProcess();
+    const remoteProcess = new SignalOnlyRemoteProcess({ mismatchedAuthority: state === "unbound authority" });
     const controlProcess = new ManualRemoteProcess();
     const authorityRoot = join(fixture, "authority");
     const store: Pick<OperationalStore, "getTarget"> = {
@@ -271,6 +271,7 @@ describe("RemotePiProcessFactory", () => {
       }
     });
     const recoveryIdentity = testRecoveryIdentity("peer-session", "target-peer", binding);
+    if (state === "hardlinked custom CLI") await link(cli, join(fixture, "another.mjs"));
     if (state === "handshake disconnected") {
       remoteProcess.stdin.once("data", () => remoteProcess.emit("error", new Error("Device stream closed")));
     }
@@ -289,8 +290,14 @@ describe("RemotePiProcessFactory", () => {
       },
       remoteWorkspace: binding
     });
-    if (state === "handshake disconnected") {
-      await expect(opening).rejects.toThrow("Remote Pi authority handshake transport failed");
+    if (state === "hardlinked custom CLI") {
+      await expect(opening).rejects.toThrow("unsafe file type or link count");
+      expect(requests).toHaveLength(0);
+      return;
+    }
+    if (state === "unbound authority" || state === "handshake disconnected") {
+      await expect(opening).rejects.toThrow(state === "unbound authority"
+        ? "authority control did not bind its returned envelope" : "Remote Pi authority handshake transport failed");
       expect(remoteProcess.signals).toEqual(["SIGKILL"]);
       expect(requests).toHaveLength(1);
       return;
@@ -1996,6 +2003,7 @@ class ManualRemoteProcess extends EventEmitter implements RemoteProcessHandle {
     readonly outputSequence?: number;
     readonly recoveryOutputHighWater?: number;
     readonly recoveryRejection?: "child_absent" | "launch_mismatch";
+    readonly mismatchedAuthority?: boolean;
     readonly clockOffsetMs?: number;
     readonly authorityCommitGate?: Promise<void>;
     readonly completeKill?: boolean;
@@ -2048,10 +2056,10 @@ class ManualRemoteProcess extends EventEmitter implements RemoteProcessHandle {
         spawnIdentity: requested.spawnIdentity,
         runtimeGeneration: generation,
         compatibilityHash: requested.compatibilityHash,
-        childProcessLaunchHash: requested.candidateProcessLaunchHash,
         trustedRunnerScriptSha256: requested.trustedRunnerScriptSha256,
         identity: value.identity,
         launchHash: value.launchHash,
+        childProcessLaunchHash: requested.candidateProcessLaunchHash,
         pid: 4242,
         processStartIdentity: "c".repeat(64),
         startedAt: Date.now() + (authorityState.clockOffsetMs ?? 0) - 1_000,
@@ -2074,7 +2082,7 @@ class ManualRemoteProcess extends EventEmitter implements RemoteProcessHandle {
       this.#authorityCommitDigest = authorityDigest;
       this.stdout.write(testControlFrame(8, {
         ok: true,
-        authority,
+        authority: authorityState.mismatchedAuthority ? { ...authority, pid: 4243 } : authority,
         state: {
           inputAcknowledged: this.#authorityState.inputAcknowledged,
           outputAcknowledged: outputCursor,
