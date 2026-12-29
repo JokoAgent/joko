@@ -12326,6 +12326,20 @@ export class OperationalStore {
     return queueItemFromRow(row, this.now());
   }
 
+  /** Keep a pre-dispatch project failure ahead of later inputs across restarts. */
+  findMissingWorkspaceHead(sessionId: string): QueueItemRecord | undefined {
+    this.assertOpen();
+    const filter = queueItemSqlFilter({ sessionId, states: ["failed"] });
+    const row = this.database.prepare(`
+      SELECT item.* FROM queue_items item ${filter.where}
+        AND item.dispatched_at IS NULL AND item.backend_instance_generation IS NULL
+        AND json_extract(item.error_json, '$.code') = 'WORKDIR_MISSING'
+        AND NOT EXISTS (SELECT 1 FROM runs WHERE parent_run_id = item.run_id)
+      ORDER BY item.position, item.created_at, item.id LIMIT 1
+    `).get(...filter.params) as Row | undefined;
+    return row && queueItemFromRow(row, this.now());
+  }
+
   /** Publish the original failed row when its durable continuation consumes retry eligibility. */
   recordQueueRetryAdmission(sourceQueueItemId: string, continuationRunId: string, traceId: string): void {
     this.write(() => {
@@ -13131,7 +13145,8 @@ export class OperationalStore {
       if (current.state !== "failed" || current.backendAcceptedAt !== undefined || current.error?.stateMayHaveChanged !== false) {
         throw new InvalidStateTransitionError("failed queue input", current.state, "cancelled");
       }
-      if (run.sessionId !== current.sessionId || run.state !== "failed" || run.source !== "user" || run.parentRunId !== undefined) {
+      if (run.sessionId !== current.sessionId || run.state !== "failed" || run.source !== "user"
+        || run.parentRunId !== undefined && current.error.code !== "WORKDIR_MISSING") {
         throw new StoreError("The original failed Run is unavailable.");
       }
       this.getConnection(input.connectionId);

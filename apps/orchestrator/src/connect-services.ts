@@ -22910,7 +22910,7 @@ async function dispatchMutation(
           && item.entity.id === current.id && item.expectedGeneration > 0n)) throw invalidArgument("Failed input editing requires the original queue generation.");
       }
       const run = dependencies.store.getRun(current.runId).descriptor;
-      if (run.source !== "user" || run.parentRunId !== undefined) {
+      if (run.source !== "user" || run.parentRunId !== undefined && current.error?.code !== "WORKDIR_MISSING") {
         return unsupportedOperation(
           dependencies,
           operationId,
@@ -23004,6 +23004,9 @@ async function dispatchMutation(
           store.discardFailedQueueInput({ queueItemId: original.id, connectionId: connection.id, traceId: `operation:${operationId}:failed-input` });
           return { accepted: true, resultCase: "queueItem", entityId: original.id } satisfies OperationOutcome;
         } });
+        if (!execution.replayed && execution.value.accepted && current.error?.code === "WORKDIR_MISSING") {
+          host.requestQueueDrain(current.sessionId);
+        }
         return presented(execution);
       }
       if (current.state !== "accepted") {
@@ -23042,7 +23045,7 @@ async function dispatchMutation(
         condition.entity?.kind === contract.EntityKind.QUEUE_ITEM && condition.entity.id === current.id
           && condition.expectedRevision !== undefined)?.expectedGeneration;
       const run = dependencies.store.getRun(current.runId).descriptor;
-      if (run.source !== "user" || run.parentRunId !== undefined) {
+      if (run.source !== "user" || run.parentRunId !== undefined && current.error?.code !== "WORKDIR_MISSING") {
         return unsupportedOperation(
           dependencies,
           operationId,
@@ -23067,7 +23070,7 @@ async function dispatchMutation(
         commit: (store) => {
           const durableCurrent = store.getQueueItem(payload.value.queueItemId);
           const durableRun = store.getRun(durableCurrent.runId).descriptor;
-          if (durableRun.source !== "user" || durableRun.parentRunId !== undefined) {
+          if (durableRun.source !== "user" || durableRun.parentRunId !== undefined && durableCurrent.error?.code !== "WORKDIR_MISSING") {
             throw new StoreError("Only user-created queued input can be edited.");
           }
           if (payload.value.recoverFailedInput && (!attachmentEditGeneration
@@ -23084,9 +23087,13 @@ async function dispatchMutation(
           })), attachmentEditGeneration, true);
           if (payload.value.recoverFailedInput) {
             const traceId = `operation:${operationId}:failed-input-replacement`;
+            if (durableCurrent.error?.code === "WORKDIR_MISSING") host.manualRetryPrompt(durableRun, durableCurrent);
             store.discardFailedQueueInput({ queueItemId: durableCurrent.id, connectionId: connection.id, traceId, lockToken: payload.value.lockToken });
             const replacement = host.commitQueuedInput(store, { operationId, sessionId: durableCurrent.sessionId,
               prompt: canonical, parentRunId: durableRun.id, overrides: durableCurrent.executionOverrides });
+            if (durableCurrent.error?.code === "WORKDIR_MISSING") {
+              store.reorderPendingQueueItem({ queueItemId: replacement.queueItemId, placement: { pendingPosition: 0 }, traceId });
+            }
             return { accepted: true, resultCase: "queueItem", entityId: replacement.queueItemId } satisfies OperationOutcome;
           }
           const selectedRun = mutation.preconditions.find(condition => condition.entity?.kind === contract.EntityKind.RUN)?.entity?.id;

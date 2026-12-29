@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
@@ -125,7 +125,7 @@ import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
 import { sharedTaskQueueItem } from "./task-sharing-projection.js";
-import { toProtoEvent, toProtoInteraction } from "./proto-mapper.js";
+import { toProtoEvent, toProtoInteraction, toProtoQueueItem } from "./proto-mapper.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, projectNativeHistory } from "./native-history.js";
 import {
   materializedNativeStateObservation,
@@ -3096,6 +3096,56 @@ describe("SessionHost", () => {
     }, [{ start: 99, end: 99, replacementText: "!" }])).toThrow(expect.objectContaining({
       publicError: expect.objectContaining({ code: "INPUT_QUEUE_EDIT_RECEIPT_INVALID" })
     }));
+  });
+
+  it("keeps a missing work directory's original input first until a confirmed retry after the directory returns", async () => {
+    const adapter = new SessionReferenceCaptureFakeAdapter();
+    const { host, store, directory, connection } = await createFixture(adapter);
+    const root = join(directory, "workdir"), away = join(directory, "moved");
+    mkdirSync(root);
+    await host.registerTarget({ id: "original-workdir", workspaceRoot: root, displayName: "Original", backendId: adapter.id,
+      managed: false, trusted: true });
+    const sessionId = (await host.createSession({ operationId: "create-original-workdir", connection,
+      targetId: "original-workdir", title: "Work", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause" });
+    const queue = (text: string) => host.enqueueInput({ operationId: "workdir-" + text, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = queue("first"), later = queue("later");
+    renameSync(root, away);
+    store.setQueuePaused({ sessionId, paused: false, traceId: "resume" });
+    host.requestQueueDrain(sessionId);
+    const read = () => store.getQueueItem(first.queueItemId);
+    await eventually(() => read().state !== "accepted");
+    const failed = read();
+    expect(failed).toMatchObject({ state: "failed", error: { code: "WORKDIR_MISSING", retryable: true, stateMayHaveChanged: false } });
+    expect(failed.dispatchedAt).toBeUndefined();
+    expect(failed.backendInstanceGeneration).toBeUndefined();
+    expect(host.canRetryFailedQueueInput(failed)).toBe(true);
+    expect(host.canRecoverFailedQueueInput(failed)).toBe(true);
+    const task = store.getSession(sessionId).descriptor;
+    const wire = toProtoQueueItem(failed, { backendId: task.backendId, targetId: task.targetId, source: "user",
+      generation: task.binding.generation, retryBeforeDispatch: host.canRetryFailedQueueInput(failed),
+      recoverableFailedInput: host.canRecoverFailedQueueInput(failed) });
+    expect(wire).toMatchObject({ queueItemId: first.queueItemId, state: contract.QueueItemState.FAILED, retryBeforeDispatch: true,
+      dispatchOutcome: contract.QueueInputDispatchOutcome.NOT_DISPATCHED, recoverableFailedInput: true, error: { code: "WORKDIR_MISSING" } });
+    expect(wire.error).not.toHaveProperty("workspaceKey");
+    expect(wire.error?.message).not.toContain(root);
+    const run = store.getRun(first.runId).descriptor;
+    expect(() => host.manualRetryPrompt(run, failed)).toThrow(/directory/iu);
+    expect(store.findRunByParentId(first.runId)).toBeUndefined();
+    expect(store.getQueueItem(later.queueItemId).state).toBe("accepted");
+    expect(adapter.inputs).toEqual([]);
+    renameSync(away, root);
+    host.requestQueueDrain(sessionId);
+    await nextTurn();
+    expect(store.getQueueItem(later.queueItemId).state).toBe("accepted");
+    const retry = host.enqueueInput({ operationId: "retry-original-workdir", connection, sessionId,
+      prompt: host.manualRetryPrompt(run, failed), parentRunId: first.runId });
+    await eventually(() => adapter.inputs.length > 0);
+    expect(adapter.inputs[0]?.text).toBe("first");
+    expect(store.findRunByParentId(run.id)?.descriptor.id).toBe(retry.value.runId);
+    expect(host.canRetryFailedQueueInput(read())).toBe(false);
+    expect(() => host.manualRetryPrompt(run, failed)).toThrow();
   });
 
   it("fails a queued historical task reference before dispatch after source rebinding", async () => {

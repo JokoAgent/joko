@@ -30,7 +30,8 @@ import { copyableWorkerStatus, publishTaskCopyGoal, type CopiedWorker, type Task
 import type { McpAppMessageGuard } from "./mcp-apps/message.js";
 import type { McpAppModelContext } from "./mcp-apps/host.js";
 import { createHash, randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
@@ -4915,18 +4916,38 @@ export class SessionHost {
     return execution;
   }
 
+  #ownerQueueDirectory(item: QueueItemRecord, stored: StoredSession) {
+    const task = stored.descriptor;
+    if (item.disposition !== "prompt" || task.worktree?.checkoutPending || task.worktree && task.worktree.state !== "active"
+      || task.worktree?.remote || item.backendInstanceGeneration !== undefined || item.dispatchedAt !== undefined
+      || item.body.pairedCodexReconnect || !this.isOrdinaryLocalSession(stored) || !this.isOwnerRunInput(item)
+      || !this.isOwnerInboxToolTask(stored) || this.#store.findObjective(task.id) || this.#providerGroupApplies(item)
+      || this.#store.findSetting("session", task.id, `mcp_app_queue:${item.id}`)
+      || this.#store.findSetting("session", task.id, `extension_card_queue:${item.id}`)) return;
+    const backend = this.#store.getBackend(task.backendId).descriptor;
+    if (backend.adapterKind === "hosted" || backend.capabilities.get("model.remote_execution")?.supported) return;
+    const root = this.targetForSession(stored).workspaceRoot;
+    if (!isAbsolute(root)) return;
+    return { root, key: operationBodyHash({ root, sessionId: task.id, createdAt: task.createdAt,
+      backendId: task.backendId, targetId: task.targetId, generation: task.binding.generation, queueItemId: item.id }) };
+  }
+
   canRetryFailedQueueInput(item: QueueItemRecord): boolean {
     if (item.state !== "failed" || item.disposition !== "prompt" || item.backendAcceptedAt !== undefined
       || item.error?.retryable !== true || item.error.stateMayHaveChanged !== false) return false;
 
     const run = this.#store.findRun(item.runId)?.descriptor;
-    if (run?.sessionId !== item.sessionId || run.source !== "user" || run.parentRunId !== undefined
+    const missing = item.error.code === "WORKDIR_MISSING";
+    if (run?.sessionId !== item.sessionId || run.source !== "user" || run.parentRunId !== undefined && !missing
       || run.state !== "failed" || run.error?.retryable !== true || run.error.stateMayHaveChanged !== false
       || !this.isOwnerRunInput(item)) return false;
 
     if (this.#store.findRunByParentId(run.id) !== undefined) return false;
 
     const stored = this.#store.getSession(item.sessionId);
+    if (missing) return run.error.code === "WORKDIR_MISSING" && item.error.workspaceKey !== undefined
+      && this.#ownerQueueDirectory(item, stored)?.key === item.error.workspaceKey
+      && this.#store.findMissingWorkspaceHead(item.sessionId)?.id === item.id;
     const session = stored.descriptor;
     const target = this.#store.getTarget(session.targetId).descriptor;
     const remote = session.remoteWorkspace;
@@ -4944,6 +4965,7 @@ export class SessionHost {
   }
 
   canRecoverFailedQueueInput(item: QueueItemRecord): boolean {
+    if (item.error?.code === "WORKDIR_MISSING") return this.canRetryFailedQueueInput(item);
     if (item.state !== "failed" || item.disposition !== "prompt" || item.backendAcceptedAt !== undefined
       || item.error?.stateMayHaveChanged !== false || !this.isOwnerRunInput(item)
       || (item.dispatchedAt !== undefined || item.backendInstanceGeneration !== undefined) && !this.canRetryFailedQueueInput(item)) return false;
@@ -4961,6 +4983,22 @@ export class SessionHost {
 
   manualRetryPrompt(run: RunDescriptor, source: QueueItemRecord): PromptInput {
     const stored = this.#store.getSession(run.sessionId);
+    if (source.error?.code === "WORKDIR_MISSING") {
+      const current = this.#store.getQueueItem(source.id);
+      if (current.runId !== run.id || current.revision !== source.revision || !this.canRetryFailedQueueInput(current)) {
+        throw new StoreError("The original queued input or its working directory changed.");
+      }
+      let restored = false;
+      try {
+        restored = statSync(this.targetForSession(stored).workspaceRoot).isDirectory();
+      } catch {
+        // A missing or unreadable local path is private to the executing computer.
+      }
+      if (!restored) {
+        throw new StoreError("Restore the original working directory before retrying this input.");
+      }
+      return current.body;
+    }
     if (isAcpMediaFailure(run.error?.code)) {
       this.#assertAcpContinuationSource(stored, run, source);
       return { text: CONTINUE_WITHOUT_MEDIA, images: [], files: [], mentions: [], disposition: "prompt" };
@@ -5063,7 +5101,7 @@ export class SessionHost {
       if (session.descriptor.backendId !== backendId) continue;
       for (const item of listAllQueueItems(this.#store, { sessionId: session.descriptor.id, states: ["accepted"] })) {
         if (this.effectiveQueueProviderId(item, session) !== normalizedProviderId) continue;
-        this.failQueueItemForAuthentication(item, providerAuthenticationRequiredFailure());
+        this.failBeforeQueueDispatch(item, providerAuthenticationRequiredFailure());
       }
     }
     return { backendId, providerId: normalizedProviderId, retirementToken };
@@ -5480,7 +5518,12 @@ export class SessionHost {
       && group.ownsRoute(input.sessionId, this.getSessionRuntimeControl(input.sessionId).effective)) {
       group.commitBoundRotation(input.sessionId);
     }
-    if (consumedQueueRetryId !== undefined) store.recordQueueRetryAdmission(consumedQueueRetryId, runId, `operation:${input.operationId}:source-retry`);
+    if (consumedQueueRetryId !== undefined) {
+      if (retrySource?.error?.code === "WORKDIR_MISSING") {
+        store.reorderPendingQueueItem({ queueItemId, placement: { pendingPosition: 0 }, traceId: `operation:${input.operationId}:retry-head` });
+      }
+      store.recordQueueRetryAdmission(consumedQueueRetryId, runId, `operation:${input.operationId}:source-retry`);
+    }
     const result = { sessionId: input.sessionId, runId, attemptId, queueItemId };
     if ((input.source ?? "user") === "user") {
       store.deleteSetting("service", input.sessionId, PROVISIONAL_SESSION_KEY);
@@ -18294,8 +18337,9 @@ export class SessionHost {
     if (failure !== undefined) throw new JokoError(failure);
   }
 
-  private failQueueItemForAuthentication(item: QueueItemRecord, failure: PublicError): void {
+  private failBeforeQueueDispatch(item: QueueItemRecord, failure: PublicError, workspaceKey?: string): void {
     let failedRunId: string | undefined;
+    const prefix = workspaceKey ? "workdir" : "provider-auth";
     this.#store.transaction((store) => {
       const current = store.getQueueItem(item.id);
       if (current.state !== "accepted") return;
@@ -18303,8 +18347,8 @@ export class SessionHost {
         queueItemId: current.id,
         state: "failed",
         attemptId: current.attemptId,
-        error: failure,
-        traceId: `provider-auth:${current.id}:failed`
+        error: workspaceKey ? Object.assign({ workspaceKey }, failure) : failure,
+        traceId: `${prefix}:${current.id}:failed`
       });
       const run = store.getRun(current.runId);
       if (run.descriptor.state === "queued") {
@@ -18313,7 +18357,7 @@ export class SessionHost {
           state: "failed",
           activeAttemptId: current.attemptId,
           error: failure,
-          traceId: `provider-auth:${current.runId}:failed`,
+          traceId: `${prefix}:${current.runId}:failed`,
           operationId: current.operationId
         });
       }
@@ -18333,7 +18377,7 @@ export class SessionHost {
     for (const item of listAllQueueItems(this.#store, { sessionId, states: ["accepted"] })) {
       if (this.#providerGroupApplies(item)) continue;
       const failure = this.queueProviderAuthenticationFailure(item, stored);
-      if (failure !== undefined) this.failQueueItemForAuthentication(item, failure);
+      if (failure !== undefined) this.failBeforeQueueDispatch(item, failure);
     }
   }
 
@@ -19983,6 +20027,8 @@ export class SessionHost {
   private nextQueueItemForDispatch(sessionId: string): QueueItemRecord | undefined {
     const control = this.#store.getQueueControl(sessionId);
     if (control.paused && (control.pausedByConnectionId === undefined || control.resumeOnUserInput)) return undefined;
+    const blocked = this.#store.findMissingWorkspaceHead(sessionId);
+    if (blocked && this.canRetryFailedQueueInput(blocked)) return;
     return this.#store.findAcceptedNativeSteer(sessionId, control.paused)
       ?? (control.paused ? undefined : this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0]);
   }
@@ -20268,7 +20314,7 @@ export class SessionHost {
           this.#store.getSession(sessionId)
         );
         if (initialAuthenticationFailure !== undefined) {
-          this.failQueueItemForAuthentication(pending, initialAuthenticationFailure);
+          this.failBeforeQueueDispatch(pending, initialAuthenticationFailure);
           continue;
         }
         const accountSession = this.#store.getSession(sessionId), accountAdapter = this.#adapters.get(accountSession.descriptor.backendId);
@@ -20293,6 +20339,19 @@ export class SessionHost {
           generation: rebuiltGeneration
         });
         if (this.restoringTurnOverrides(sessionId)) return;
+        const directory = this.#ownerQueueDirectory(pending, this.#store.getSession(sessionId));
+        if (directory && this.#idleQueueHead(sessionId, pending.id)) {
+          const missing = await stat(directory.root).then(info => !info.isDirectory(),
+            (error: NodeJS.ErrnoException) => error.code === "ENOENT" || error.code === "ENOTDIR");
+          if (!this.#idleQueueHead(sessionId, pending.id) || this.#store.getQueueItem(pending.id).revision !== pending.revision
+            || this.#ownerQueueDirectory(pending, this.#store.getSession(sessionId))?.key !== directory.key) continue;
+          if (missing) {
+            this.failBeforeQueueDispatch(pending, { code: "WORKDIR_MISSING", message: "The task's working directory is missing.",
+              phase: "dispatch", retryable: true, stateMayHaveChanged: false,
+              recovery: "Restore the working directory, then retry the original input." }, directory.key);
+            return;
+          }
+        }
         const compactionDecision = await this.compactionDispatchDecision(sessionId);
         if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
         if (compactionDecision.kind === "blocked") return;
@@ -20378,7 +20437,7 @@ export class SessionHost {
         if (this.interactionBlocksDispatch(claimSession)) return;
         const authenticationFailure = this.queueProviderAuthenticationFailure(pending, claimSession);
         if (authenticationFailure !== undefined) {
-          this.failQueueItemForAuthentication(pending, authenticationFailure);
+          this.failBeforeQueueDispatch(pending, authenticationFailure);
           continue;
         }
         const claimBackend = this.#store.getBackend(claimSession.descriptor.backendId).descriptor;
