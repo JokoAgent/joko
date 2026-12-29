@@ -1728,7 +1728,7 @@ it("opens the actual Context collaboration form, creates a waiting worker, and k
   expect(contextSheet.visible).toBe(true); await act(async () => contextSheet.onCollaboration!());
   const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(value => value.getAttribute("aria-label") === "Enable collaboration");
   expect(button).toBeDefined(); await act(async () => button!.click());
-  expect(activeCollaborationApi.enable).toHaveBeenCalledWith({ role: "developer", targetId: "target", initialTask: "", permissionMode: PermissionMode.ASK }, expect.any(AbortSignal));
+  expect(activeCollaborationApi.enable).toHaveBeenCalledWith({ role: "developer", targetId: "target", initialTask: "", permissionMode: PermissionMode.ASK, followDefault: true }, expect.any(AbortSignal));
   expect(drafts.readSync(identity)?.text).toBe("/an arguments"); expect(send).not.toHaveBeenCalled();
 });
 
