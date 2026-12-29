@@ -7907,6 +7907,8 @@ const en = {
   ,"settings.agentResource.presetHints.background": "Use the lowest priority and a strict concurrency limit for a quieter, more responsive machine."
   ,"settings.agentResource.presetHints.custom": "Custom combination. Adjust the fields below directly."
   ,"settings.agentResource.maxConcurrent": "Concurrent Command Limit"
+  ,"settings.agentResource.delegationDepth": "Maximum delegation depth"
+  ,"settings.agentResource.delegationDepthHint": "Limit how many levels of new tasks an agent can delegate. The default is 4. Set 0 for no depth limit or choose 1 to 16."
   ,"settings.agentResource.maxConcurrentHint": "Maximum local commands that may run at once; extra commands wait. 0 means unlimited."
   ,"settings.agentResource.priority": "Process Priority"
   ,"settings.agentResource.priorityHint": "Lower priority lets foreground apps use CPU first. Raising it applies to newly started processes."
@@ -13424,6 +13426,8 @@ const zhBase: Record<MessageKey, string> = {
   "settings.agentResource.presetHints.custom": "当前为自定义组合，可直接调节下方各项。",
   "settings.agentResource.maxConcurrent": "并发命令上限",
   "settings.agentResource.maxConcurrentHint": "本机命令同时运行的最大数量，超出后排队；0 表示不限制。",
+  "settings.agentResource.delegationDepth": "最大委派深度",
+  "settings.agentResource.delegationDepthHint": "限制任务逐层委派新任务的层数，默认 4 层。可设为 1 到 16 层，0 表示不限制层数。",
   "settings.agentResource.priority": "进程优先级",
   "settings.agentResource.priorityHint": "降低后前台应用可优先使用 CPU；调高后对新启动的进程生效。",
   "settings.agentResource.priorityOptions.normal": "正常",

@@ -350,13 +350,14 @@ it("merges portable settings at admission, preserves explicit defaults, and reco
   const actor = await node.pair("Migration owner");
   await change(actor, { case: "updateAgentResourceSettings", value: { patch: { processPriority: ManagedProcessPriority.NORMAL } } });
   const group: Payload = { case: "applySetupSettingsGroup", value: { group: {
-    case: "agentResource", value: { processPriority: ManagedProcessPriority.LOW, maxConcurrentCommands: 4, capToolchainThreads: false }
+    case: "agentResource", value: { processPriority: ManagedProcessPriority.LOW, maxConcurrentCommands: 4,
+      maxDelegationDepth: 0, capToolchainThreads: false }
   } } };
   const id = randomUUID();
   await expect(node.anonymous.operation.submitOperation({ operationId: id, connectionId: actor.connectionId,
     mutation: create(OperationMutationSchema, { payload: group }) })).rejects.toMatchObject({ code: Code.Unauthenticated });
   const first = await change(actor, group, id);
-  expect(first).toMatchObject({ state: OperationState.SUCCEEDED, result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 2, retainedFields: 1 } } } });
+  expect(first).toMatchObject({ state: OperationState.SUCCEEDED, result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 3, retainedFields: 1 } } } });
   const settings = () => actor.clients.settings.getSettings({}).then(response => response.settings!);
   await expect(node.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
   const portable = await actor.clients.settings.getSetupSettingsOverrides({});
@@ -365,13 +366,17 @@ it("merges portable settings at admission, preserves explicit defaults, and reco
   expect((await settings()).setupOverrides?.builtinTools?.entries.filter(row => row.productDefaultEnabled === true).map(row => row.tool))
     .toEqual([SetupBuiltinTool.DOCUMENTS, SetupBuiltinTool.SSH, SetupBuiltinTool.COLLABORATION]);
   expect(portable).not.toHaveProperty("settings");
-  expect((await settings()).setupOverrides?.agentResource).toMatchObject({ maxConcurrentCommands: 4, processPriority: ManagedProcessPriority.NORMAL, capToolchainThreads: false });
+  expect((await settings()).setupOverrides?.agentResource).toMatchObject({ maxConcurrentCommands: 4, maxDelegationDepth: 0,
+    processPriority: ManagedProcessPriority.NORMAL, capToolchainThreads: false });
   await change(actor, { case: "updateAgentResourceSettings", value: { patch: { maxConcurrentCommands: 7 } } });
   expect((await change(actor, group, id)).result).toEqual(first.result);
   expect((await actor.clients.operation.getOperation({ operationId: id })).operation?.result).toEqual(first.result);
   expect((await settings()).agentResource?.maxConcurrentCommands).toBe(7);
+  expect((await settings()).agentResource?.maxDelegationDepth).toBe(0);
   await change(actor, { case: "updateAgentResourceSettings", value: { patch: { resetAll: true } } });
   expect((await settings()).setupOverrides?.agentResource?.processPriority).toBeUndefined();
+  expect((await settings()).setupOverrides?.agentResource?.maxDelegationDepth).toBeUndefined();
+  expect((await settings()).agentResource?.maxDelegationDepth).toBe(4);
   expect((await settings()).agentResource?.customized).toBe(false);
 }, 90_000);
 
@@ -1256,7 +1261,7 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
   const owner = await source.pair("Original settings owner"), receiver = await destination.pair("Receiving settings owner");
   await change(owner, { case: "updateAgentResourceSettings", value: { patch: {
-    maxConcurrentCommands: 4, capToolchainThreads: true, processPriority: ManagedProcessPriority.LOW
+    maxConcurrentCommands: 4, maxDelegationDepth: 0, capToolchainThreads: true, processPriority: ManagedProcessPriority.LOW
   } } });
   await change(owner, { case: "updateGitSafetySettings", value: { patch: { mode: GitSafetyMode.OFF } } });
   await change(owner, { case: "updateMemorySettings", value: { patch: { makerEnabled: false, backendId: "pi", backendEnabled: false } } });
@@ -1312,14 +1317,16 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true }).click();
   await page.locator(".connection-card").waitFor({ state: "hidden" });
   if (new URL(page.url()).hash !== "#/settings/general") await page.goto(`${destination.baseUrl}/#/settings/general`);
-  for (const [title, counts] of [["Agent Resource Usage", "1 copied · 1 kept"], ["Memory", "1 copied · 1 kept"],
+  for (const [title, counts] of [["Agent Resource Usage", "2 copied · 1 kept"], ["Memory", "1 copied · 1 kept"],
     ["Automatically fall back task models", "0 copied · 1 kept"], ["Silently drop protocol-encrypted content and retry", "1 copied · 0 kept"],
     ["Auxiliary text models", "1 copied · 0 kept"]]) {
     await section.locator(".setting-row").filter({ hasText: title }).getByRole("button", { name: "Check original receipt" }).click();
     await section.getByText(`${title} · ${counts} locally during apply`, { exact: true }).waitFor();
   }
   const applied = (await receiver.clients.settings.getSettings({})).settings!;
-  expect(applied.setupOverrides?.agentResource).toMatchObject({ maxConcurrentCommands: 9, capToolchainThreads: true, processPriority: ManagedProcessPriority.LOWEST });
+  expect(applied.setupOverrides?.agentResource).toMatchObject({ maxConcurrentCommands: 9, maxDelegationDepth: 0,
+    capToolchainThreads: true, processPriority: ManagedProcessPriority.LOWEST });
+  expect(applied.agentResource?.maxDelegationDepth).toBe(0);
   expect(applied.setupOverrides?.gitSafety?.mode).toBeUndefined();
   expect(applied.setupOverrides).toMatchObject({ memory: { makerEnabled: true, pi: { enabled: false } },
     sessionRuntimeFallback: { enabled: true }, silentEncryptedRetry: { enabled: false } });

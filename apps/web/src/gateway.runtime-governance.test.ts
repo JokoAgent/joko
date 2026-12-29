@@ -65,6 +65,7 @@ describe("runtime governance gateway", () => {
       settings: {
         auxiliaryText: { revision: { value: 0n }, runtimeRevision: "fixture:0" }, agentResource: {
           maxConcurrentCommands: 4,
+          maxDelegationDepth: 16,
           processPriority: ManagedProcessPriority.LOW,
           capToolchainThreads: true,
           customized: true,
@@ -92,6 +93,7 @@ describe("runtime governance gateway", () => {
 
     expect(snapshot.settings.agentResource).toEqual({
       maxConcurrentCommands: 4,
+      maxDelegationDepth: 16,
       processPriority: "low",
       capToolchainThreads: true,
       customized: true,
@@ -126,6 +128,7 @@ describe("runtime governance gateway", () => {
 
     await gateway.updateAgentResourceSettings({
       maxConcurrentCommands: 2,
+      maxDelegationDepth: 0,
       processPriority: "lowest",
       capToolchainThreads: true
     });
@@ -147,6 +150,7 @@ describe("runtime governance gateway", () => {
         case: "updateAgentResourceSettings",
         value: expect.objectContaining({ patch: expect.objectContaining({
           maxConcurrentCommands: 2,
+          maxDelegationDepth: 0,
           processPriority: ManagedProcessPriority.LOWEST,
           capToolchainThreads: true,
           resetAll: false

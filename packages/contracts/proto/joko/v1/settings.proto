@@ -933,6 +933,8 @@ message AgentResourceSettings {
   bool cap_toolchain_threads = 3;
   bool customized = 4;
   EntityVersion version = 5;
+  // Sampled when a task delegates creation. Zero disables only the depth limit.
+  uint32 max_delegation_depth = 6;
 }
 
 // Machine-global managed-worker capacity policy. Limits are sampled by new
@@ -2272,6 +2274,7 @@ message AgentResourceSettingsPatch {
   optional ManagedProcessPriority process_priority = 2;
   optional bool cap_toolchain_threads = 3;
   bool reset_all = 4;
+  optional uint32 max_delegation_depth = 5;
 }
 
 message CollaborationSettingsPatch {

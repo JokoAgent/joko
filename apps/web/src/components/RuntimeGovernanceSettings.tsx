@@ -209,6 +209,15 @@ function AgentResourceSettings({ controller, settings, commitWithRollback, runAc
           }}
         />
       </label>
+      <BoundedNumberSetting
+        title={t("settings.agentResource.delegationDepth")}
+        body={t("settings.agentResource.delegationDepthHint")}
+        value={settings.maxDelegationDepth}
+        minimum={0}
+        maximum={16}
+        onCommit={(maxDelegationDepth, rollback) => commitWithRollback("agent-resource-delegation-depth",
+          () => controller.updateAgentResourceSettings({ maxDelegationDepth }), rollback)}
+      />
       <div className="setting-row">
         <SettingCopy title={t("settings.agentResource.priority")} body={t("settings.agentResource.priorityHint")} />
         <div className="segmented" role="radiogroup" aria-label={t("settings.agentResource.priority")}>

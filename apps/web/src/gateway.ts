@@ -14562,6 +14562,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(values?.maxConcurrentCommands !== undefined
             ? { maxConcurrentCommands: values.maxConcurrentCommands }
             : {}),
+          ...(values?.maxDelegationDepth !== undefined ? { maxDelegationDepth: values.maxDelegationDepth } : {}),
           ...(values?.processPriority !== undefined
             ? { processPriority: protoManagedProcessPriority(values.processPriority) }
             : {}),
@@ -24063,6 +24064,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
     })),
     agentResource: {
       maxConcurrentCommands: settings.agentResource.maxConcurrentCommands,
+      maxDelegationDepth: settings.agentResource.maxDelegationDepth,
       processPriority: managedProcessPriorityView(settings.agentResource.processPriority),
       capToolchainThreads: settings.agentResource.capToolchainThreads,
       customized: settings.agentResource.customized,

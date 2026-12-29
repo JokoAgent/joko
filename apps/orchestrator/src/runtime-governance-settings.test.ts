@@ -53,11 +53,17 @@ describe("RuntimeGovernanceSettingsRepository", () => {
       expect(repository.agentResourceSnapshot().overrides).toEqual({});
       repository.updateAgentResource({ maxConcurrentCommands: 8 });
       expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8 });
+      expect(repository.agentResource().maxDelegationDepth).toBe(4);
+      repository.updateAgentResource({ maxDelegationDepth: 0 });
       repository.updateAgentResource({ capToolchainThreads: false });
       store.close(); store = new OperationalStore(path);
       repository = new RuntimeGovernanceSettingsRepository({ store });
-      expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8, capToolchainThreads: false });
+      expect(repository.agentResourceSnapshot().overrides).toEqual({ maxConcurrentCommands: 8, maxDelegationDepth: 0, capToolchainThreads: false });
+      const saved = repository.agentResourceSnapshot();
+      expect(() => repository.updateAgentResource({ maxDelegationDepth: 17 })).toThrow(/maxDelegationDepth/u);
+      expect(repository.agentResourceSnapshot()).toEqual(saved);
       expect(repository.resetAgentResource().overrides).toEqual({});
+      expect(repository.agentResource().maxDelegationDepth).toBe(4);
     } finally { store.close(); }
   });
   it("uses existing-git by default and fences every explicit mode and reset by revision", () => {

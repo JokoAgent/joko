@@ -5,7 +5,7 @@ import { z } from "zod";
 import { PiSettingsPatchSchema, TASK_SETTINGS_PAGES, buildTaskSettingsLink, type PiSettingsPatch } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
-import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
+import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_DELEGATION_DEPTH, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
   type ManagedProcessPriority } from "@joko/runtime-governance";
 import type { ConnectionRecord } from "@joko/store";
 import { DEFAULT_CLAUDE_COMPACTION_PCT, DEFAULT_COLLABORATION_LIMITS, DEFAULT_GOAL_SETTINGS,
@@ -50,6 +50,7 @@ const patches = {
   claudeCompaction: z.strictObject({ claudeCodeAutoCompactPct: z.int().min(50).max(95) }),
   piCompaction: z.strictObject({ piAutoCompactPct: z.int().min(PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MINIMUM).max(PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MAXIMUM) }),
   "agent-resources": z.strictObject({ maxConcurrentCommands: z.int().min(0).max(MAX_CONCURRENT_COMMANDS),
+    maxDelegationDepth: z.int().min(0).max(MAX_DELEGATION_DEPTH),
     processPriority: z.enum(["normal", "low", "lowest"]), capToolchainThreads: z.boolean() }).partial(),
   "goal-defaults": z.strictObject({ maximumTurns: z.int().positive().max(10_000).nullable(),
     tokenBudget: z.int().positive().nullable(), noProgressTurnLimit: z.int().positive().max(1_000).nullable() }).partial()
@@ -111,8 +112,9 @@ const entries = {
   piCompaction: { title: "Pi context compaction", zh: "Pi 上下文压缩",
     effect: "Update the default threshold for new and active Pi sessions. Per-model limits and automatic compaction switches stay unchanged.",
     zhEffect: "更新新建和运行中 Pi 会话的默认压缩阈值。单独设置的模型阈值和自动压缩开关保持不变。", defaults: undefined },
-  "agent-resources": { title: "Command and process resources", zh: "运行资源", effect: "Applies to new commands. Existing processes may retain their current priority.",
-    zhEffect: "新命令将使用该设置。已有进程可能保留当前优先级。", defaults: DEFAULT_AGENT_RESOURCE_SETTINGS },
+  "agent-resources": { title: "Command resources and delegation", zh: "运行资源与任务委派",
+    effect: "Applies to new commands and delegations. A depth of 0 removes the depth limit. Existing processes may retain their priority.",
+    zhEffect: "适用于新命令和新委派的任务。深度设为 0 时不限制层数。已有进程可能保留当前优先级。", defaults: DEFAULT_AGENT_RESOURCE_SETTINGS },
   "goal-defaults": { title: "Goal limits", zh: "目标限制", effect: "Applies to new goals. A null value removes the corresponding limit.",
     zhEffect: "新目标将使用该设置。空值会移除对应限制。", defaults: DEFAULT_GOAL_SETTINGS }
 };

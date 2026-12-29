@@ -1,4 +1,5 @@
 export const MAX_CONCURRENT_COMMANDS = 64;
+export const MAX_DELEGATION_DEPTH = 16;
 export const MAX_WORKERS = 20;
 export const MAX_WORKER_IDLE_RELEASE_MINUTES = 120;
 
@@ -9,6 +10,7 @@ export type DefaultWorkerPermissionMode = (typeof DEFAULT_WORKER_PERMISSION_MODE
 
 export interface AgentResourceSettings {
   readonly maxConcurrentCommands: number;
+  readonly maxDelegationDepth: number;
   readonly processPriority: ManagedProcessPriority;
   readonly capToolchainThreads: boolean;
 }
@@ -22,6 +24,7 @@ export interface CollaborationSettings {
 
 export const DEFAULT_AGENT_RESOURCE_SETTINGS: AgentResourceSettings = Object.freeze({
   maxConcurrentCommands: 0,
+  maxDelegationDepth: 4,
   processPriority: "normal",
   capToolchainThreads: false
 });
@@ -44,7 +47,7 @@ export class RuntimeGovernanceSettingsError extends Error {
 
 export function validateAgentResourceSettings(value: AgentResourceSettings): AgentResourceSettings {
   if (!isRecord(value)) throw new RuntimeGovernanceSettingsError("agentResource", "Agent resource settings are required.");
-  requireExactKeys(value, ["maxConcurrentCommands", "processPriority", "capToolchainThreads"], "agentResource");
+  requireExactKeys(value, Object.keys(DEFAULT_AGENT_RESOURCE_SETTINGS), "agentResource");
   return {
     maxConcurrentCommands: requiredInteger(
       value.maxConcurrentCommands,
@@ -52,6 +55,7 @@ export function validateAgentResourceSettings(value: AgentResourceSettings): Age
       0,
       MAX_CONCURRENT_COMMANDS
     ),
+    maxDelegationDepth: requiredInteger(value.maxDelegationDepth, "maxDelegationDepth", 0, MAX_DELEGATION_DEPTH),
     processPriority: requiredProcessPriority(value.processPriority),
     capToolchainThreads: requiredBoolean(value.capToolchainThreads, "capToolchainThreads")
   };
@@ -77,11 +81,11 @@ export function validateCollaborationSettings(value: CollaborationSettings): Col
 export function agentResourcePreset(
   preset: AgentResourcePreset,
   availableParallelism: number
-): AgentResourceSettings {
+): Omit<AgentResourceSettings, "maxDelegationDepth"> {
   const cores = Math.max(1, Math.floor(Number.isFinite(availableParallelism) ? availableParallelism : 1));
   switch (preset) {
     case "full":
-      return { ...DEFAULT_AGENT_RESOURCE_SETTINGS };
+      return { maxConcurrentCommands: 0, processPriority: "normal", capToolchainThreads: false };
     case "balanced":
       return {
         maxConcurrentCommands: Math.min(MAX_CONCURRENT_COMMANDS, Math.max(2, Math.ceil(cores / 2))),

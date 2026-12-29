@@ -461,14 +461,14 @@ it("keeps local model access fields and the entire local price table while previ
 
 it("binds a one-use settings preview to the original source values and keeps explicit local defaults", async () => {
   const source = create(SetupSettingsOverridesSchema, { agentResource: { maxConcurrentCommands: 4, capToolchainThreads: false,
-    processPriority: ManagedProcessPriority.LOW }, gitSafety: {}, collaboration: {} });
+    maxDelegationDepth: 0, processPriority: ManagedProcessPriority.LOW }, gitSafety: {}, collaboration: {} });
   const destination = create(SetupSettingsOverridesSchema, { agentResource: { capToolchainThreads: false,
-    processPriority: ManagedProcessPriority.NORMAL }, gitSafety: {}, collaboration: {} });
+    maxDelegationDepth: 4, processPriority: ManagedProcessPriority.NORMAL }, gitSafety: {}, collaboration: {} });
   const submit = vi.fn(async () => ({ state: "succeeded", appliedFields: 1, retainedFields: 0 } as const));
   const readSource = vi.fn(async () => source), assertCurrent = vi.fn(), progress = vi.fn(), signal = new AbortController().signal;
   const preview = () => createSetupMigrationPlan({ sourceOwner: "paired-source", source, destination, assertCurrent, readSource, submit });
   const plan = preview();
-  expect(plan.groups[0]?.fields.map(row => row.status)).toEqual(["ready", "same", "keep"]);
+  expect(plan.groups[0]?.fields.map(row => row.status)).toEqual(["ready", "keep", "same", "keep"]);
   await plan.apply(["agentResource"], signal, progress);
   expect(submit.mock.calls).toHaveLength(1);
   expect(progress).toHaveBeenCalledWith("agentResource", { state: "succeeded", appliedFields: 1, retainedFields: 0 });

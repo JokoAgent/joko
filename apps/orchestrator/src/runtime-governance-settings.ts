@@ -270,6 +270,7 @@ function decodeAgentResource(value: unknown): AgentResourceSettings {
   if (!isRecord(value) || value["format"] !== 1) throw new Error("Stored agent resource settings are invalid.");
   return validateAgentResourceSettings({
     maxConcurrentCommands: value["maxConcurrentCommands"],
+    maxDelegationDepth: value["maxDelegationDepth"],
     processPriority: value["processPriority"],
     capToolchainThreads: value["capToolchainThreads"]
   } as AgentResourceSettings);

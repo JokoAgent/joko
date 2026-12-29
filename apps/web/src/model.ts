@@ -5484,6 +5484,7 @@ export interface SubagentModelSettingsView {
 
 export interface AgentResourceSettingsView {
   readonly maxConcurrentCommands: number;
+  readonly maxDelegationDepth: number;
   readonly processPriority: "normal" | "low" | "lowest";
   readonly capToolchainThreads: boolean;
   readonly customized: boolean;
@@ -8047,7 +8048,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   setCodexCompactionPreference(original: NonNullable<SettingsView["codexCompactionPreference"]>, enabled?: boolean): Promise<void>;
   setSharedGlobalSkills(enabled?: boolean): Promise<void>;
   updateAgentResourceSettings(patch: Partial<Pick<AgentResourceSettingsView,
-    "maxConcurrentCommands" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
+    "maxConcurrentCommands" | "maxDelegationDepth" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
   updateCollaborationSettings(patch: (Partial<Pick<CollaborationSettingsView,
     "workerSoftLimit" | "workerHardLimit" | "workerIdleReleaseMinutes">> & {
     readonly defaultWorkerPermissionMode?: PermissionMode | null;
@@ -8165,6 +8166,7 @@ export function emptySnapshot(): AppSnapshot {
       toolPolicies: [],
       agentResource: {
         maxConcurrentCommands: 0,
+        maxDelegationDepth: 4,
         processPriority: "normal",
         capToolchainThreads: false,
         customized: false,

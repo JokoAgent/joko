@@ -54,6 +54,7 @@ describe("RuntimeGovernanceSettings", () => {
         setupOverrides: create(SetupSettingsOverridesSchema, { goal: { maximumTurns: { value: 7n } } }),
         agentResource: {
           maxConcurrentCommands: 7,
+          maxDelegationDepth: 9,
           processPriority: "low" as const,
           capToolchainThreads: true,
           customized: true,
@@ -103,6 +104,14 @@ describe("RuntimeGovernanceSettings", () => {
     const commandLimit = inputFor(container, "Concurrent Command Limit");
     await changeAndBlur(commandLimit, "5");
     expect(updateAgentResourceSettings).toHaveBeenCalledWith({ maxConcurrentCommands: 5 });
+    const depth = inputFor(container, "Maximum delegation depth");
+    for (const value of ["", "-1", "3.5", "17", "9"]) {
+      await changeAndBlur(depth, value);
+      expect(depth.value).toBe("9");
+    }
+    expect(updateAgentResourceSettings).toHaveBeenCalledTimes(2);
+    await changeAndBlur(depth, "0");
+    expect(updateAgentResourceSettings).toHaveBeenLastCalledWith({ maxDelegationDepth: 0 });
 
     const softLimit = inputFor(container, "Worker Soft Limit");
     await changeAndBlur(softLimit, "4");
@@ -179,6 +188,7 @@ describe("RuntimeGovernanceSettings", () => {
         claudeCompactionPreference: { pct: 75, defaultPct: 90, customized: true },
         agentResource: {
           maxConcurrentCommands: 6,
+          maxDelegationDepth: 4,
           processPriority: "normal" as const,
           capToolchainThreads: false,
           customized: false,
@@ -210,6 +220,11 @@ describe("RuntimeGovernanceSettings", () => {
     await changeAndBlur(commandLimit, "12");
     await act(async () => Promise.all(pending.splice(0)));
     expect(commandLimit.value).toBe("6");
+    const depth = inputFor(container, "Maximum delegation depth");
+    await changeAndBlur(depth, "16");
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(updateAgentResourceSettings).toHaveBeenLastCalledWith({ maxDelegationDepth: 16 });
+    expect(depth.value).toBe("4");
 
     const softLimit = inputFor(container, "Worker Soft Limit");
     await changeAndBlur(softLimit, "5");
@@ -228,7 +243,7 @@ describe("RuntimeGovernanceSettings", () => {
     await changeAndBlur(pct, "82");
     await act(async () => Promise.all(pending.splice(0)));
     expect(pct.value).toBe("75");
-    expect(caught).toHaveLength(4);
+    expect(caught).toHaveLength(5);
   });
 });
 

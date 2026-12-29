@@ -487,6 +487,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
   if (!source || !local) throw new Error("Both nodes must support portable settings.");
   const agent = previewFields(source.agentResource, local.agentResource, create(AgentResourceSettingsPatchSchema), [
     { key: "maxConcurrentCommands", label: "settings.agentResource.maxConcurrent" },
+    { key: "maxDelegationDepth", label: "settings.agentResource.delegationDepth" },
     { key: "capToolchainThreads", label: "settings.agentResource.capThreads" },
     { key: "processPriority", label: "settings.agentResource.priority", display: value => {
       if (value === ManagedProcessPriority.NORMAL) return "settings.agentResource.priorityOptions.normal";

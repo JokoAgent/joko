@@ -10,8 +10,21 @@ import {
 } from "./settings.js";
 
 describe("runtime governance settings", () => {
+  it("limits delegation to four levels by default and accepts only explicit integers from zero through sixteen", () => {
+    expect(DEFAULT_AGENT_RESOURCE_SETTINGS.maxDelegationDepth).toBe(4);
+    for (const maxDelegationDepth of [0, 1, 16]) {
+      expect(validateAgentResourceSettings({ ...DEFAULT_AGENT_RESOURCE_SETTINGS, maxDelegationDepth }).maxDelegationDepth)
+        .toBe(maxDelegationDepth);
+    }
+    for (const maxDelegationDepth of [-1, 1.5, 17, NaN, Infinity, "7", undefined]) {
+      expect(() => validateAgentResourceSettings({ ...DEFAULT_AGENT_RESOURCE_SETTINGS, maxDelegationDepth } as never))
+        .toThrow(/maxDelegationDepth/u);
+    }
+  });
+
   it("rejects invalid writes instead of silently changing intent", () => {
     expect(() => validateAgentResourceSettings({
+      ...DEFAULT_AGENT_RESOURCE_SETTINGS,
       maxConcurrentCommands: -1,
       processPriority: "normal",
       capToolchainThreads: false
@@ -48,6 +61,7 @@ describe("runtime governance settings", () => {
       ...DEFAULT_COLLABORATION_SETTINGS, defaultWorkerPermissionMode: undefined
     } as never)).toThrow(/defaultWorkerPermissionMode/u);
     expect(() => validateAgentResourceSettings({
+      ...DEFAULT_AGENT_RESOURCE_SETTINGS,
       maxConcurrentCommands: 0,
       processPriority: "normal",
       capToolchainThreads: false,
@@ -56,7 +70,9 @@ describe("runtime governance settings", () => {
   });
 
   it("matches the three resource presets", () => {
-    expect(agentResourcePreset("full", 12)).toEqual(DEFAULT_AGENT_RESOURCE_SETTINGS);
+    expect(agentResourcePreset("full", 12)).toEqual({
+      maxConcurrentCommands: 0, processPriority: "normal", capToolchainThreads: false
+    });
     expect(agentResourcePreset("balanced", 12)).toEqual({
       maxConcurrentCommands: 6,
       processPriority: "low",

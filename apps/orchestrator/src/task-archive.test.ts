@@ -843,12 +843,20 @@ it("keeps settings bound to the original native owner, exact request, plan, appr
 it("writes Git and command policy through the runtime repository and applies a process priority only once per receipt", async () => {
   const f = await settingsFixture();
   const update = { section: "agent-resources", expectedRevision: String(f.governance.agentResourceSnapshot().revision),
-    patch: { processPriority: "low", capToolchainThreads: true } };
+    patch: { processPriority: "low", capToolchainThreads: true, maxDelegationDepth: 0 } };
   for (const replayed of [false, true]) expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({
     ok: true, data: { replayed, overrides: update.patch }
   });
   expect(f.applyPriority).toHaveBeenCalledExactlyOnceWith("low", expect.any(Function));
   expect(f.governance.agentResource()).toMatchObject(update.patch);
+  const section = "agent-resources", expectedRevision = String(f.governance.agentResourceSnapshot().revision);
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true, data: {
+    revision: expectedRevision, overrides: update.patch, value: { maxDelegationDepth: 0 }
+  } });
+  for (const maxDelegationDepth of [-1, 0.5, 17]) {
+    expect(await f.call("update_app_settings", { section, expectedRevision, patch: { maxDelegationDepth } }, f.owner(3)))
+      .toMatchObject({ ok: false });
+  }
   expect(await f.call("update_app_settings", { section: "git-safety", expectedRevision: String(f.governance.gitSafetySnapshot().revision),
     patch: { mode: "all-projects" } }, f.owner(2))).toMatchObject({ ok: true, data: { value: { mode: "all-projects" } } });
   expect(f.governance.gitSafety().mode).toBe("all-projects");

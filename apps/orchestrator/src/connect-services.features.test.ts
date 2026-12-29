@@ -6818,6 +6818,17 @@ describe("Connect typed feature boundaries", () => {
     expect(applyProcessPriorityToActive).toHaveBeenCalledWith("low");
     expect(invokeBackendAdapter).toHaveBeenCalledTimes(2);
 
+    const changeDepth = (operation: string, maxDelegationDepth: number, resetAll = false) => submit(operation, {
+      case: "updateAgentResourceSettings",
+      value: create(contract.UpdateAgentResourceSettingsMutationSchema, { patch: { maxDelegationDepth, resetAll } })
+    });
+    await changeDepth("operation-depth", 0);
+    expect(updateAgentResource).toHaveBeenLastCalledWith({ maxDelegationDepth: 0 });
+    await expect(changeDepth("operation-depth-reset-mixed", 0, true)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(changeDepth("operation-depth-too-large", 17)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(updateAgentResource).toHaveBeenCalledTimes(2);
+    expect(invokeBackendAdapter).toHaveBeenCalledTimes(2);
+
     await submit("operation-agent-resource-reset", {
       case: "updateAgentResourceSettings",
       value: create(contract.UpdateAgentResourceSettingsMutationSchema, {

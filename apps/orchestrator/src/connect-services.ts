@@ -102,6 +102,7 @@ import {
   DEFAULT_AGENT_RESOURCE_SETTINGS,
   DEFAULT_COLLABORATION_SETTINGS,
   DEFAULT_WORKER_PERMISSION_MODES,
+  MAX_DELEGATION_DEPTH,
   type DefaultWorkerPermissionMode,
   type ManagedProcessPriority
 } from "@joko/runtime-governance";
@@ -17718,8 +17719,9 @@ function setupSettingsOverrides(
       credentialTransferRevision: server.credentialTransferRevision === undefined ? undefined : { value: server.credentialTransferRevision }
     })) }) : undefined,
     agentResource: readGroup(() => {
-      const { maxConcurrentCommands, capToolchainThreads, processPriority } = (governance?.agentResource ?? repository.agentResourceSnapshot()).overrides;
-      return { maxConcurrentCommands, capToolchainThreads, processPriority: processPriority === undefined ? undefined : toProtoManagedProcessPriority(processPriority) };
+      const { maxConcurrentCommands, maxDelegationDepth, capToolchainThreads, processPriority } = (governance?.agentResource ?? repository.agentResourceSnapshot()).overrides;
+      return { maxConcurrentCommands, maxDelegationDepth, capToolchainThreads,
+        processPriority: processPriority === undefined ? undefined : toProtoManagedProcessPriority(processPriority) };
     }),
     collaboration: readGroup(() => {
       const { workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes, defaultWorkerPermissionMode } = (governance?.collaboration ?? repository.collaborationSnapshot()).overrides;
@@ -18029,6 +18031,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     agentResource: create(contract.AgentResourceSettingsSchema, {
       maxConcurrentCommands: agentResource?.value.maxConcurrentCommands
         ?? DEFAULT_AGENT_RESOURCE_SETTINGS.maxConcurrentCommands,
+      maxDelegationDepth: agentResource?.value.maxDelegationDepth ?? DEFAULT_AGENT_RESOURCE_SETTINGS.maxDelegationDepth,
       processPriority: toProtoManagedProcessPriority(
         agentResource?.value.processPriority ?? DEFAULT_AGENT_RESOURCE_SETTINGS.processPriority
       ),
@@ -18605,6 +18608,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "agentResource":
       return merge({
         maxConcurrentCommands: group.value.maxConcurrentCommands,
+        maxDelegationDepth: group.value.maxDelegationDepth,
         processPriority: group.value.processPriority === undefined ? undefined : nativeManagedProcessPriority(group.value.processPriority),
         capToolchainThreads: group.value.capToolchainThreads
       }, repository.agentResourceSnapshot().overrides, patch => repository.updateAgentResource(patch));
@@ -24385,6 +24389,7 @@ async function dispatchMutation(
       const patch = payload.value.patch;
       if (patch === undefined) throw invalidArgument("update_agent_resource_settings.patch is required");
       const hasFields = patch.maxConcurrentCommands !== undefined
+        || patch.maxDelegationDepth !== undefined
         || patch.processPriority !== undefined
         || patch.capToolchainThreads !== undefined;
       if (patch.resetAll === hasFields) {
@@ -24395,6 +24400,10 @@ async function dispatchMutation(
         || patch.maxConcurrentCommands < 0
         || patch.maxConcurrentCommands > 64
       )) throw invalidArgument("patch.max_concurrent_commands must be an integer from 0 through 64");
+      if (patch.maxDelegationDepth !== undefined && (!Number.isSafeInteger(patch.maxDelegationDepth)
+        || patch.maxDelegationDepth < 0 || patch.maxDelegationDepth > MAX_DELEGATION_DEPTH)) {
+        throw invalidArgument(`patch.max_delegation_depth must be an integer from 0 through ${MAX_DELEGATION_DEPTH}`);
+      }
       const priority = patch.processPriority === undefined
         ? undefined
         : nativeManagedProcessPriority(patch.processPriority);
@@ -24409,6 +24418,7 @@ async function dispatchMutation(
             ...(patch.maxConcurrentCommands === undefined
               ? {}
               : { maxConcurrentCommands: patch.maxConcurrentCommands }),
+            ...(patch.maxDelegationDepth === undefined ? {} : { maxDelegationDepth: patch.maxDelegationDepth }),
             ...(priority === undefined ? {} : { processPriority: priority }),
             ...(patch.capToolchainThreads === undefined
               ? {}
