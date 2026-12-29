@@ -173,7 +173,8 @@ describe("mounted message navigation rail", () => {
     const firstPreview = tick(1).getByRole("tooltip");
     await firstPreview.waitFor({ state: "visible" });
     expect(Number(await firstPreview.getAttribute("data-open-delay"))).toBeGreaterThanOrEqual(130);
-    expect(await firstPreview.locator("strong").textContent()).toBe("Rail browser 1");
+    expect(await firstPreview.locator("strong").textContent()).toBe(
+      ("Rail browser 1 " + "This paragraph creates measured virtual history in the production browser. ".repeat(2)).slice(0, 160));
     await tick(2).hover();
     const sharedPreview = tick(2).getByRole("tooltip");
     await sharedPreview.waitFor({ state: "visible" });

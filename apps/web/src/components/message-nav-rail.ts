@@ -1,6 +1,7 @@
 import type { TimelineItemView } from "../model.js";
 import { isInternalContinuationTimelineItem } from "../runtime-recovery.js";
 import { visibleSelectionQuoteMessageText } from "../selection-quote.js";
+import type { Translator } from "./types.js";
 
 export interface MessageNavEntry {
   readonly id: string;
@@ -19,6 +20,7 @@ export const MESSAGE_NAV_JUMP_TOP_PX = 12;
 export const MESSAGE_NAV_ACTIVE_TOP_PX = 40;
 export const MESSAGE_NAV_RANGE_BOTTOM_EDGE_PX = 8;
 export const MESSAGE_NAV_EXCERPT_MAX_CHARS = 200;
+const PROMPT_LIMIT = 160;
 
 export interface MessageNavPlan {
   readonly startIndex: number;
@@ -31,19 +33,36 @@ export interface MessageNavVisibleRange {
   readonly endIndex: number;
 }
 
-export function deriveMessageNavEntries(items: readonly TimelineItemView[]): readonly MessageNavEntry[] {
+export function deriveMessageNavEntries(items: readonly TimelineItemView[], t: Translator): readonly MessageNavEntry[] {
   const entries: Array<{ id: string; preview: string; isAutomation?: boolean; attachmentsOnly?: number; answerExcerpt?: string }> = [];
+  const questions = new Set<string>();
   for (const item of items) {
     if (isInternalContinuationTimelineItem(item) || item.partnerPrivateOrigin !== undefined) continue;
+    if (item.kind === "interaction" && item.interaction?.kind === "question" && item.interaction.state === "resolved") {
+      if (questions.has(item.interaction.id)) continue;
+      const responses = item.interaction.questions.map(({ answer }) => {
+        if (answer?.kind === "boolean") return t(answer.value ? "common.yes" : "common.no");
+        return answer?.values.map(value => value.trim()).filter(Boolean).join(", ");
+      }).filter(Boolean);
+      if (responses.length) {
+        questions.add(item.interaction.id);
+        entries.push({ id: item.id, preview: clipPreview(responses.join(" · "), PROMPT_LIMIT) });
+      }
+      continue;
+    }
     if (item.kind === "user") {
       // Only service-authored prompt boundaries are navigable. Missing or
       // unknown delivery semantics cannot prove a standalone user turn.
       if (item.inputDelivery !== "prompt" && item.inputDelivery !== "scheduler") continue;
-      const preview = promptPreviewLine(visibleSelectionQuoteMessageText(item.text ?? "", item.quotesEncoded === true));
+      const own = item.inputDelivery === "prompt" && !item.sharedTaskAuthor && !item.taskMessageSource && !item.automationOrigin;
+      const preview = promptPreviewLine(visibleSelectionQuoteMessageText(item.text ?? "", item.quotesEncoded === true), own);
       const attachmentNames = (item.attachments ?? []).map((attachment) => attachment.fileName.trim()).filter(Boolean);
       const isAutomation = item.automationOrigin !== undefined;
       if (preview !== "") entries.push({ id: item.id, preview, ...(isAutomation ? { isAutomation: true } : {}) });
-      else if (attachmentNames.length > 0) entries.push({ id: item.id, preview: attachmentNames.join(" · "), ...(isAutomation ? { isAutomation: true } : {}) });
+      else if (attachmentNames.length > 0) {
+        const names = attachmentNames.join(" · ");
+        entries.push({ id: item.id, preview: own ? clipPreview(names, PROMPT_LIMIT) : names, ...(isAutomation ? { isAutomation: true } : {}) });
+      }
       else if ((item.attachments?.length ?? 0) > 0) entries.push({ id: item.id, preview: "", attachmentsOnly: item.attachments!.length, ...(isAutomation ? { isAutomation: true } : {}) });
       continue;
     }
@@ -56,11 +75,34 @@ export function deriveMessageNavEntries(items: readonly TimelineItemView[]): rea
   return entries;
 }
 
-export function promptPreviewLine(text: string): string {
-  const lines = text.replace(/\r\n?/gu, "\n").split("\n");
-  const own = lines.find((line) => line.trim() !== "" && !line.trimStart().startsWith(">"));
-  const any = lines.find((line) => line.trim() !== "") ?? "";
-  return (own ?? any).replace(/^\s*>\s?/u, "").trim();
+function clipPreview(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
+function appendWords(text: string, line: string): string {
+  for (const [word] of line.matchAll(/\S{1,160}/gu)) {
+    text += (text ? " " : "") + word;
+    if (text.length >= PROMPT_LIMIT) break;
+  }
+  return text;
+}
+
+export function promptPreviewLine(text: string, own = false): string {
+  let preview = "", quote = "";
+  for (const [raw] of text.matchAll(/[^\r\n]+/gu)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith(">")) {
+      if (!quote) quote = line.slice(1).trim();
+      continue;
+    }
+    if (!own) return line;
+    preview = appendWords(preview, line);
+    if (preview.length >= PROMPT_LIMIT) break;
+  }
+  return own ? clipPreview(preview || appendWords("", quote), PROMPT_LIMIT) : quote;
 }
 
 const HTML_COMMENT_STRIP_MAX_PASSES = 8;
@@ -76,15 +118,15 @@ function stripHtmlComments(raw: string): string {
 }
 
 export function normalizeMessageNavExcerpt(raw: string): string {
-  return stripHtmlComments(raw)
+  const excerpt = stripHtmlComments(raw)
     .replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/^#{1,6}\s+/gmu, "")
     .replace(/^>\s?/gmu, "")
     .replace(/^[-+]\s+/gmu, "")
     .replace(/[*`]/gu, "")
     .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, MESSAGE_NAV_EXCERPT_MAX_CHARS);
+    .trim();
+  return clipPreview(excerpt, MESSAGE_NAV_EXCERPT_MAX_CHARS);
 }
 
 export function planMessageNavTicks(entryCount: number, availableHeightPx: number): MessageNavPlan {

@@ -366,7 +366,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
   const dispatches = useWorkerDispatches(shareSelection || partnerPresentation ? undefined : workerDispatch, items, assistantMessageActions, sessionActive);
   const blockedAssistantForks = useMemo(() => assistantForkBlockedMessageIds(items, sessionActive), [items, sessionActive]);
   const galleryImages = useMemo(() => collectTimelineGalleryImages(items), [items]);
-  const messageNavEntries = useMemo(() => deriveMessageNavEntries(items), [items]);
+  const messageNavEntries = useMemo(() => deriveMessageNavEntries(items, t), [items, t]);
   const userMessageIds = useMemo(() => messageNavEntries.map((entry) => entry.id), [messageNavEntries]);
   const messageNavBackfillBudgetRef = useRef<MessageNavBackfillBudget>({ sessionId, rounds: 0 });
   messageNavBackfillBudgetRef.current = resetMessageNavBackfillBudget(messageNavBackfillBudgetRef.current, sessionId);
@@ -3073,7 +3073,7 @@ function InteractionAnswerBlock({ item, t }: { readonly item: TimelineItemView; 
     ? interaction.questions
     : [{ id: interaction.id, question: interaction.prompt }];
   return (
-    <article className="interaction-answer" aria-label={interaction.title}>
+    <article className="interaction-answer" data-user-msg-id={item.id} data-message-client-id={item.id} aria-label={interaction.title}>
       {questions.map((question, index) => {
         const values = question.answer?.kind === "text"
           ? question.answer.values

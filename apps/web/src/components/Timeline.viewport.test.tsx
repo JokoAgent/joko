@@ -748,6 +748,26 @@ describe("Timeline viewport journeys", () => {
     expect(viewport.scrollTop).toBe(extent - viewport.clientHeight);
   });
 
+  it("jumps to the resolved question on the message navigation rail and drops retired answers", async () => {
+    const response: TimelineItemView = { id: "interaction:one", kind: "interaction", sequence: 4n, createdAt: 4,
+      interaction: { id: "one", kind: "question", state: "resolved", title: "Confirm", prompt: "Choose",
+        questions: [{ id: "q", question: "Continue?", answer: { kind: "boolean", value: true } }] } };
+    const original = props.items;
+    await render({ t: (key, values) => translate("zh-CN", key, values), items: original.with(3, response) });
+    await flushFrames();
+    const ticks = host.querySelectorAll<HTMLButtonElement>(".message-nav-rail__tick");
+    expect(ticks.length).toBe(8);
+    expect(ticks[3]!.getAttribute("aria-label")).toContain(translate("zh-CN", "common.yes"));
+    await act(async () => ticks[3]!.click());
+    await flushFrames();
+    const anchor = host.querySelector<HTMLElement>('.interaction-answer[data-message-client-id="interaction:one"]');
+    expect(anchor?.getBoundingClientRect().top).toBe(12);
+    await render({ items: original.with(3, { ...response, interaction: { ...response.interaction!, state: "cancelled" } }) });
+    await flushFrames();
+    expect(host.querySelectorAll(".message-nav-rail__tick")).toHaveLength(7);
+    expect(host.querySelector(".interaction-answer")).toBeNull();
+  });
+
   it("retires navigation frames and scrollbar ownership across a newer request, generation change and pagehide", async () => {
     await render();
     const viewport = timeline();
