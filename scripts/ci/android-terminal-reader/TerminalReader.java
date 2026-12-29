@@ -44,7 +44,8 @@ public final class TerminalReader extends Instrumentation {
         // has virtual rows, which may be missing from the first child cache.
         if ("terminal".equals(mode)) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
-        boolean requestedFocus = false;
+        boolean attached = false;
+        boolean focused = false;
         long deadline = SystemClock.elapsedRealtime() + 25000;
         Bundle result = new Bundle();
         boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
@@ -78,13 +79,22 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (readReply(node, result)) {
+                        } else if (attached && readReply(node, result)) {
                             return;
                         } else if ("android.webkit.WebView".equals(String.valueOf(node.getClassName()))) {
-                            if (!requestedFocus) {
-                                requestedFocus = true;
-                                result.putBoolean("focused", node.isAccessibilityFocused()
-                                        || node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS));
+                            // The first focus action may be refused while Chromium
+                            // is creating its accessibility provider. A refusal
+                            // does not mean that the virtual rows are ready.
+                            if (!focused) {
+                                focused = node.isAccessibilityFocused()
+                                        || node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                                result.putBoolean("focused", focused);
+                            }
+                            if (!attached) {
+                                attached = true;
+                                Bundle ready = new Bundle();
+                                ready.putBoolean("terminalAttached", true);
+                                sendStatus(1, ready);
                             }
                             // Query the live virtual provider as well as walking
                             // the tree. Never accept a substring or send input.

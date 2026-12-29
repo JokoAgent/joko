@@ -24,6 +24,7 @@ import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeM
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
+import { readTerminalDuringSend } from "./android-terminal-reader.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -487,12 +488,13 @@ async function runNativeScenario(): Promise<void> {
   await fill("Terminal input", nativeTerminal.command);
   await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
   if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
-  await tap("Send");
-  // Repeated one-shot dumps detach the accessibility client before the
-  // WebView can publish its subtree. Keep one client attached on the CI AVD.
-  // The reader never receives the expected random reply or the shell command.
+  // Keep the same accessibility client attached across the command and its
+  // output. A one-shot dump after attaching would displace that client.
   if (readerInstalled) {
-    const report = await adb("shell", "am", "instrument", "-w", "-r", readerPackage + "/.TerminalReader");
+    const send = await waitNode(item => item.enabled && shows(item, "Send"), "the native terminal Send button");
+    const report = await readTerminalDuringSend(onOutput => adbOutput(undefined,
+      ["shell", "am", "instrument", "-w", "-r", readerPackage + "/.TerminalReader"], 2 * 1024 * 1024, onOutput),
+      () => interaction("tap", () => tapNode(send)));
     const rows = [...report.matchAll(/^INSTRUMENTATION_RESULT: row=(Original PTY reply [a-f0-9]{10})\r?$/gmu)];
     if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== nativeTerminal.output) {
       const count = /^INSTRUMENTATION_RESULT: nodeCount=(\d+)/mu.exec(report)?.[1];
@@ -502,18 +504,21 @@ async function runNativeScenario(): Promise<void> {
       throw new Error(`Missing the exact original device PTY row (node count ${count ?? "unknown"}, WebView ${webView}, children ${children ?? "unknown"}, focused ${focused}).`);
     }
     evidence!.terminalReader!.exactRow = true;
-  } else await waitFor(async () => {
-    const observed = await nodes();
-    const labels = observed.flatMap(item => [item.text, item.contentDescription]);
-    return {
-      exact: observed.some(item => shows(item, nativeTerminal.output)),
-      nodeCount: observed.length,
-      webView: observed.some(item => item.className === "android.webkit.WebView"),
-      editor: observed.some(item => item.className === "android.widget.EditText" && shows(item, "Terminal input")),
-      embedded: labels.some(label => label?.includes(nativeTerminal.output)),
-      padded: labels.some(label => label?.trim() === nativeTerminal.output)
-    };
-  }, result => result.exact, "the original device PTY output", 25_000);
+  } else {
+    await tap("Send");
+    await waitFor(async () => {
+      const observed = await nodes();
+      const labels = observed.flatMap(item => [item.text, item.contentDescription]);
+      return {
+        exact: observed.some(item => shows(item, nativeTerminal.output)),
+        nodeCount: observed.length,
+        webView: observed.some(item => item.className === "android.webkit.WebView"),
+        editor: observed.some(item => item.className === "android.widget.EditText" && shows(item, "Terminal input")),
+        embedded: labels.some(label => label?.includes(nativeTerminal.output)),
+        padded: labels.some(label => label?.trim() === nativeTerminal.output)
+      };
+    }, result => result.exact, "the original device PTY output", 25_000);
+  }
   await screenshot("device-terminal");
   await tap("Close terminal");
   await waitNode(item => shows(item, "Terminal ended."), "the confirmed device terminal close");
@@ -2415,12 +2420,13 @@ class AndroidFixtureAdbError extends Error {
   }
 }
 
-async function adbOutput(deadline: number | undefined, args: readonly string[], maxBuffer = 2 * 1024 * 1024): Promise<Buffer> {
+async function adbOutput(deadline: number | undefined, args: readonly string[], maxBuffer = 2 * 1024 * 1024,
+  onOutput?: (chunk: Buffer) => void): Promise<Buffer> {
   const timeout = deadline === undefined ? 30_000 : Math.min(30_000, deadline - Date.now());
   if (timeout <= 0) throw new Error("The isolated Android fixture command deadline elapsed.");
   const started = elapsed();
   return new Promise((accept, reject) => {
-    execFile(adbExecutable!, ["-s", serial!, ...args], { encoding: "buffer", timeout, maxBuffer, windowsHide: true },
+    const command = execFile(adbExecutable!, ["-s", serial!, ...args], { encoding: "buffer", timeout, maxBuffer, windowsHide: true },
       (error, stdout, stderr) => {
         // Do not include command arguments or output: pairing input is a transient credential.
         if (error && !(args[0] === "shell" && args[1] === "pidof" && error.code === 1)) {
@@ -2442,6 +2448,7 @@ async function adbOutput(deadline: number | undefined, args: readonly string[], 
           reject(new AndroidFixtureAdbError(command, deviceUnavailable));
         } else accept(stdout);
       });
+    if (onOutput) command.stdout?.on("data", onOutput);
   });
 }
 
