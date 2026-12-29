@@ -873,6 +873,83 @@ it("uses the original Pi parent to pause a local task and hand off immutable wor
   } finally { await local.close(); }
 });
 
+it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
+  const replies: { ok: boolean; errorCode?: string; data?: unknown }[] = [];
+  let calls: RealPiProviderReply[] = [];
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      return calls[replies.length] ?? { kind: "text", text: "Finished reading usage." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+      providerUsage: { promptTokens: 17, completionTokens: 5 }, providerResponder: () => ({ kind: "text", text: "Private peer answer." }) });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      const model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+      const agent = writer.clients.hostedAgent;
+      let revision = (await agent.getHostedAgentSettings({})).settings!.revision;
+      revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
+        update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
+      revision = (await agent.updateHostedAgentSettings({ expectedRevision: revision,
+        update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
+      await agent.updateHostedAgentSettings({ expectedRevision: revision,
+        update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
+      const id = await createTask(writer, "Private billing task");
+      await runHistoryPrompt(writer, id, "Private peer input.");
+      const caller = await createTask(owner, "Usage reader");
+      const controller = local.application.store.getConnection(owner.connectionId);
+      await waitFor(async () => {
+        await local.application.hostedAgentSources!.refresh(controller);
+        return local.application.providerGroups!.scriptDevices.list("pi");
+      }, ids => ids.includes(peer.deviceId), "the owner-authorized Provider source", 30_000);
+      const request = { providerId: REAL_PI_PROVIDER_ID, device: peer.deviceId };
+      calls = [
+        tool("get_provider_usage_history", { providerId: REAL_PI_PROVIDER_ID }),
+        tool("get_provider_usage_history", { ...request, providerId: "not-authorized" }),
+        tool("get_provider_usage_history", request),
+        tool("get_subscription_usage", request),
+        tool("get_provider_group", request),
+        tool("list_provider_share_members", request),
+        tool("get_provider_usage_history", request),
+        tool("get_provider_usage_history", request)
+      ];
+      const peers = local.application.devicePeers!;
+      const dispatch = peers.dispatch.bind(peers);
+      const issued: string[] = [];
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "provider_share_manage" || input.capability === "provider_settings_manage") issued.push(input.capability);
+        if (input.capability === "provider_script_read") {
+          issued.push(input.effectKind);
+          if (issued.length === 5) await setPeerAccess(owner, create(OperationMutationSchema, {
+            payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
+          }));
+        }
+        return reply;
+      });
+      await runHistoryPrompt(owner, caller, "Compare my usage on these two computers. Do not change any settings.");
+      const device = { scope: "device", deviceId: peer.deviceId };
+      const denied = { ok: false, errorCode: "PROVIDER_UNAVAILABLE" };
+      expect(replies).toMatchObject([
+        { ok: true, data: { scope: "local", providerId: REAL_PI_PROVIDER_ID, self: { days: [] } } },
+        denied,
+        { ok: true, data: { ...device, providerId: REAL_PI_PROVIDER_ID, members: [], relays: [],
+          self: { days: [{ modelId: REAL_PI_MODEL_ID, inputTokens: 17, outputTokens: 5, totalTokens: 22 }] } } },
+        { ok: true, data: { ...device, accounts: [] } },
+        { ok: true, data: { ...device, config: null, members: [] } },
+        { ok: true, data: { ...device, members: [] } },
+        denied, denied
+      ]);
+      expect(issued).toEqual(Array(5).fill("read_only"));
+      expect(JSON.stringify(replies)).not.toContain(id);
+      expect(JSON.stringify(replies)).not.toMatch(/Private (billing|peer)/u);
+      expect(JSON.stringify(replies.slice(-2))).not.toContain("totalTokens");
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
+
 it("reads the original paused queue through the paired Pi service without disclosing a late page on revocation", { timeout: 120_000 }, async () => {
   const replies: HistoryResult[] = [];
   let destination = "";
