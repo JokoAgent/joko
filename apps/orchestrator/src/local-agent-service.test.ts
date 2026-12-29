@@ -367,6 +367,22 @@ it("reserves one run across competing opens, refuses resume and removes its gran
   } finally { await dispose(); }
 });
 
+it("renews the single-run idle deadline only for the approved task and fences it before the cleanup tick", async () => {
+  const { host, single, credentials, open, state, dispose, advance } = await localApplicationFixture();
+  try {
+    const access = credentials(await single());
+    await host.application.openLocalAgent(open("approved", "create"), access);
+    advance(179_999);
+    await host.application.callLocalAgent(state("approved"), access);
+    advance(179_999);
+    await expect(host.application.callLocalAgent(state("other"), access)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(host.application.pollLocalAgents({ poll: { format: 1, cursors: [{ runId: "approved" }, { runId: "other" }] } }, access))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    advance(1);
+    await expect(host.application.callLocalAgent(state("approved"), access)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  } finally { await dispose(); }
+});
+
 it("fences a failed single-run close before retrying cleanup with the original desktop authority", async () => {
   const { host, headers, single, credentials, open, state, dispose } = await localApplicationFixture();
   try {
