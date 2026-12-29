@@ -62,4 +62,25 @@ class HtmlSnapshotServerTest {
       Socket("127.0.0.1", start.port).use { fail("The retired document still accepts connections") }
     } catch (_: ConnectException) { /* Listener closed. */ }
   }
+
+  @Test(timeout = 15_000)
+  fun retiresTheListeningSocketBeforeReturningEvenWithAnIdleClient() {
+    val root = cache.newFolder("idle")
+    File(root, "0").writeText("<p>preview</p>")
+    val server = HtmlSnapshotServer(root.path, "index.html", "ac".repeat(24), "default-src 'none'", listOf(listOf("index.html", "0", "text/html")))
+    val port = URI(server.start()).port
+    try {
+      Socket("127.0.0.1", port).use { client ->
+        client.soTimeout = 3_000
+        client.getOutputStream().write("GET /index.html HTTP/1.1\r\n\r\n".toByteArray())
+        assertTrue(client.getInputStream().bufferedReader().readText().startsWith("HTTP/1.1 403 "))
+      }
+      Socket("127.0.0.1", port).use { server.stop() }
+      try {
+        Socket("127.0.0.1", port).use { fail("The preview still listens after stop") }
+      } catch (_: ConnectException) { /* Listener closed. */ }
+    } finally {
+      server.stop()
+    }
+  }
 }

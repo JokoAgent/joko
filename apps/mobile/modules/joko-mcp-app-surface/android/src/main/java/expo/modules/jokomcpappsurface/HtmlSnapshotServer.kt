@@ -46,24 +46,26 @@ internal class HtmlSnapshotServer(root: String, private val entry: String, priva
     listener = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
   }
 
-  fun start(): String {
-    Thread({
-      while (!stopped) {
-        val socket = try { listener.accept() } catch (_: Exception) { break }
-        synchronized(clients) {
-          if (stopped || clients.size >= 16) { socket.close(); return@synchronized }
-          clients.add(socket)
-          try {
-            socket.soTimeout = 5000
-            val deadline = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, if (onRequest == null) 15 else 7200, TimeUnit.SECONDS)
-            workers.execute {
-              try { socket.use { respond(it) } } catch (_: Exception) { try { socket.close() } catch (_: Exception) {} }
-              finally { deadline.cancel(false); synchronized(clients) { clients.remove(socket) } }
-            }
-          } catch (_: Exception) { clients.remove(socket); socket.close() }
-        }
+  private val acceptor = Thread({
+    while (!stopped) {
+      val socket = try { listener.accept() } catch (_: Exception) { break }
+      synchronized(clients) {
+        if (stopped || clients.size >= 16) { socket.close(); return@synchronized }
+        clients.add(socket)
+        try {
+          socket.soTimeout = 5000
+          val deadline = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, if (onRequest == null) 15 else 7200, TimeUnit.SECONDS)
+          workers.execute {
+            try { socket.use { respond(it) } } catch (_: Exception) { try { socket.close() } catch (_: Exception) {} }
+            finally { deadline.cancel(false); synchronized(clients) { clients.remove(socket) } }
+          }
+        } catch (_: Exception) { clients.remove(socket); socket.close() }
       }
-    }, "joko-html-preview").apply { isDaemon = true }.start()
+    }
+  }, "joko-html-preview").apply { isDaemon = true }
+
+  fun start(): String {
+    acceptor.start()
     return "$origin/__joko/$token"
   }
 
@@ -75,6 +77,9 @@ internal class HtmlSnapshotServer(root: String, private val entry: String, priva
     workers.shutdownNow()
     deadlines.shutdownNow()
     disconnectWatchers.shutdownNow()
+    // The JDK can defer closing the listening descriptor until the pending accept unwinds.
+    // Do not return the origin to the caller while it can still accept a connection.
+    if (listener.isClosed) acceptor.join()
   }
 
   fun resolve(id: String, filename: String, mime: String, status: Int): Boolean = synchronized(requests) {
