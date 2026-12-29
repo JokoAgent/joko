@@ -754,6 +754,32 @@ describe("BrowserProvider safe read primitives", () => {
     }
   });
 
+  it("captures load diagnostics before the first console read and binds a page only once", async () => {
+    const value = await primitiveFixture();
+    const { page } = value.context;
+    const emit = (text: string) => page.emit("console", { type: () => "error", text: () => text });
+    const read = () => value.provider.readConsoleMessages(value.pageId, value.lease, { clear: true });
+    try {
+      value.context.emit("page", page);
+      value.context.emit("page", page);
+      expect(page.listenerCount("console")).toBe(1);
+      emit("opened");
+      vi.spyOn(page, "goto").mockImplementation(async url => {
+        page.forceUrl(url);
+        emit("navigation");
+        return null;
+      });
+      await value.provider.act(value.pageId, value.lease, { type: "navigate", url: "https://example.test/next" });
+      expect((await read()).map(message => message.text)).toEqual(["opened", "navigation"]);
+      await expect(read()).resolves.toEqual([]);
+      page.forceUrl("file:///private.txt");
+      emit("private");
+      page.forceUrl("https://example.test/next");
+      emit("later");
+      expect((await read()).map(message => message.text)).toEqual(["later"]);
+    } finally { await value.cleanup(); }
+  });
+
   it("retains a bounded console snapshot with credential-shaped content redacted", async () => {
     const value = await primitiveFixture({ maximumConsoleMessages: 2 });
     try {

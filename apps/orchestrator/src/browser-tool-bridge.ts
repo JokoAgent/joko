@@ -1239,7 +1239,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             ...(input["limit"] === undefined ? {} : { limit: requiredInteger(input, "limit", 1, MAXIMUM_DIAGNOSTIC_READ_LIMIT) }),
             ...(input["filter"] === undefined ? {} : { filter: requiredString(input, "filter", 4_096, true) }),
             ...(input["level"] === undefined ? {} : { level: requiredString(input, "level", 32) }),
-            ...(input["clear"] === undefined ? {} : { clear: requiredBoolean(input, "clear") })
+            clear: optionalBoolean(input, "clear") ?? true
           })).map(publicConsoleMessage)
         }));
       }

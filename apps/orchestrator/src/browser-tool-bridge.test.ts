@@ -544,6 +544,9 @@ describe("BrowserToolBridgeProvider", () => {
       expect((await call({ action: "screenshot" })).isError).toBe(false); expect(captureScreenshot).toHaveBeenCalledOnce();
       vi.mocked(browser.listPages).mockResolvedValue([{ id: "page-1", url: "https://example.test/next", title: "Next", state: "ready" }]);
       expect((await call({ action: "console" })).isError).toBe(false); expect(readConsoleMessages).toHaveBeenCalledOnce();
+      expect(readConsoleMessages).toHaveBeenLastCalledWith("page-1", expect.anything(), { clear: true });
+      expect((await call({ action: "console", clear: false })).isError).toBe(false);
+      expect(readConsoleMessages).toHaveBeenLastCalledWith("page-1", expect.anything(), { clear: false });
     } finally { clearSecretPages(); }
   });
 

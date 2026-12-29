@@ -604,6 +604,7 @@ export class BrowserProvider {
     readonly input: ElementHandle | undefined;
   }>();
   readonly #consoleMessages = new WeakMap<Page, BrowserConsoleMessageSnapshot[]>();
+  readonly #pageBindingGeneration = new WeakMap<Page, number>();
   readonly #httpRequestSummaries = new WeakMap<Page, BrowserHttpRequestSummary[]>();
   readonly #dialogs = new WeakMap<Page, Map<string, Dialog>>();
   readonly #snapshotRefs = new WeakMap<Page, Map<string, string>>();
@@ -2644,15 +2645,21 @@ export class BrowserProvider {
 
   private async newManagedPage(context: BrowserContext): Promise<Page> {
     this.#openingManagedPage.add(context);
-    try { return await context.newPage(); }
+    try {
+      const page = await context.newPage();
+      this.bindPage(page);
+      return page;
+    }
     finally { this.#openingManagedPage.delete(context); }
   }
 
   private bindPage(page: Page): void {
-    const pageId = this.idFor(page);
     const generation = this.#generation;
+    if (this.#pageBindingGeneration.get(page) === generation) return;
+    this.#pageBindingGeneration.set(page, generation);
+    const pageId = this.idFor(page);
     this.#pageDocuments.set(page, randomUUID());
-    if (!this.#consoleMessages.has(page)) this.#consoleMessages.set(page, []);
+    this.#consoleMessages.set(page, []);
     if (!this.#httpRequestSummaries.has(page)) this.#httpRequestSummaries.set(page, []);
     if (!this.#dialogs.has(page)) this.#dialogs.set(page, new Map());
     const fenceTakeover = () => {
@@ -2702,6 +2709,7 @@ export class BrowserProvider {
     page.on("domcontentloaded", finishNavigation);
     page.on("console", (message) => {
       try {
+        if (this.#generation !== generation || page.isClosed() || !browserPageContentIsReadable(page.url())) return;
         appendBoundedItem(this.#consoleMessages.get(page) ?? [], {
           sequence: this.#nextConsoleMessageSequence++,
           at: (this.#options.now ?? Date.now)(),
