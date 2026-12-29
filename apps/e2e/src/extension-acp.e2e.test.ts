@@ -122,8 +122,10 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       }] } }
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
+    const acceptsImages = scenario !== "input resources";
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
+      : `const acceptsImages = ${acceptsImages};\n`
+        + `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -405,11 +407,9 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       const { run } = await terminalRun(queueRunIdFrom(await submit(clients.operation, connectionId, input)));
       expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
       expect(await readFile(join(folder, "receipt"), "utf8")).toBe("Original attachment\nWorkspace bytes");
-      await fixture.close();
-      return;
     }
-    if (scenario.startsWith("inline media")) {
-      expect((await terminalRun(await send("Check both pages"))).run?.state).toBe(RunState.SUCCEEDED);
+    if (scenario.startsWith("inline media") || !acceptsImages) {
+      if (acceptsImages) expect((await terminalRun(await send("Check both pages"))).run?.state).toBe(RunState.SUCCEEDED);
       const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
       const upload = (await clients.artifact.beginBlobUpload({ fileName: "private-page.png", mediaType: "image/png",
         byteSize: BigInt(bytes.length), sha256Hex: createHash("sha256").update(bytes).digest("hex"),
@@ -423,6 +423,12 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       input.payload.value.input.parts.push(create(InputPartSchema, { content: { case: "image", value: { blob } } }));
       const runId = queueRunIdFrom(await submit(clients.operation, connectionId, input));
       const { run } = await terminalRun(runId);
+      if (!acceptsImages) {
+        expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+        expect(await readFile(join(fixture.workspaceDirectory, "image-receipt"), "utf8")).toBe("metadata");
+        await fixture.close();
+        return;
+      }
       expect(store.getRun(runId).descriptor.error).toMatchObject({
         code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, stateMayHaveChanged: true
       });
@@ -1077,7 +1083,7 @@ input.on("line", line => {
     respond(id, { protocolVersion: 1, agentInfo: { name: "fixture", version: "1.0.0" },
       ...(negotiateSnapshot ? { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 65536 } } } } : {}),
       ...(negotiateMcp ? { _meta: { mcpHotReload: { supported: true } } } : {}),
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, ...(negotiateMcp ? { mcpCapabilities: { http: true } } : {}) } });
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: acceptsImages }, ...(negotiateMcp ? { mcpCapabilities: { http: true } } : {}) } });
   } else if (method === "_session/set_mcp_servers") {
     if (!negotiateMcp || params.sessionId !== nativeId) throw new Error("Unnegotiated tool reload");
     retired = installed;
@@ -1147,6 +1153,13 @@ input.on("line", line => {
         || !prompt.includes("docs #1/note %.md (lines 1-1)")) throw new Error("Missing selected resources");
       appendFileSync(join(folder, "receipt"), links.slice(0, 2).map(link => readFileSync(new URL(link.uri), "utf8")).join("\\n"));
       return complete(id, "Read both inputs");
+    }
+    if (!acceptsImages) {
+      if (params.prompt.some(part => part.type !== "text") || !params.prompt.some(part => part.text === "Finish page two")
+        || !prompt.includes(JSON.stringify({ name: "private-page.png", mimeType: "image/png" }))
+        || /iVBOR|file:/.test(prompt)) throw new Error("Missing or unsafe image metadata");
+      appendFileSync(join(cwd, "image-receipt"), "metadata");
+      return complete(id, "Received image metadata");
     }
     if (mediaRecovery) {
       const record = value => appendFileSync(join(cwd, "media-requests"), value + "\\n");

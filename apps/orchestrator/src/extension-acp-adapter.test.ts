@@ -223,6 +223,47 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
 
+it.each([false, true])("uses negotiated image input on ACP prompts and steering without disclosing storage paths (image=%s)", async image => {
+  const data = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const readBlob = vi.fn(async () => data);
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", { root: process.cwd(), image, readBlob });
+  const blob = { id: "private-id", sha256: createHash("sha256").update(data).digest("hex"), byteLength: data.length,
+    fileName: "D:\\private\\secret\\photo\n\"sample.png", mimeType: "image/jpeg" };
+  try {
+    await f.start();
+    const descriptor = await f.adapter.describe();
+    expect(descriptor.capabilities.get("input.image")?.supported).toBe(image);
+    expect(descriptor.capabilities.get("input.image_metadata")?.supported).toBe(!image);
+    expect(descriptor.models[0]?.supportsImages).toBe(image);
+    for (const disposition of ["prompt", "steer"] as const) {
+      await f.adapter.send({ disposition, text: "", images: [{ blob }], mentions: [], files: [] }, f.context);
+    }
+    expect(readBlob).toHaveBeenCalledTimes(image ? 2 : 0);
+    expect(f.prompts).toHaveLength(2);
+    for (const prompt of f.prompts) {
+      expect(JSON.stringify(prompt)).not.toMatch(/private|secret|file:|D:/u);
+      if (image) expect(prompt).toEqual([{ type: "image", data: data.toString("base64"), mimeType: "image/png" }]);
+      else expect(prompt).toEqual([{ type: "text", text: expect.stringContaining(JSON.stringify({ name: 'photo"sample.png', mimeType: "image/jpeg" })) }]);
+    }
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
+
+it("keeps an oversized or mismatched ACP image out of a negotiated native prompt", async () => {
+  const readBlob = vi.fn(async () => new Uint8Array([0x42]));
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", { root: process.cwd(), image: true, readBlob });
+  try {
+    await f.start();
+    for (const byteLength of [9 * 1024 * 1024, 1]) {
+      const blob = { id: "wrong", byteLength, mimeType: "image/png", sha256: "0".repeat(64) };
+      await expect(f.adapter.send({ disposition: "prompt", text: "read", images: [{ blob }], files: [], mentions: [] }, f.context))
+        .rejects.toMatchObject({ publicError: { code: "ACP_IMAGE_UNAVAILABLE" } });
+    }
+    expect(readBlob).toHaveBeenCalledTimes(1);
+    expect(f.prompts).toEqual([]);
+  } finally { await f.adapter.dispose(); }
+});
+
 it("sends authorized ACP file and workspace resource links on both prompt and steering", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "acp-input-")));
   const folder = join(root, "docs #1"), path = join(folder, "ab c%.md"), artifact = join(root, "object");

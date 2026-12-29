@@ -3250,6 +3250,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             </div>
           </details>
         )}
+        {attachmentPolicy.imageMetadataOnly && (attachments.some(item => item.kind === "image") || browserComments.length > 0) && (
+          <div className="composer__bash-notice" role="status"><Paperclip aria-hidden="true" /><span>{t("composer.imageMetadataOnly")}</span></div>
+        )}
         {attachments.length > 0 && (
           <ComposerAttachmentTray
             ownerKey={voiceDictionaryOwnerKey}

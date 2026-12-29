@@ -322,6 +322,16 @@ describe("Pi user-shell prefix semantics", () => {
 });
 
 describe("composer attachment capability policy", () => {
+  it("only offers image metadata when explicitly supported, independently of native vision", () => {
+    const backend = attachmentBackend(false);
+    const capabilities = new Map(backend.capabilities);
+    capabilities.set("input.image_metadata", { name: "input.image_metadata", supported: true, options: [] });
+    expect(resolveComposerAttachmentPolicy({ ...backend, capabilities }, false)).toEqual({
+      images: true, imageMetadataOnly: true, files: true, maximumItems: 5, maximumBytes: 500
+    });
+    expect(resolveComposerAttachmentPolicy(backend, false).images).toBe(false);
+  });
+
   it("rejects images for a text-only model while retaining backend file input", () => {
     expect(resolveComposerAttachmentPolicy(attachmentBackend(true), false)).toEqual({
       images: false,

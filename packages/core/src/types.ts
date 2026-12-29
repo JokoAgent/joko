@@ -67,6 +67,7 @@ export const CAPABILITIES = [
   "turn.follow_up",
   "input.text",
   "input.image",
+  "input.image_metadata",
   "input.file",
   "input.mention",
   "model.list",

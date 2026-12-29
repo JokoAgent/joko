@@ -30,6 +30,8 @@ export const capabilityNames = {
   queuePause: "queue.pause",
   inputText: "input.text",
   inputImage: "input.image",
+  /** ImageRef is accepted, but only the attachment name and type reach the engine. */
+  inputImageMetadata: "input.image_metadata",
   inputFile: "input.file",
   inputMention: "input.mention",
   voiceInput: "input.voice",

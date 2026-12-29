@@ -53,6 +53,7 @@ export type MobileComposerAttachment = MobileLocalComposerAttachment | MobileUpl
 
 export interface MobileAttachmentPolicy {
   readonly images: boolean;
+  readonly imageMetadataOnly?: true;
   readonly files: boolean;
   readonly maximumItems: number;
   readonly maximumBytes: number;
@@ -80,9 +81,11 @@ export function resolveMobileAttachmentPolicy(
   backend: BackendDescriptor | undefined,
   modelSupportsImages = false
 ): MobileAttachmentPolicy | undefined {
-  const image = supportedInputCapability(backend, capabilityNames.inputImage);
+  const nativeImage = supportedInputCapability(backend, capabilityNames.inputImage);
+  const metadata = !nativeImage ? supportedInputCapability(backend, capabilityNames.inputImageMetadata) : undefined;
+  const image = nativeImage ?? metadata;
   const file = supportedInputCapability(backend, capabilityNames.inputFile);
-  const images = image !== undefined && modelSupportsImages;
+  const images = image !== undefined && (metadata !== undefined || modelSupportsImages);
   const files = file !== undefined;
   if (!images && !files) return undefined;
   const active = [images ? image : undefined, files ? file : undefined].filter(
@@ -98,6 +101,7 @@ export function resolveMobileAttachmentPolicy(
   });
   return {
     images,
+    ...(metadata && { imageMetadataOnly: true }),
     files,
     maximumItems: Math.min(MOBILE_MAXIMUM_ATTACHMENTS, ...itemLimits),
     maximumBytes: Math.min(MOBILE_MAXIMUM_ATTACHMENT_BYTES, ...byteLimits),
@@ -387,6 +391,7 @@ function normalizeMobileAttachmentPolicy(value: MobileAttachmentPolicy): MobileA
   }
   return {
     images: value.images,
+    ...(value.imageMetadataOnly && { imageMetadataOnly: true }),
     files: value.files,
     maximumItems: value.maximumItems,
     maximumBytes: value.maximumBytes,

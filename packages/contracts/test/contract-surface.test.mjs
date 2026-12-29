@@ -185,6 +185,7 @@ test("machine-facing capability identifiers remain exact and globally unique", (
     sessionReset: "session.reset",
     reviewIsolated: "review.isolated",
     voiceInput: "input.voice",
+    inputImageMetadata: "input.image_metadata",
     backgroundTasks: "background.tasks",
     backgroundTasksCancel: "background.tasks.cancel",
     subagentsList: "subagents.list",

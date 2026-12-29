@@ -88,6 +88,18 @@ const localFile = {
 } satisfies MobileLocalComposerAttachment;
 
 describe("mobile attachment capability and draft identity", () => {
+  it("distinguishes an explicit metadata-only image offer from model vision", () => {
+    const metadata = create(CapabilitySchema, { name: "input.image_metadata", support: CapabilitySupport.SUPPORTED,
+      options: backend.capabilities!.capabilities[0]!.options });
+    const descriptor = create(BackendDescriptorSchema, { backendId: "engine", capabilities: { capabilities: [metadata] } });
+    expect(resolveMobileAttachmentPolicy(descriptor, false)).toEqual({
+      images: true, imageMetadataOnly: true, files: false, maximumItems: 5, maximumBytes: 10_000,
+      imageMediaTypes: ["image/jpeg", "image/png"], fileMediaTypes: []
+    });
+    descriptor.capabilities!.capabilities.push(metadata);
+    expect(resolveMobileAttachmentPolicy(descriptor, false)).toBeUndefined();
+  });
+
   it("derives the strict shared item/byte bounds and exact picker media types from supported capabilities", () => {
     expect(resolveMobileAttachmentPolicy(backend, true)).toEqual({
       images: true,

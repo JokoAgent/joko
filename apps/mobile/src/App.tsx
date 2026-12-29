@@ -5078,6 +5078,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           disabled={!referencesEditable} onOpen={setComposerAtomId} />
       </View>}
       <MobileAttachmentTray attachments={draft.input.attachments} colors={colors} locale={locale}
+        imageMetadataOnly={attachmentControls?.policy.imageMetadataOnly}
         disabled={!referencesEditable} busy={attachmentBusy || state.busy} pendingCount={pastedImageCount}
         onPreview={(attachmentId) => void openImageEditor(attachmentId)} onRemove={removeAttachment} />
       <MobileComposerRichInput key={`new-task-rich-${profileId ?? "none"}-${draft.targetId}`}
@@ -9714,6 +9715,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           onOpen={setComposerAtomId} />
       </View>}
       {!queueEdit && <MobileAttachmentTray attachments={draft.attachments} colors={colors} locale={locale}
+        imageMetadataOnly={attachmentControls?.policy.imageMetadataOnly}
         disabled={!composerAvailable || state.busy || composerOperationPending || voice.busy || attachmentBusy || !composerOwnerReady}
         busy={state.busy || composerOperationPending || voice.busy || attachmentBusy}
         pendingCount={pastedImageCount}
@@ -11018,8 +11020,9 @@ function MobileComposerAtomChips({ atoms, colors, locale, disabled, onOpen }: {
   </ScrollView>;
 }
 
-function MobileAttachmentTray({ attachments, colors, locale, disabled, busy, pendingCount = 0, onPreview, onRemove }: {
+function MobileAttachmentTray({ attachments, colors, locale, disabled, busy, imageMetadataOnly, pendingCount = 0, onPreview, onRemove }: {
   attachments: readonly MobileComposerAttachment[];
+  imageMetadataOnly?: boolean;
   colors: Colors;
   locale: MobileSupportedLocale;
   disabled: boolean;
@@ -11030,6 +11033,9 @@ function MobileAttachmentTray({ attachments, colors, locale, disabled, busy, pen
 }) {
   if (attachments.length === 0 && pendingCount === 0) return null;
   return <View accessibilityLabel={mobileMessage(locale, "attachments.title")} style={styles.attachmentTray}>
+    {imageMetadataOnly && attachments.some(item => item.kind === "image") && (
+      <Text accessibilityLiveRegion="polite" style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "attachments.imageMetadataOnly")}</Text>
+    )}
     {pendingCount > 0 && <View accessible accessibilityLiveRegion="polite"
       accessibilityLabel={mobileMessage(locale, "attachments.addingPasted", {
         count: pendingCount,

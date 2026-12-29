@@ -428,6 +428,7 @@ const mobileTaskMessageRows = [
   ["attachments.images", "images", "图片", "圖片", "画像", "이미지"],
   ["attachments.verifyingBatch", "Verifying and saving the complete clipboard batch", "正在验证并保存完整剪贴板批次", "正在驗證並儲存完整剪貼簿批次", "クリップボードのバッチ全体を検証して保存中", "전체 클립보드 묶음을 검증하고 저장하는 중"],
   ["attachments.kindImage", "Image", "图片", "圖片", "画像", "이미지"],
+  ["attachments.imageMetadataOnly", "Engines without vision receive only the file name and type.", "引擎不支持图片时，只会收到文件名和类型。", "引擎不支援圖片時，只會收到檔名和類型。", "画像非対応の場合はファイル名と種類のみを送信します。", "이미지를 지원하지 않으면 파일 이름과 형식만 전송됩니다."],
   ["attachments.kindFile", "File", "文件", "檔案", "ファイル", "파일"],
   ["attachments.uploaded", "Uploaded", "已上传", "已上傳", "アップロード済み", "업로드됨"],
   ["attachments.ready", "Ready", "就绪", "就緒", "準備完了", "준비됨"],

@@ -10922,7 +10922,11 @@ export class SessionHost {
     const mentionOptions = capabilities.get("input.mention")?.options ?? [];
     const required = new Set<string>();
     if (prompt.text.trim() !== "") required.add("input.text");
-    if (prompt.images.length > 0) required.add("input.image");
+    if (prompt.images.length > 0) {
+      const metadataOnly = capabilities.get("input.image")?.reason === "upstream_missing"
+        && capabilities.get("input.image_metadata")?.supported === true;
+      required.add(metadataOnly ? "input.image_metadata" : "input.image");
+    }
     if (prompt.files.length > 0) required.add("input.file");
     if (prompt.mentions.length > 0) required.add("input.mention");
     for (const mention of prompt.mentions) {

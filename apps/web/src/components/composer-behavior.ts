@@ -22,6 +22,7 @@ export interface UserShellDraft {
 
 export interface ComposerAttachmentPolicy {
   readonly images: boolean;
+  readonly imageMetadataOnly?: true;
   readonly files: boolean;
   readonly maximumItems?: number;
   readonly maximumBytes?: number;
@@ -207,14 +208,17 @@ export function resolveComposerAttachmentPolicy(
   modelSupportsImages: boolean | undefined
 ): ComposerAttachmentPolicy {
   const image = backend?.capabilities.get("input.image");
+  const metadata = backend?.capabilities.get("input.image_metadata");
   const file = backend?.capabilities.get("input.file");
-  const images = image?.supported === true && modelSupportsImages === true;
+  const imageMetadataOnly = image?.supported === false && metadata?.supported === true;
+  const images = imageMetadataOnly || image?.supported === true && modelSupportsImages === true;
   const files = file?.supported === true;
-  const limits = [images ? image : undefined, files ? file : undefined];
+  const limits = [imageMetadataOnly ? metadata : images ? image : undefined, files ? file : undefined];
   const itemLimits = limits.flatMap((capability) => capability?.maximumItems === undefined ? [] : [capability.maximumItems]);
   const byteLimits = limits.flatMap((capability) => capability?.maximumBytes === undefined ? [] : [capability.maximumBytes]);
   return {
     images,
+    ...(imageMetadataOnly && { imageMetadataOnly: true }),
     files,
     ...(itemLimits.length > 0 ? { maximumItems: Math.min(...itemLimits) } : {}),
     ...(byteLimits.length > 0 ? { maximumBytes: Math.min(...byteLimits) } : {})
