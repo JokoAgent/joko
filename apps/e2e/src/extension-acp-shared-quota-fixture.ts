@@ -30,6 +30,13 @@ export async function exerciseSharedAcpQuota(model: RealPiSystemFixture, modelOw
     const received = (await home.refreshProviderSharing({})).received[0]!;
     expect(received).toMatchObject({ shareId: issued.share!.shareId, state: "active" });
     const read = async () => (await home.getReceivedProviderShareInsights({ joinId: received.joinId })).insights!;
+    const inspect = () => {
+      const { connections, providerSharing } = recipient.application;
+      const connection = connections.authenticate(`Bearer ${user.authKey}`);
+      return providerSharing!.home.insights(received.joinId, false, {
+        deviceId: connection.deviceId, signal: new AbortController().signal, assertCurrent: () => connections.fence(connection)
+      }, { singleAccountOnly: true, cachedQuotaOnly: true, quotaModelId: "alpha" });
+    };
     expect(await read()).toMatchObject({ quotaStatus: "disabled", accounts: [] });
     await sharing.setProviderShareVisibility({ operationId: "open-quota", shareId: received.shareId,
       expectedRevision: approved.share!.revision, visibility: { quota: true, usage: false } });
@@ -40,6 +47,7 @@ export async function exerciseSharedAcpQuota(model: RealPiSystemFixture, modelOw
         { state: "ready", usage: { providerId: "shared-provider", credits: { balance: "12.0000", currencyCode: "USD" } } }] });
     expect(shown.accounts.map(row => row.usage?.buckets.map(bucket => [bucket.displayName, bucket.primaryWindow?.usedPercent])))
       .toEqual([[["All models", 100], ["Restricted model", 100]], [["All models", 36.5], ["Restricted model", 100]]]);
+    expect(await inspect()).toMatchObject({ quotaStatus: "unavailable", accounts: [] });
     const publicView = JSON.stringify(shown, (_, value) => typeof value === "bigint" ? value.toString() : value);
     for (const hidden of [independent.accountId, "Independent identity", "private-fixture-input", "never-public", "never-return-this", "EUR", backendId]) expect(publicView).not.toContain(hidden);
 
@@ -93,10 +101,15 @@ export async function exerciseSharedAcpQuota(model: RealPiSystemFixture, modelOw
     expect((await modelOwner.clients.backend.managePluginEngineAccount({ selection: await selectionFor("pause-shared-account"),
       action: { case: "configure", value: { accountId: independent.accountId, paused: true } } })).receipt?.state).toBe("succeeded");
     expect((await read()).accounts.map(row => row.usage?.primaryWindow?.usedPercent)).toEqual([100]);
+    expect(await inspect()).toMatchObject({ quotaStatus: "ready", accounts: [{ state: "ready", usage: {
+      credits: { balance: "12.0000", currencyCode: "USD" },
+      buckets: [{ displayName: "All models", scoped: false, primaryWindow: { usedPercent: 100 } }]
+    } }] });
     const current = (await sharing.listProviderShares({})).owned.find(row => row.shareId === received.shareId)!;
     const closed = await sharing.setProviderShareVisibility({ operationId: "close-quota", shareId: received.shareId, expectedRevision: current.revision, visibility: { quota: false, usage: false } });
     await home.refreshProviderSharing({});
     expect(await read()).toMatchObject({ quotaStatus: "disabled", accounts: [] });
+    expect(await inspect()).toMatchObject({ quotaStatus: "disabled", accounts: [] });
     const restricted = await sharing.setProviderShareModelAccess({ operationId: "restrict-plugin-models", shareId: received.shareId, memberId: received.memberId,
       expectedRevision: closed.share!.revision, memberGeneration: received.generation, access: { modelIds: ["alpha"] } });
     const member = restricted.share!.members.find(row => row.memberId === received.memberId)!;
