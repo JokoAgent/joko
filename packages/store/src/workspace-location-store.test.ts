@@ -15,6 +15,28 @@ afterEach(() => {
 });
 
 describe("durable workspace locations", () => {
+  it("persists literal POSIX peer roots across restart and never substitutes their trimmed sibling", () => {
+    const fixture = createFixture();
+    const binding = { kind: "device_peer" as const, controllerDeviceId: "controller-device", targetDeviceId: "peer-device" };
+    const paths = ["/srv/repo", "/srv/repo ", "/srv/\\literal ", "/srv/ "];
+    for (const [index, workspaceRoot] of paths.entries()) {
+      const peer = { ...binding, workspaceRoot };
+      fixture.store.upsertTarget(target("target-" + index, peer));
+      fixture.store.createSession(session("session-" + index, "target-" + index, peer));
+    }
+    const reopened = fixture.reopen();
+    for (const [index, workspaceRoot] of paths.entries()) {
+      expect(reopened.getTarget("target-" + index).descriptor.remoteWorkspace).toEqual({ ...binding, workspaceRoot });
+      expect(reopened.getSession("session-" + index).descriptor.remoteWorkspace).toEqual({ ...binding, workspaceRoot });
+    }
+    expect(() => reopened.upsertTarget(target("target-1", { ...binding, workspaceRoot: "/srv/repo" })))
+      .toThrow(/Device peer Target workspace binding is immutable/u);
+    for (const workspaceRoot of ["D:\\projects\\peer ", "\\\\server\\share\\peer ", "/srv/\t", "/srv/repo\n", "/srv/repo\u007f",
+      "/srv/../repo ", "/srv//repo ", "relative ", " /srv/repo "]) {
+      expect(() => reopened.upsertTarget(target("invalid", { ...binding, workspaceRoot }))).toThrow(/absolute host-native path/u);
+    }
+  });
+
   it("freezes a Device peer Target binding while preserving its Session snapshot across restart", () => {
     const fixture = createFixture();
     const sshBinding = {

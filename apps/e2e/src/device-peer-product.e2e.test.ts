@@ -149,6 +149,7 @@ it("runs a durable two-Device project through public Connect and the shared Node
     });
     expect(missing.kind).toBe(DevicePeerDirectoryKind.MISSING);
 
+    let literal: { operationId: string; targetId: string; selected: string } | undefined;
     if (process.platform !== "win32") {
       const parent = await realpath(join(existingProject, "known-child"));
       const names = ["repo", "repo ", "\\literal ", " "];
@@ -162,10 +163,17 @@ it("runs a durable two-Device project through public Connect and the shared Node
       const selected = join(parent, "repo ");
       const inspected = await submit(controller.clients.operation, controller.connectionId,
         createPeerTargetMutation("pi", '"repo "', firstRoute, selected, false));
-      expect(inspected.state).toBe(OperationState.SUCCEEDED);
+      expect(inspected.state, inspected.error?.message).toBe(OperationState.SUCCEEDED);
       if (inspected.result?.payload.case !== "target") throw new Error("Missing the selected peer project.");
       expect(inspected.result.payload.value.location?.kind).toMatchObject({ case: "devicePeer",
         value: { targetDeviceId: target.deviceId, workspaceRootDisplay: selected } });
+      literal = { operationId: inspected.operationId, targetId: inspected.result.payload.value.targetId, selected };
+      expect(product.application.store.getTarget(literal.targetId).descriptor.remoteWorkspace?.workspaceRoot).toBe(selected);
+      const missingSibling = selected + " ";
+      const rejected = await submit(controller.clients.operation, controller.connectionId,
+        createPeerTargetMutation("pi", "Missing sibling", firstRoute, missingSibling, false));
+      expect(rejected.state).toBe(OperationState.FAILED);
+      await expect(stat(missingSibling)).rejects.toMatchObject({ code: "ENOENT" });
     }
 
     const targetsBefore = (await controller.clients.target.listTargets({})).targets.length;
@@ -522,6 +530,16 @@ it("runs a durable two-Device project through public Connect and the shared Node
       relationRevision: rotatedRoute.relationRevision
     });
     expect(restartedRoute.routeGeneration).not.toBe(rotatedRoute.routeGeneration);
+    if (literal) {
+      const result = await restartedController.clients.target.getTarget({ targetId: literal.targetId });
+      expect(result.target?.location?.kind).toMatchObject({ case: "devicePeer", value: {
+        targetDeviceId: target.deviceId, controllerDeviceId: controller.deviceId, workspaceRootDisplay: literal.selected
+      } });
+      const receipt = await restartedController.clients.operation.getOperation({ operationId: literal.operationId });
+      expect(receipt.operation?.mutation?.payload).toMatchObject({ case: "createDevicePeerTarget", value: {
+        workspacePath: literal.selected, createIfMissing: false
+      } });
+    }
     const stored = (await restartedController.clients.operation.getOperation({ operationId: piTarget.operationId })).operation;
     const storedPayload = stored?.mutation?.payload;
     if (storedPayload?.case !== "createDevicePeerTarget") throw new Error("Missing persisted device project request.");

@@ -28174,14 +28174,13 @@ function remoteNativePath(value: string, paths: PlatformPath): string {
 }
 
 function devicePeerWorkspaceRoot(value: string): string {
-  const paths = value.startsWith("/") ? path.posix : path.win32;
+  const paths = typeof value === "string" && value.startsWith("/") ? path.posix : path.win32;
   if (
     typeof value !== "string" ||
     value.length === 0 ||
     value.length > 16_384 ||
-    value !== value.trim() ||
-    value.includes("\0") ||
-    /[\r\n]/u.test(value) ||
+    (paths === path.win32 && value !== value.trim()) ||
+    /[\u0000-\u001f\u007f]/u.test(value) ||
     !strictHostAbsolute(value, paths) ||
     paths.normalize(value) !== value
   ) {
