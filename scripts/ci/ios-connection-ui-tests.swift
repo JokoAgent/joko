@@ -521,14 +521,18 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(devices, "paired devices")
         tapModelControl(app.buttons["Open device \(computer)"].firstMatch, "the original Desktop device")
         tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
+        reportCheckpoint("11-device-terminal-open-tapped")
         let input = app.textFields["deviceTerminal.input"].firstMatch
-        wait(input, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        // The editor mounts disabled while the PTY view is being claimed.
+        // Sample live bounds and interactivity together after the toolbar reflows.
+        waitForStableLayout(input, requireButton: true, timeout: 30)
         reportCheckpoint("11-device-terminal-ready")
         tap(input, atCenter: true)
         let send = app.buttons["deviceTerminal.send"].firstMatch
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(input.hasFocus || keyboard.waitForExistence(timeout: 10), "The terminal editor must have input focus or a keyboard.")
         wait(send, "exists == true AND enabled == true AND hittable == true")
+        reportCheckpoint("11-device-terminal-focused")
         // Keep the terminal editor focused. Never submit a partial command or
         // replay a write to recover a missing acknowledgement.
         var typed = ""
