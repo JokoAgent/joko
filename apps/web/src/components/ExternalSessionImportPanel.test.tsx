@@ -205,7 +205,8 @@ describe("ExternalSessionImportPanel", () => {
     expect(start).toHaveBeenCalledWith(["claude:7"]);
   });
 
-  it.each([false, true])("scans 21-source candidates, watches progress, opens ready tasks, and relocates missing folders (lost response %s)", async lost => {
+  it.each([[false, ""], [true, ""], [false, " "]] as const)("scans 21-source candidates, watches progress, opens ready tasks, and relocates missing folders (lost response %s, suffix %j)", async (lost, suffix) => {
+    const destination = "/repo/another" + suffix;
     const scanResponse = create(ScanExternalSessionsResponseSchema, {
       candidates: [
         create(ExternalSessionImportCandidateSchema, {
@@ -217,7 +218,7 @@ describe("ExternalSessionImportPanel", () => {
           cwd: "/repo/a",
           groupKey: "/repo/a",
           groupLabel: "a",
-          groupName: "a",
+          groupName: "a" + suffix,
           groupPath: "/repo/a",
           dialogue: false,
           createdAtMs: 1000n,
@@ -288,7 +289,7 @@ describe("ExternalSessionImportPanel", () => {
     const getJob = vi.fn(async (id?: string) => (id ? relocatedJob : undefined));
     const relocate = vi.fn(async () => {
       if (lost) throw new Error("Lost relocation response");
-      return { sessionId: "imp-u1", targetId: "target-new", workingDir: "/repo/another" };
+      return { sessionId: "imp-u1", targetId: "target-new", workingDir: destination };
     });
     const client: ExternalSessionImportClient = {
       scan,
@@ -320,6 +321,7 @@ describe("ExternalSessionImportPanel", () => {
     });
 
     expect(container.textContent).toContain("Fix race condition");
+    if (suffix) expect(container.textContent).toContain('"a "');
     expect(container.textContent).toContain("Folder missing");
 
     const checkA = container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="Fix race condition"]')!;
@@ -340,7 +342,7 @@ describe("ExternalSessionImportPanel", () => {
     const dirInput = container.querySelector<HTMLInputElement>('input[aria-label="Enter an existing local directory path"]')!;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(dirInput, "/repo/new");
+      setter.call(dirInput, suffix ? "/repo/another" : "/repo/new");
       dirInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const relocateBtn = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Relocate folder"))!;
@@ -349,13 +351,14 @@ describe("ExternalSessionImportPanel", () => {
     await act(async () => { trust.click(); });
     expect(trust.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(dirInput, "/repo/another");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(dirInput, destination);
       dirInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(trust.getAttribute("aria-checked")).toBe("false");
+    if (suffix) expect(container.querySelector("bdi")?.textContent).toBe(JSON.stringify(destination));
     await act(async () => { trust.click(); });
     await act(async () => { relocateBtn.click(); });
-    expect(relocate).toHaveBeenCalledExactlyOnceWith("imp-u1", "/repo/another", true);
+    expect(relocate).toHaveBeenCalledExactlyOnceWith("imp-u1", destination, true);
     expect(container.textContent).toContain("Import finished: 2 ready · 0 need folder · 0 failed");
     expect(container.textContent).not.toContain("Lost relocation response");
     if (!lost) expect(container.textContent).toContain("Folder updated and task is ready.");

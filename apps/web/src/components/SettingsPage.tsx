@@ -14,7 +14,7 @@ import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.j
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
 import { importJobIdFromHash, importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview, TOKENHUB_MEDIA_CAPABILITY, TASK_SETTINGS_PAGES,
+import { capabilityNames, isPluginAcpBackend, projectDirectoryLabel, type ProviderModelWithdrawalReview, TOKENHUB_MEDIA_CAPABILITY, TASK_SETTINGS_PAGES,
   tokenHubMediaDirectory, type TokenHubMediaPurpose } from "@joko/contracts";
 import {
   ArrowLeft,
@@ -2642,7 +2642,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                     <button type="button" aria-expanded={open} aria-label={open ? t("settings.sessionImport.collapse") : t("settings.sessionImport.expand")} onClick={toggleGroup}><ChevronRight aria-hidden="true" /></button>
                     <button type="button" className="task-import-group__identity" onClick={toggleGroup}>
                       <strong>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : nativeImportWorkspaceName(group.projectDirectory)}</strong>
-                      <span>{group.projectDirectory ?? t("settings.sessionImport.noWorkspace")} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span>
+                      <span>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : projectDirectoryLabel(group.projectDirectory)} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span>
                       {!open && failedCount > 0 && <span>{t("settings.sessionImport.needsReview", { count: failedCount })}</span>}
                     </button>
                     {selectedCount > 0 && <span className="task-import-group__selected">{selectedCount}/{group.items.length}</span>}
@@ -2743,7 +2743,7 @@ function nativeImportWorkspaceName(workspaceRoot: string): string {
   let end = workspaceRoot.length;
   while (end > 0 && (workspaceRoot.charCodeAt(end - 1) === 47 || (isWin && workspaceRoot.charCodeAt(end - 1) === 92))) end -= 1;
   const normalized = workspaceRoot.slice(0, end);
-  return (isWin ? normalized.split(/[\\/]/u) : normalized.split("/")).at(-1) || workspaceRoot;
+  return projectDirectoryLabel((isWin ? normalized.split(/[\\/]/u) : normalized.split("/")).at(-1) || workspaceRoot);
 }
 
 function ImportSummaryCell({ label, hint, value }: { readonly label: string; readonly hint: string; readonly value: number }): JSX.Element {

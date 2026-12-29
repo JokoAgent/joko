@@ -36,6 +36,18 @@ afterEach(async () => {
 });
 
 describe("TaskImportSettings", () => {
+  it("shows POSIX project siblings with literal whitespace in separate native import groups", async () => {
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog(
+      ["/repos/project", "/repos/project "].map((projectDirectory, index) => entry({
+        id: "literal-" + index, reference: "native://literal-" + index, projectDirectory, workingDirectory: projectDirectory
+      }))));
+    const container = await renderSettings(controller({ scanNativeSessionCatalog }), makeSnapshot([backend("paths", true, "Runtime")]));
+    await waitFor(() => container.querySelectorAll(".task-import-group").length === 2);
+    const titles = [...container.querySelectorAll(".task-import-group__identity strong")].map(node => node.textContent);
+    expect(titles.sort()).toEqual(['"project "', "project"]);
+    expect(container.textContent).toContain('"/repos/project "');
+  });
+
   it("renders supported sources, mixed global ordering, cross-source projects, exact counts, and partial errors", async () => {
     const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async (backendId): Promise<NativeSessionCatalogView> => {
       if (backendId === "backend-gamma") throw new Error("profile is unreadable");

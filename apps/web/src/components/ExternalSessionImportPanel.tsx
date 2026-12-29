@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { AlertTriangle, Check, CheckCircle2, Clock, FolderOpen, RefreshCw, XCircle } from "lucide-react";
-import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
+import { projectDirectoryLabel, type ExternalSessionImportCandidate, type ExternalSessionImportJob, type ScanExternalSessionsResponse } from "@joko/contracts";
 import { followExternalSessionImport, type ExternalSessionImportClient } from "@joko/connection-transport";
 import { Button, CheckboxControl, SegmentedControl } from "./ui.js";
 
@@ -217,7 +217,7 @@ export function ExternalSessionImportPanel({
   const [relocatingId, setRelocatingId] = useState<string>();
   const [approval, setApproval] = useState<{ jobId: string; sessionId: string; path: string }>();
   const approvesFolder = (sessionId: string) => !!approval && approval.jobId === job?.requestId
-    && approval.sessionId === sessionId && approval.path === relocateInputs[sessionId]?.trim();
+    && approval.sessionId === sessionId && approval.path === relocateInputs[sessionId];
   const alive = useRef(true);
   const scanRequest = useRef<AbortController | undefined>(undefined);
   const startingFlight = useRef(false);
@@ -418,9 +418,9 @@ export function ExternalSessionImportPanel({
   };
 
   const handleRelocate = async (sessionId: string) => {
-    const dir = (relocateInputs[sessionId] ?? "").trim();
+    const dir = relocateInputs[sessionId] ?? "";
     const client = getClient();
-    if (!client || !dir || !job || relocatingId) return;
+    if (!client || !dir.trim() || !job || relocatingId) return;
     setRelocatingId(sessionId);
     setError(undefined);
     setNotice(undefined);
@@ -550,11 +550,13 @@ export function ExternalSessionImportPanel({
                       <FolderOpen size={14} aria-hidden="true" />
                       {copy.relocateButton}
                     </Button>
+                    {relocateInputs[item.sessionId] && relocateInputs[item.sessionId]!.trim() !== relocateInputs[item.sessionId] &&
+                      <bdi dir="ltr">{projectDirectoryLabel(relocateInputs[item.sessionId]!)}</bdi>}
                     <label style={{ flexBasis: "100%", display: "flex", alignItems: "center", gap: 6 }}>
                       <CheckboxControl aria-label={copy.trustNewProject} checked={approvesFolder(item.sessionId)}
                         disabled={!!relocatingId || !relocateInputs[item.sessionId]?.trim()}
                         onChange={e => setApproval(e.target.checked ? { jobId: job.requestId, sessionId: item.sessionId!,
-                          path: relocateInputs[item.sessionId!]!.trim() } : undefined)} />
+                          path: relocateInputs[item.sessionId!]! } : undefined)} />
                       <span>{copy.trustNewProject}</span>
                     </label>
                     <small>{copy.trustWarning}</small>
@@ -633,7 +635,7 @@ export function ExternalSessionImportPanel({
               {groups.map(([groupKey, items]) => (
                 <div key={groupKey} style={{ display: "grid", gap: 6 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "var(--text-12)", color: "var(--text-soft)" }}>
-                    <strong>{items[0]?.dialogue ? copy.dialogue : items[0]?.groupName}</strong>
+                    <strong>{items[0]?.dialogue ? copy.dialogue : projectDirectoryLabel(items[0]?.groupName ?? "")}</strong>
                     <span>{items.length}</span>
                   </div>
                   <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 4 }}>

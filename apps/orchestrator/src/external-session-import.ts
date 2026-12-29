@@ -45,6 +45,7 @@ import {
   StartExternalSessionImportResponseSchema,
   CancelExternalSessionImportResponseSchema,
   WatchExternalSessionImportResponseSchema,
+  projectDirectoryLabel,
   type AppDefaultModelRouteValue,
   type ExternalSessionImportJob
 } from "@joko/contracts";
@@ -710,8 +711,8 @@ export class ExternalSessionImportManager {
     readonly assertCurrent: () => void;
   }): Promise<ImportRelocation> {
     const { requestId, connection, trustNewProject, signal } = options;
-    const trimmed = rawWorkingDir.trim();
-    if (!REQUEST_ID.test(requestId) || !trimmed || trimmed.includes("\0") || !isAbsolute(trimmed)) {
+    const requested = process.platform === "win32" ? rawWorkingDir.trim() : rawWorkingDir;
+    if (!REQUEST_ID.test(requestId) || !requested || requested.includes("\0") || !isAbsolute(requested)) {
       throw new ConnectError("An original request ID and absolute local directory are required.", Code.InvalidArgument);
     }
     const guard = () => {
@@ -722,7 +723,7 @@ export class ExternalSessionImportManager {
     guard();
     if (this.#relocating.has(sessionId)) throw new ConnectError("This task is already changing folders.", Code.Aborted);
     const claim = this.#store.claimAuthorizedDeferredEffectOperation<ImportRelocation>(connection.id, connection.authKeyDigest, {
-      id: requestId, kind: "relocate_external_import", body: { sessionId, workingDir: trimmed, trustNewProject }
+      id: requestId, kind: "relocate_external_import", body: { sessionId, workingDir: requested, trustNewProject }
     });
     if (!claim.claimed) return claim.value;
     this.#relocating.add(sessionId);
@@ -762,7 +763,7 @@ export class ExternalSessionImportManager {
         }
       };
       checkTask();
-      const resolved = await resolveImportDirectory(trimmed, signal);
+      const resolved = await resolveImportDirectory(requested, signal);
       checkTask();
       const path = resolved.path;
       if (!path) throw new ConnectError("The selected directory could not be verified on this computer.", Code.InvalidArgument);
@@ -771,11 +772,11 @@ export class ExternalSessionImportManager {
       if (project ? !project.descriptor.trusted : !trustNewProject) {
         throw new ConnectError("Review project trust before choosing this folder.", Code.PermissionDenied);
       }
-      if (!project && (!isWithin(trimmed, path) || !isWithin(path, trimmed))) {
+      if (!project && (!isWithin(requested, path) || !isWithin(path, requested))) {
         throw new ConnectError("Confirm the project's canonical directory without a link or alias.", Code.InvalidArgument);
       }
       const target = project?.descriptor ?? { id: importedTargetId(backendId, workingDir), backendId,
-        displayName: basename(path) || path, workspaceRoot: path, managed: false, trusted: true };
+        displayName: projectDirectoryLabel(basename(path) || path), workspaceRoot: path, managed: false, trusted: true };
       const workspaces = this.#destinations.workspaces();
       if (!workspaces) throw new ConnectError("The workspace service is unavailable.", Code.Unavailable);
       const checkTarget = () => {
@@ -1241,7 +1242,7 @@ export class ExternalSessionImportManager {
         // Transcript cwd is discovery data, never a project trust decision.
         target = project?.descriptor ?? {
           id: importedTargetId(backendId, sourceRoot), backendId, workspaceRoot: checked.path,
-          displayName: basename(sourceRoot) || sourceRoot, trusted: false, managed: false
+          displayName: projectDirectoryLabel(basename(sourceRoot) || sourceRoot), trusted: false, managed: false
         };
       } else {
         const services = this.#destinations;
@@ -1571,7 +1572,7 @@ export function createExternalSessionImportService(
         throw new ConnectError("session_id and working_dir are required.", Code.InvalidArgument);
       }
       try {
-        const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir.trim(), {
+        const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir, {
           connection, signal: context.signal, requestId: request.requestId, trustNewProject: request.trustNewProject,
           assertCurrent: () => {
             if (authorize(context).id !== connection.id) throw new ConnectError("The importing connection changed.", Code.PermissionDenied);

@@ -408,6 +408,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     const store = new OperationalStore(":memory:");
     const [claude] = syntheticAdapters(root, root);
     const folders = [["posix-child", "/repos/Alpha/nested"], ["posix-prefix", "/repos/Alphabet"], ["posix-case", "/repos/alpha"],
+      ["posix-padded", "/repos/Alpha "], ["posix-other", "/repos/Alpha  "], ["literal", "/repos/Alpha\\nested"],
       ["windows-child", "C:\\repos\\Alpha\\nested"], ["windows-prefix", "C:\\repos\\Alphabet"], ["no-project", null]] as const;
     const manager = new ExternalSessionImportManager({ store, destinations: destinationServices(root), dataDirectory: root,
       classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: "linux" }), tempRoots: [], exists: () => true },
@@ -417,6 +418,8 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       } }] });
     try {
       expect((await manager.scan({ projectDir: "/repos/Alpha/", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["posix-child"]);
+      expect((await manager.scan({ projectDir: "/repos/Alpha ", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["posix-padded"]);
+      expect((await manager.scan({ projectDir: "/repos/Alpha\\nested", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["literal"]);
       expect((await manager.scan({ projectDir: "c:/repos/alpha/", force: true })).candidates.map(item => item.sourceSessionId)).toEqual(["windows-child"]);
       await expect(manager.scan({ projectDir: "../Alpha" })).rejects.toMatchObject({ code: Code.InvalidArgument });
     } finally { manager.close(); store.close(); }
@@ -976,10 +979,14 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     } finally { await manager.close(); store.close(); }
   });
 
-  it("scans, falls back on unverified native imports, relocates missing directories, and prevents duplicates", async () => {
+  it.each(process.platform === "win32" ? [""] : ["", " "])("scans, falls back on unverified native imports, relocates missing directories, and prevents duplicates (suffix %j)", async suffix => {
     const root = await makeTempDir();
-    const projectDir = join(root, "repo-a");
-    const relocatedDir = join(root, "repo-relocated");
+    const projectDir = join(root, "repo-a" + suffix);
+    const relocatedDir = join(root, "repo-relocated" + suffix);
+    if (suffix) {
+      await mkdir(projectDir.trimEnd());
+      await mkdir(relocatedDir.trimEnd());
+    }
     const missingDir = join(root, "deleted-repo");
     await mkdir(projectDir, { recursive: true });
     await mkdir(relocatedDir, { recursive: true });
@@ -1026,6 +1033,8 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
 
       const claudeItem = finalJob!.items.find(i => i.key === "claude:cl-1")!;
       expect(claudeItem).toMatchObject({ status: "ready", mode: "handoff", issue: "native-unloadable", harness: "claude", messagesWritten: 2 });
+      expect(store.getTarget(store.getSession(claudeItem.sessionId!).descriptor.targetId).descriptor)
+        .toMatchObject({ workspaceRoot: await realpath(projectDir), trusted: false });
       expect(store.getSession(claudeItem.sessionId!).descriptor.binding).toEqual({ opaqueRef: `import:${claudeItem.sessionId}`, generation: 1 });
       expect(store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, claudeItem.sessionId!)?.value).toBeDefined();
 
@@ -1048,6 +1057,12 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const moveRequest = { sessionId: cursorItem.sessionId!, requestId: randomUUID(), workingDir: await realpath(relocatedDir), trustNewProject: true };
       const relocated = await client.relocateExternalImportedSession(moveRequest, auth);
       expect(await client.relocateExternalImportedSession(moveRequest, auth)).toEqual(relocated);
+      expect(store.getTarget(relocated.targetId).descriptor).toMatchObject({ workspaceRoot: moveRequest.workingDir, trusted: true });
+      if (suffix) {
+        expect(relocated.workingDir).toBe(moveRequest.workingDir);
+        await expect(client.relocateExternalImportedSession({ ...moveRequest, workingDir: moveRequest.workingDir.trimEnd() }, auth)).rejects.toThrow();
+        expect(store.listTargets().some(row => [projectDir.trimEnd(), relocatedDir.trimEnd()].includes(row.descriptor.workspaceRoot))).toBe(false);
+      }
       await expect(client.relocateExternalImportedSession({ ...moveRequest, workingDir: projectDir }, auth)).rejects.toThrow();
       await expect(client.relocateExternalImportedSession({ ...moveRequest, sessionId: claudeItem.sessionId!, requestId: randomUUID() }, auth)).rejects.toThrow();
       expect(relocated.sessionId).toBe(cursorItem.sessionId);
