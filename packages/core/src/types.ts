@@ -407,6 +407,8 @@ export interface NativeSteerTarget extends NativeTurnOwner {
   readonly assignmentWorkerId?: string;
   /** Existing task handoff selected by its sender or receiving task. */
   readonly taskQueueItemId?: string;
+  /** Strict same-turn requests may never become a future prompt. */
+  readonly taskSteerOnly?: true;
   /** Present when the Lead selected a previously admitted queue item for this turn. */
   readonly queueSelectionOperationId?: string;
 }

@@ -58,6 +58,7 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
+import { sendTaskHandoff, taskHandoffReceipt } from "./session-helper-task-message.js";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
 import { provisionPeerDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
@@ -669,7 +670,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "steer_session",
     "control",
-    "Steer another running task when its Backend advertises turn.steer. Use deviceId::sessionId across computers.",
+    "Send only into the current native turn. Never starts another turn. Use deviceId::sessionId across computers. For a queued fallback, use send_to_session with delivery=steer.",
     objectSchema({
       session_id: TASK_BATCH_SCHEMA.items,
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH }
@@ -941,12 +942,14 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact task or create a visible task. For remote creation set device. Omit working_dir for an isolated dialogue or provide the exact trusted project path there. Worktrees require a project. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
+    "Send to an exact task or create a visible task. For remote creation set device. Omit working_dir for an isolated dialogue or provide the exact trusted project path there. Worktrees require a project. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId, message and optional delivery. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN or STEER_UNCERTAIN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
       target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
+      delivery: { type: "string", enum: ["queue", "steer"],
+        description: "Defaults to queue. For an existing task, steer tries the current turn first and otherwise delivers in order. A confirmed native steer returns steered=true." },
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH },
       title: { type: "string", minLength: 1, maxLength: 120 },
       use_worktree: { type: "boolean" },
@@ -1086,7 +1089,7 @@ type HelperHost = Pick<
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
-  | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "pinLocalCodexSteer" | "steerQueuedTaskMessage"
+  | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerTaskMessage" | "steerQueuedTaskMessage"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
@@ -3348,6 +3351,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           case "RETRY_NOT_STARTED": return reject(PeerFailure.RETRY_NOT_STARTED);
           case "QUEUED_MESSAGE_NOT_FOUND": return reject(PeerFailure.QUEUED_MESSAGE_NOT_FOUND);
           case "COMPACT_FAILED": return reject(PeerFailure.COMPACT_FAILED);
+          case "DELIVERY_FAILED": return reject(PeerFailure.DELIVERY_FAILED);
+          case "NO_ACTIVE_TURN": return reject(PeerFailure.NO_ACTIVE_TURN);
           case "MESSAGE_CONSUMING": return reject(PeerFailure.MESSAGE_CONSUMING);
           case "MESSAGE_HELD": return reject(PeerFailure.MESSAGE_HELD);
           case "UNSUPPORTED_CAPABILITY": return reject(PeerFailure.UNSUPPORTED_CAPABILITY);
@@ -3750,7 +3755,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         }
       });
       host.requestQueueDrain?.(id);
-      return { session_id, ...(selected && { queued_message_id: selected }), released: true };
+      return { session_id, held: false };
     } else if (name === "stop_session_turn") {
       assertKeys(input, ["session_id"]);
       action = { case: "stopTurn", value: true };
@@ -3831,7 +3836,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           if (!this.#canSendTaskMessage(caller, undefined)) {
             throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before steering another computer.");
           }
-        }, host, this.#replyTarget(host, caller), signal, undefined, true);
+        }, host, this.#replyTarget(host, caller), signal, undefined, "strictSteer");
       return { session_id: delivery.target_session_id, queued_message_id: delivery.queued_message_id, steered: true };
     }
     const target = this.#requireMutableTarget(sessionId);
@@ -3843,13 +3848,19 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (turn?.descriptor.state !== "running" || this.#store.getQueueControl(sessionId).paused) {
       throw new SessionHelperError("NO_ACTIVE_TURN", "The target task has no active turn to steer.");
     }
-    const request = prompt(message, "steer");
-    const queued = host.enqueueServiceInput({
+    const { admission } = await sendTaskHandoff(host, {
       operationId: randomUUID(), sessionId, source: "system", originSessionId: caller.id,
-      taskMessageOrigin: this.#taskMessageOrigin(caller.id),
-      prompt: host.pinLocalCodexSteer?.(sessionId, request, turn.descriptor.id, false) ?? request
-    });
-    return { session_id: sessionId, queued_message_id: queued.value.queueItemId, steered: true };
+      taskMessageOrigin: this.#taskMessageOrigin(caller.id), prompt: prompt(message, "prompt")
+    }, () => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      this.#requireMutableTarget(sessionId);
+      this.#assertLocalControlTarget(host, sessionId);
+      if (host !== this.#host() || !this.#canSendTaskMessage(this.#requireCaller(context), sessionId)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "The original task is no longer authorized to steer.");
+      }
+    }, "strictSteer", true);
+    return { session_id: sessionId, queued_message_id: admission.queueItemId, steered: true };
   }
 
   async #remoteRuntime(device: string, id: string, change: RuntimeCommand, caller: SessionDescriptor,
@@ -4766,7 +4777,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertKeys(input, [
       "target_session_id",
       "device", "provider_device_id", "provider_id", "model_group",
-      "message",
+      "message", "delivery",
       "title",
       "use_worktree",
       "base_ref",
@@ -4780,16 +4791,24 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
     const targetAddress = input["target_session_id"] === undefined ? undefined : inboxBatchIds([input["target_session_id"]], true);
     const targetSessionId = targetAddress?.ids[0];
+    if (input["delivery"] !== undefined && input["delivery"] !== "queue" && input["delivery"] !== "steer") {
+      throw new SessionHelperError("INVALID_ARGS", "Choose queue or steer for delivery.");
+    }
+    const delivery = input["delivery"] === "steer" ? "preferSteer" : undefined;
+    if (delivery && !targetSessionId) throw new SessionHelperError("INVALID_ARGS", "Only an existing task can receive a steer.");
     context.assertCurrent?.();
     // A qualified history result is never a local handoff authority, even
     // when the entire address happens to be an existing local task ID.
     if (targetAddress && targetAddress.device !== "local") {
-      assertKeys(input, ["target_session_id", "message"]);
+      assertKeys(input, ["target_session_id", "message", "delivery"]);
       if (!this.#taskControl) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE",
         "This task cannot send a reply to another computer. No message was sent. Leave the result in the current task.");
       if (context.inputQueueItem) {
         const host = this.#requireHost();
         const guard = this.#inboxOwnerGuard(host, caller, context, signal);
+        if (delivery && taskReplyAddress(this.#store, context.inputQueueItem.id)) {
+          throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The original reply grant permits a queued reply only.");
+        }
         const result = tryTaskReply(this.#store, context.inputQueueItem, caller.id, targetAddress.device + "::" + targetSessionId,
           message, () => {
             guard();
@@ -4808,7 +4827,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (!this.#canSendTaskMessage(caller, undefined)) {
           throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before sending to another computer.");
         }
-      }, host, this.#replyTarget(host, caller), signal);
+      }, host, this.#replyTarget(host, caller), signal, undefined, delivery);
     }
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");
@@ -4886,24 +4905,32 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const turn = activeTurn(this.#store, targetSessionId);
       const wasActive = host.isSessionActive(targetSessionId);
       const lastUserSendAt = this.#store.findLatestVisibleUserMessageAt(targetSessionId);
-      const queued = host.enqueueServiceInput({
+      const { admission, steerResult } = await sendTaskHandoff(host, {
         operationId: randomUUID(),
         sessionId: targetSessionId,
         source: "system",
         originSessionId: caller.id,
         taskMessageOrigin: this.#taskMessageOrigin(caller.id),
         prompt: prompt(message, "prompt")
-      });
+      }, () => {
+        signal?.throwIfAborted();
+        context.assertCurrent?.();
+        this.#requireMutableTarget(targetSessionId);
+        if (host !== this.#host() || !this.#canSendTaskMessage(this.#requireCaller(context), targetSessionId)) {
+          throw new SessionHelperError("PERMISSION_DENIED", "The original handoff authority changed.");
+        }
+      }, delivery, !!turn);
       // The durable queue admission is authoritative. Only after it commits may
       // a cold native runtime be resumed and observe the handoff.
       if (!wasActive) await host.resume(targetSessionId);
       return {
         target_session_id: targetSessionId,
         agent_kind: target.descriptor.backendId,
-        wake_kind: turn === undefined ? wasActive ? "already-active" : "resumed" : "queued",
+        wake_kind: steerResult === TaskControlPeerQueueSteer.STEERED ? "already-active" : turn === undefined ? wasActive ? "already-active" : "resumed" : "queued",
+        ...taskHandoffReceipt(steerResult),
         target_title: target.descriptor.title,
         target_last_user_send_at: lastUserSendAt === undefined ? null : iso(lastUserSendAt),
-        queued_message_id: queued.value.queueItemId,
+        queued_message_id: admission.queueItemId,
         worktree_path: target.descriptor.worktree?.path ?? null,
         ...(target.descriptor.modelId === undefined ? {} : { model: target.descriptor.modelId }),
         ...(target.descriptor.effort === undefined ? {} : { effort: target.descriptor.effort }),

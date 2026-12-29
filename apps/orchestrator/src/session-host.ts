@@ -1037,6 +1037,8 @@ export interface CommitPortableSessionDraftInput extends Omit<ImportPortableSess
   readonly draftId: string;
 }
 
+export type TaskSteerOutcome = "STEERED" | "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" | "STEER_UNCERTAIN" | "MESSAGE_CONSUMING";
+
 export interface EnqueueServiceInput {
   readonly operationId: string;
   readonly sessionId: string;
@@ -5322,7 +5324,8 @@ export class SessionHost {
 
   private retainServiceSteer(item: QueueItemRecord, error?: PublicError): boolean {
     if (item.body.nativeSteerTarget?.taskQueueItemId === item.id) {
-      return !!taskServiceInputOrigin(this.#store, item.sessionId, item.operationId) && this.#store.retainInactiveServiceSteer(item, error);
+      return !item.body.nativeSteerTarget.taskSteerOnly && !!taskServiceInputOrigin(this.#store, item.sessionId, item.operationId)
+        && this.#store.retainInactiveServiceSteer(item, error);
     }
     const id = item.body.nativeSteerTarget?.assignmentWorkerId;
     if (!id) return this.#store.retainWorkerReportAsPrompt(item, error, (origin, source) => pairedReportStillAuthorized(this.#store, origin, source));
@@ -5651,9 +5654,30 @@ export class SessionHost {
     return { reason: "NO_ACTIVE_TURN" };
   }
 
+  /** Persist the exact turn before dispatch. A strict message never exists as
+   * a normal prompt, even if the host exits immediately after admission. */
+  async steerTaskMessage(input: EnqueueServiceInput, check: () => void, strict: boolean):
+    Promise<{ outcome: TaskSteerOutcome; admission?: EnqueueResult }> {
+    this.#assertOpen();
+    check();
+    const { sessionId } = input;
+    if (input.source !== "system" || !input.taskMessageOrigin || input.prompt.disposition !== "prompt" || input.prompt.nativeSteerTarget
+      || !this.isOwnerInboxToolTask(this.#store.getSession(sessionId))) return { outcome: "STEER_UNSUPPORTED" };
+    const selection = this.captureServiceSteer(sessionId, "task");
+    if ("reason" in selection) return { outcome: selection.reason };
+    if (this.#drainSettlements.has(sessionId)) return { outcome: "INPUT_BOUNDARY_BUSY" };
+    const taskQueueItemId = serviceQueueIdForOperation(input.operationId);
+    check();
+    const admission = this.enqueueServiceInput({ ...input, deferDispatch: true,
+      prompt: { ...input.prompt, disposition: "steer", nativeSteerTarget: {
+        ...selection.target, taskQueueItemId, ...(strict && { taskSteerOnly: true })
+      } }
+    }).value;
+    return { admission, outcome: await this.dispatchTaskSteer(this.#store.getQueueItem(taskQueueItemId), check) };
+  }
+
   /** Select the admitted handoff in place. A native receipt never takes over its foreground Run. */
-  async steerQueuedTaskMessage(item: QueueItemRecord, check: () => void):
-    Promise<"STEERED" | "NO_ACTIVE_TURN" | "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" | "STEER_UNCERTAIN" | "MESSAGE_CONSUMING"> {
+  async steerQueuedTaskMessage(item: QueueItemRecord, check: () => void): Promise<TaskSteerOutcome> {
     this.#assertOpen();
     check();
     const { sessionId, id } = item;
@@ -5674,6 +5698,11 @@ export class SessionHost {
     const selected = this.#store.editQueueItem({ queueItemId: id, expectedRevision: current.revision,
       body: { ...current.body, disposition: "steer", nativeSteerTarget: { ...selection.target, taskQueueItemId: id } },
       traceId: `task-queue:${id}:steer` });
+    return this.dispatchTaskSteer(selected, check);
+  }
+
+  private async dispatchTaskSteer(selected: QueueItemRecord, check: () => void): Promise<TaskSteerOutcome> {
+    const { id, sessionId } = selected;
     // The admission survives a disconnected controller or host restart. The
     // selection does not. Recheck the live grant again at the actual send.
     this.#taskQueueSteers.set(id, { bodyHash: selected.bodyHash, check });
@@ -5686,6 +5715,12 @@ export class SessionHost {
         return "STEER_UNCERTAIN";
       }
       if (result.bodyHash === selected.bodyHash && result.state === "completed" && result.backendAcceptedAt !== undefined) return "STEERED";
+      if (selected.body.nativeSteerTarget?.taskSteerOnly) {
+        if (result.state === "accepted" && result.bodyHash === selected.bodyHash) this.retireSteer(result);
+        return result.state === "failed" && ["TASK_MESSAGE_TURN_ENDED", "PI_STEER_REQUIRES_ACTIVE_RUN", "NATIVE_STEER_NOT_ACTIVE",
+          "CODEX_ACTIVE_TURN_REQUIRED"].includes(result.error?.code ?? "") ? "NO_ACTIVE_TURN" : "INPUT_BOUNDARY_BUSY";
+      }
+      if (result.bodyHash !== selected.bodyHash && result.disposition === "prompt" && result.backendAcceptedAt !== undefined) return "NO_ACTIVE_TURN";
       if (result.state !== "accepted") return "MESSAGE_CONSUMING";
       if (result.bodyHash !== selected.bodyHash) return result.disposition === "prompt" ? "NO_ACTIVE_TURN" : "INPUT_BOUNDARY_BUSY";
       this.retainServiceSteer(result);

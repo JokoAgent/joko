@@ -190,6 +190,21 @@ it("keeps the task control envelope bounded and verifies the target before retur
   })));
   await expect(send("Deliver once")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+  const strict = () => remote.deliver("target", create(TaskControlPeerMessageSchema, { ...base,
+    delivery: { case: "strictSteer", value: true }, action: { case: "deliver", value: { token, message: "Only this turn" } }
+  }));
+  const receipt = (steerResult?: TaskControlPeerQueueSteer) => f.response.mockImplementationOnce(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original, result: { case: "queuedMessage", value: {
+      sessionId: "target", queueItemId: "original", backendId: "pi", wasActive: true, steerResult
+    } } })));
+  receipt();
+  await expect(strict()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  receipt(TaskControlPeerQueueSteer.NO_ACTIVE_TURN);
+  await expect(strict()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  receipt(TaskControlPeerQueueSteer.STEERED);
+  await expect(send("Never steer this")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  receipt(TaskControlPeerQueueSteer.STEERED);
+  await expect(strict()).resolves.toMatchObject({ queueItemId: "original", steerResult: TaskControlPeerQueueSteer.STEERED });
 });
 
 it("keeps project discovery scoped to one computer, page and visibility selection", async () => {

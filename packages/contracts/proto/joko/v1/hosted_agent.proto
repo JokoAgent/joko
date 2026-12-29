@@ -428,7 +428,10 @@ message TaskControlPeerMessage {
     TaskControlPeerMessageBody deliver = 6;
   }
   bool request_reply = 7;
-  bool steer = 8;
+  oneof delivery {
+    bool strict_steer = 8;
+    bool prefer_steer = 9;
+  }
 }
 
 message TaskControlPeerMessageBody {
@@ -447,6 +450,7 @@ message TaskControlPeerMessageReceipt {
   bool queued = 6;
   bool was_active = 7;
   bool reply_available = 8;
+  optional TaskControlPeerQueueSteer steer_result = 9;
 }
 
 message TaskControlPeerChange {
@@ -626,6 +630,8 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_MESSAGE_CONSUMING = 20;
   TASK_CONTROL_PEER_FAILURE_COMPACT_FAILED = 21;
   TASK_CONTROL_PEER_FAILURE_QUEUED_MESSAGE_NOT_FOUND = 22;
+  TASK_CONTROL_PEER_FAILURE_NO_ACTIVE_TURN = 23;
+  TASK_CONTROL_PEER_FAILURE_DELIVERY_FAILED = 24;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

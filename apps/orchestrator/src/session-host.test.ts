@@ -19,6 +19,7 @@ import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
 import * as contract from "@joko/contracts";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { applyQueueAction } from "./task-control-queue-actions.js";
+import { sendTaskHandoff } from "./session-helper-task-message.js";
 import {
   JokoError,
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
@@ -9376,6 +9377,56 @@ describe("SessionHost", () => {
     expect(claim).toHaveBeenCalledTimes(1);
     expect(adapter.sendCalls).toBe(1);
   });
+
+  it.each(["strict sent", "strict retired", "strict rejected", "strict unknown", "prefer sent", "prefer retired", "prefer rejected", "prefer unknown"] as const)(
+    "binds a new task steer to the exact native turn and honors the requested fallback (%s)", async mode => {
+      let active: AdapterContext | undefined, captures = 0;
+      const sent: string[] = [];
+      const adapter = new class extends FakeBackendAdapter {
+        captureSteerTurnId(id: string, owner: import("@joko/core").NativeTurnOwner) {
+          if (active?.sessionId !== id || active.inputQueueItemId !== owner.queueItemId || active.inputAttemptId !== owner.attemptId) return undefined;
+          captures++;
+          return mode.endsWith("retired") && captures > 1 ? undefined : "original-turn";
+        }
+        override async send(input: PromptInput, context: AdapterContext) {
+          if (input.text === "foreground") { active = context; return; }
+          sent.push(input.disposition + ":" + input.text);
+          if (input.disposition === "steer") {
+            if (mode.endsWith("sent")) return;
+            throw new JokoError({ code: "NATIVE_STEER_NOT_ACTIVE", message: "The original turn ended.", phase: "dispatch",
+              retryable: false, stateMayHaveChanged: mode.endsWith("unknown"), recovery: "Check the task history." });
+          }
+          await super.send(input, context);
+        }
+      }(PI_LIKE_PROFILE);
+      const { host, store, connection } = await createFixture(adapter);
+      const open = async (title: string) => (await host.createSession({ operationId: "create-" + title, connection, targetId: "target-one",
+        title, fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const senderSessionId = await open("Sender"), sessionId = await open("Recipient");
+      const prompt = (text: string): PromptInput => ({ text, images: [], files: [], mentions: [], disposition: "prompt" });
+      const running = host.enqueueInput({ operationId: "foreground", connection, sessionId, prompt: prompt("foreground") }).value;
+      await eventually(() => store.getQueueItem(running.queueItemId).state === "backend_accepted");
+      await host.currentQueueDrain(sessionId);
+      const strict = mode.startsWith("strict"), accepted = mode.endsWith("sent"), unknown = mode.endsWith("unknown");
+      const input = { sessionId, operationId: "fresh", source: "system" as const, originSessionId: senderSessionId,
+        taskMessageOrigin: { senderSessionId }, prompt: prompt("new") };
+      const receipt = sendTaskHandoff(host, input, () => {}, strict ? "strictSteer" : "preferSteer", true);
+      if (strict && !accepted) await expect(receipt).rejects.toMatchObject({ code: unknown ? "DELIVERY_UNKNOWN" : "NO_ACTIVE_TURN" });
+      else await expect(receipt).resolves.toMatchObject({ steerResult: accepted ? contract.TaskControlPeerQueueSteer.STEERED
+        : unknown ? contract.TaskControlPeerQueueSteer.STEER_UNCERTAIN : contract.TaskControlPeerQueueSteer.NO_ACTIVE_TURN });
+      const read = () => store.listQueueItems({ sessionId }).filter(row => row.operationId === input.operationId);
+      expect(read()).toHaveLength(1);
+      expect(read()[0]?.state).toBe(accepted ? "completed" : unknown ? "dispatch_unknown" : strict ? "failed" : "accepted");
+      expect(store.getQueueItem(running.queueItemId).state).toBe("backend_accepted");
+      await active!.emit({ type: "done", outcome: "completed" });
+      await host.currentQueueDrain(sessionId);
+      const fallback = !strict && !accepted && !unknown;
+      if (fallback) await eventually(() => read()[0]?.state === "completed");
+      expect(sent.filter(text => text === "prompt:new")).toHaveLength(fallback ? 1 : 0);
+      expect(store.getQueueControl(sessionId).paused).toBe(unknown);
+      expect(read()).toHaveLength(1);
+    }
+  );
 
   it.each(["sent", "retired", "revoked", "rejected", "unknown"] as const)(
     "steers a queued task message into only its original native turn (%s)", async outcome => {

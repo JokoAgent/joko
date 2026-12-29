@@ -1676,13 +1676,13 @@ describe("SessionHelperToolBridgeProvider", () => {
       queue: [{ position: 0, held: true }, { position: 1, held: true }]
     });
     expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a", queued_message_id })))
-      .toMatchObject({ released: true });
+      .toMatchObject({ held: false });
     expect(read().held).toBeFalsy();
     expect(resultData(await steer())).toMatchObject({ session_id, queued_message_id, delivery: "queued", reason: "NO_ACTIVE_TURN" });
     expect(steerQueuedTaskMessage).toHaveBeenCalledWith(expect.objectContaining({ id: queued_message_id, body: expect.objectContaining({ text: "edited" }) }), expect.any(Function));
     expect(there.store.getQueueItem(second["queued_message_id"]!).held).toBe(true);
     expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a" })))
-      .toMatchObject({ released: true });
+      .toMatchObject({ held: false });
     expect(there.store.getQueueItem(second["queued_message_id"]!).held).toBeFalsy();
     expect(resultData(await callNested(provider, "move_session_queued_message", {
       session_id, queued_message_id, position: 99
@@ -1696,6 +1696,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     there.store.createRun({ id: "active", sessionId: "session-a", source: "user", state: "running", createdAt: NOW + 100, startedAt: NOW + 100 });
     const steered = resultData(await callNested(provider, "steer_session", { session_id, message: "here" }, input)) as Record<string, string>;
     expect(there.store.getQueueItem(steered["queued_message_id"]!).disposition).toBe("steer");
+    expect(there.hostState.steerTaskMessage).toHaveBeenLastCalledWith(expect.anything(), expect.any(Function), true);
+    expect(resultData(await callNested(provider, "send_to_session", { target_session_id: session_id, message: "correct", delivery: "steer" }, input)))
+      .toMatchObject({ target_session_id: session_id, wake_kind: "already-active", steered: true });
+    expect(there.hostState.steerTaskMessage).toHaveBeenLastCalledWith(expect.anything(), expect.any(Function), false);
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "requested" });
     expect(there.hostState.abort).toHaveBeenCalledWith("session-a", "active");
   });
@@ -1837,6 +1841,21 @@ describe("SessionHelperToolBridgeProvider", () => {
     })) as Record<string, unknown>;
     expect(steered).toMatchObject({ steered: true, queued_message_id: expect.any(String) });
     expect(store.getQueueItem(String(steered["queued_message_id"])).disposition).toBe("steer");
+    expect(hostState.steerTaskMessage).toHaveBeenLastCalledWith(expect.anything(), expect.any(Function), true);
+    const send = (target_session_id?: string) => callNested(provider, "send_to_session", {
+      ...(target_session_id && { target_session_id }), message: "a correction", delivery: "steer"
+    });
+    expect(errorData(await send())).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(resultData(await send("session-c"))).toMatchObject({ wake_kind: "resumed" });
+    expect(hostState.steerTaskMessage).toHaveBeenCalledTimes(1);
+    expect(resultData(await send("session-b"))).toMatchObject({ wake_kind: "already-active", steered: true });
+    expect(hostState.steerTaskMessage).toHaveBeenLastCalledWith(expect.anything(), expect.any(Function), false);
+    hostState.steerTaskMessage.mockResolvedValueOnce({ outcome: "STEER_UNSUPPORTED" });
+    expect(resultData(await send("session-b"))).toMatchObject({ wake_kind: "queued", steer_fallback_reason: "STEER_UNSUPPORTED" });
+    hostState.steerTaskMessage.mockResolvedValueOnce({ outcome: "NO_ACTIVE_TURN" });
+    expect(errorData(await callNested(provider, "steer_session", { session_id: "session-b", message: "never later" })))
+      .toMatchObject({ errorCode: "NO_ACTIVE_TURN" });
+    expect(store.listQueueItems({ sessionId: "session-b" }).map(row => row.body.text)).not.toContain("never later");
 
     expect(resultData(await callNested(provider, "get_session_runtime", { session_id: "session-b" })))
       .toMatchObject({
@@ -3521,6 +3540,10 @@ function fixture(
   });
   const hostState = {
     abort,
+    steerTaskMessage: vi.fn<SessionHost["steerTaskMessage"]>(async (input, check) => {
+      check();
+      return { outcome: "STEERED", admission: enqueueServiceInput({ ...input, prompt: { ...input.prompt, disposition: "steer" } }).value };
+    }),
     isOwnerInboxToolTask: () => true,
     prepareHelperTaskArchive: async (before: ReturnType<typeof store.getSession>, check: () => void) => () => {
       check();

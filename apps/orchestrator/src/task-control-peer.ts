@@ -86,6 +86,8 @@ const errors = {
   MESSAGE_CONSUMING: "The original queued message is already being delivered.",
   QUEUED_MESSAGE_NOT_FOUND: "The original task queue item could not be found.",
   COMPACT_FAILED: "The task computer could not compact this task.",
+  NO_ACTIVE_TURN: "The original turn is no longer active on the task computer.",
+  DELIVERY_FAILED: "The original turn did not accept the message.",
   RETRY_NOT_STARTED: "The task computer could not safely retry the original input.",
   UNSUPPORTED_CAPABILITY: "The task computer does not support the requested operation.",
   CHECKPOINT_UNAVAILABLE: "The task computer could not confirm a complete workspace checkpoint.",
@@ -117,6 +119,8 @@ function failure(code: Failure) {
     case Failure.MESSAGE_CONSUMING: return new TaskControlError("MESSAGE_CONSUMING");
     case Failure.QUEUED_MESSAGE_NOT_FOUND: return new TaskControlError("QUEUED_MESSAGE_NOT_FOUND");
     case Failure.COMPACT_FAILED: return new TaskControlError("COMPACT_FAILED");
+    case Failure.NO_ACTIVE_TURN: return new TaskControlError("NO_ACTIVE_TURN");
+    case Failure.DELIVERY_FAILED: return new TaskControlError("DELIVERY_FAILED");
     case Failure.RETRY_NOT_STARTED: return new TaskControlError("RETRY_NOT_STARTED");
     case Failure.UNSUPPORTED_CAPABILITY: return new TaskControlError("UNSUPPORTED_CAPABILITY");
     case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
@@ -151,7 +155,8 @@ function validMessage(input: TaskControlPeerMessage) {
   const { action } = input;
   return !input.$unknown?.length && /^[a-f0-9]{64}$/u.test(input.ownerScope) && /^[a-f0-9]{64}$/u.test(input.messageDigest)
     && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(input.senderSessionId) && localTask(input.senderSessionId)
-    && !(input.requestReply && (input.groupReplyUnavailable || input.steer))
+    && (!input.delivery.case || input.delivery.value)
+    && !(input.requestReply && (input.groupReplyUnavailable || input.delivery.case === "strictSteer"))
     && (action.case === "prepare" && action.value || action.case === "deliver" && !action.value.$unknown?.length
       && uuid.test(action.value.token) && action.value.message.length <= requestLimit
       && (action.value.replyToken === undefined || input.requestReply && uuid.test(action.value.replyToken))
@@ -207,7 +212,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
   return localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "createTask" && !change.value.$unknown?.length && !!change.value.delivery && validMessage(change.value.delivery)
-        && !change.value.delivery.steer && !!change.value.task && validNewTask(change.value.task)
+        && !change.value.delivery.delivery.case && !!change.value.task && validNewTask(change.value.task)
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
       || change.case === "sendMessage" && validMessage(change.value)
@@ -259,7 +264,7 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
     if (request.change.value.action.case === "prepare") return (result.case === "messageToken"
       || result.case === "messageReplyToken" && request.change.value.requestReply) && uuid.test(result.value);
     return result.case === "queuedMessage" && validTaskMessageReceipt(result.value, request.sessionId,
-      request.change.value.action.case === "deliver" && !!request.change.value.action.value.replyToken);
+      request.change.value.action.case === "deliver" && !!request.change.value.action.value.replyToken, request.change.value.delivery.case);
   }
   if (request.change.case === "rewind") {
     const action = request.change.value;

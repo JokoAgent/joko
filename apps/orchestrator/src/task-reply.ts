@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { create, toBinary } from "@bufbuild/protobuf";
 import {
-  ForwardTaskReplyRequestSchema, ForwardTaskReplyResponseSchema, TaskControlPeerFailure as Failure,
+  ForwardTaskReplyRequestSchema, ForwardTaskReplyResponseSchema, TaskControlPeerFailure as Failure, TaskControlPeerQueueSteer as Steer,
   type ForwardTaskReplyRequest, type TaskControlPeerMessageReceipt
 } from "@joko/contracts";
 import type { TaskReplyForwarder } from "@joko/device-peer";
@@ -19,7 +19,13 @@ const denied = () => new AuthorizationError("The original task reply is unavaila
 const unavailable = () => new SessionHelperError("PERMISSION_DENIED", "The original reply is unavailable. Leave the result in this task.");
 const digest = (text: string) => historyScopeDigest(["task-reply.v1", text]);
 
-export function validTaskMessageReceipt(receipt: TaskControlPeerMessageReceipt, target: string, offeredReply: boolean) {
+export function validTaskMessageReceipt(receipt: TaskControlPeerMessageReceipt, target: string, offeredReply: boolean,
+  delivery?: "strictSteer" | "preferSteer") {
+  const result = receipt.steerResult;
+  if (delivery === undefined ? result !== undefined
+    : result === Steer.STEERED ? !receipt.wasActive || receipt.queued
+    : delivery === "strictSteer" || result === undefined || ![Steer.NO_ACTIVE_TURN, Steer.INPUT_BOUNDARY_BUSY,
+      Steer.STEER_UNSUPPORTED, Steer.STEER_UNCERTAIN].includes(result) || result !== Steer.NO_ACTIVE_TURN && !receipt.queued) return false;
   const identifier = (s: string, max: number) => s.length > 0 && s.length <= max && s.trim() === s && !/[\u0000-\u001f\u007f]/u.test(s);
   return !receipt.$unknown?.length && receipt.sessionId === target && (offeredReply || !receipt.replyAvailable)
     && identifier(receipt.queueItemId, 512) && identifier(receipt.backendId, 256)
