@@ -77,10 +77,13 @@ export class ClaudeMessageUsage {
   }
 
   estimate(): ManagedClaudeChildRequest["promptEstimate"] {
-    const { input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write,
+    // Missing opening cache fields describe a zero estimate. A correction
+    // still needs all three resolved counters, including any write count
+    // retained from the opening event when the final delta omits it.
+    const { input_tokens: input, cache_read_input_tokens: read = 0, cache_creation_input_tokens: write = 0,
       ephemeral_1h_input_tokens: hour = 0 } = this.#initial;
-    const final = this.#confirmed;
-    if (this.#invalid || input === undefined || read === undefined || write === undefined || hour > write ||
+    const final = this.snapshot();
+    if (!final || input === undefined || hour > write ||
         final.input_tokens === undefined || final.cache_read_input_tokens === undefined || final.cache_creation_input_tokens === undefined ||
         input <= final.input_tokens && read <= final.cache_read_input_tokens && write <= final.cache_creation_input_tokens) return;
     return { inputTokens: input, cacheReadTokens: read, cacheWriteTokens: write, cacheWrite1hTokens: hour };

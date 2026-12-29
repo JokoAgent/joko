@@ -569,8 +569,8 @@ describe("Managed Provider native proxy", () => {
         cache_creation: { ephemeral_1h_input_tokens: 6 } };
       const final = { input_tokens: 1, output_tokens: 9, cache_read_input_tokens: 76, cache_creation_input_tokens: 4,
         cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 3 } };
-      const send = async (id: string, agent: string, replayId: string, closed = true) => {
-        const start = (key: string) => chatEvent({ type: "message_start", message: { id: key, model: f.owner.modelId, usage: initial } });
+      const send = async (id: string, agent: string, replayId: string, closed = true, opening: Record<string, unknown> = initial) => {
+        const start = (key: string) => chatEvent({ type: "message_start", message: { id: key, model: f.owner.modelId, usage: opening } });
         const confirmation = chatEvent({ type: "message_delta", usage: final });
         const payload = start(id) + confirmation + start(replayId) + chatEvent({ type: "message_delta", usage: { input_tokens: 80 } })
           + confirmation + (closed ? chatEvent({ type: "message_stop" }) : "");
@@ -591,6 +591,9 @@ describe("Managed Provider native proxy", () => {
       expect(lease.claudeChildRequests?.("s1", "sibling")).toEqual([]);
       await send("c", "child", "c", false);
       expect(lease.claudeChildRequests?.("s1", "child")).toEqual([receipt]);
+      await send("d", "sparse", "d", true, { input_tokens: 80, output_tokens: 0 });
+      expect(lease.claudeChildRequests?.("s1", "sparse")).toEqual([{ ...receipt, requestId: "d",
+        promptEstimate: { inputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0 } }]);
       lease.release();
     } finally { await f.dispose(); }
   });

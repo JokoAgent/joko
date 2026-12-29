@@ -9,6 +9,30 @@ const assistant = (id: string, name: string, input: number, output: number) => (
 } });
 
 describe("native Query accounting", () => {
+  it.each([
+    { name: "opening cache omitted", start: {}, delta: { cache_creation_input_tokens: 4 }, write: 4 },
+    { name: "final cache write omitted", start: { cache_creation_input_tokens: 3 }, delta: {}, write: 3 },
+    { name: "write unknown throughout", start: {}, delta: {}, write: undefined }
+  ])("corrects a child estimate against the resolved counters with $name", ({ start, delta, write }) => {
+    const query = new NativeQueryUsage(true);
+    const message = { id: "request", model: "child", usage: { input_tokens: 100, output_tokens: 0, ...start } };
+    const calls: number[] = [];
+    const emit = (event: unknown) => query.observeStream({ parent_tool_use_id: "agent", event }, {
+      fastMode: false, requestedAt: () => 55, onChildRequest: (_tool, _request, prompt) => calls.push(prompt)
+    });
+    emit({ type: "message_start", message });
+    query.observeAssistant({ parent_tool_use_id: "agent", message });
+    emit({ type: "message_delta", usage: { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 90, ...delta } });
+    emit({ type: "message_stop" });
+    expect(calls).toEqual(write === undefined ? [] : [92 + write]);
+    const result = query.observeResult({ modelUsage: { child: { ...model(2, 7, 0.02),
+      cacheReadInputTokens: 90, cacheCreationInputTokens: write } } });
+    if (write === undefined) expect(result?.nativeAccounting?.requests).toBeUndefined();
+    else expect(result?.nativeAccounting?.requests).toMatchObject([
+      { inputTokens: 2, outputTokens: 7, cacheReadTokens: 90, cacheWriteTokens: write, requestedAt: 55 }
+    ]);
+  });
+
   it.each(["wrong model", "wrong child", "different input", "different split", "different speed", "later result", "multiple dispatches",
     "output regression", "different read", "different write", "same request"])(
     "accepts a correction only for the original assistant estimate (%s)", mode => {

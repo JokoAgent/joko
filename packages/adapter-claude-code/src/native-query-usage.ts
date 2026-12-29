@@ -101,7 +101,7 @@ export class NativeQueryUsage {
       || ambiguous && (closed.source === "proxy" || previous.parent !== undefined))) return false;
     if (previous && tokenKeys.some(key => tokenKnown(observed, key) && tokenKnown(previous.tokens, key) && observed[key] < previous.tokens[key])) {
       const estimate = closed?.estimate;
-      if (ambiguous || !estimate || !previous.tokens.cacheReadKnown || !previous.tokens.cacheWriteKnown
+      if (ambiguous || !estimate || !observed.cacheReadKnown || !observed.cacheWriteKnown
         || previous.tokens.inputTokens !== estimate.inputTokens || previous.tokens.outputTokens > observed.outputTokens
         || previous.tokens.cacheReadTokens !== estimate.cacheReadTokens || previous.tokens.cacheWriteTokens !== estimate.cacheWriteTokens
         || previous.hour !== (estimate.cacheWrite1hTokens ?? 0)
