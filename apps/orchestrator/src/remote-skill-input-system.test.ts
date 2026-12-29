@@ -18,6 +18,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager } from "./connection-manager.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
+import { REMOTE_CODEX_RULES_SCRIPT } from "./remote-codex-installation.js";
 import { RemoteCodexRuntimeResolver } from "./remote-codex-read-runtime.js";
 import { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
@@ -88,6 +89,7 @@ describe("registered remote project Skill input composition", () => {
         remote: { targetId: "remote-target", binding } });
       await resolver.resolve(target);
       await host.registerTarget(target, { workspaceId: "remote-workspace" });
+      expect(daemon.preparedWorkspaces.has(binding.workspaceRoot)).toBe(true);
       const restartBackend = vi.fn(async () => undefined);
       server = await createPublicServer({ config: { publicOrigin: "http://127.0.0.1", allowInsecureLoopback: true, allowInsecureLan: false,
         corsOrigins: [], webDirectory: join(root, "no-web"), dataDirectory: root }, store, connections, sessionHost: host,
@@ -325,6 +327,7 @@ class RemoteSkillDaemon implements RemoteProcessTransportPort {
   readonly fake = new FakeCodexAppServer();
   readonly messages: { method: string; params?: Record<string, unknown>; proxyId: number }[] = [];
   readonly mountPaths: string[] = [];
+  readonly preparedWorkspaces = new Set<string>();
   #proxySequence = 0;
   activeTurnProxy: SkillProcess | undefined;
   activeTurnProxyId: number | undefined;
@@ -334,9 +337,18 @@ class RemoteSkillDaemon implements RemoteProcessTransportPort {
     this.fake.reviewConfig = { skills: { config: [{ path: "/home/test/.agents/skills/ambient/SKILL.md", enabled: true }] } }; }
   async open(request: RemoteProcessStartRequest): Promise<RemoteProcessHandle> {
     if (request.executable === "/bin/sh") {
+      if (request.args[2] === "joko-rules") {
+        expect(request.args).toEqual(["-c", REMOTE_CODEX_RULES_SCRIPT, "joko-rules", profile]);
+        this.preparedWorkspaces.add(request.cwd);
+        const process = new SkillProcess();
+        setImmediate(() => process.finish());
+        return process;
+      }
       const process = new SkillProcess(); setImmediate(() => { process.stdout.write([request.cwd, profile, `${profile}/packages/standalone/current/bin/codex`, "codex-cli 0.177.0", "ready", ""].join("\0")); process.finish(); }); return process;
     }
     if (request.args.join(" ") === "app-server daemon version") {
+      expect(this.preparedWorkspaces.has(request.cwd)).toBe(true);
+      expect(request.env?.CODEX_HOME).toBe(profile);
       const process = new SkillProcess(); setImmediate(() => { process.stdout.write(JSON.stringify({ socketPath: `${profile}/app-server-control/app-server-control.sock` })); process.finish(); }); return process;
     }
     if (!request.args.join(" ").startsWith("app-server proxy --sock ")) throw new Error("Unexpected fixture process");
