@@ -13,6 +13,9 @@
 .provider-editor__credential-authority { display: flex; flex-wrap: wrap; gap: 10px; border-block: 1px solid var(--line); }
 .provider-editor__credential-authority > p { flex-basis: 100%; margin: 0; }
 .provider-model-preview { display: grid; gap: 12px; justify-items: start; }
+.provider-draft-probe { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.provider-draft-probe small { flex: 1 1 200px; color: var(--text-soft); }
+.provider-draft-probe > [role] { flex-basis: 100%; }
 .provider-model-preview > .field, .provider-model-preview__results { width: 100%; }
 .provider-model-preview__results:empty { display: none; }
 .provider-model-preview__results > label { display: flex; gap: 10px; align-items: center; min-height: 38px; overflow-wrap: anywhere; }

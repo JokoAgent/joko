@@ -5881,6 +5881,20 @@ export interface SettingsView {
   };
 }
 
+export interface ProviderDraftRuntime extends ProviderRuntimeConfigurationView {
+  readonly savedHeaders?: { readonly providerId: string; readonly revision: bigint };
+}
+
+export interface ProviderConnectionTestView {
+  readonly ok: boolean;
+  readonly code: string;
+  readonly httpStatus: number;
+  readonly latencyMs: number;
+  readonly detail: string;
+  readonly modelId: string;
+  readonly retryAfterMs?: number;
+}
+
 export interface ProviderDraft {
   readonly id: string;
   readonly name: string;
@@ -7618,16 +7632,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   authorizeNewDevice?(options?: import("@joko/connection-transport/trust").NewDeviceAuthorizationOptions): Promise<import("@joko/connection-transport/trust").NodePairingInvitation>;
   cancelDevicePairing?(invitation: import("@joko/connection-transport/trust").NodePairingInvitation): Promise<void>;
   saveProvider(draft: ProviderDraft, signal?: AbortSignal): Promise<void>;
-  previewProviderModels?(runtime: ProviderRuntimeConfigurationView, secret: string, signal: AbortSignal): Promise<readonly ProviderModelConfigurationView[]>;
-  testProviderConnection?(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal): Promise<{
-    readonly ok: boolean;
-    readonly code: string;
-    readonly httpStatus: number;
-    readonly latencyMs: number;
-    readonly detail: string;
-    readonly modelId: string;
-    readonly retryAfterMs?: number;
-  }>;
+  previewProviderModels?(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal): Promise<readonly ProviderModelConfigurationView[]>;
+  testProviderDraftConnection?(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal): Promise<ProviderConnectionTestView>;
+  testProviderConnection?(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal): Promise<ProviderConnectionTestView>;
   localProviderImport?: LocalProviderImportApi;
   deleteProvider(providerId: string): Promise<void>;
   refreshProviderModels(backendId: string, providerId?: string, automatic?: boolean): Promise<ProviderModelWithdrawalReview | void>;

@@ -349,7 +349,7 @@ import {
   type ProviderRuntimeSupport,
   ProviderRuntimeConfigurationSchema,
   isProviderLoopbackHost,
-  ProviderModelPreviewRouteSchema,
+  ProviderDraftRouteSchema,
   ProviderCredentialSurfaceCapability,
   ProviderCredentialSurfaceKind,
   ProviderKind,
@@ -889,6 +889,7 @@ import type {
   PortableReplacementCleanupView,
   PortableReplacementCleanupResolutionView,
   ProviderDraft,
+  ProviderDraftRuntime,
   BackendSettingsUpdate,
   ProviderRuntimeView,
   ProviderLoginFlowView,
@@ -10605,26 +10606,42 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "logoutConnection", value: { connectionId } }, true);
   }
 
-  async previewProviderModels(runtime: ProviderDraft["runtimes"][number], secret: string, signal: AbortSignal) {
+  private async authorizeProviderDraft(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal, modelId?: string) {
     const scope = this.captureActionScope(signal);
-    const route = create(ProviderModelPreviewRouteSchema, {
+    const route = create(ProviderDraftRouteSchema, {
       backendId: runtime.backendId,
       apiCompatibility: protoProviderCompatibility(runtime.compatibility),
       endpoint: runtime.endpoint,
-      modelsEndpoint: runtime.modelsEndpoint || undefined
+      modelsEndpoint: runtime.modelsEndpoint || undefined,
+      savedHeaders: runtime.savedHeaders,
+      ...(modelId === undefined ? {} : { probe: { modelId, requestPath: runtime.requestPath || undefined } })
     });
     let ticketId: string | undefined;
     if (secret !== "") {
-      const response = await createClient(CredentialService, scope.transport).beginProviderModelPreviewUpload({ route }, { signal: scope.signal });
+      const response = await createClient(CredentialService, scope.transport).beginProviderDraftUpload({ route }, { signal: scope.signal });
       ticketId = await this.uploadCredentialTicket(secret, response.ticket, scope);
     }
     const authentication = ticketId !== undefined ? { case: "credentialUploadTicketId" as const, value: ticketId }
       : runtime.keyless ? { case: "keyless" as const, value: true }
+      : runtime.savedHeaders && !runtime.credentialId ? { case: "headersOnly" as const, value: true }
       : { case: "savedCredential" as const, value: { credentialReferenceId: runtime.credentialId, credentialOrigin: runtime.credentialOrigin } };
     scope.signal.throwIfAborted();
+    return { scope, route, authentication };
+  }
+
+  async previewProviderModels(runtime: ProviderDraftRuntime, secret: string, signal: AbortSignal) {
+    const { scope, route, authentication } = await this.authorizeProviderDraft(runtime, secret, signal);
     const response = await createClient(SettingsService, scope.transport).previewProviderModels({ route, authentication }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     return response.models.map(mapProviderModelConfiguration);
+  }
+
+  async testProviderDraftConnection(runtime: ProviderDraftRuntime, secret: string, modelId: string, signal: AbortSignal) {
+    const { scope, route, authentication } = await this.authorizeProviderDraft(runtime, secret, signal, modelId);
+    const result = await createClient(SettingsService, scope.transport).testProviderDraftConnection({ route, authentication }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return { ok: result.ok, code: result.code, httpStatus: result.httpStatus, latencyMs: result.latencyMs,
+      detail: result.detail, modelId: result.modelId, ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: Number(result.retryAfterMs) }) };
   }
 
   async testProviderConnection(backendId: string, providerId: string, modelId?: string, signal?: AbortSignal) {

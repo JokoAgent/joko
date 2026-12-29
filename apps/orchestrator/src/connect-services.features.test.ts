@@ -4,7 +4,7 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { create, fromBinary, fromJson, toBinary, toJson } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJson, toBinary, toJson, type MessageInitShape } from "@bufbuild/protobuf";
 import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import { Code } from "@connectrpc/connect";
 import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
@@ -231,7 +231,7 @@ describe("Connect typed feature boundaries", () => {
     const services = createConnectServices(stubApplication({ store, providers: {} as ProviderCatalogManager,
       connections: { authenticate: () => connection, fence: () => connection } }));
     const preview = (endpoint: string, modelsEndpoint = "/directory") => invoke<contract.PreviewProviderModelsResponse>(
-      services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, {
+      services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, {
         route: { backendId: "pi", endpoint, modelsEndpoint, apiCompatibility: contract.ProviderApiCompatibility.OPENAI_COMPLETIONS },
         authentication: { case: "keyless", value: true }
       }));
@@ -269,7 +269,7 @@ describe("Connect typed feature boundaries", () => {
     let activeConnection = connection;
     const services = createConnectServices(stubApplication({ store, providers, credentials,
       connections: { authenticate: () => activeConnection, fence: () => activeConnection } }));
-    const route = create(contract.ProviderModelPreviewRouteSchema, { backendId: "codex", apiCompatibility: contract.ProviderApiCompatibility.OPENAI_RESPONSES,
+    const route = create(contract.ProviderDraftRouteSchema, { backendId: "codex", apiCompatibility: contract.ProviderApiCompatibility.OPENAI_RESPONSES,
       endpoint: "https://gateway.example.test/v1", modelsEndpoint: "https://gateway.example.test/v1/models?client_version=0.147.0" });
     const fakeKey = "fixture-private-provider-key";
     const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [
@@ -280,12 +280,12 @@ describe("Connect typed feature boundaries", () => {
     ] }));
     vi.stubGlobal("fetch", upstream);
     try {
-      const receipt = await invoke<contract.BeginProviderModelPreviewUploadResponse>(services.credential.beginProviderModelPreviewUpload,
-        create(contract.BeginProviderModelPreviewUploadRequestSchema, { route }));
+      const receipt = await invoke<contract.BeginProviderDraftUploadResponse>(services.credential.beginProviderDraftUpload,
+        create(contract.BeginProviderDraftUploadRequestSchema, { route }));
       const ticket = receipt.ticket!.ticketId;
       credentials.upload(ticket, fakeKey, connection.id);
-      const preview = (requestedRoute: contract.ProviderModelPreviewRoute) => invoke<contract.PreviewProviderModelsResponse>(
-        services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, {
+      const preview = (requestedRoute: contract.ProviderDraftRoute) => invoke<contract.PreviewProviderModelsResponse>(
+        services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, {
           route: requestedRoute, authentication: { case: "credentialUploadTicketId", value: ticket }
         }));
       await expect(preview({ ...route, endpoint: "https://other.example.test/v1" })).rejects.toMatchObject({ code: Code.InvalidArgument });
@@ -311,7 +311,7 @@ describe("Connect typed feature boundaries", () => {
       const saved = await credentials.commitUpload({ credentialUploadTicketId: upload.credentialUploadTicketId, kind: "api_key", displayName: "Catalog key" });
       const previewSaved = (requestedRoute: typeof route, origin = new URL(requestedRoute.endpoint).origin) =>
         invoke<contract.PreviewProviderModelsResponse>(services.settings.previewProviderModels,
-          create(contract.PreviewProviderModelsRequestSchema, { route: requestedRoute, authentication: { case: "savedCredential",
+          create(contract.ProviderDraftRequestSchema, { route: requestedRoute, authentication: { case: "savedCredential",
             value: { credentialReferenceId: saved.credentialReferenceId, credentialOrigin: origin } } }));
       await expect(previewSaved(route)).rejects.toMatchObject({ code: Code.FailedPrecondition });
       await providers.upsertConfiguration({ providerId: "gateway", displayName: "Gateway", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
@@ -322,6 +322,112 @@ describe("Connect typed feature boundaries", () => {
       expect(upstream).toHaveBeenCalledOnce();
       expect((await previewSaved(route)).models.map(model => model.modelId)).toEqual(["model-one"]);
       expect(upstream).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); store.close(); }
+  });
+
+  it("binds saved headers and one-shot draft probes to the original runtime without retaining or returning secrets", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-provider-draft-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const store = new OperationalStore(":memory:");
+    store.upsertBackend({ id: "codex", adapterKind: "codex", instanceGeneration: 1, displayName: "Codex", version: "0.1.0", health: "healthy",
+      installationState: "installed", authenticationState: "not_required", models: [], tools: [], diagnostics: [],
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      providerRuntimeSupport: { protocols: ["openai-responses"], fields: ["models_endpoint", "headers", "request_path", "keyless"] } });
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();
+    const services = createConnectServices(stubApplication({ store, providers, credentials,
+      connections: { authenticate: () => connection, fence: () => connection } }));
+    const storeSecret = async (value: string, kind: "header_secret" | "api_key") => {
+      const { credentialUploadTicketId } = credentials.createUploadTicket({ kind });
+      credentials.upload(credentialUploadTicketId, value);
+      return (await credentials.commitUpload({ credentialUploadTicketId, displayName: "Route key", kind })).credentialReferenceId;
+    };
+    const header = "private-tenant-value", key = "temporary-draft-key", origin = "https://gateway.example.test";
+    const endpoint = origin + "/v1", modelsEndpoint = endpoint + "/models", providerId = "gateway";
+    const original = await storeSecret("original-provider-key", "api_key");
+    const save = async (expectedVersion: bigint, tenant: string, headersOnly = false, headerName = "X-Tenant") => {
+      const credentialBindings: Record<string, string> = { ROUTE_HEADER: await storeSecret(tenant, "header_secret") };
+      if (!headersOnly) credentialBindings["CATALOG_KEY"] = original;
+      await providers.upsertConfiguration({ providerId, displayName: "Gateway", kind: "custom_endpoint", enabled: true, expectedVersion,
+        runtimes: [{ backendId: "codex", credentialOrigin: origin, modelsEndpoint, credentialBindings,
+          provider: { id: providerId, baseUrl: endpoint, api: "openai-responses", ...(headersOnly ? {} : { apiKeyEnv: "CATALOG_KEY" }),
+            headers: { [headerName]: { env: "ROUTE_HEADER" } }, models: [{ id: "model-one" }] } }] });
+      return providers.listConfigurations()[0]!.version;
+    };
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [
+      { id: "safe" }, { id: "echo", display_name: header }, { id: "other", description: header }
+    ] }));
+    vi.stubGlobal("fetch", upstream);
+    try {
+      const revision = await save(0n, header);
+      const route = create(contract.ProviderDraftRouteSchema, { backendId: "codex", apiCompatibility: contract.ProviderApiCompatibility.OPENAI_RESPONSES,
+        endpoint, modelsEndpoint, savedHeaders: { providerId, revision } });
+      const saved = { case: "savedCredential" as const, value: { credentialReferenceId: original, credentialOrigin: origin } };
+      type Auth = Pick<MessageInitShape<typeof contract.ProviderDraftRequestSchema>, "authentication">;
+      const preview = (value: typeof route, auth: Auth = { authentication: saved }) => invoke<contract.PreviewProviderModelsResponse>(
+        services.settings.previewProviderModels, create(contract.ProviderDraftRequestSchema, { route: value, ...auth }));
+      const test = (value: typeof route, auth: Auth) => invoke<contract.TestProviderConnectionResponse>(
+        services.settings.testProviderDraftConnection, create(contract.ProviderDraftRequestSchema, { route: value, ...auth }));
+      const probe = { ...route, probe: create(contract.ProviderDraftProbeSchema, { modelId: "draft-model", requestPath: "/probe" }) };
+      const ticket = async () => {
+        const { ticket } = await invoke<contract.BeginProviderDraftUploadResponse>(services.credential.beginProviderDraftUpload,
+          create(contract.BeginProviderDraftUploadRequestSchema, { route: probe }));
+        credentials.upload(ticket!.ticketId, key, connection.id);
+        return { authentication: { case: "credentialUploadTicketId" as const, value: ticket!.ticketId } };
+      };
+      const auth = await ticket();
+      for (const edited of [{ ...route, endpoint: origin + "/other" }, { ...route, modelsEndpoint: endpoint + "/other" },
+        { ...route, savedHeaders: { ...route.savedHeaders!, providerId: "other" } },
+        { ...route, savedHeaders: { ...route.savedHeaders!, revision: revision + 1n } }]) {
+        await expect(preview(edited)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      }
+      await expect(preview(route, { authentication: { case: "keyless", value: true } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(preview(route, { authentication: { case: "headersOnly", value: true } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(preview(route, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(test({ ...probe, probe: { ...probe.probe!, requestPath: "//other.example" } }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      for (const edited of [{ modelId: "other" }, { requestPath: "/other" }]) {
+        await expect(test({ ...probe, probe: { ...probe.probe!, ...edited } }, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      }
+      expect(upstream).not.toHaveBeenCalled();
+      expect((await preview(route)).models.map(model => model.modelId)).toEqual(["safe"]);
+      const catalogHeaders = new Headers(upstream.mock.calls[0]![1]?.headers);
+      expect(catalogHeaders.get("x-tenant")).toBe(header);
+      expect(catalogHeaders.get("authorization")).toBe("Bearer original-provider-key");
+      upstream.mockResolvedValueOnce(Response.json({ error: { message: "Invalid tenant " + header + " for " + key } }, { status: 401 }));
+      const rejected = await test(probe, auth);
+      expect(rejected).toMatchObject({ ok: false, httpStatus: 401, modelId: "draft-model" });
+      expect(rejected.detail).toContain("[redacted]");
+      expect(rejected.detail).not.toContain(key);
+      expect(rejected.detail).not.toContain(header);
+      expect(upstream.mock.calls[1]![0]).toBe(origin + "/probe");
+      const init = upstream.mock.calls[1]![1]!;
+      expect(init).toMatchObject({ method: "POST", redirect: "error" });
+      expect(JSON.parse(String(init.body))).toMatchObject({ model: "draft-model", store: false });
+      expect(new Headers(init.headers).get("x-tenant")).toBe(header);
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer " + key);
+      await expect(test(probe, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(credentials.list()).toHaveLength(2);
+      expect(credentials.resolve(original)).toBe("original-provider-key");
+      expect(providers.listConfigurations()[0]!.version).toBe(revision);
+      let next = 0n;
+      upstream.mockImplementationOnce(async () => {
+        next = await save(revision, "replacement-tenant", true);
+        return Response.json({ ok: true });
+      });
+      await expect(test(probe, await ticket())).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(preview(route)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const only = { authentication: { case: "headersOnly" as const, value: true } };
+      await expect(preview({ ...route, savedHeaders: { ...route.savedHeaders!, revision: next } }, only))
+        .rejects.toMatchObject({ code: Code.Unavailable });
+      expect(upstream).toHaveBeenCalledTimes(3);
+      const updated = { ...route, savedHeaders: { ...route.savedHeaders!, revision: await save(next, "header-token", true, "X-Api-Key") } };
+      upstream.mockResolvedValueOnce(Response.json({ data: [{ id: "headers-only" }] }));
+      expect((await preview(updated, only)).models[0]?.modelId).toBe("headers-only");
+      const headers = new Headers(upstream.mock.calls.at(-1)?.[1]?.headers);
+      expect(headers.get("x-api-key")).toBe("header-token");
+      expect(headers.has("x-tenant")).toBe(false);
+      expect(headers.has("authorization")).toBe(false);
     } finally { vi.unstubAllGlobals(); store.close(); }
   });
 

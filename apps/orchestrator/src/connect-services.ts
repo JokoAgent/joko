@@ -241,6 +241,7 @@ import { discoveredManagedModel, ProviderAuthUnsupportedError, validateProviderC
 import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
 import { publicDiscoveryDefaults } from "./provider-model-metadata.js";
 import { fetchProviderModels, ProviderModelDiscoveryError, safeDiscoveryBaseUrl, shouldAppendCodexClientVersion } from "./provider-model-discovery.js";
+import { testProviderEndpointConnection } from "./provider-connection-test.js";
 import type { DiagnosticsBundleService } from "./diagnostics-bundle.js";
 import type {
   ExtensionCatalogDescriptor as NativeExtensionCatalogDescriptor,
@@ -5441,10 +5442,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
       };
     },
-    beginProviderModelPreviewUpload: (request, context) => {
+    beginProviderDraftUpload: (request, context) => {
       const connection = authenticate(context);
       if (dependencies.credentials === undefined) throw new ConnectError("Provider credentials are unavailable.", Code.FailedPrecondition);
-      const { purpose } = providerModelPreviewRoute(dependencies, request.route);
+      const { purpose } = providerDraftRoute(dependencies, request.route);
       const ticket = dependencies.credentials.createUploadTicket({ kind: "api_key", connectionId: connection.id, servicePurpose: purpose });
       return { ticket: { ticketId: ticket.credentialUploadTicketId,
         relativeEndpoint: `/v1/credentials/upload/${encodeURIComponent(ticket.credentialUploadTicketId)}`,
@@ -5998,28 +5999,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     previewProviderModels: async (request, context) => {
       const connection = authenticate(context);
-      const { backend, api, endpoint, modelsEndpoint, purpose } = providerModelPreviewRoute(dependencies, request.route);
-      const credentials = dependencies.credentials;
-      const auth = request.authentication;
-      let apiKey: string | undefined;
-      let saved: NativeCredentialDescriptor | undefined;
-      if (auth.case === "credentialUploadTicketId" && credentials !== undefined) {
-        try { apiKey = credentials.consumeServiceInput({ credentialUploadTicketId: auth.value, connectionId: connection.id, servicePurpose: purpose, kind: "api_key" }); }
-        catch { throw new ConnectError("The Provider preview key does not match this connection and route.", Code.FailedPrecondition); }
-      } else if (auth.case === "savedCredential" && credentials !== undefined) {
-        reserveAllProviderCredentialSurfaces(dependencies);
-        saved = credentials.findUserCredential(auth.value.credentialReferenceId);
-        if (!saved?.configured || saved.kind !== "api_key" || auth.value.credentialOrigin !== endpoint.origin
-          || !dependencies.providers?.canPreviewWithSavedApiKey(saved.credentialReferenceId, endpoint.origin)) {
-          throw new ConnectError("The saved API key is unavailable for this origin.", Code.FailedPrecondition);
-        }
-        apiKey = credentials.resolve(saved.credentialReferenceId);
-      } else if (auth.case !== "keyless" || auth.value !== true || !backend.providerRuntimeSupport?.fields.includes("keyless")
-        || !contract.isProviderLoopbackHost(endpoint.hostname)) {
-        throw invalidArgument("An authorized API key or a keyless loopback endpoint is required.");
-      }
-      dependencies.connections.fence(connection);
-      context.signal.throwIfAborted();
+      if (request.route?.probe) throw invalidArgument("A connection probe cannot preview the catalog.");
+      const { backend, api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent } =
+        authorizeProviderDraft(dependencies, request, connection, context.signal);
+      const secrets = [...Object.values(headers ?? {}), ...(apiKey ? [apiKey] : [])].filter(Boolean);
       try {
         const useClientVersion = modelsEndpoint !== undefined
           || (backend.adapterKind === "codex"
@@ -6030,23 +6013,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
           modelsEndpoint,
           ...(useClientVersion ? { sub2apiClientVersion: CODEX_APP_SERVER_VERSION } : {}),
           api,
-          apiKey,
+          apiKey, headers,
           signal: context.signal
         });
-        dependencies.connections.fence(connection);
-        context.signal.throwIfAborted();
-        if (dependencies.store.getBackend(backend.id).descriptor.instanceGeneration !== backend.instanceGeneration) {
-          throw new ConnectError("The Provider runtime changed during the catalog preview.", Code.FailedPrecondition);
-        }
-        if (saved !== undefined && credentials?.find(saved.credentialReferenceId)?.generation !== saved.generation) {
-          throw new ConnectError("The saved API key changed during the catalog preview.", Code.FailedPrecondition);
-        }
+        assertCurrent();
         const catalogId = contract.publicProviderCatalogId(endpoint.toString());
-        const allowPreviewTokenQuote = auth.case !== "keyless"
+        const allowPreviewTokenQuote = request.authentication.case !== "keyless"
           && (backend.adapterKind === "codex" || backend.adapterKind === "claude-code" || backend.adapterKind === "claude-agent-sdk-stdio");
         return { models: models
           .filter(model => {
-            if (apiKey && apiKey.length >= 8 && [model.id, model.name, model.metadata?.name].some(value => value?.includes(apiKey!))) return false;
+            if ([model.id, model.name, model.metadata?.name, model.metadata?.description]
+              .some(value => value && secrets.some(secret => value.includes(secret)))) return false;
             if (catalogId !== undefined) {
               const interfaces = contract.publicProviderInterfaces(catalogId, endpoint.toString(), model.id);
               if (interfaces.length > 0) return interfaces.some(profile => backend.providerRuntimeSupport?.protocols.some(protocol => protocol === profile.api)
@@ -6077,6 +6054,20 @@ export function createConnectServices(application: OrchestratorApplication, proj
         if (!(error instanceof ProviderModelDiscoveryError)) throw error;
         throw new ConnectError(error.message, error.code === "unauthorized" ? Code.FailedPrecondition : Code.Unavailable);
       }
+    },
+    testProviderDraftConnection: async (request, context) => {
+      const connection = authenticate(context);
+      const probe = request.route?.probe;
+      if (!probe) throw invalidArgument("A connection probe is required.");
+      const { api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent } =
+        authorizeProviderDraft(dependencies, request, connection, context.signal);
+      const result = await testProviderEndpointConnection({ baseUrl: endpoint.toString(), api, modelsEndpoint,
+        apiKey, headers, modelId: probe.modelId, requestPath: probe.requestPath, signal: context.signal });
+      assertCurrent();
+      const { retryAfterMs, ...receipt } = result;
+      return create(contract.TestProviderConnectionResponseSchema, {
+        ...receipt, ...(retryAfterMs === undefined ? {} : { retryAfterMs: BigInt(retryAfterMs) })
+      });
     },
     testProviderConnection: async (request, context) => {
       const connection = authenticate(context);
@@ -13242,7 +13233,7 @@ function setupProviderCatalog(dependencies: ConnectServiceDependencies, provider
   return result;
 }
 
-function providerModelPreviewRoute(dependencies: ConnectServiceDependencies, route: contract.ProviderModelPreviewRoute | undefined) {
+function providerDraftRoute(dependencies: ConnectServiceDependencies, route: contract.ProviderDraftRoute | undefined) {
   if (dependencies.providers === undefined) throw new ConnectError("The managed Provider catalog is unavailable.", Code.FailedPrecondition);
   if (route === undefined) throw invalidArgument("A Provider runtime route is required.");
   const backendId = nonBlankRequest(route.backendId, "backend_id");
@@ -13261,8 +13252,71 @@ function providerModelPreviewRoute(dependencies: ConnectServiceDependencies, rou
     if (catalog === undefined) throw invalidArgument("The Provider catalog endpoint must match its inference origin.");
     modelsEndpoint = catalog.toString();
   }
-  const purpose = "provider-model-preview:" + createHash("sha256").update(JSON.stringify([backendId, backend.instanceGeneration, api, endpoint.toString(), modelsEndpoint])).digest("hex");
-  return { backend, api, endpoint, modelsEndpoint, purpose };
+  const { probe, savedHeaders } = route;
+  if (probe) {
+    if (probe.modelId.length > 512 || /[\u0000-\u001f\u007f]/u.test(probe.modelId)) throw invalidArgument("Invalid probe model.");
+    const path = probe.requestPath;
+    if (path !== undefined && (!support.fields.includes("request_path") || path.length > 2048
+      || !/^\/(?!\/)[^?#\s]*$/u.test(path) || new URL(path, endpoint.origin).origin !== endpoint.origin)) {
+      throw invalidArgument("The probe path must belong to this Provider.");
+    }
+  }
+  let captured: ReturnType<ProviderCatalogManager["captureDraftHeaders"]> | undefined;
+  if (savedHeaders) {
+    if (!support.fields.includes("headers")) throw invalidArgument("This runtime does not support Provider headers.");
+    try {
+      captured = dependencies.providers.captureDraftHeaders({ backendId, providerId: savedHeaders.providerId, revision: savedHeaders.revision,
+        endpoint: route.endpoint, modelsEndpoint: route.modelsEndpoint });
+    } catch { throw new ConnectError("The saved Provider headers are unavailable for this route.", Code.FailedPrecondition); }
+  }
+  const purpose = "provider-draft:" + createHash("sha256").update(JSON.stringify([
+    backendId, backend.instanceGeneration, api, endpoint.toString(), modelsEndpoint,
+    savedHeaders && [savedHeaders.providerId, savedHeaders.revision.toString(), captured?.bindings],
+    probe && [probe.modelId, probe.requestPath]
+  ])).digest("hex");
+  return { backend, api, endpoint, modelsEndpoint, purpose, captured };
+}
+
+function authorizeProviderDraft(dependencies: ConnectServiceDependencies, request: contract.ProviderDraftRequest,
+  connection: ConnectionRecord, signal: AbortSignal) {
+  const { backend, api, endpoint, modelsEndpoint, purpose, captured } = providerDraftRoute(dependencies, request.route);
+  const { authentication: auth } = request;
+  const credentials = dependencies.credentials;
+  let saved: NativeCredentialDescriptor | undefined;
+  let apiKey: string | undefined;
+  if (auth.case === "credentialUploadTicketId" && credentials) {
+    try { apiKey = credentials.consumeServiceInput({ credentialUploadTicketId: auth.value,
+      connectionId: connection.id, servicePurpose: purpose, kind: "api_key" }); }
+    catch { throw new ConnectError("The Provider key does not match this connection and route.", Code.FailedPrecondition); }
+  } else if (auth.case === "savedCredential" && credentials) {
+    reserveAllProviderCredentialSurfaces(dependencies);
+    saved = credentials.findUserCredential(auth.value.credentialReferenceId);
+    if (!saved?.configured || saved.kind !== "api_key" || auth.value.credentialOrigin !== endpoint.origin
+      || !dependencies.providers?.canPreviewWithSavedApiKey(saved.credentialReferenceId, endpoint.origin)) {
+      throw new ConnectError("The saved API key is unavailable for this origin.", Code.FailedPrecondition);
+    }
+    apiKey = credentials.resolve(saved.credentialReferenceId);
+  } else if (auth.case === "headersOnly") {
+    if (!auth.value || !captured?.headersOnly) throw invalidArgument("The Provider requires its original authorization.");
+  } else if (captured || auth.case !== "keyless" || auth.value !== true || !backend.providerRuntimeSupport?.fields.includes("keyless")
+    || !contract.isProviderLoopbackHost(endpoint.hostname)) {
+    throw invalidArgument("An authorized credential or a keyless loopback endpoint is required.");
+  }
+  const assertCurrent = () => {
+    dependencies.connections.fence(connection);
+    signal.throwIfAborted();
+    if (dependencies.store.getBackend(backend.id).descriptor.instanceGeneration !== backend.instanceGeneration
+      || saved && credentials?.find(saved.credentialReferenceId)?.generation !== saved.generation) {
+      throw new ConnectError("The Provider runtime or its credential changed.", Code.FailedPrecondition);
+    }
+    try { captured?.assertCurrent(); }
+    catch { throw new ConnectError("The saved Provider headers changed.", Code.FailedPrecondition); }
+  };
+  assertCurrent();
+  let headers: Readonly<Record<string, string>> | undefined;
+  try { headers = captured?.resolve(); }
+  catch { throw new ConnectError("The saved Provider headers are unavailable.", Code.FailedPrecondition); }
+  return { backend, api, endpoint, modelsEndpoint, apiKey, headers, assertCurrent };
 }
 
 function assertProviderRuntimeSupport(dependencies: ConnectServiceDependencies, entry: Parameters<ProviderCatalogManager["upsertConfiguration"]>[0]): void {

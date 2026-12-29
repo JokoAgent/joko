@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppSnapshot, BackendView, ProviderConfigurationView } from "../model.js";
+import type { AppSnapshot, BackendView, ProviderConfigurationView, ProviderConnectionTestView, ProviderDraftRuntime } from "../model.js";
 import { emptyProviderRuntime } from "../provider-runtime-draft.js";
 import { translate } from "../i18n.js";
 import { ProviderEditor } from "./ProviderEditor.js";
@@ -25,10 +25,15 @@ async function render(configuration: ProviderConfigurationView) {
   const saveCredential = vi.fn(async () => undefined); const saveProvider = vi.fn(async (_configuration: ProviderConfigurationView) => undefined);
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const previewProviderModels = vi.fn(async () => []);
+  const testProviderDraftConnection = vi.fn(async (_runtime: ProviderDraftRuntime, _key: string, modelId: string,
+    _signal: AbortSignal): Promise<ProviderConnectionTestView> => ({
+    ok: true, modelId, code: "ok", detail: "", httpStatus: 200, latencyMs: 42
+  }));
   const updateBackends = async (available: readonly BackendView[]) => act(async () => root.render(<ProviderEditor open provider={configuration} backends={available} credentials={credentials} providerIds={[configuration.id]}
-    previewProviderModels={previewProviderModels} saveCredential={saveCredential} saveProvider={saveProvider} onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
+    previewProviderModels={previewProviderModels} testProviderDraftConnection={testProviderDraftConnection}
+    saveCredential={saveCredential} saveProvider={saveProvider} onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
   await updateBackends(backends);
-  return { saveCredential, saveProvider, updateBackends, previewProviderModels };
+  return { saveCredential, saveProvider, updateBackends, previewProviderModels, testProviderDraftConnection };
 }
 function button(label: string): HTMLButtonElement {
   const result = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
@@ -47,6 +52,64 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it("uses only the original saved headers for discovery and a draft probe, including after a key edit", async () => {
+    const initial = provider();
+    const { updateBackends, previewProviderModels, testProviderDraftConnection, saveProvider, saveCredential } =
+      await render({ ...initial, runtimes: initial.runtimes.map(runtime => ({
+        ...runtime, modelsEndpoint: "https://route.example/v1/models",
+        headers: [{ headerName: "X-Tenant", credentialId: "old-header", environmentName: "TENANT" }]
+      })) });
+    await updateBackends(backends.map(backend => ({ ...backend, providerRuntimeSupport: {
+      ...backend.providerRuntimeSupport!, fields: [...backend.providerRuntimeSupport!.fields, "modelsEndpoint", "requestPath"]
+    } })));
+    const discover = button("List available models"), probe = button("Test connection");
+    const saved = expect.objectContaining({ backendId: "alpha", savedHeaders: { providerId: "custom", revision: 4n } });
+    await act(async () => discover.click());
+    expect(previewProviderModels).toHaveBeenCalledWith(saved, "", expect.any(AbortSignal));
+    await fill(document.querySelector<HTMLInputElement>('input[type="password"]')!, "draft-key");
+    await fill(control("Request path", "input"), "/probe");
+    await act(async () => probe.click());
+    expect(testProviderDraftConnection).toHaveBeenCalledWith(saved, "draft-key", "text-model", expect.any(AbortSignal));
+    expect(testProviderDraftConnection.mock.calls[0]![0].requestPath).toBe("/probe");
+    expect(document.body.textContent).toContain("Connection verified (42 ms)");
+    expect(document.body.textContent).not.toContain("draft-key");
+    await act(async () => discover.click());
+    expect(previewProviderModels).toHaveBeenLastCalledWith(saved, "draft-key", expect.any(AbortSignal));
+    for (const [label, changed] of [["Base URL", "https://route.example/new"], ["Model catalog endpoint", "/other"],
+      ["Header name", "X-Changed"]] as const) {
+      const input = control<HTMLInputElement>(label, "input");
+      const original = input.value;
+      await fill(input, changed);
+      expect(document.body.textContent).not.toContain("Connection verified");
+      expect(discover.disabled).toBe(true);
+      expect(probe.disabled).toBe(true);
+      await fill(input, original);
+      expect(probe.disabled).toBe(false);
+    }
+    expect(saveProvider).not.toHaveBeenCalled();
+    expect(saveCredential).not.toHaveBeenCalled();
+  });
+
+  it("cancels the original draft probe on edits and ignores late replies after cancellation and runtime changes", async () => {
+    const { testProviderDraftConnection } = await render(provider());
+    for (const action of ["cancel", "edit", "switch"]) {
+      let finish!: (value: ProviderConnectionTestView) => void;
+      testProviderDraftConnection.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => button("Test connection").click());
+      const signal = testProviderDraftConnection.mock.calls.at(-1)![3];
+      expect(signal.aborted).toBe(false);
+      if (action === "edit") await fill(control("Model ID", "input"), "next-model");
+      else if (action === "switch") await act(async () => button("Beta runtime").click());
+      else await act(async () => document.querySelector<HTMLButtonElement>(".provider-draft-probe button:not(:disabled)")!.click());
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish({ ok: true, code: "ok", httpStatus: 200, modelId: "text-model", latencyMs: 11, detail: "" }));
+      expect(document.body.textContent).not.toContain("Connection verified");
+    }
+    await fill(control("Model ID", "input"), "");
+    await act(async () => button("Test connection").click());
+    expect(testProviderDraftConnection).toHaveBeenLastCalledWith(expect.objectContaining({ backendId: "beta" }), "", "", expect.any(AbortSignal));
+  });
+
   it("describes a new Pi-only chat connection on Save and removes the hint for additional runtimes", async () => {
     const root = createRoot(document.body.appendChild(document.createElement("div")));
     roots.push(root);

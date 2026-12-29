@@ -103,7 +103,7 @@ export function parseRetryAfterMs(headerValue: string | null, nowMs: number): nu
 function sanitizeDetail(raw: string, secrets: readonly string[]): string {
   let cleaned = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " ").trim();
   for (const secret of secrets) {
-    if (secret.length >= 4) {
+    if (secret.length > 0) {
       cleaned = cleaned.split(secret).join("[redacted]");
     }
   }
@@ -302,9 +302,8 @@ export async function testProviderEndpointConnection(
   if (spec.apiKey) secrets.push(spec.apiKey);
   for (const [name, value] of Object.entries(spec.headers ?? {})) {
     headers[name] = value;
-    if (/^(?:authorization|x-api-key|api-key|x-goog-api-key)$/iu.test(name)) {
-      secrets.push(value);
-    }
+    // Managed Providers can bind a header secret under any custom header name.
+    secrets.push(value);
   }
   const hasHeader = (name: string): boolean =>
     Object.keys(headers).some(existing => existing.toLowerCase() === name.toLowerCase());

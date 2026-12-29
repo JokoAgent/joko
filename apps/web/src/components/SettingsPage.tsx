@@ -4904,7 +4904,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       onChooseRuntime={chooseManagedRuntime} onCustom={() => { setAddWizardOpen(false); setEditor("new"); }} />
     <ProviderEditor open={editor !== undefined} provider={configurationEditor} preset={presetEditor}
       credentials={snapshot.settings.credentials} providerIds={[...providers.map(item => item.id), ...snapshot.providers.map(item => item.id)]}
-      backends={snapshot.backends} saveCredential={controller.saveCredential} saveProvider={controller.saveProvider} previewProviderModels={controller.previewProviderModels} t={t}
+      backends={snapshot.backends} saveCredential={controller.saveCredential} saveProvider={controller.saveProvider} previewProviderModels={controller.previewProviderModels}
+      testProviderDraftConnection={controller.testProviderDraftConnection} t={t}
       onClose={() => setEditor(undefined)} onBack={configurationEditor === undefined ? () => { setEditor(undefined); setAddWizardOpen(true); } : undefined}
       onSaved={() => setEditor(undefined)} />
     <Modal

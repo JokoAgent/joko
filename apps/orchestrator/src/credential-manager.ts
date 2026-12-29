@@ -1618,6 +1618,48 @@ export class ProviderCatalogManager {
     return this.#credentialOrigins.get(reference)?.has(origin) === true;
   }
 
+  /** Resolve header values only for the original runtime and its saved catalog. */
+  captureDraftHeaders(input: { backendId: string; providerId: string; revision: bigint;
+    endpoint: string; modelsEndpoint?: string }) {
+    this.#assertInitialized();
+    const key = managedProviderKey(input.backendId, input.providerId);
+    const entry = this.#entries.get(key);
+    const currentRevision = () => {
+      let revision = 0n;
+      for (const runtime of this.#entries.values()) {
+        if (runtime.provider.id === input.providerId && runtime.version > revision) revision = runtime.version;
+      }
+      return revision;
+    };
+    const invalid = () => new Error("The original Provider headers are unavailable.");
+    if (!entry || entry.kind === "managed" || entry.provider.keyless || entry.nativeCredentialReferenceId
+      || !entry.provider.headers || !Object.keys(entry.provider.headers).length
+      || entry.provider.baseUrl?.trim() !== input.endpoint.trim()
+      || (entry.modelsEndpoint?.trim() ?? "") !== (input.modelsEndpoint?.trim() ?? "")
+      || entry.credentialOrigin !== new URL(input.endpoint).origin || currentRevision() !== input.revision) throw invalid();
+    const bindings = Object.entries(entry.provider.headers).map(([name, source]) => {
+      const reference = entry.credentialBindings[source.env];
+      const credential = reference && this.#credentials.find(reference);
+      if (!reference || !credential || !credential.configured
+        || credential.kind !== "header_secret" && credential.kind !== "api_key") throw invalid();
+      return { name, reference, generation: credential.generation };
+    });
+    const assertCurrent = () => {
+      if (this.#entries.get(key) !== entry || currentRevision() !== input.revision || bindings.some(binding => {
+        const credential = this.#credentials.find(binding.reference);
+        return !credential?.configured || credential.generation !== binding.generation;
+      })) throw invalid();
+    };
+    return {
+      bindings, assertCurrent,
+      headersOnly: entry.provider.apiKeyEnv === undefined,
+      resolve: () => {
+        assertCurrent();
+        return Object.fromEntries(bindings.map(({ name, reference }) => [name, this.#credentials.resolve(reference)]));
+      }
+    };
+  }
+
   listPortableConfigurations(): readonly ProviderConfigurationDescriptor[] {
     this.#assertInitialized();
     return this.#configurations([...this.#entries.values()].filter(entry => entry.kind !== "managed"

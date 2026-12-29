@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
 import { chromium, type Browser, type Locator, type Page } from "playwright-core";
@@ -484,6 +485,60 @@ describe("mounted Provider configuration", () => {
     };
     return { backendId, inspector, providers: fixture.application.providers!, add, errors, page, setProtocols };
   }
+
+  mountedIt("uses saved headers for discovery and a draft probe without changing the saved key", { timeout: 90_000 }, async () => {
+    const calls: { method?: string; path?: string; key?: string; tenant?: string | string[]; body: string }[] = [];
+    const server = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      calls.push({ method: request.method, path: request.url, key: request.headers.authorization, tenant: request.headers["x-tenant"], body });
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(request.method === "GET" ? { data: [{ id: "discovered-chat" }] } :
+        { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }));
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback listener");
+      const origin = "http://127.0.0.1:" + address.port;
+      const { page, inspector, errors } = await openPresets("codex", "Header route", async (providers, credentials) => {
+        const save = async (value: string, kind: "api_key" | "header_secret") => {
+          const { credentialUploadTicketId } = credentials.createUploadTicket({ kind });
+          credentials.upload(credentialUploadTicketId, value);
+          return (await credentials.commitUpload({ credentialUploadTicketId, kind, displayName: "Local credential" })).credentialReferenceId;
+        };
+        await providers.upsertConfiguration({ providerId: "draft-probe", displayName: "Local probe", kind: "custom_endpoint", enabled: true,
+          expectedVersion: 0n, runtimes: [{ backendId: "codex", credentialOrigin: origin, modelsEndpoint: origin + "/inventory",
+            credentialBindings: { ORIGINAL_KEY: await save("saved-loopback-key", "api_key"), TENANT: await save("private-tenant-value", "header_secret") },
+            provider: { id: "draft-probe", baseUrl: origin + "/v1", api: "openai-responses", apiKeyEnv: "ORIGINAL_KEY",
+              headers: { "X-Tenant": { env: "TENANT" } }, models: [{ id: "initial-model", name: "Initial model" }] } }] });
+      });
+      const read = async () => (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.providerId === "draft-probe")!;
+      const original = await read();
+      await page.locator(".provider-master-row", { hasText: "Local probe" }).dblclick();
+      const editor = page.locator(".provider-editor-modal");
+      await editor.getByRole("button", { name: "List available models" }).click();
+      await editor.locator(".provider-model-preview__results").getByText("discovered-chat", { exact: true }).waitFor();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ method: "GET", key: "Bearer saved-loopback-key", tenant: "private-tenant-value" });
+      expect(calls[0]!.path?.split("?")[0]).toBe("/inventory");
+      await editor.locator('input[type="password"]').fill("draft-loopback-key");
+      await editor.getByLabel("Request path", { exact: true }).fill("/trial");
+      await editor.getByLabel("Model ID", { exact: true }).fill("trial-model");
+      const probe = editor.getByRole("button", { name: "Test connection", exact: true });
+      await probe.click();
+      await editor.getByText(/Connection verified/).waitFor();
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toMatchObject({ method: "POST", path: "/trial", key: "Bearer draft-loopback-key", tenant: "private-tenant-value" });
+      expect(JSON.parse(calls[1]!.body)).toMatchObject({ model: "trial-model", store: false });
+      expect(await editor.innerText()).not.toContain("private-tenant-value");
+      await editor.getByLabel("Base URL").fill(origin + "/another");
+      expect(await probe.isDisabled()).toBe(true);
+      expect(await editor.getByText(/Connection verified/).count()).toBe(0);
+      expect(await read()).toEqual(original);
+      expect(errors).toEqual([]);
+    } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
 
   mountedIt("identifies a new Pi-only chat connection on Save and reopens its original runtime", { timeout: 90_000 }, async () => {
     const { page, inspector, errors } = await openPresets("pi", "Pi custom connection");

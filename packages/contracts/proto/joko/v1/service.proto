@@ -301,7 +301,7 @@ service HistoryMaintenanceService {
 
 service CredentialService {
   rpc BeginCredentialUpload(BeginCredentialUploadRequest) returns (BeginCredentialUploadResponse);
-  rpc BeginProviderModelPreviewUpload(BeginProviderModelPreviewUploadRequest) returns (BeginProviderModelPreviewUploadResponse);
+  rpc BeginProviderDraftUpload(BeginProviderDraftUploadRequest) returns (BeginProviderDraftUploadResponse);
   rpc BeginLocalProviderImportSecretUpload(BeginLocalProviderImportSecretUploadRequest) returns (BeginLocalProviderImportSecretUploadResponse);
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
   rpc BeginProviderLoginInputUpload(BeginProviderLoginInputUploadRequest) returns (BeginProviderLoginInputUploadResponse);
@@ -340,7 +340,8 @@ service SettingsService {
   rpc ResolveSetupPluginCredentialTransfer(ResolveSetupPluginCredentialTransferRequest) returns (ResolveSetupPluginCredentialTransferResponse);
   rpc ApplySetupPluginCredentialTransfer(ApplySetupPluginCredentialTransferRequest) returns (ApplySetupPluginCredentialTransferResponse);
   rpc ResumeSetupCredentialTransfer(ResumeSetupCredentialTransferRequest) returns (ResumeSetupCredentialTransferResponse);
-  rpc PreviewProviderModels(PreviewProviderModelsRequest) returns (PreviewProviderModelsResponse);
+  rpc PreviewProviderModels(ProviderDraftRequest) returns (PreviewProviderModelsResponse);
+  rpc TestProviderDraftConnection(ProviderDraftRequest) returns (TestProviderConnectionResponse);
   rpc TestProviderConnection(TestProviderConnectionRequest) returns (TestProviderConnectionResponse);
   rpc ScanLocalProviderConfigs(ScanLocalProviderConfigsRequest) returns (ScanLocalProviderConfigsResponse);
   rpc EditLocalProviderImport(EditLocalProviderImportRequest) returns (EditLocalProviderImportResponse);
@@ -2999,11 +3000,11 @@ message BeginCredentialUploadResponse {
   CredentialUploadTicket ticket = 1;
 }
 
-message BeginProviderModelPreviewUploadRequest {
-  ProviderModelPreviewRoute route = 1;
+message BeginProviderDraftUploadRequest {
+  ProviderDraftRoute route = 1;
 }
 
-message BeginProviderModelPreviewUploadResponse {
+message BeginProviderDraftUploadResponse {
   CredentialUploadTicket ticket = 1;
 }
 
@@ -3070,23 +3071,37 @@ message GetSetupSettingsOverridesResponse {
   optional bool has_setup_items = 3;
 }
 
-message ProviderModelPreviewRoute {
+message ProviderDraftRoute {
   string backend_id = 1;
   ProviderApiCompatibility api_compatibility = 2;
   string endpoint = 3;
   optional string models_endpoint = 4;
+  ProviderDraftHeaders saved_headers = 5;
+  // Present only for a connection test. The upload ticket includes the exact probe.
+  ProviderDraftProbe probe = 6;
 }
 
-message PreviewProviderModelsRequest {
-  ProviderModelPreviewRoute route = 1;
+message ProviderDraftHeaders {
+  string provider_id = 1;
+  uint64 revision = 2;
+}
+
+message ProviderDraftProbe {
+  string model_id = 1;
+  optional string request_path = 2;
+}
+
+message ProviderDraftRequest {
+  ProviderDraftRoute route = 1;
   oneof authentication {
     string credential_upload_ticket_id = 2;
-    ProviderModelPreviewCredential saved_credential = 3;
+    ProviderDraftCredential saved_credential = 3;
     bool keyless = 4;
+    bool headers_only = 5;
   }
 }
 
-message ProviderModelPreviewCredential {
+message ProviderDraftCredential {
   string credential_reference_id = 1;
   string credential_origin = 2;
 }

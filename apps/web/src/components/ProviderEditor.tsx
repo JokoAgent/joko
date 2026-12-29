@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type JSX, t
 import { CirclePlus, Trash2 } from "lucide-react";
 import { capabilityNames, isGeminiChatEndpoint, isProviderLoopbackHost } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
+import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderDraftRuntime, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
 import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, hasUnverifiedProviderContext, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
 import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { contextTokens } from "./context-token-input.js";
@@ -19,10 +19,12 @@ interface ProviderEditorProps {
   readonly credentials: AppSnapshot["settings"]["credentials"]; readonly providerIds: readonly string[];
   readonly saveCredential: AppController["saveCredential"]; readonly saveProvider: AppController["saveProvider"];
   readonly previewProviderModels?: AppController["previewProviderModels"];
+  readonly testProviderDraftConnection?: AppController["testProviderDraftConnection"];
   readonly t: Translator; readonly onClose: () => void; readonly onBack?: () => void; readonly onSaved: () => void;
 }
 
-export function ProviderEditor({ open, provider, preset, backends, credentials, providerIds, saveCredential, saveProvider, previewProviderModels, t, onClose, onBack, onSaved }: ProviderEditorProps): JSX.Element {
+export function ProviderEditor({ open, provider, preset, backends, credentials, providerIds, saveCredential, saveProvider,
+  previewProviderModels, testProviderDraftConnection, t, onClose, onBack, onSaved }: ProviderEditorProps): JSX.Element {
   const [freshSeeds] = useState(() => new WeakSet<ProviderModelConfigurationView>());
   const newRuntime = (backend: BackendView): ProviderRuntimeConfigurationView | undefined =>
     preset === undefined ? emptyProviderRuntime(backend) : providerPresetRuntime(preset.definition, backend, provider ? undefined : freshSeeds);
@@ -217,8 +219,9 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
               <Button onClick={() => updateRuntime((value) => ({ ...value, credentialId: "", environmentName: "", credentialOrigin: "", headers: [] }))}>{t("settings.runtimeEditor.clearCredentials")}</Button></div>}
             {!credentialsValid(runtime) && <p role="alert">{t("settings.runtimeEditor.credentialConflict")}</p>}
             {supportsProviderField(backend, "headers") && <ProviderHeaderFields runtime={runtime} credentials={credentials} setRuntime={updateRuntime} t={t} />}
-            {open && previewProviderModels !== undefined && <ProviderModelPreview key={activeId} backend={backend}
-              runtime={prepareRuntime(runtime)}
+            {open && !retired && previewProviderModels !== undefined && <ProviderModelPreview key={activeId} backend={backend}
+              runtime={draftPreviewRuntime(prepareRuntime(runtime), provider?.revision === draft.revision ? provider : undefined)}
+              test={testProviderDraftConnection}
               catalogId={preset?.definition.id ?? runtime.catalogPresetId} secret={secrets[activeId]?.trim() ?? ""}
               preview={previewProviderModels} updateRuntime={updateRuntime} t={t} />}
             <ProviderRuntimeModels draft={runtime} setDraft={updateRuntime} backend={backend} t={t} />
@@ -251,9 +254,22 @@ function geminiImageRouteEligible(runtime: ProviderRuntimeConfigurationView): bo
   return !runtime.keyless && runtime.headers.length === 0 && runtime.compatibility === "openaiCompletions" && isGeminiChatEndpoint(runtime.endpoint);
 }
 
-function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, updateRuntime, t }: {
+function draftPreviewRuntime(runtime: ProviderRuntimeConfigurationView, original?: ProviderConfigurationView): ProviderDraftRuntime {
+  const saved = original?.runtimes.find(item => item.backendId === runtime.backendId);
+  if (!original || !saved || !saved.headers.length || saved.keyless || runtime.keyless
+    || saved.endpoint.trim() !== runtime.endpoint.trim() || saved.modelsEndpoint?.trim() !== runtime.modelsEndpoint?.trim()
+    || saved.credentialOrigin !== runtime.credentialOrigin || saved.headers.length !== runtime.headers.length
+    || saved.headers.some((item, index) => {
+      const current = runtime.headers[index]!;
+      return item.credentialId !== current.credentialId || item.headerName !== current.headerName || item.environmentName !== current.environmentName;
+    })) return runtime;
+  return { ...runtime, savedHeaders: { providerId: original.id, revision: original.revision } };
+}
+
+function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, test, updateRuntime, t }: {
   readonly backend: BackendView;
-  readonly runtime: ProviderRuntimeConfigurationView;
+  readonly runtime: ProviderDraftRuntime;
+  readonly test?: AppController["testProviderDraftConnection"];
   readonly catalogId?: string;
   readonly secret: string;
   readonly preview: NonNullable<AppController["previewProviderModels"]>;
@@ -268,15 +284,16 @@ function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, up
   const request = useRef<AbortController | undefined>(undefined);
   const origin = providerEndpointOrigin(runtime.endpoint);
   const route = JSON.stringify([backend.instanceGeneration, runtime.compatibility, runtime.endpoint, runtime.modelsEndpoint, runtime.keyless,
-    runtime.credentialId, runtime.credentialOrigin, runtime.headers]);
+    runtime.credentialId, runtime.credentialOrigin, runtime.headers, runtime.savedHeaders?.providerId, runtime.savedHeaders?.revision.toString()]);
   useEffect(() => {
     setModels(undefined); setFailed(false); setPending(false); setQuery(""); setVisible(60);
     return () => { request.current?.abort(); request.current = undefined; };
   }, [preview, route, secret]);
-  const allowed = origin !== undefined && providerCatalogEndpointValid(runtime.endpoint, runtime.modelsEndpoint) && runtime.headers.length === 0
+  const allowed = origin !== undefined && providerCatalogEndpointValid(runtime.endpoint, runtime.modelsEndpoint)
+    && (!runtime.headers.length || !!runtime.savedHeaders && runtime.credentialOrigin === origin && supportsProviderField(backend, "headers"))
     && (runtime.keyless
       ? supportsProviderField(backend, "keyless") && isProviderLoopbackHost(new URL(origin).hostname)
-      : !!secret || !!runtime.credentialId && runtime.credentialOrigin === origin);
+      : !!secret || (!!runtime.credentialId || !!runtime.savedHeaders) && runtime.credentialOrigin === origin);
   const load = async (): Promise<void> => {
     if (!allowed || request.current !== undefined) return;
     const owner = new AbortController();
@@ -316,6 +333,7 @@ function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, up
   const filtered = models?.filter(model => [model.name, model.modelId].some(value => value.toLocaleLowerCase().includes(search)));
   return <section className="provider-editor__section provider-model-preview" aria-busy={pending}>
     <Button disabled={!allowed || pending} onClick={() => { void load(); }}>{pending ? t("common.loading") : t("settings.providerWizard.discoverModels")}</Button>
+    {test && <ProviderDraftProbe runtime={runtime} secret={secret} route={route} allowed={allowed} test={test} t={t} />}
     {failed && <ErrorBanner message={t("settings.providerWizard.discoveryFailed")} />}
     {models !== undefined && <>
       {models.length > 0 && <label className="field"><span>{t("settings.providerWizard.searchDiscoveredModels")}</span><input
@@ -328,6 +346,54 @@ function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, up
       {(filtered?.length ?? 0) > visible && <Button onClick={() => setVisible(current => current + 60)}>{t("settings.providerWizard.moreModels")}</Button>}
     </>}
   </section>;
+}
+
+function ProviderDraftProbe({ runtime, secret, route, allowed, test, t }: {
+  readonly runtime: ProviderDraftRuntime;
+  readonly secret: string;
+  readonly route: string;
+  readonly allowed: boolean;
+  readonly test: NonNullable<AppController["testProviderDraftConnection"]>;
+  readonly t: Translator;
+}): JSX.Element {
+  const owner = useRef<AbortController | undefined>(undefined);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string }>();
+  const selected = runtime.models.find(item => modelUsesTokenLimits(item) && item.modelId.trim());
+  const modelId = selected?.modelId.trim() ?? "";
+  const endpoint = selected?.endpoint ?? runtime.endpoint;
+  const compatibility = selected?.compatibility ?? runtime.compatibility;
+  const hint = useId();
+  const canTest = allowed && !selected?.catalogInterfaceUnavailable && providerRequestPathValid(runtime.requestPath)
+    && providerEndpointOrigin(endpoint) === providerEndpointOrigin(runtime.endpoint)
+    && (!runtime.savedHeaders || endpoint === runtime.endpoint);
+  useEffect(() => {
+    setResult(undefined); setPending(false);
+    return () => { owner.current?.abort(); owner.current = undefined; };
+  }, [test, route, secret, modelId, endpoint, compatibility, runtime.requestPath, canTest]);
+  const probe = async () => {
+    if (!canTest || owner.current) return;
+    const request = new AbortController();
+    owner.current = request;
+    setPending(true); setResult(undefined);
+    try {
+      const response = await test({ ...runtime, endpoint, compatibility }, secret, modelId, request.signal);
+      if (request.signal.aborted) return;
+      setResult({ ok: response.ok, message: response.ok ? t("settings.connectionTestPassed", { ms: response.latencyMs })
+        : t("settings.connectionTestFailed", { code: response.code, detail: response.detail || response.code }) });
+    } catch {
+      if (!request.signal.aborted) setResult({ ok: false, message: t("settings.providerWizard.probeFailed") });
+    } finally {
+      if (owner.current === request) { owner.current = undefined; setPending(false); }
+    }
+  };
+  return <div className="provider-draft-probe">
+    <Button disabled={!canTest || pending} aria-describedby={hint} onClick={() => { void probe(); }}>
+      {t(pending ? "settings.testingConnection" : "settings.testConnection")}</Button>
+    {pending && <Button onClick={() => { owner.current?.abort(); owner.current = undefined; setPending(false); }}>{t("common.cancel")}</Button>}
+    <small id={hint}>{modelId ? t("settings.providerWizard.probeModel", { model: modelId }) : t("settings.providerWizard.probeCatalog")}</small>
+    {result && (result.ok ? <span role="status">{result.message}</span> : <ErrorBanner message={result.message} />)}
+  </div>;
 }
 
 function ProviderHeaderFields({ runtime, setRuntime, credentials, t }: { readonly runtime: ProviderRuntimeConfigurationView;
