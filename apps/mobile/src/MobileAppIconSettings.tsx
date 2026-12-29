@@ -42,17 +42,17 @@ export function MobileAppIconSettings({ foreground, colors, language }: {
     pending.current = true;
     ++request.current;
     setSaving(true);
-    let failed = false;
     try {
       await selectMobileAppIcon(binding, choice, state);
     } catch {
-      failed = true;
+      // UIKit can reject the callback before publishing the new icon name.
+      // Keep the same bounded readback window without issuing a second change.
     }
     // A callback can disagree with the applied icon. Only the exact UIKit
     // readback confirms the choice, including the return to Default.
     let confirmed = await readMobileAppIcon(binding);
     for (const delay of [100, 250, 500, 1000]) {
-      if (failed || !active.current || (confirmed && confirmed.current !== state.current)) break;
+      if (!active.current || (confirmed && confirmed.current !== state.current)) break;
       await new Promise(resolve => setTimeout(resolve, delay));
       if (!active.current) break;
       confirmed = await readMobileAppIcon(binding);

@@ -566,7 +566,11 @@ describe("MobileSettingsScreen", () => {
     expect(select).toHaveBeenCalledTimes(1);
     select.mockRejectedValueOnce(new Error("not available"));
     await act(async () => item("open").click());
-    await act(async () => item("default").click());
+    vi.useFakeTimers();
+    try {
+      await act(async () => item("default").click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    } finally { vi.useRealTimers(); }
     expect(select).toHaveBeenLastCalledWith("");
     expect(native.alert).toHaveBeenCalledWith("App icon", expect.stringContaining("Try again"));
     expect(item("open").textContent).toContain("Night");
@@ -576,11 +580,11 @@ describe("MobileSettingsScreen", () => {
     expect(item("open")).toBeNull();
   });
 
-  it("reads a delayed return to the default icon without replaying the system request", async () => {
+  it.each(["resolved", "rejected"])("reads a delayed return to the default icon without replaying a %s system request", async outcome => {
     const current = { current: "JokoPortrait", available: ["JokoPortrait"], dark: true };
     const read = vi.fn(async () => ({ ...current }))
       .mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, current: "" });
-    const select = vi.fn(async () => undefined);
+    const select = vi.fn(async () => { if (outcome === "rejected") throw new Error("Unconfirmed callback"); });
     native.iconBinding.mockReturnValue({ read, select });
     const view = mount();
     await act(async () => {});
@@ -593,6 +597,7 @@ describe("MobileSettingsScreen", () => {
     expect(item("open").textContent).toContain("Default");
     expect(select).toHaveBeenCalledExactlyOnceWith("");
     expect(item("open").disabled).toBe(false);
+    expect(native.alert).not.toHaveBeenCalled();
   });
 
   it.each([["", "portrait", "JokoPortrait", "Portrait"], ["JokoPortrait", "default", "", "Default"]] as const)(

@@ -1390,7 +1390,8 @@ final class JokoConnectionUITests: XCTestCase {
                 return iconMenu.exists && iconMenu.isEnabled && (iconMenu.value as? String) == title
             }, object: nil)
             let result = XCTWaiter.wait(for: [settled], timeout: 20)
-            XCTAssertFalse(app.alerts["App icon"].firstMatch.exists, "Joko reported an icon change error for \(title).")
+            XCTAssertFalse(app.alerts["App icon"].firstMatch.exists,
+                "Joko reported an icon change error for \(title), current value \(String(describing: iconMenu.value)).")
             XCTAssertEqual(result, .completed, "iOS did not apply \(title), current value \(String(describing: iconMenu.value)).")
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko after changing the icon")
             openSettings()
