@@ -118,7 +118,7 @@ const TOOLS: readonly McpToolDescriptor[] = Object.freeze([{
   serverId: DOCUMENT_TOOL_PROVIDER_ID,
   name: "read_sheet",
   runtimeName: "read_sheet",
-  description: "Read a local XLSX, XLSM, CSV or TSV file into a bounded row and column window. Returns total dimensions and explicit continuation coordinates. Workbook formulas return cached values.",
+  description: "Read a local XLSX, XLSM, CSV or TSV file into a bounded row and column window. Returns total dimensions and explicit continuation coordinates. Formulas return cached values or expanded formula text. A formulaWarning reports any unavailable formulas returned as null.",
   inputSchema: {
     type: "object",
     properties: {
@@ -198,7 +198,8 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     description: "Create and inspect documents for a trusted local task.",
     productDefaultEnabled: true
   });
-  readonly #store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">;
+  readonly #store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession" | "appendDiagnostic">;
+  #nextFormulaWarningAt = 0;
   readonly #publish: DocumentToolPublisher;
   readonly #delivery: DocumentOutputDelivery | undefined;
   readonly #pdfRenderer: PdfRenderer | undefined;
@@ -211,7 +212,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     readonly artifacts: Pick<ArtifactStore, "ingestBytes">;
     readonly redactText: (value: string) => string;
   } | {
-    readonly store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">;
+    readonly store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession" | "appendDiagnostic">;
     readonly artifacts?: undefined;
   })) {
     this.#store = options.store;
@@ -341,6 +342,15 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     signal?.throwIfAborted();
     context.assertCurrent?.();
     if (this.#requireRoot(context) !== root) throw new DocumentToolError("STALE_SCOPE", "Task working directory changed.");
+    if (result.formulaWarning && Date.now() >= this.#nextFormulaWarningAt) {
+      this.#nextFormulaWarningAt = Date.now() + 60_000;
+      try {
+        this.#store.appendDiagnostic({
+          severity: "warning", component: "read_sheet", code: "XLSX_FORMULA_UNAVAILABLE",
+          message: "An uncached workbook formula could not be expanded.", details: { stage: "expand_formula" }
+        });
+      } catch { /* Diagnostics must not discard a successful read. */ }
+    }
     return response({ ...result }, false);
   }
 

@@ -164,15 +164,9 @@ export function inferNumberFormat(
   const nums = numericSamples(values);
   if (nums.length === 0) return undefined;
   const label = header ?? '';
-  /*
-    单字「率」必须在里面。原来写的是「比率」,于是「退款率」「转化率」「完成率」
-    这些最常见的百分比列一个都匹配不上 —— 而工具描述明明白白承诺了「表头含
-    % / 率 / 占比 自动百分号」。目检一眼看穿:那一列显示的是 0.03,不是 3.3%。
-
-    放宽到单字不会误伤:下面那道 0–1 区间闸把「汇率」「频率」这类大于 1 的挡在
-    外面,匹配上了也不会套百分号。
-  */
-  const looksPercent = /[%％]|率|占比|比例|百分|percent|rate|ratio|share/i.test(label);
+  const words = label.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+  const percentWord = /(?:^|[^a-z])(?:percent(?:age)?|rate|ratio|share)s?(?![a-z])/i;
+  const looksPercent = /[%％率]|占比|比例|百分/.test(label) || percentWord.test(label) || percentWord.test(words);
   if (looksPercent && nums.every((n) => n >= 0 && n <= 1)) return '0.0%';
   if (nums.every((n) => Number.isInteger(n))) return '#,##0';
   return '#,##0.00';
@@ -312,7 +306,8 @@ export async function createXlsxBuffer(input: unknown, signal?: AbortSignal): Pr
     let n = 2;
     while (usedNames.has(unique.toLowerCase())) {
       const suffix = `_${n}`;
-      unique = `${name.slice(0, 31 - suffix.length)}${suffix}`;
+      const prefix = name.slice(0, 31 - suffix.length).replace(/[\uD800-\uDBFF]$/u, '');
+      unique = prefix + suffix;
       n += 1;
     }
     usedNames.add(unique.toLowerCase());

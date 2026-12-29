@@ -6,6 +6,22 @@ import JSZip from "jszip";
 import { expect, it } from "vitest";
 import { createXlsxBuffer, publishDocumentOutput } from "./index.js";
 
+it("formats percentage words without matching substrings and keeps duplicate sheet names valid UTF-16", async () => {
+  const prefix = "A".repeat(28);
+  const name = prefix + "📊";
+  const result = await createXlsxBuffer({ sheets: [
+    { name, header: ["duration", "corporate", "Shares", "conversionRate", "APIShare", "PERCENTAGE", "占比", "Rate"],
+      rows: [[0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 1.4]] },
+    { name, rows: [[1]] }
+  ] });
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(result.buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+  expect(result.sheets.map(sheet => sheet.name)).toEqual([name, prefix + "_2"]);
+  expect(workbook.worksheets.map(sheet => sheet.name)).toEqual([name, prefix + "_2"]);
+  expect(workbook.worksheets[0]!.columns.map(column => column.numFmt))
+    .toEqual(["#,##0.00", "#,##0.00", "0.0%", "0.0%", "0.0%", "0.0%", "0.0%", "#,##0.00"]);
+});
+
 it("publishes a readable multi-sheet workbook with cached formulas and useful table formatting", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-workbook-"));
   try {

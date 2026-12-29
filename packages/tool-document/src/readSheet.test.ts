@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { expect, it, vi } from "vitest";
 import { createXlsxBuffer, readSheet } from "./index.js";
@@ -19,6 +20,54 @@ it("reads false and zero cached results and expands uncached shared formulas fro
     ].join(""));
     await writeFile(join(root, "formulas.xlsx"), await zip.generateAsync({ type: "nodebuffer" }));
     expect((await readSheet({ path: "formulas.xlsx" }, root)).rows).toEqual([[0, false], ["=A1+1", "=B1+1"]]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);
+
+it("keeps unavailable shared formulas local to the requested cells and reports every affected window", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-sheet-window-"));
+  try {
+    const generated = await createXlsxBuffer({ sheets: [{ name: "Totals", rows: [[1]] }] });
+    const zip = await JSZip.loadAsync(generated.buffer);
+    zip.file("xl/worksheets/sheet1.xml", [
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>',
+      '<row r="1"><c r="A1"><f t="shared" ref="A1:C1" si="0">XFD2+1</f><v>7</v></c>',
+      '<c r="B1"><f t="shared" si="0"/></c><c r="C1"><f t="shared" si="0"/></c><c r="D1"><v>9</v></c></row>',
+      '<row r="2"><c r="A2"><f t="shared" ref="A2:B2" si="1">A1*2</f><v>14</v></c>',
+      '<c r="B2"><f t="shared" si="1"/></c><c r="D2" t="e"><f>0/0</f><v>#DIV/0!</v></c></row>',
+      '</sheetData><mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells></worksheet>'
+    ].join(""));
+    const path = "totals.xlsx";
+    await writeFile(join(root, path), await zip.generateAsync({ type: "nodebuffer" }));
+    for (let i = 0; i < 2; i++) {
+      const result = await readSheet({ path }, root);
+      expect(result.rows).toEqual([[7, null, null, 9], [14, "=B1*2", "=B1*2", "#DIV/0!"]]);
+      expect(result.formulaWarning).toMatch(/2 .*null/);
+    }
+    const window = await readSheet({ path, startColumn: 3 }, root);
+    expect(window.rows).toEqual([[null, 9], ["=B1*2", "#DIV/0!"]]);
+    expect(window.formulaWarning).toMatch(/1 .*null/);
+    expect(await readSheet({ path, maxColumns: 1 }, root)).not.toHaveProperty("formulaWarning");
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);
+
+it("reads hyperlink display values including formulas, dates, rich text and false before using the URL", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-sheet-links-"));
+  try {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("Results");
+    const link = "https://example.test/item";
+    sheet.addRow([{ text: "Item", hyperlink: link }, 12, { formula: "B1*3", result: 36 },
+      new Date("2026-03-01T00:00:00Z"), { richText: [{ text: "View " }, { text: "item", font: { bold: true } }] }, false]);
+    sheet.getCell("D1").numFmt = "yyyy-mm-dd";
+    sheet.getCell("G1").numFmt = "0.00";
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const entry = "xl/worksheets/sheet1.xml";
+    const xml = await zip.file(entry)!.async("string");
+    zip.file(entry, xml.replace(/<hyperlink ref="A1"[^>]*\/>/, tag =>
+      [..."ABCDEFG"].map(column => tag.replace("A1", column + "1")).join("")));
+    await writeFile(join(root, "links.xlsx"), await zip.generateAsync({ type: "nodebuffer" }));
+    const result = await readSheet({ path: "links.xlsx" }, root);
+    expect(result.rows).toEqual([["Item", 12, 36, "2026-03-01T00:00:00.000Z", "View item", false, link]]);
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 30_000);
 

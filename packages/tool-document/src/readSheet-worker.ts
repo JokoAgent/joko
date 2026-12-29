@@ -114,8 +114,9 @@ function normalizeCell(value: unknown): SheetCell {
   if (value instanceof Date) return value.toISOString();
   if (typeof value === "object") {
     const cell = value as Record<string, unknown>;
-    if (typeof cell["text"] === "string") return cell["text"];
-    if (typeof cell["hyperlink"] === "string") return cell["hyperlink"];
+    if (typeof cell["hyperlink"] === "string") return normalizeCell(cell["text"]) ?? cell["hyperlink"];
+    if ("result" in cell) return normalizeCell(cell["result"]);
+    if (typeof cell["formula"] === "string") return `=${cell["formula"]}`;
     if (Array.isArray(cell["richText"])) return cell["richText"].map(part => String((part as { text?: unknown }).text ?? "")).join("");
     if ("error" in cell) return String(cell["error"]);
   }
@@ -151,17 +152,31 @@ async function read(request: ReadRequest): Promise<Readonly<Record<string, unkno
   const endRow = Math.min(totalRows, request.startRow + request.maxRows - 1);
   const endColumn = Math.min(totalColumns, request.startColumn + request.maxColumns - 1);
   const rows: SheetCell[][] = [];
+  let unavailable = 0;
   for (let row = request.startRow; row <= endRow; row += 1) {
     const worksheetRow = worksheet.findRow(row);
     const cells: SheetCell[] = [];
     for (let column = request.startColumn; column <= endColumn; column += 1) {
       const cell = worksheetRow?.findCell(column)?.master;
-      const value = cell?.type === ExcelJS.ValueType.Formula ? cell.result ?? `=${cell.formula}` : cell?.value;
-      cells.push(normalizeCell(value));
+      if (cell?.type !== ExcelJS.ValueType.Formula) {
+        cells.push(normalizeCell(cell?.value));
+        continue;
+      }
+      const cached = cell.result;
+      if (cached !== undefined && cached !== null) {
+        cells.push(normalizeCell(cached));
+        continue;
+      }
+      // ExcelJS translates shared formulas lazily. An invalid reference affects only this cell.
+      let formula: string | undefined;
+      try { formula = cell.formula; } catch { /* Missing master or out-of-range reference. */ }
+      if (!formula) unavailable++;
+      cells.push(formula ? `=${formula}` : null);
     }
     rows.push(cells);
   }
   return { rows, totalRows, totalColumns, startColumn: request.startColumn,
+    ...(unavailable ? { formulaWarning: `${unavailable} uncached ${unavailable === 1 ? "formula" : "formulas"} in this window could not be expanded. Each affected cell contains null.` } : {}),
     endColumn: Math.max(request.startColumn - 1, endColumn), sheetName: worksheet.name, sheetNames };
 }
 

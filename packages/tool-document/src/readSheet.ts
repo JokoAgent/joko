@@ -40,6 +40,7 @@ interface SheetWindow {
   readonly endColumn: number;
   readonly sheetName?: string;
   readonly sheetNames?: string[];
+  readonly formulaWarning?: string;
 }
 
 export interface ReadSheetResult extends SheetWindow {

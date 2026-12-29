@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import * as documents from "@joko/tool-document";
+import { expect, it, vi } from "vitest";
 import { DocumentToolBridgeProvider } from "./document-tool-provider.js";
 
 it("binds editable document creation to the current trusted local task and strict arguments", async () => {
@@ -15,6 +16,7 @@ it("binds editable document creation to the current trusted local task and stric
   const published: Array<{ root: string; outPath: string; bytes: Uint8Array; overwrite: boolean }> = [];
   const provider = new DocumentToolBridgeProvider({
     store: {
+      appendDiagnostic: vi.fn(),
       findSession: () => undefined,
       findSetting: () => independentWorker ? { value: {
         format: 1, targetId: "target", workspaceId: "worker", path: root,
@@ -112,12 +114,51 @@ it("binds editable document creation to the current trusted local task and stric
   }
 });
 
+it("reports each unavailable formula window after revalidation and coalesces only the redacted diagnostic", async () => {
+  const appendDiagnostic = vi.fn(() => { throw new Error("Cannot write diagnostic"); });
+  const provider = new DocumentToolBridgeProvider({
+    store: {
+      appendDiagnostic,
+      findSession: () => undefined,
+      findSetting: () => undefined,
+      getSession: () => ({ descriptor: { id: "session", targetId: "target", backendId: "backend",
+        binding: { generation: 1 }, archived: false } }) as never,
+      getTarget: () => ({ descriptor: { id: "target", backendId: "backend", trusted: true, workspaceRoot: resolve("project") } }) as never
+    }
+  });
+  const formulaWarning = "1 uncached formula cell is null.";
+  const path = "private.xlsx";
+  const read = vi.spyOn(documents, "readSheet").mockResolvedValue({
+    path, format: "xlsx", rows: [[null]], formulaWarning, startRow: 1, endRow: 1, startColumn: 1,
+    endColumn: 1, totalRows: 1, totalColumns: 1, returnedRows: 1, truncated: false
+  });
+  const context = { sessionId: "session", targetId: "target", generation: 1 };
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  try {
+    expect(await provider.callTool("read_sheet", { path }, undefined, {
+      ...context, assertCurrent: () => { throw new Error("Permission revoked"); }
+    })).toMatchObject({ isError: true });
+    expect(appendDiagnostic).not.toHaveBeenCalled();
+    for (const now of [100_000, 159_999, 160_000]) {
+      clock.mockReturnValue(now);
+      const result = await provider.callTool("read_sheet", { path }, undefined, context);
+      expect(result).toMatchObject({ isError: false, structuredContent: { rows: [[null]], formulaWarning } });
+      expect(appendDiagnostic).toHaveBeenCalledTimes(now === 160_000 ? 2 : 1);
+    }
+    expect(appendDiagnostic).toHaveBeenCalledWith({
+      severity: "warning", component: "read_sheet", code: "XLSX_FORMULA_UNAVAILABLE",
+      message: "An uncached workbook formula could not be expanded.", details: { stage: "expand_formula" }
+    });
+  } finally { clock.mockRestore(); read.mockRestore(); }
+});
+
 it("advertises PDF rendering only with a renderer and binds publication to the current task", async () => {
   const directory = await mkdtemp(join(tmpdir(), "joko-bridge-pdf-"));
   let generation = 7;
   let published = 0;
   const provider = new DocumentToolBridgeProvider({
     store: {
+      appendDiagnostic: vi.fn(),
       findSession: () => undefined,
       findSetting: () => undefined,
       getSession: () => ({ descriptor: { id: "session", targetId: "target", backendId: "backend",
