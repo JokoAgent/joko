@@ -4961,8 +4961,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
     const baseRef = targetSessionId === undefined ? handoffBase(input["base_ref"], useWorktree) : undefined;
     const projectPath = targetSessionId !== undefined ? undefined : input["project_path"] === null ? null
-      : optionalText(input["project_path"], "project_path", 4096)?.trim();
-    const workingDir = targetSessionId === undefined ? optionalText(input["working_dir"], "working_dir", 4096) : undefined;
+      : taskDirectory(input["project_path"], "project_path");
+    const workingDir = targetSessionId === undefined ? taskDirectory(input["working_dir"], "working_dir") : undefined;
     if (projectPath !== undefined && workingDir !== undefined && workingDir !== projectPath) {
       throw new SessionHelperError("INVALID_ARGS", "Use the selected project's own working directory.");
     }
@@ -5105,8 +5105,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     const origin = this.#store.getTarget(caller.targetId);
     const selection = projectPath ? registeredProject(this.#store, projectPath, agentKind ?? caller.backendId) : undefined;
-    const target = selection?.descriptor ?? (workingDir === undefined ? origin.descriptor
-      : resolveTargetForWorkingDir(this.#store, caller, workingDir, providerId ? undefined : agentKind));
+    const execution = selection || workingDir === undefined ? undefined
+      : resolveTargetForWorkingDir(this.#store, caller, workingDir, providerId ? undefined : agentKind);
+    const target = (selection ?? execution ?? origin).descriptor;
     const dialogue = projectPath === null || (projectPath === undefined && !workingDir && origin.descriptor.managed
       && !origin.descriptor.remoteWorkspace && !useWorktree && !!this.#peerDialogues);
     if ((selection || dialogue) && (origin.descriptor.remoteWorkspace || !context.inputQueueItem || !this.#canSelectModels(caller, context))) {
@@ -5173,6 +5174,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           || latest.permissionMode !== caller.permissionMode || latest.planMode !== caller.planMode
           || latest.worktree?.leaseId !== caller.worktree?.leaseId || latest.worktree?.branch !== caller.worktree?.branch) {
           throw new SessionHelperError("PRECONDITION_FAILED", "The originating task changed before creation.");
+        }
+        if (execution && (this.#store.findTarget(target.id)?.revision !== execution.revision
+          || resolveTargetForWorkingDir(this.#store, latest, workingDir!, providerId ? undefined : agentKind).descriptor.id !== target.id)) {
+          throw new SessionHelperError("PRECONDITION_FAILED", "The chosen working directory changed.");
         }
         if (selection || dialogue) {
           if (!this.#canSelectModels(latest, context) || this.#store.getTarget(caller.targetId).revision !== origin.revision
@@ -5644,23 +5649,25 @@ function effectiveWorkdir(store: OperationalStore, session: SessionDescriptor): 
   return target.remoteWorkspace?.workspaceRoot ?? target.workspaceRoot;
 }
 
+function taskDirectory(value: unknown, key: "project_path" | "working_dir") {
+  const path = optionalText(value, key, 4096);
+  return path?.trimStart().startsWith("/") ? path : path?.trim();
+}
+
 function resolveTargetForWorkingDir(
   store: OperationalStore,
   caller: SessionDescriptor,
   workingDir: string,
   backendId?: string
-): ReturnType<OperationalStore["getTarget"]>["descriptor"] {
-  const requested = workingDir.trim();
-  if (pathMatches(requested, effectiveWorkdir(store, caller)) && (backendId === undefined || backendId === caller.backendId)) {
-    return store.getTarget(caller.targetId).descriptor;
+): ReturnType<OperationalStore["getTarget"]> {
+  if (pathMatches(workingDir, effectiveWorkdir(store, caller)) && (backendId === undefined || backendId === caller.backendId)) {
+    return store.getTarget(caller.targetId);
   }
   const matches = store.listTargets().filter((stored) => {
     const target = stored.descriptor;
     if (!target.remoteWorkspace && !visibleProject(stored)) return false;
-    return (backendId === undefined || target.backendId === backendId) && (
-      pathMatches(requested, target.workspaceRoot) ||
-      (target.remoteWorkspace !== undefined && pathMatches(requested, target.remoteWorkspace.workspaceRoot))
-    );
+    return (backendId === undefined || target.backendId === backendId)
+      && pathMatches(workingDir, target.remoteWorkspace?.workspaceRoot ?? target.workspaceRoot);
   });
   if (matches.length === 0) {
     throw new SessionHelperError(
@@ -5669,13 +5676,13 @@ function resolveTargetForWorkingDir(
     );
   }
   if (matches.length > 1) throw new SessionHelperError("INVALID_ARGS", "working_dir matches more than one Target.");
-  return matches[0]!.descriptor;
+  return matches[0]!;
 }
 
 function pathMatches(left: string, right: string): boolean {
   // An SSH target can have different path and case rules from this host.
   // Never resolve an unregistered path relative to the service's cwd.
-  return left === right || left === right + "/" || (right.includes("\\") && left === right + "\\");
+  return left === right || left === right + "/" || (/^(?:[a-z]:[\\/]|\\\\)/iu.test(right) && left === right + "\\");
 }
 
 

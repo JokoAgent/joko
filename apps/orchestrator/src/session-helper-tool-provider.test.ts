@@ -2210,6 +2210,43 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps literal project and execution directories distinct from their POSIX siblings", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost,
+      localModels: () => ({ choices: [], captureDirect: () => vi.fn() }) });
+    const send = (args: Record<string, unknown>) => callNested(provider, "send_to_session", { message: "Review", ...args }, owner);
+    const base = store.getTarget("target-b").descriptor;
+    for (const [id, workspaceRoot] of [["plain", "/repos/app"], ["padded", "/repos/app "], ["literal", "/repos/app\\name"]] as const) {
+      store.upsertTarget({ ...base, id, workspaceRoot });
+    }
+    for (const args of [{ working_dir: "/repos/app  " }, { working_dir: "/repos/app\\name\\" },
+      { working_dir: "/repos/app", project_path: "/repos/app " }]) {
+      expect(errorData(await send(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await send({ project_path: "/repos/app  " }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    for (const args of [{ working_dir: "/repos/app " }, { working_dir: "/repos/app /" },
+      { project_path: "/repos/app " }, { working_dir: "/repos/app ", project_path: "/repos/app " }]) {
+      const created = resultData(await send(args)) as { target_session_id: string };
+      expect(store.getSession(created.target_session_id).descriptor.targetId).toBe("padded");
+    }
+  });
+
+  it("rechecks the chosen working directory before admitting a handoff after target replacement", async () => {
+    const { store, provider, hostState, roots } = fixture();
+    hostState.createServiceSession.mockImplementationOnce(async input => {
+      const target = store.getTarget(input.targetId).descriptor;
+      store.upsertTarget({ ...target, workspaceRoot: target.workspaceRoot + "-replacement" });
+      input.assertServiceScope?.();
+      throw new Error("The changed working directory was not rejected.");
+    });
+    expect(errorData(await callNested(provider, "send_to_session", { message: "Review", working_dir: roots.b })))
+      .toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(hostState.enqueueServiceInput).not.toHaveBeenCalled();
+  });
+
   it("pins the approved project directory, allocates a collision once and keeps new targets untrusted", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -3800,6 +3837,7 @@ function fixture(
   let serviceSequence = 0;
   const enqueueServiceInput = vi.fn((input: EnqueueServiceInput) => enqueueService(store, input));
   const createServiceSession = vi.fn(async (input: {
+    assertServiceScope?: () => void;
     operationId: string;
     targetId: string;
     runtimeBackendId?: string;
