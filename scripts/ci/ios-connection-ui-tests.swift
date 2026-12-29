@@ -775,6 +775,7 @@ final class JokoConnectionUITests: XCTestCase {
         let composer = taskMessageEditors.firstMatch
         waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
         XCTAssertTrue(title.exists, "The original task must still own the PDF paste target.")
+        XCTAssertFalse(app.staticTexts["Input requests are temporarily unavailable."].firstMatch.exists)
         reportCheckpoint("12-native-pdf-task-ready")
         dismissDevelopmentNotice(overlapping: composer.frame, beforeConnectionInput: false)
         waitForStableLayout(composer, requireButton: true)

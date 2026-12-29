@@ -31,7 +31,7 @@ async function observePdfTask(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: true,
     serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     observeDeviceTerminal(method, status) {
       if (openedForSimulator && process.connected) process.send?.({ kind: "simulatorDeviceTerminal", method, status });

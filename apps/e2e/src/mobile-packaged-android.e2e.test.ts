@@ -16,6 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
+import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, nativeHandoffTaskTitle, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
@@ -54,6 +55,7 @@ const evidenceSteps = {
   "restore-and-return-paired-draft": { action: "draft-sync", assertions: ["revision-committed-while-stopped", "original-editor-reopened", "remote-clear-visible", "native-edit-committed", "no-extra-run"] },
   "restore-canonical-file": { action: "lifecycle", assertions: ["restored-file-contents", "restored-line-focus", "no-duplicate-dispatch", "one-persisted-run", "one-mobile-connection", "no-application-crash", "run-succeeded"] },
   "system-back-from-files": { action: "navigation", assertions: ["opened-task-files-root", "system-back-restores-same-task"] },
+  "check-private-input": { action: "input-handoff", assertions: ["original-task-private-request", "check-keeps-request-open", "cancellation-confirmed", "no-extra-run"] },
   "zoom-workspace-diagram": { action: "gesture", assertions: ["rendered-original-mermaid", "two-finger-native-pinch", "larger-painted-node", "source-and-fresh-render"] },
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
   "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
@@ -99,7 +101,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "gallery-error" | "restored-error" | "file-error" | "resource-candidate" | "resource-error"
   | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "actions-menu-error" | "share-selection" | "share-selection-error"
   | "native-user-quote-menu" | "native-assistant-quote-menu"
-  | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
+  | "private-input" | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "diagram-original" | "diagram-zoomed" | "diagram-source" | "diagram-restored"
@@ -368,7 +370,7 @@ async function runNativeScenario(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   const terminalRequests: NonNullable<AndroidEvidence["deviceTerminal"]> = evidence!.deviceTerminal = [];
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: true,
     observeDeviceTerminal(method, status) {
       if (terminalRequests.length < 128) terminalRequests.push({ method, afterMs: elapsed(), ...(status === undefined ? {} : { status }) });
     },
@@ -781,6 +783,7 @@ async function runNativeScenario(): Promise<void> {
   try {
     await waitForDraftText(offlineDraft, true);
     await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
+    expect((await restored.refresh()).some(node => shows(node, "Input requests are temporarily unavailable."))).toBe(false);
     await screenshot("paired-draft-reopened");
   } catch (error) {
     await screenshot("paired-draft-reopen-error").catch(() => undefined);
@@ -836,6 +839,31 @@ async function runNativeScenario(): Promise<void> {
   await waitFor(nodes, (items) => items.some(node => node.text === taskName)
     && items.some(node => node.contentDescription === "Back to Tasks")
     && !items.some(node => node.contentDescription === "Back to Task"), "original task after Android Back on Files", 15_000);
+  await completeStep();
+
+  await beginStep("check-private-input");
+  const verification = await provisionMobileVerification(current, sessionId, AbortSignal.timeout(90_000));
+  const card = new AndroidScreen();
+  const checkButton = (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, "Check account");
+  const cancelButton = (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, "Cancel input");
+  await waitFor(() => card.refresh(), items => items.some(node => node.text === taskName) && items.some(checkButton)
+    && items.some(cancelButton), "the original task's private input controls", 25_000);
+  expect(JSON.stringify(card.current())).not.toContain("fixture-only");
+  await screenshot("private-input");
+  await card.tap("Check account");
+  await waitFor(async () => verification.checks, value => value === 1, "one private account check");
+  await waitFor(() => card.refresh(), items => items.some(checkButton) && items.some(cancelButton),
+    "the open verification card after checking", 25_000);
+  expect(verification.ends).toBe(0);
+  await card.tap("Cancel input");
+  await waitFor(async () => verification.ends, value => value === 1, "verified request cancellation");
+  await waitFor(nodes, items => items.some(node => node.text === taskName)
+    && !items.some(node => shows(node, "Check account") || shows(node, "Cancel input") || shows(node, "Input requests are temporarily unavailable.")),
+    "the original task after cancelling the input request", 25_000);
+  expect(verification.checks).toBe(1);
+  expect((await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
+  expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
+  expect(current.application.store.listRuns({ sessionId })).toHaveLength(1);
   await completeStep();
 
   await beginStep("zoom-workspace-diagram");

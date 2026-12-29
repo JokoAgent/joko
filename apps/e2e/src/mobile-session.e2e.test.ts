@@ -21,13 +21,15 @@ import {
   StartVoiceInputRequestSchema, StopVoiceInputRequestSchema, VoiceInputState, VoiceInputTerminalOutcome,
   SubagentService,
   capabilityNames, nativeSessionTreeRoots, type Artifact, type BackgroundTask, type BlobRef, type Event, type EventCursor, type Snapshot,
-  type Interaction, type OperationMutation, type SubagentRun, type SubagentRunDetail, type SubagentTranscriptEntry
+  type InputHandoffDecision, type InputHandoffSnapshot, type Interaction, type OperationMutation, type SubagentRun,
+  type SubagentRunDetail, type SubagentTranscriptEntry
 } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import type { AdapterContext, AudioArtifactMetadata as CoreAudioArtifactMetadata, PromptInput, SubagentRunDetail as CoreSubagentRunDetail } from "@joko/core";
 import { VoiceInputCoordinator, type VoiceInputProviderFactory } from "@joko/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
@@ -78,6 +80,12 @@ interface PairedMobilePhone {
   refresh(): Promise<void>;
   refreshQueuedNewTasks(): Promise<void>;
   taskOutboxItems(): readonly RetainedMobileInput[];
+  taskInputHandoffApi(): {
+    readonly deviceId: string;
+    isCurrent(): boolean;
+    list(signal: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
+    decide(snapshot: InputHandoffSnapshot, action: InputHandoffDecision["action"], signal: AbortSignal): Promise<boolean>;
+  } | undefined;
   dispose(): void;
 }
 
@@ -310,6 +318,48 @@ describe("native mobile device through the durable product chain", () => {
     expect(disposeHost).toHaveBeenCalledOnce();
     expect(close.mock.invocationCallOrder[0]).toBeLessThan(disposeHost.mock.invocationCallOrder[0]!);
     expect(() => manager.listGoals()).toThrow(/closed/iu);
+  });
+
+  it("reads private input requests on the original paired phone without leaking the verification link", async () => {
+    fixture = await OrchestratorE2eFixture.start({ collaborationGoals: true, inputHandoff: true });
+    const active = fixture, owner = await active.pair("Input request owner");
+    const makeTask = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: active.adapter().id, targetId: active.targetId(), displayName })));
+    const original = await makeTask("Phone verification"), other = await makeTask("Other task");
+    const phone = (await pairedMobilePhoneFactory(active.rootDirectory)).phone();
+    const signal = new AbortController().signal;
+    try {
+      await phone.start();
+      const challenge = await phone.requestPairing(active.baseUrl, "Input request phone");
+      await phone.pair(active.baseUrl, active.pairingCode(challenge), "Input request phone");
+      await phone.select(original);
+      const api = phone.taskInputHandoffApi()!;
+      await expect(api.list(signal)).resolves.toEqual([]);
+      await expect(active.anonymous.inputHandoff.listInputHandoffs({ sessionId: original }))
+        .rejects.toMatchObject({ code: Code.Unauthenticated });
+      const verification = await provisionMobileVerification(active, original, signal);
+      const offered = await api.list(signal);
+      expect(offered).toMatchObject([{ accountVerification: true, phase: "ready", controls: [] }]);
+      expect(JSON.stringify(offered)).not.toContain("fixture-only");
+      expect(await api.decide(offered[0]!, "claim", signal)).toBe(true);
+      const [held] = await api.list(signal);
+      expect(held?.holder?.deviceId).toBe(api.deviceId);
+      expect(await api.decide(held!, "done", signal)).toBe(true);
+      expect(verification.checks).toBe(1);
+      expect((await api.list(signal))[0]?.phase).toBe("ready");
+      await phone.select(other);
+      expect(api.isCurrent()).toBe(false);
+      await expect(api.decide(held!, "cancel", signal)).rejects.toThrow();
+      await expect(phone.taskInputHandoffApi()!.list(signal)).resolves.toEqual([]);
+      expect(verification.ends).toBe(0);
+      await phone.select(original);
+      const again = phone.taskInputHandoffApi()!, [current] = await again.list(signal);
+      expect(current?.requestId).toBe(held?.requestId);
+      expect(await again.decide(current!, "cancel", signal)).toBe(true);
+      expect(verification.ends).toBe(1);
+      expect((await owner.clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
+      expect(active.adapter().sendCalls).toHaveLength(0);
+    } finally { phone.dispose(); }
   });
 
   it("keeps the original paused online input anchored after a cold mobile connection", async () => {

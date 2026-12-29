@@ -65,7 +65,8 @@ import {
   type BackendInstanceFactory,
   type OrchestratorConfig
 } from "@joko/orchestrator";
-import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner, PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
+import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner, InputHandoffCoordinator, NativeInputHandoffHost,
+  PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
   PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime, TaskArchiveManager } from "@joko/orchestrator/testing";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { ContactStore, OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
@@ -120,6 +121,7 @@ export interface FixtureOptions {
   readonly terminals?: OrchestratorApplication["terminals"];
   readonly idleTaskArchive?: boolean;
   readonly deviceTerminals?: boolean;
+  readonly inputHandoff?: boolean;
   readonly observeDeviceTerminal?: (method: string, status?: number) => void;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
   readonly historyMaintenanceClock?: () => number;
@@ -614,9 +616,36 @@ export class OrchestratorE2eFixture {
         routes: { list: () => [], resolve: () => undefined }, adapters: () => backendInstances.availableAdapters(), artifacts });
       await partnerNetwork.start();
     }
-    const accessCredentials = options.serverAccess ? auxiliaryServices?.credentials ?? new CredentialManager({
+    const serviceCredentials = options.serverAccess || options.inputHandoff ? auxiliaryServices?.credentials ?? new CredentialManager({
       vault: await CredentialVault.open(join(dataDirectory, 'credentials', 'master.key')), storagePath: join(dataDirectory, 'credentials', 'records.json') }) : undefined;
-    if (accessCredentials && !auxiliaryServices?.credentials) await accessCredentials.initialize();
+    if (serviceCredentials && !auxiliaryServices?.credentials) await serviceCredentials.initialize();
+    const accessCredentials = options.serverAccess ? serviceCredentials : undefined;
+    const nativeInputHandoff = options.inputHandoff ? new NativeInputHandoffHost(connections) : undefined;
+    const inputDisabled = (id: string) => !!partnerStore.getSessionLink(id) || !!store.findCollaborationWorkerBySession(id)
+      || store.findSessionRuntimePolicy(id)?.policy === "review_read_only";
+    const inputHandoff = nativeInputHandoff && serviceCredentials && new InputHandoffCoordinator({
+      credentials: serviceCredentials, native: nativeInputHandoff,
+      isDisabledForSession: async sessionId => inputDisabled(sessionId),
+      captureScope: identity => {
+        const workspace = sessionHost.captureToolWorkspace(identity);
+        const assertCurrent = () => {
+          workspace.assertCurrent();
+          if (workspace.remote || inputDisabled(identity.sessionId)) throw new Error("The original task cannot use input handoff.");
+        };
+        assertCurrent();
+        return { ...identity, assertCurrent };
+      },
+      continueAgent: async (scope, requestId, metadata) => { sessionHost.enqueueInputHandoffCompletion(scope, requestId, metadata); },
+      liveViewAvailable: () => !!nativeInputHandoff.currentDeviceId(),
+      describeDevice: deviceId => {
+        const device = store.getDevice(deviceId);
+        return { name: device.name, platform: device.kind === "mobile" ? "mobile" : "desktop" };
+      }
+    });
+    if (inputHandoff) {
+      nativeInputHandoff.setLiveHandoffPort(inputHandoff);
+      await inputHandoff.initialize();
+    }
     const serverAccess = accessCredentials && new ServerAccessManager({ config, serverId, store, credentials: accessCredentials, connections });
     const serverAccessMedia = accessCredentials && new ServerAccessMedia({ config, serverId, store, credentials: accessCredentials,
       fallbackIce: { getConfiguration: async () => [] }, fetch, isLocalDesktopRoute: identity => devicePeers.isLocalDesktopRoute(identity) });
@@ -690,7 +719,9 @@ export class OrchestratorE2eFixture {
       registerServiceCleanup(cleanup) { serviceCleanups.add(cleanup); return () => serviceCleanups.delete(cleanup); },
       ...(options.terminals === undefined ? {} : { terminals: options.terminals }),
       ...auxiliaryServices,
-      ...(serverAccess ? { serverAccess, serverAccessMedia, credentials: accessCredentials } : {}),
+      ...(serviceCredentials ? { credentials: serviceCredentials } : {}),
+      ...(serverAccess ? { serverAccess, serverAccessMedia } : {}),
+      ...(inputHandoff ? { inputHandoff, nativeInputHandoff } : {}),
       voiceDictionary,
       ...(voiceDictionaryPeers === undefined ? {} : { voiceDictionaryPeers }),
       async close() {
@@ -701,6 +732,8 @@ export class OrchestratorE2eFixture {
         await attempt(() => auxiliaryServices?.computerAutomation?.stopMaintenance());
         await attempt(() => taskArchive?.close());
         for (const cleanup of serviceCleanups) await attempt(cleanup);
+        await attempt(() => inputHandoff?.close());
+        await attempt(() => nativeInputHandoff?.close());
         await attempt(() => deviceTerminals?.dispose());
         await attempt(() => serverAccess?.close());
         await attempt(() => taskSharingHome?.dispose());
