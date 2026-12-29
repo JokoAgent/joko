@@ -961,7 +961,7 @@ describe("Partner independent Session tasks", () => {
     const group = "authors", groupId = JSON.stringify(["group", group]);
     let generation = 1;
     const target: HelperPartnerModels = { defaults, partners: f.partners, providerGeneration: 1,
-      groups: { config: { revision: 1n, groups: [] }, localFallbackReader: () => id => id === group ? [f.route] : undefined,
+      groups: { config: { revision: 1n, groups: [], autoReservePercent: {} }, localFallbackReader: () => id => id === group ? [f.route] : undefined,
         captureCardSelection: () => {
           const current = generation;
           return () => { if (generation !== current) throw new Error("Source changed"); };
