@@ -349,13 +349,15 @@ type QuestionResponseAnswer =
   | { kind: "multiple"; choiceIds: string[]; otherText?: string }
   | { kind: "boolean"; value: boolean };
 
-function questionResponse(value: string | undefined): Record<string, QuestionResponseAnswer> | undefined {
+function questionResponse(value: string | undefined): Record<string, QuestionResponseAnswer> | string | undefined {
   if (!value) return undefined;
   try {
     const parsed = JSON.parse(value) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
     const envelope = parsed as Record<string, unknown>;
-    if (Object.keys(envelope).length !== 1 || !Object.prototype.hasOwnProperty.call(envelope, "answers")
+    if (Object.keys(envelope).length !== 1) return undefined;
+    if (typeof envelope.questionDenial === "string" && envelope.questionDenial.trim()) return envelope.questionDenial;
+    if (!Object.prototype.hasOwnProperty.call(envelope, "answers")
       || !envelope.answers || typeof envelope.answers !== "object" || Array.isArray(envelope.answers)) return undefined;
     const answers: Record<string, QuestionResponseAnswer> = {};
     for (const [key, answer] of Object.entries(envelope.answers as Record<string, unknown>)) {
@@ -1065,6 +1067,9 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
         };
       }
       const answers = questionResponse(raw);
+      if (typeof answers === "string") {
+        return { content: [{ type: "text", text: answers }], details: { cancelled: true, denied: true } };
+      }
       if (!answers) {
         return { content: [{ type: "text", text: "The user cancelled the question." }], details: { cancelled: true } };
       }

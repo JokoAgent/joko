@@ -14,6 +14,7 @@ import { serveProjectGit } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
@@ -2909,6 +2910,29 @@ describe("SessionHelperToolBridgeProvider", () => {
 
       const acpTools = provider.toolsForSession("session-acp-backend", "target-acp-backend");
       expect(acpTools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
+
+      // The helper grant can outlive an incoming Worker binding change.
+      for (const backend of ["pi-backend", "codex-backend"]) {
+        const sessionId = "session-" + backend, targetId = "target-" + backend;
+        const scope = { sessionId, generation: 7 };
+        const existing = host.openAsyncUserQuestions({ ...scope, questions: [{ question: "Keep?" }] });
+        const ctx = { ...scope, targetId, assertNativeRoot: () => undefined };
+        store.setSetting("service", sessionId, sessionBindingKey, sessionId);
+        for (const state of ["missing", "opening", "ready", "released", "archived"]) {
+          if (state !== "missing") store.setSetting("service", incomingScope, sessionId, { sessionId, state });
+          expect(provider.toolsForSession(sessionId, targetId).map(tool => tool.name)).toEqual(["list_tools", "call_tool"]);
+          if (backend === "pi-backend") {
+            expect(errorData(await provider.callTool("ask_user_question_async", {
+              questions: [{ question: "Wrong recipient?" }]
+            }, undefined, ctx))).toMatchObject({ errorCode: "WORKER_USER_QUESTION_NOT_ALLOWED" });
+          }
+          for (const args of [{ action: "list" }, { action: "withdraw", request_ids: [existing.request_id], reason: "Done" }]) {
+            expect(errorData(await provider.callTool("manage_user_questions", args, undefined, ctx)))
+              .toMatchObject({ errorCode: "WORKER_USER_QUESTION_NOT_ALLOWED" });
+          }
+          expect(store.listInteractions({ sessionId })).toMatchObject([{ id: existing.request_id, status: "open" }]);
+        }
+      }
 
       const claudeCtxNoRoot: BridgeToolCallContext = {
         sessionId: "session-claude-backend",

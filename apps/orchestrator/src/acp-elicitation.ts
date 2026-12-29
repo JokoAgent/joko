@@ -402,6 +402,7 @@ export function encodeAcpElicitationResponse(
   form: AcpElicitationForm,
   decision: InteractionDecision
 ): AcpElicitationResult {
+  if (decision.kind === "cancelled" && decision.questionDenial) return { action: "decline" };
   if (decision.kind !== "question") {
     return { action: "cancel" };
   }

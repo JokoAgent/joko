@@ -4,6 +4,9 @@ import type { IncomingPairedWorker } from "./paired-worker-execution.js";
 
 export const incomingScope = "paired-worker-executions-v1";
 export const sessionBindingKey = "paired-worker-execution-v1";
+export const WORKER_QUESTION_DENIAL = "Worker policy prevents asking the user directly or managing user questions. "
+  + "Use send_to_lead to relay the question and wait for the Lead to reply via send_to_worker. "
+  + "This policy supplies no user answer or permission.";
 export type WorkerSourceLabels = Pick<PairedWorkerSourceLabels, "deviceName" | "leadTitle">;
 
 export function readIndexedWorker(store: OperationalStore, sessionId: string): IncomingPairedWorker | undefined {

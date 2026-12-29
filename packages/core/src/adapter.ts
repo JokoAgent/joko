@@ -233,7 +233,11 @@ export type InteractionDecision =
       readonly answers: Readonly<Record<string, InteractionQuestionAnswer>>;
     }
   | { readonly kind: "plan_review"; readonly decision: PlanReviewDecision; readonly feedback: string; readonly editedPlan?: string }
-  | { readonly kind: "cancelled" };
+  | {
+      readonly kind: "cancelled";
+      /** Host policy feedback for native questions only. */
+      readonly questionDenial?: string;
+    };
 
 export interface CreateNativeSessionInput {
   readonly target: TargetDescriptor;

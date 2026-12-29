@@ -1274,6 +1274,51 @@ describe("SessionHost", () => {
         handoffs: new SessionRuntimeHandoffStore(store) };
     }
 
+    it("routes Worker questions through the Lead without suppressing actual permission requests", async () => {
+      const { host, store, lead, first, sessionId, session, dispatch } = await workerFixture();
+      const leadScope = { sessionId: lead, generation: store.getSession(lead).descriptor.binding.generation };
+      const questions = [{ question: "Which scope?" }];
+      const leadQuestion = host.openAsyncUserQuestions({ ...leadScope, questions });
+      expect(host.manageAsyncUserQuestions({ ...leadScope, action: "list" }))
+        .toMatchObject({ questions: [{ request_id: leadQuestion.request_id }] });
+      const workerScope = { sessionId, generation: session().binding.generation };
+      expect(() => host.openAsyncUserQuestions({ ...workerScope, questions })).toThrow("send_to_lead");
+      expect(() => host.manageAsyncUserQuestions({ ...workerScope, action: "list" })).toThrow("send_to_lead");
+      const send = first.send.bind(first);
+      const responses: InteractionDecision[] = [];
+      vi.spyOn(first, "send").mockImplementation(async (input, context) => {
+        responses.push(await context.requestInteraction({
+          kind: "question", id: "worker-question", title: "Scope", prompt: "Check which files?",
+          fields: [{ id: "scope", kind: "text", label: "Scope", required: true, multiline: false }]
+        }));
+        for (const kind of ["extension_input", "extension_select", "extension_confirm", "extension_editor"] as const) {
+          responses.push(await context.requestInteraction({ kind, extensionId: "pi", id: "worker-" + kind, title: "Scope" }));
+        }
+        responses.push(await context.requestInteraction({ id: "worker-permission", kind: "permission", title: "Read?",
+          toolName: "read", summary: "Read file", risk: "low", choices: ["allow_once", "deny_once"] }));
+        responses.push(await context.requestInteraction({ id: "worker-plan", kind: "plan_review", title: "Plan",
+          markdown: "Review files.", choices: ["refine"] }));
+        return send(input, context);
+      });
+      const item = await dispatch("question-scope");
+      const cards = () => store.listInteractions({ sessionId });
+      await eventually(() => cards().length > 0);
+      expect(cards().map(card => card.id)).toEqual(["worker-permission"]);
+      host.resolveInteraction("worker-permission", cards()[0]!.generation,
+        { kind: "permission", decision: "allow_once" }, "worker-approval");
+      await eventually(() => cards().some(card => card.id === "worker-plan"));
+      host.resolveInteraction("worker-plan", store.getInteraction("worker-plan").generation,
+        { kind: "plan_review", decision: "refine", feedback: "Include tests." }, "worker-review");
+      await eventually(() => store.getRun(item.runId).descriptor.state === "completed");
+      expect(responses).toEqual([
+        { kind: "cancelled", questionDenial: expect.stringContaining("send_to_lead") },
+        ...Array.from({ length: 4 }, () => ({ kind: "cancelled" })),
+        { kind: "selected", value: "allow_once" },
+        { kind: "plan_review", decision: "refine", feedback: "Include tests." }
+      ]);
+      expect(store.getInteraction(leadQuestion.request_id).status).toBe("open");
+    });
+
     it("delivers the Lead's queued assignment through the new binding and preserves the reservation through a round trip", async () => {
       const { lead, store, host, manager, create, initial, sessionId, worker, session, first, second, change, dispatch, handoffs } = await workerFixture();
       const before = session(), original = store.getSession(lead).descriptor;

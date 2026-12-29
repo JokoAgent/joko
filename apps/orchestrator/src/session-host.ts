@@ -199,7 +199,7 @@ import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL, type OrdinaryMemoryIndex } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { assignedPartner, PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
-import { isCollaborationWorkerSession, sessionPairedWorkerOrigin, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
+import { isCollaborationWorkerSession, sessionPairedWorkerOrigin, sessionBindingKey as pairedWorkerSessionBindingKey, WORKER_QUESTION_DENIAL } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-tool-provider.js";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
@@ -14743,6 +14743,7 @@ export class SessionHost {
     if (session.archived || session.deletedAt !== undefined || session.binding.generation !== input.generation) {
       throw new StoreError("No active task instance for this question.");
     }
+    if (isCollaborationWorkerSession(this.#store, session.id)) throw new AuthorizationError(WORKER_QUESTION_DENIAL);
     const activeRun = listAllRuns(this.#store, { sessionId: input.sessionId, activeOnly: true })
       .find((run) => run.descriptor.state === "running")?.descriptor;
     const batchId = `${ASYNC_USER_QUESTION_PREFIX}${randomUUID()}`;
@@ -14821,6 +14822,7 @@ export class SessionHost {
     if (session.archived || session.deletedAt !== undefined || session.binding.generation !== input.generation) {
       throw new StoreError("The current task instance is no longer active.");
     }
+    if (isCollaborationWorkerSession(this.#store, session.id)) throw new AuthorizationError(WORKER_QUESTION_DENIAL);
     const open = listAllInteractions(this.#store, {
       sessionId: input.sessionId,
       status: "open",
@@ -23078,6 +23080,11 @@ export class SessionHost {
       attemptId
     )) {
       return Promise.resolve({ kind: "cancelled" });
+    }
+    if ((interaction.kind === "question" || interaction.kind.startsWith("extension_"))
+      && isCollaborationWorkerSession(this.#store, sessionId)) {
+      return Promise.resolve(interaction.kind === "question"
+        ? { kind: "cancelled", questionDenial: WORKER_QUESTION_DENIAL } : { kind: "cancelled" });
     }
     validateInteractionRequestDeclaration(interaction);
     const payload = interaction.kind === "plan_review" && interaction.editable === true

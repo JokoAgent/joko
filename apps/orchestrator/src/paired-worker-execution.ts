@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
-import { incomingScope, readIndexedWorker, sessionBindingKey, type WorkerSourceLabels } from "./paired-worker-binding.js";
+import { incomingScope, readIndexedWorker, sessionBindingKey, WORKER_QUESTION_DENIAL, type WorkerSourceLabels } from "./paired-worker-binding.js";
 import { PairedWorkerRuntimeHandoffs, type PairedWorkerRuntimeRoute } from "./paired-worker-runtime.js";
 import { z } from "zod";
 import { create } from "@bufbuild/protobuf";
@@ -687,7 +687,7 @@ export class PairedWorkerExecution {
             serviceKind: "collaboration", targetId: input.project.targetId, title: input.label, providerId: input.project.providerId,
             modelId: input.project.modelId, effort: input.project.effort, fastMode: input.project.fastMode ?? false,
             planMode: false, permissionMode: input.project.permissionMode ?? "ask", assertServiceScope: current,
-            appendSystemPrompt: `You are the ${input.role} Worker (${input.workerId}) for a Goal on another paired computer. Use the collaboration tools to read the original Lead. Your final reply to an assigned turn is automatically reported. Only the root Worker can explicitly report with send_to_lead.`,
+            appendSystemPrompt: `You are the ${input.role} Worker (${input.workerId}) for a Goal on another paired computer. Use the collaboration tools to read the original Lead. Your final reply to an assigned turn is automatically reported. Only the root Worker can explicitly report with send_to_lead. ${WORKER_QUESTION_DENIAL}`,
             onGroupWorkerAdmitted: (database, session) => adopt(database, session, this.#modelComputer(session, input.project)),
             onPairedWorkerAdmitted: (database, session) => { if (!read()?.sessionId) adopt(database, session); } });
         } catch (error) {

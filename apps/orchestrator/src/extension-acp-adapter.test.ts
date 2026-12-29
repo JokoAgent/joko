@@ -1959,6 +1959,16 @@ it("handles ACP elicitation/create form questions, validates schemas, blocks ste
     await vi.waitFor(() => expect(responses.has(705)).toBe(true));
     expect(responses.get(705)).toMatchObject({ id: 705, result: { action: "cancel" } });
 
+    requestInteraction.mockResolvedValueOnce({ kind: "cancelled", questionDenial: "Relay to Lead" });
+    sendToAdapter(peer, {
+      id: 706, method: "elicitation/create", params: {
+        sessionId: "native-elicit", mode: "form",
+        requestedSchema: { type: "object", properties: { note: { type: "string" } } }
+      }
+    });
+    await vi.waitFor(() => expect(responses.has(706)).toBe(true));
+    expect(responses.get(706)).toMatchObject({ id: 706, result: { action: "decline" } });
+
     // Finish active turn cleanly
     const finished = promptId;
     promptId = 0;

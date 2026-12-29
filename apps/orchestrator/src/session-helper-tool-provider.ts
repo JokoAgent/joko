@@ -53,6 +53,7 @@ import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-h
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import { isCollaborationWorkerSession, WORKER_QUESTION_DENIAL } from "./paired-worker-binding.js";
 import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
@@ -1233,6 +1234,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         || !this.#store.getTarget(targetId).descriptor.trusted
         || this.#store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only"
         || isExtensionTaskControlled(this.#store, sessionId)
+        || isCollaborationWorkerSession(this.#store, sessionId)
       ) {
         return BRIDGE_TOOLS;
       }
@@ -1545,6 +1547,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return session;
   }
 
+  #assertQuestionScope(caller: SessionDescriptor, context: BridgeToolCallContext): void {
+    if (context.assertNativeRoot === undefined) {
+      throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to handle user questions.");
+    }
+    context.assertCurrent?.();
+    context.assertNativeRoot();
+    if (isCollaborationWorkerSession(this.#store, caller.id)) {
+      throw new SessionHelperError("WORKER_USER_QUESTION_NOT_ALLOWED", WORKER_QUESTION_DENIAL);
+    }
+  }
+
   #askUserQuestionAsync(
     arguments_: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
@@ -1554,11 +1567,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (adapterKind !== CLAUDE_CODE_ADAPTER_KIND && adapterKind !== PI_ADAPTER_KIND) {
       throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Use your native question tool.");
     }
-    if (context.assertNativeRoot === undefined) {
-      throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to relay the question.");
-    }
-    context.assertCurrent?.();
-    context.assertNativeRoot();
+    this.#assertQuestionScope(caller, context);
     assertKeys(arguments_, ["questions"]);
     const rawQuestions = arguments_["questions"];
     if (!Array.isArray(rawQuestions) || rawQuestions.length === 0 || rawQuestions.length > 16) {
@@ -1616,11 +1625,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (adapterKind !== CLAUDE_CODE_ADAPTER_KIND && adapterKind !== PI_ADAPTER_KIND && adapterKind !== CODEX_ADAPTER_KIND) {
       throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Question management is unavailable in this task.");
     }
-    if (context.assertNativeRoot === undefined) {
-      throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage its questions.");
-    }
-    context.assertCurrent?.();
-    context.assertNativeRoot();
+    this.#assertQuestionScope(caller, context);
     assertKeys(arguments_, ["action", "request_ids", "reason"]);
     const action = arguments_["action"];
     if (action !== "list" && action !== "withdraw") {

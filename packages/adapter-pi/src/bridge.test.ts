@@ -198,6 +198,8 @@ describe("managed Pi bridge boundaries", () => {
     });
     expect(parse(JSON.stringify({ answers: { q1: "q1-option-1" } }))).toBeUndefined();
     expect(parse(JSON.stringify({ answers: {}, legacy: true }))).toBeUndefined();
+    expect(parse(JSON.stringify({ questionDenial: "Relay to Lead" }))).toBe("Relay to Lead");
+    expect(parse(JSON.stringify({ questionDenial: "Relay to Lead", answers: {} }))).toBeUndefined();
   });
 
   it("sanitizes incomplete Chat tool_calls by occurrence and deterministically bounds > 64-char tool IDs", () => {
@@ -291,7 +293,7 @@ function managedChatToolHistorySanitizer(): (payload: unknown, model: ChatToolHi
 
 function managedQuestionResponseParser(): (
   value: string | undefined
-) => Readonly<Record<string, unknown>> | undefined {
+) => Readonly<Record<string, unknown>> | string | undefined {
   const start = MANAGED_BRIDGE_SOURCE.indexOf("type QuestionResponseAnswer =");
   const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction freezeToolInput", start);
   if (start < 0 || end < 0) throw new Error("Managed question response parser source is unavailable");
@@ -303,7 +305,7 @@ function managedQuestionResponseParser(): (
   if (syntaxErrors.length > 0) throw new Error("Managed question response parser is invalid TypeScript");
   return Function(`${output.outputText}\nreturn questionResponse;`)() as (
     value: string | undefined
-  ) => Readonly<Record<string, unknown>> | undefined;
+  ) => Readonly<Record<string, unknown>> | string | undefined;
 }
 
 function managedMcpDescriptorReader(): (

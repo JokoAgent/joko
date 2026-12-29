@@ -923,6 +923,10 @@ export function interactionFromServerRequest(
       toResponse: (decision) => {
         const answers = Object.create(null) as JsonObject;
         for (const question of projected) {
+          if (decision.kind === "cancelled" && decision.questionDenial) {
+            answers[question.nativeId] = { answers: [decision.questionDenial] };
+            continue;
+          }
           const value = decision.kind === "question" ? decision.answers[question.field.id] : undefined;
           const answer = normalizeInteractionAnswer(question, value);
           answers[question.nativeId] = { answers: answer === undefined ? [] : [answer] };

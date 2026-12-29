@@ -84,6 +84,14 @@ describe("Pi typed interactions", () => {
       id: "question-one",
       value: JSON.stringify({ answers })
     });
+    const questionDenial = "Relay to Lead";
+    await handleExtensionUiRequest({
+      type: "extension_ui_request", id: "question-denied", method: "editor",
+      title: `joko:question\n${Buffer.from(JSON.stringify(descriptor), "utf8").toString("base64url")}`
+    }, adapterContext(async () => ({ kind: "cancelled", questionDenial })), transport(notify), () => true);
+    expect(notify).toHaveBeenCalledWith({
+      type: "extension_ui_response", id: "question-denied", value: JSON.stringify({ questionDenial })
+    });
   });
 
   it("round-trips skipped fields and one free-form Other answer", async () => {

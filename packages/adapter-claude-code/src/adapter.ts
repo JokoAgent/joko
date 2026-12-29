@@ -7066,6 +7066,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       fields
     };
     const decision = await this.#requestInteraction(runtime, turn, interaction, options.signal);
+    if (decision.kind === "cancelled" && decision.questionDenial) {
+      return { behavior: "deny", message: decision.questionDenial };
+    }
     if (decision.kind !== "question" || !this.#isTurnCurrent(runtime, turn) || options.signal.aborted) {
       return { behavior: "deny", message: "The user did not answer the question." };
     }

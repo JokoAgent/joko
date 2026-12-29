@@ -443,6 +443,13 @@ describe("Codex interaction translation", () => {
         mode: { answers: ["safe"] }
       }
     });
+    const questionDenial = "Use send_to_lead. No user answer or permission was supplied.";
+    expect(interaction?.toResponse({ kind: "cancelled", questionDenial })).toEqual({
+      answers: { name: { answers: [questionDenial] }, mode: { answers: [questionDenial] } }
+    });
+    expect(interaction?.toResponse({ kind: "cancelled" })).toEqual({
+      answers: { name: { answers: [] }, mode: { answers: [] } }
+    });
   });
 
   it("keeps explicit Other text distinct when it equals a generated choice ID", () => {

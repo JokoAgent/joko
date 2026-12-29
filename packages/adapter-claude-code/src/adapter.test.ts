@@ -8148,6 +8148,23 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
+  test("returns a Worker policy denial to Claude without attributing it to the user", async () => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+    const adapter = adapterFor(runtime);
+    const binding = await adapter.createSession(createInput(), contextFor().context);
+    const questionDenial = "Use send_to_lead. No answer or permission was supplied.";
+    const active = contextFor(binding, { operationId: "worker-question",
+      requestInteraction: async () => ({ kind: "cancelled", questionDenial }) });
+    try {
+      await adapter.send(textPrompt("Ask a question"), active.context);
+      await expect(runtime.queries[0]!.params.options.canUseTool("AskUserQuestion", {
+        questions: [{ question: "Which scope?", options: [{ label: "A" }, { label: "B" }] }]
+      }, permissionOptions("worker-scope", "ask-scope"))).resolves.toEqual({ behavior: "deny", message: questionDenial });
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
   test("passes an explicitly skipped Claude question alongside the other answer", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime);

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { assertExtensionWorkerPlan, isExtensionTaskControlled, resolveExtensionWorkerPermissionMode, type ExtensionTaskSourceInput, type ExtensionTasks } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
+import { WORKER_QUESTION_DENIAL } from "./paired-worker-binding.js";
 import { currentWorkerRuntimeSession } from "./worker-runtime-target.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
@@ -2575,6 +2576,7 @@ function serviceOperationId(seed: string, kind: string): string {
 export function workerSystemPrompt(goal: CollaborationGoalRecord, worker: CollaborationWorkerRecord): string {
   return [
     "# Collaboration worker",
+    WORKER_QUESTION_DENIAL,
     `You are the durable worker ${JSON.stringify(worker.label)} with role ${JSON.stringify(worker.role)}.`,
     `Your worker_id is ${JSON.stringify(worker.id)}. Use the native send_to_lead tool to report to your Lead.`,
     "Work only on assignments sent by the lead task. Preserve concrete evidence in this visible task and report concise results.",

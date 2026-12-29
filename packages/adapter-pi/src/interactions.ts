@@ -233,7 +233,12 @@ function toExtensionResponse(
   readonly id: string;
   readonly confirmed: boolean;
 } | { readonly type: "extension_ui_response"; readonly id: string; readonly cancelled: true } {
-  if (decision.kind === "cancelled") return { type: "extension_ui_response", id, cancelled: true };
+  if (decision.kind === "cancelled") {
+    if (interaction.kind === "question" && decision.questionDenial) {
+      return { type: "extension_ui_response", id, value: JSON.stringify({ questionDenial: decision.questionDenial }) };
+    }
+    return { type: "extension_ui_response", id, cancelled: true };
+  }
   if (interaction.kind === "plan_review") {
     if (decision.kind !== "plan_review" || !interaction.choices.includes(decision.decision)) {
       return { type: "extension_ui_response", id, cancelled: true };
