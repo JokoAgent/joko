@@ -7,6 +7,7 @@ import type { AppController } from "../controller.js";
 import {
   WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS,
   normalizeWorktreeProjectKey,
+  sparseProfileProjectKey,
   resolveProjectWorktreeEnabled,
   withProjectWorktreeEnabled
 } from "../local-state.js";
@@ -149,6 +150,14 @@ function makeController(): AppController {
 }
 
 describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
+  it("isolates worktree and sparse profile preferences on literal POSIX siblings", () => {
+    const paths = ["/srv/project", "/srv/project ", "/srv/project\\one", "/srv/project/one"];
+    expect(paths.map(path => normalizeWorktreeProjectKey(path + "/"))).toEqual(paths);
+    expect(new Set(paths.map(path => sparseProfileProjectKey("owner", path))).size).toBe(paths.length);
+    const map = withProjectWorktreeEnabled(withProjectWorktreeEnabled({}, paths[0]!, false), paths[1]!, true);
+    expect(map).toEqual({ "/srv/project": false, "/srv/project ": true });
+  });
+
   it("normalizes per-project keys on Windows, caps map at 200 projects, and resolves all 4 capsule modes", () => {
     expect(normalizeWorktreeProjectKey("C:\\Projects\\Joko\\")).toBe("c:/Projects/Joko");
     let map: Readonly<Record<string, boolean>> = {};

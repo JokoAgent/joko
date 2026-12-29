@@ -39,6 +39,8 @@ const TRAILING_LINK_PUNCTUATION = /[.,;:!?]+$/u;
 const ROUTE_LINK = /(?:(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+)/giu;
 const PATH_CANDIDATE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|\u2000-\u206f\u3000-\u303f\ufe30-\ufe4f\uff00-\uffef]+/gu;
 
+const PATH_SUFFIX = new RegExp(PATH_CANDIDATE.source, "uy");
+
 export function isComposerLongPaste(text: string): boolean {
   if (text.length > COMPOSER_LONG_PASTE_ATTRIBUTE_LIMIT) return false;
   if (text.length >= COMPOSER_LONG_PASTE_CHARACTER_THRESHOLD) return true;
@@ -69,7 +71,7 @@ export function segmentComposerPaste(
   const linked = segmentRouteLinks(text);
   let segments: readonly ComposerPasteSegment[] = linked ?? [{ kind: "text", text }];
   let transformed = linked !== null;
-  const workingDirectory = trimTrailingPathSeparators(options.workingDirectory?.trim() ?? "");
+  const workingDirectory = composerWorkspaceRoot(options.workingDirectory ?? "");
   if (workingDirectory !== "" && textMayContainWorkingDirectory(text, workingDirectory)) {
     const expanded: ComposerPasteSegment[] = [];
     for (const segment of segments) {
@@ -115,7 +117,7 @@ export function trimComposerPathCandidate(raw: string): string {
       .replace(TRAILING_LINK_PUNCTUATION, "")
       .replace(/[)\]}]+$/u, "")
       .replace(/(?::\d+){1,2}$/u, "");
-    const next = trimTrailingPathSeparators(stripped);
+    const next = trimTrailingPathSeparators(stripped, isWindowsWorkingDirectory(raw));
     if (next === value) return value;
     value = next;
   }
@@ -125,7 +127,12 @@ function isWindowsWorkingDirectory(value: string): boolean {
   return /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith("\\\\");
 }
 
-function trimTrailingPathSeparators(value: string, windows = true): string {
+function composerWorkspaceRoot(root: string): string {
+  const value = root.startsWith("/") ? root : root.trim();
+  return trimTrailingPathSeparators(value, isWindowsWorkingDirectory(value));
+}
+
+function trimTrailingPathSeparators(value: string, windows: boolean): string {
   let end = value.length;
   while (end > 0 && (value.charCodeAt(end - 1) === 47 || (windows && value.charCodeAt(end - 1) === 92))) end -= 1;
   return value.slice(0, end);
@@ -139,9 +146,8 @@ export function composerPathRelativeToWorkingDirectory(candidate: string, workin
 }
 
 export function standaloneComposerWorkspacePath(text: string, workingDirectory: string): string | undefined {
-  const windows = isWindowsWorkingDirectory(workingDirectory.trim());
-  const base = trimTrailingPathSeparators(workingDirectory.trim(), windows);
-  const candidate = trimTrailingPathSeparators(text, windows);
+  const base = composerWorkspaceRoot(workingDirectory);
+  const candidate = trimTrailingPathSeparators(text, isWindowsWorkingDirectory(base));
   if (base === "" || !pathWithinWorkingDirectory(candidate, base)) return undefined;
   return composerPathRelativeToWorkingDirectory(candidate, base);
 }
@@ -260,7 +266,15 @@ function segmentPathCandidates(text: string, workingDirectory: string): readonly
   let transformed = false;
   let match: RegExpExecArray | null;
   while ((match = PATH_CANDIDATE.exec(text)) !== null) {
-    const path = trimComposerPathCandidate(match[0]);
+    // Whitespace can occur inside the trusted POSIX root, including immediately before the separator.
+    let raw = match[0];
+    if (raw.length < workingDirectory.length + 1 && workingDirectory.startsWith("/")
+      && text.startsWith(workingDirectory + "/", match.index)) {
+      PATH_SUFFIX.lastIndex = match.index + workingDirectory.length;
+      const suffix = PATH_SUFFIX.exec(text);
+      if (suffix) raw = workingDirectory + suffix[0];
+    }
+    const path = trimComposerPathCandidate(raw);
     if (path === "" || !pathWithinWorkingDirectory(path, workingDirectory)) continue;
     if (match.index > cursor) result.push({ kind: "text", text: text.slice(cursor, match.index) });
     result.push({ kind: "path", path });

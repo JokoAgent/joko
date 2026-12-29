@@ -18,12 +18,28 @@ it("keeps ten most recently used directory identities and does not merge matchin
   expect(entries.at(-1)?.targetId).toBe("t-2");
 });
 
-it("uses current Target and Workspace identity, availability and path rather than a remembered display name", () => {
-  const snapshot = { ...emptySnapshot(),
+it("keeps literal POSIX siblings distinct when loading, selecting and removing history", () => {
+  const paths = ["/srv/project", "/srv/project ", "/srv/project  ", "/srv/project\\", "/srv/project\\one", "/srv/project/one"];
+  const entries = paths.map((serverPath, index) => ({ ...sample, serverPath, lastUsedAt: index }));
+  const history = entries.reduce<readonly typeof sample[]>((rows, entry) => withRecentProject(rows, entry), []);
+  expect(normalizeRecentProjects(history).map(entry => entry.serverPath)).toEqual([...paths].reverse());
+  expect(withoutRecentProject(history, entries[1]!).map(entry => entry.serverPath)).toEqual(paths.filter((_, n) => n !== 1).reverse());
+  const snapshot = projectSnapshot(paths[1]!);
+  expect(resolveRecentProject(entries[0]!, snapshot)).toBeUndefined();
+  expect(resolveRecentProject(entries[2]!, snapshot)).toBeUndefined();
+  expect(resolveRecentProject({ ...entries[1]!, serverPath: "/srv/project /" }, snapshot)?.id).toBe("target");
+});
+
+function projectSnapshot(serverPath: string): AppSnapshot {
+  return { ...emptySnapshot(),
     targets: [{ id: "target", workspaceId: "workspace", backendId: "backend", name: "Live name",
       workspaceName: "Project", trusted: true, pinned: false, archived: false, revision: 1n }],
     workspaces: [{ id: "workspace", targetId: "target", name: "Project", kind: "userProject" as const,
-      serverPath: "C:/work/project", trusted: true, dirty: false, entries: [] }] } as AppSnapshot;
+      serverPath, trusted: true, dirty: false, entries: [] }] };
+}
+
+it("uses current Target and Workspace identity, availability and path rather than a remembered display name", () => {
+  const snapshot = projectSnapshot("C:/work/project");
   const entry = recentProjectForTarget(snapshot, "target", 3);
   expect(entry).toMatchObject({ targetId: "target", workspaceId: "workspace", serverPath: "C:/work/project" });
   expect(resolveRecentProject(entry!, snapshot)?.id).toBe("target");

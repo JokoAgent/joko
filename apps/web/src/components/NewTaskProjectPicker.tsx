@@ -1,3 +1,4 @@
+import { projectDirectoryLabel } from "@joko/contracts";
 import { ChevronDown, FolderKanban, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
@@ -77,7 +78,7 @@ export function NewTaskProjectPicker({ value, selectedName, projects, dialogues,
   const row = (option: ProjectPickerOption): JSX.Element => <button key={option.value} type="button"
     className={cx("new-task-project-picker__choice", option.value === value && "is-selected")}
     data-project-picker-choice="" disabled={option.disabled} aria-current={option.value === value ? "true" : undefined}
-    onClick={() => choose(option.value)}><span><strong>{option.name}</strong>{option.location && <small>{option.location}</small>}</span></button>;
+    onClick={() => choose(option.value)}><span><strong>{option.name}</strong>{option.location && <small>{projectDirectoryLabel(option.location)}</small>}</span></button>;
   return <div className="new-task-context__control--target">
     <MorphPopover open={open && !disabled} onOpenChange={setVisible} label={t("newTask.location")}
       trigger={<button className="new-task-project-picker__trigger" type="button" disabled={disabled}
@@ -94,7 +95,7 @@ export function NewTaskProjectPicker({ value, selectedName, projects, dialogues,
             <button type="button" data-project-picker-choice="" disabled={!available}
               className="new-task-project-picker__choice" onClick={() => { if (onChooseRecent(entry)) setOpen(false); }}>
               <span><strong>{entry.name}{available ? "" : ` · ${t("newTask.unavailable")}`}</strong>
-                <small>{entry.remoteHostId === undefined ? entry.serverPath
+                <small>{entry.remoteHostId === undefined ? projectDirectoryLabel(entry.serverPath)
                   : `${entry.remoteHostTargetId ?? ""} / ${entry.remoteHostId} · ${entry.remoteWorkspaceRoot}`}</small></span>
             </button>
             <button type="button" className="new-task-project-picker__remove"

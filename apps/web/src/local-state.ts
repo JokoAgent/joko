@@ -18,7 +18,7 @@ import { canCancelQueuedTaskCreation, type QueuedTaskCreation } from "./offline-
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
 import { normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
-import { normalizeRecentProjects, publishRecentProjectsChange, withRecentProject, withoutRecentProject, type RecentProject } from "./recent-projects.js";
+import { normalizeRecentProjects, normalizeStoredProjectPath, publishRecentProjectsChange, withRecentProject, withoutRecentProject, type RecentProject } from "./recent-projects.js";
 import { machineCacheCanReplace, normalizeMachineCache, normalizeMachineSelection, type MachineSelection } from "./machine-federation.js";
 import {
   isNavigationMode,
@@ -2838,12 +2838,9 @@ function validPersonalizationOwnerId(value: string | undefined): value is string
 
 export function normalizeWorktreeProjectKey(rawKey: string | null | undefined): string {
   if (typeof rawKey !== "string") return "";
-  let normalized = rawKey.trim().replace(/\\/gu, "/");
+  let normalized = normalizeStoredProjectPath(rawKey);
   if (normalized === "" || normalized.length > 1_024 || /[\u0000-\u001f\u007f]/u.test(normalized)) return "";
   normalized = normalized.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase());
-  if (normalized !== "/" && !/^[a-z]:\/$/u.test(normalized)) {
-    normalized = normalized.replace(/\/+$/u, "");
-  }
   if (
     normalized === ""
     || normalized === "__proto__"

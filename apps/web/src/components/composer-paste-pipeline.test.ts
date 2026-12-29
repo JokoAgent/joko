@@ -85,6 +85,18 @@ describe("composer working-directory path candidates", () => {
     expect(segmentComposerPaste(workingDirectory, { workingDirectory })).toBeNull();
   });
 
+  it("matches the exact POSIX workspace when pasting a selected path in prose or by itself", () => {
+    for (const root of ["/srv/project ", "/srv/project\\", "/srv/other dir/project"]) {
+      const path = root + "/src/main.ts";
+      expect(standaloneComposerWorkspacePath(path, root)).toBe("src/main.ts");
+      expect(standaloneComposerWorkspacePath("/srv/project/src/main.ts", root)).toBeUndefined();
+      expect(segmentComposerPaste("See /srv/project/src/main.ts", { workingDirectory: root })).toBeNull();
+      expect(segmentComposerPaste("See " + path + ":15", { workingDirectory: root })).toEqual([
+        { kind: "text", text: "See " }, { kind: "path", path }, { kind: "text", text: ":15" }
+      ]);
+    }
+  });
+
   it("supports Windows case and slash variants and normalizes relative output", () => {
     const windowsBase = "C:\\Code\\App";
     const path = "c:/code/app/src/Main.ts";

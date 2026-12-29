@@ -58,7 +58,7 @@ export function resolveRecentProject(entry: RecentProject, snapshot: AppSnapshot
     && candidate.workspaceId === entry.workspaceId);
   const workspace = snapshot.workspaces.find((candidate) => candidate.id === entry.workspaceId
     && candidate.targetId === entry.targetId && candidate.kind === "userProject");
-  if (target === undefined || workspace === undefined || normalizePath(workspace.serverPath) !== normalizePath(entry.serverPath)) return undefined;
+  if (target === undefined || workspace === undefined || normalizeStoredProjectPath(workspace.serverPath) !== normalizeStoredProjectPath(entry.serverPath)) return undefined;
   if (target.remoteWorkspace?.kind === "device_peer") return undefined;
   if (target.remoteWorkspace?.hostTargetId !== entry.remoteHostTargetId
     || target.remoteWorkspace?.hostId !== entry.remoteHostId
@@ -72,7 +72,7 @@ export function retiredNewTaskProject(snapshot: AppSnapshot, targetId: string): 
 }
 
 export function recentProjectKey(entry: RecentProject): string {
-  return `${entry.remoteHostTargetId ?? ""}\u0000${entry.remoteHostId ?? ""}\u0000${normalizePath(entry.remoteWorkspaceRoot ?? entry.serverPath)}`;
+  return `${entry.remoteHostTargetId ?? ""}\u0000${entry.remoteHostId ?? ""}\u0000${normalizeStoredProjectPath(entry.remoteWorkspaceRoot ?? entry.serverPath)}`;
 }
 
 export function withRecentProject(current: readonly RecentProject[], entry: RecentProject): readonly RecentProject[] {
@@ -126,8 +126,9 @@ function validText(value: unknown, maximum: number): value is string {
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
-function normalizePath(path: string): string {
-  let normalized = path.trim().replace(/\\/gu, "/");
+/** Only the owning host's separators are structural. A POSIX root can end in a space or a literal backslash. */
+export function normalizeStoredProjectPath(path: string): string {
+  let normalized = path.startsWith("/") && !path.startsWith("//") ? path : path.trim().replace(/\\/gu, "/");
   while (normalized.length > 1 && normalized.endsWith("/") && !/^[A-Za-z]:\/$/u.test(normalized)) normalized = normalized.slice(0, -1);
   return normalized;
 }

@@ -594,6 +594,24 @@ it("shows durable recent projects first, rechecks their Target identity, and rem
   expect(view.host.textContent).toContain("Keep this draft");
 });
 
+it("shows the exact padded project path and rejects a matching target rebound to its unpadded sibling", async () => {
+  const view = await mount();
+  const recent = { targetId: "second", workspaceId: "workspace-second", name: "Second project", serverPath: "/service/second ", lastUsedAt: 4 };
+  view.readRecentProjects.mockResolvedValue([recent]);
+  const rebind = (serverPath: string) => view.changeSnapshotSilently(snapshot => ({ ...snapshot, workspaces: snapshot.workspaces.map(workspace =>
+    workspace.id === recent.workspaceId ? { ...workspace, serverPath } : workspace) }));
+  rebind(recent.serverPath);
+  await view.render(request(1));
+  await vi.waitFor(() => expect(picker()?.querySelector(".new-task-project-picker__recent small")?.textContent).toBe('"/service/second "'));
+  expect(option("Second project").hasAttribute("disabled")).toBe(false);
+  rebind("/service/second");
+  await act(async () => option("Second project").click());
+  expect(selectionValue(view.host)).toBe("target:first");
+  expect(picker()?.querySelector("[role='alert']")?.textContent).toContain("newTask.projectUnavailable");
+  await view.render(request(1));
+  await vi.waitFor(() => expect(picker()?.querySelector<HTMLButtonElement>(".new-task-project-picker__recent [data-project-picker-choice]")?.disabled).toBe(true));
+});
+
 it("keeps current projects selectable when recent-history storage cannot be read", async () => {
   const view = await mount();
   view.readRecentProjects.mockRejectedValueOnce(new Error("Local storage unavailable"));
