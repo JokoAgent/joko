@@ -112,6 +112,48 @@ describe("mobile device terminal", () => {
     expect(f.api.writeDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference, data: "\x1b[A" }), expect.anything());
   });
 
+  it("recovers a transient first keepalive only for the confirmed terminal before claiming a view", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.keepDeviceTerminalAlive.mockRejectedValueOnce(new ConnectError("link interrupted", Code.Unavailable));
+    const stream = new TerminalFrames();
+    stream.frame(1n, terminal, "ready");
+    f.streams.push(stream);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    expect(button("Send").disabled).toBe(true);
+    expect(f.api.watchDeviceTerminal).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(f.api.keepDeviceTerminalAlive).toHaveBeenCalledTimes(2);
+    for (const i of [1, 2]) expect(f.api.keepDeviceTerminalAlive).toHaveBeenNthCalledWith(i, { terminal: reference }, expect.anything());
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.watchDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference }), expect.anything());
+    expect(f.api.claimDeviceTerminalView).toHaveBeenCalledOnce();
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+    expect(button("Send").disabled).toBe(false);
+  });
+
+  it.each(["retired", "unmounted", "denied", "unavailable"])("fences the initial terminal keepalive when %s", async reason => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.keepDeviceTerminalAlive.mockRejectedValue(new ConnectError("private reason",
+      reason === "denied" ? Code.PermissionDenied : Code.Unavailable));
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    if (reason === "retired") f.active = false;
+    if (reason === "unmounted") await act(async () => { mount!.unmount(); mount = undefined; });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(f.api.keepDeviceTerminalAlive).toHaveBeenCalledTimes(reason === "unavailable" ? 3 : 1);
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.watchDeviceTerminal).not.toHaveBeenCalled();
+    expect(f.api.claimDeviceTerminalView).not.toHaveBeenCalled();
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+    if (reason === "unavailable") {
+      expect(container.textContent).toContain("Could not confirm the original terminal.");
+      expect(container.textContent).not.toContain("private reason");
+    }
+  });
+
   it.each(["background", "retired", "unmounted"])("cancels a pending terminal discovery read on %s", async reason => {
     vi.useFakeTimers();
     const f = fixture();

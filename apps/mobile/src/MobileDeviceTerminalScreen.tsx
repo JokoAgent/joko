@@ -20,22 +20,22 @@ const ANSI = [0x161616, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8
 const FRAME_CHARACTERS = 24_000;
 const MAXIMUM_PENDING_INPUT = 256 * 1024;
 const KEEP_ALIVE_MS = 15_000;
-const DISCOVERY_RETRY_MS = [900, 2_500] as const;
+const SETUP_RETRY_MS = [900, 2_500] as const;
 
 type TerminalTransport = NonNullable<ReturnType<MobileClient["deviceTerminalTransport"]>>;
 type DeviceTerminalReference = { readonly targetDeviceId: string; readonly terminalId: string; readonly generation: bigint };
 type Size = { readonly columns: number; readonly rows: number };
 type Phase = "connecting" | "ready" | "offline" | "unavailable" | "exited" | "closed";
 
-// Only repeat discovery on the same authenticated transport. A shell start,
-// restart, view claim, input or close always follows its own receipt path.
-async function readTerminalDiscovery<T>(signal: AbortSignal, current: () => boolean, read: () => Promise<T>): Promise<T> {
+// Only discovery and the initial lease check are repeatable on this binding.
+// Creation, restart, view claim, input and close have their own receipt paths.
+async function retryTerminalSetup<T>(signal: AbortSignal, current: () => boolean, run: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     if (!current()) throw new ConnectError("The terminal connection changed.", Code.Canceled);
-    try { return await read(); }
+    try { return await run(); }
     catch (error) {
-      const delay = DISCOVERY_RETRY_MS[attempt];
+      const delay = SETUP_RETRY_MS[attempt];
       if (delay === undefined || signal.aborted || !current() || !entryTransportUnavailable(error)) throw error;
       await new Promise<void>(resolve => {
         const resume = () => {
@@ -202,19 +202,19 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     const palette = { ansiRgb: ANSI, foregroundRgb: colors.dark ? 0xf4f4f4 : 0x17120a,
       backgroundRgb: colors.dark ? 0x161616 : 0xffffff, cursorRgb: 0xff9800 };
     const active = () => !abort.signal.aborted && binding.current();
-    let discovery: "capabilities" | "list" | undefined = "capabilities";
+    let setup: "capabilities" | "list" | "open" | "confirm" | undefined = "capabilities";
     setPhase("connecting"); setError("");
     void binding.request(abort.signal, async (api, signal) => {
-      const caps = await readTerminalDiscovery(signal, active, () => api.getDeviceTerminalCapabilities({ targetDeviceId }, { signal }));
+      const caps = await retryTerminalSetup(signal, active, () => api.getDeviceTerminalCapabilities({ targetDeviceId }, { signal }));
       if (!active()) return;
       if (caps.support !== CapabilitySupport.SUPPORTED || caps.maximumColumns < 2 || caps.maximumRows < 1 || caps.maximumInputBytes < 4) {
         setError(text("No interactive shell is available on this computer.", "此电脑没有可用的交互式 Shell。"));
         setPhase("unavailable"); return;
       }
-      discovery = "list";
-      const list = await readTerminalDiscovery(signal, active, () => api.listDeviceTerminals({ targetDeviceId }, { signal }));
+      setup = "list";
+      const list = await retryTerminalSetup(signal, active, () => api.listDeviceTerminals({ targetDeviceId }, { signal }));
       if (!active()) return;
-      discovery = undefined;
+      setup = "open";
       const original = retained.current;
       const size = bestSize.current;
       const originalRestart = restart.current;
@@ -247,10 +247,14 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       closeOnLeave.current = () => {
         void binding.request(AbortSignal.timeout(8_000), (activeApi, closing) => activeApi.closeDeviceTerminal({ terminal: reference }, { signal: closing })).catch(() => undefined);
       };
+      setup = "confirm";
+      const confirmation = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+      await retryTerminalSetup(confirmation, active, () => api.keepDeviceTerminalAlive({ terminal: reference }, { signal: confirmation }));
+      confirmation.throwIfAborted();
+      if (!active()) return;
+      setup = undefined;
       const viewId = randomUUID();
       const saved = cursor.current;
-      await api.keepDeviceTerminalAlive({ terminal: reference }, { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) });
-      if (!active()) return;
       const lifetime: ViewLifetime = { abort, viewId, reference, binding, nextInput: 1n, pendingBytes: 0,
         maximumInputBytes: caps.maximumInputBytes, maximumSize: { columns: caps.maximumColumns, rows: caps.maximumRows }, tail: Promise.resolve(), ready: false };
       current.current = lifetime;
@@ -320,8 +324,10 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         setPhase("unavailable");
       } else {
         if (!binding.current()) setError(text("The paired connection changed. Reconnect to the original node.", "配对连接已变更。请重新连接原节点。"));
-        else if (discovery === "capabilities") setError(text("Could not check terminal support on this computer.", "无法检查这台电脑的终端支持情况。"));
-        else if (discovery === "list") setError(text("Could not load the terminals on this computer.", "无法加载这台电脑的终端列表。"));
+        else if (setup === "capabilities") setError(text("Could not check terminal support on this computer.", "无法检查这台电脑的终端支持情况。"));
+        else if (setup === "list") setError(text("Could not load the terminals on this computer.", "无法加载这台电脑的终端列表。"));
+        else if (setup === "open") setError(text("Could not open the terminal on this computer.", "无法打开这台电脑上的终端。"));
+        else if (setup === "confirm") setError(text("Could not confirm the original terminal. Reconnect to try again.", "无法确认原终端的状态。请重新连接后再试。"));
         setPhase("offline");
       }
     }).finally(() => clearInterval(keepAlive));
