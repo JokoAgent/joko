@@ -328,25 +328,46 @@ async function gamepadChildProcesses(parent: number, executable: string): Promis
 const x11PackagedIt = process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"
   && process.env.JOKO_DESKTOP_CI_XVFB === "1" ? packagedIt : it.skip;
 
-// Closing the native window on keydown also retires its DevTools session.
-// Send the complete key through X11 so keyup does not require the retired page.
-async function closeX11Capture(application: ElectronApplication, page: Page) {
-  const win = await application.browserWindow(page);
-  const xid = await win.evaluate(window => window.getNativeWindowHandle().readUInt32LE(0));
-  expect(xid).toBeGreaterThan(0);
-  await promisify(execFile)("xdotool", ["windowfocus", "--sync", String(xid)], { timeout: 5000 });
-  // X11 focus moves before Chromium has necessarily focused the capture document.
-  await page.waitForFunction(() => document.hasFocus(), undefined, { timeout: 5000 });
-  expect(await win.evaluate(window => window.isFocused() && window.webContents.isFocused())).toBe(true);
-  await promisify(execFile)("xdotool", ["key", "Escape"], { timeout: 5000 });
-  await expect.poll(() => page.isClosed()).toBe(true);
+async function prepareX11CaptureClose(application: ElectronApplication, profilePath: string) {
+  const escape = join(profilePath, "x11-capture-escape");
+  await promisify(execFile)("cc", [fileURLToPath(new URL("./x11-capture-escape.c", import.meta.url)), "-lXtst", "-lX11", "-o", escape],
+    { timeout: 15_000 });
+  return async function closeX11Capture(page: Page) {
+    const win = await application.browserWindow(page);
+    const xid = await win.evaluate(window => window.getNativeWindowHandle().readUInt32LE(0));
+    expect(xid).toBeGreaterThan(0);
+    await promisify(execFile)("xdotool", ["windowfocus", "--sync", String(xid)], { timeout: 5000 });
+    // X11 focus moves before Chromium has necessarily focused the capture document.
+    await page.waitForFunction(() => document.hasFocus(), undefined, { timeout: 5000 });
+    expect(await win.evaluate(window => window.isFocused() && window.webContents.isFocused())).toBe(true);
+    // Observe the original window in the main process. Closing it during
+    // keydown also retires its DevTools session.
+    const receipt = await win.evaluateHandle(window => {
+      const state = { presses: [] as { repeat: boolean; composing: boolean }[], closed: false };
+      window.webContents.on("before-input-event", (_event: unknown, input: {
+        type: string; key: string; isAutoRepeat: boolean; isComposing: boolean;
+      }) => {
+        if (input.type === "keyDown" && input.key === "Escape") {
+          state.presses.push({ repeat: input.isAutoRepeat, composing: input.isComposing });
+        }
+      });
+      window.once("closed", () => { state.closed = true; });
+      return state;
+    });
+    try {
+      await promisify(execFile)(escape, [String(xid)], { timeout: 5000 });
+      await expect.poll(() => receipt.jsonValue()).toEqual({ presses: [{ repeat: false, composing: false }], closed: true });
+      await expect.poll(() => page.isClosed()).toBe(true);
+    } finally { await receipt.dispose(); }
+  };
 }
 
 x11PackagedIt("captures the owned X11 display through Settings and reopens its saved translation target", { timeout: 150_000 }, async () => {
   expect(process.env.DISPLAY).toMatch(/^:\d{1,5}(?:\.\d{1,2})?$/u);
   expect(process.env.XDG_SESSION_TYPE).toBe("x11");
   fixture = await OrchestratorE2eFixture.start();
-  const { application } = await launchSettingsDesktop();
+  const { application, profilePath } = await launchSettingsDesktop();
+  const closeX11Capture = await prepareX11CaptureClose(application, profilePath);
   const main = await application.firstWindow();
   expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
   await pairSettingsDesktop(main, fixture);
@@ -392,7 +413,7 @@ x11PackagedIt("captures the owned X11 display through Settings and reopens its s
   expect(reopened.isClosed()).toBe(false);
   expect(await reopened.locator("#translation-language").isVisible()).toBe(false);
   expect(await reopened.locator("#edit-actions").isVisible()).toBe(true);
-  await closeX11Capture(application, reopened);
+  await closeX11Capture(reopened);
   expect(await row.isVisible()).toBe(true);
   expect(new URL(main.url()).hash).toBe("#/settings/shortcuts");
 
@@ -428,6 +449,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   expect(process.env.XDG_SESSION_TYPE).toBe("x11");
   fixture = await OrchestratorE2eFixture.start();
   const { application, profilePath } = await launchSettingsDesktop();
+  const closeX11Capture = await prepareX11CaptureClose(application, profilePath);
   const main = await application.firstWindow();
   await pairSettingsDesktop(main, fixture);
   await main.evaluate(() => { location.hash = "/settings/shortcuts"; });
@@ -482,7 +504,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     .toEqual({ width: 480, height: 256 });
   await pinned.keyboard.press("0");
   await expect.poll(bounds).toMatchObject({ width: 480, height: 256 });
-  await closeX11Capture(application, pinned);
+  await closeX11Capture(pinned);
   expect(await button.isVisible()).toBe(true);
   await main.bringToFront();
   await button.click();
@@ -491,7 +513,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await next.keyboard.press("r");
   await next.locator("#edit-actions").waitFor();
   expect(await next.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual([480, 256]);
-  await closeX11Capture(application, next);
+  await closeX11Capture(next);
 
   // Keep the real foreground window smaller than the private display. The
   // stored drag rectangle and full-screen fallback must both differ from it.
@@ -510,7 +532,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
   await snap.locator("#edit-actions").waitFor();
   expect(await snap.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height]))
     .toEqual([target.width, target.height]);
-  await closeX11Capture(application, snap);
+  await closeX11Capture(snap);
 
   const sample = join(profilePath, "x11-shaped-window");
   await promisify(execFile)("cc", [fileURLToPath(new URL("./x11-shaped-window.c", import.meta.url)), "-lxcb", "-lxcb-shape", "-o", sample],
@@ -537,7 +559,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
       await capture.mouse.click(x, y);
       await capture.locator("#edit-actions").waitFor();
       expect(await capture.locator("#capture").evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height])).toEqual(size);
-      await closeX11Capture(application, capture);
+      await closeX11Capture(capture);
     }
     await button.click();
     const scroll = await getCapture();
@@ -565,7 +587,7 @@ x11PackagedIt("moves a real pinned region, zooms under the pointer and copies th
     await scroll.locator("[data-long-image] #viewport-actions").waitFor();
     const detached = await application.browserWindow(scroll);
     expect(await detached.evaluate(window => [window.isResizable(), window.isAlwaysOnTop()])).toEqual([true, false]);
-    await closeX11Capture(application, scroll);
+    await closeX11Capture(scroll);
   } finally { shaped.stdin?.end(); }
 });
 
