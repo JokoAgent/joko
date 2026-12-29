@@ -1126,6 +1126,47 @@ it("keeps the original ACP permission option and request ID on a live prompt onl
   } finally { await f.adapter.dispose(); }
 });
 
+it.each(["ask", "bypassPermissions"] as const)("denies shell desktop input before %s but keeps mounted MCP authority", async mode => {
+  const f = acpLifecycleFixture(undefined, "local", { reload: "supported", open: async input => ({
+    fingerprint: "one", servers: [{ type: "http", name: "test__server", url: "http://127.0.0.1:8900", headers: [] }],
+    assertCurrent: input.assertSessionCurrent, release: async () => {}
+  }) });
+  try {
+    await f.start();
+    await f.adapter.setPermissionMode(mode, f.context);
+    await f.send();
+    f.requestInteraction.mockResolvedValue({ kind: "selected", value: "allow_once" });
+    const send = async (id: number, title: string, command = "xdotool type x", hasDeny = true) => {
+      const req = permissionRequest(id);
+      if (!hasDeny) req.params.options.pop();
+      req.params.toolCall = { ...{ kind: "execute", toolCallId: "shell-" + id, rawInput: { command } }, title };
+      f.receive(req);
+      await vi.waitFor(() => expect(f.replies).toHaveLength(id));
+      return f.replies.at(-1);
+    };
+    const report = (status: string) => f.receive({ method: "session/update", params: { sessionId: "native",
+      update: { sessionUpdate: "tool_call_update", title: "Shell", toolCallId: "shell-1", status } } });
+    report("in_progress");
+    for (const [i, name] of ["Shell", "mcp__other__fake", "mcp__test__server__"].entries()) {
+      expect(await send(i + 1, name)).toMatchObject({ result: { outcome: { outcome: "selected", optionId: "stop" } } });
+    }
+    report("completed");
+    expect(await send(4, "Shell", "wtype x", false)).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
+    expect(f.requestInteraction).not.toHaveBeenCalled();
+    const allowed = { result: { outcome: { outcome: "selected", optionId: "go" } } };
+    for (const [i, name] of ["mcp__test__server__run", "mcp:test__server:run", "test__server___run"].entries()) {
+      expect(await send(i + 5, name)).toMatchObject(allowed);
+    }
+    expect(await send(8, "Search", "rg 'xdotool type' src")).toMatchObject(allowed);
+    expect(f.requestInteraction).toHaveBeenCalledTimes(mode === "ask" ? 4 : 0);
+    expect(f.emit.mock.calls.map(([event]) => event).filter(e => e.type === "tool_result")).toEqual(
+      [1, 2, 3, 4].map(id => expect.objectContaining({ callId: "shell-" + id, isError: true,
+        output: expect.stringContaining("SHELL_DESKTOP_INPUT_NOT_ALLOWED") })));
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally { await f.adapter.dispose(); }
+});
+
 it.each(["ask", "bypassPermissions"] as const)("cancels ambiguous ACP option IDs before selecting a %s response", async mode => {
   const f = acpLifecycleFixture(undefined, "local");
   try {

@@ -18,6 +18,33 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("blocks shell desktop input in the serialized bridge before reading the Full Access policy", async () => {
+    const fragment = (start: string, end: string) => {
+      const i = MANAGED_BRIDGE_SOURCE.indexOf(start), j = MANAGED_BRIDGE_SOURCE.indexOf(end, i);
+      expect(i).toBeGreaterThan(0);
+      expect(j).toBeGreaterThan(i);
+      return MANAGED_BRIDGE_SOURCE.slice(i, j);
+    };
+    const source = fragment("const __name =", "type ApprovedRoot") + fragment("function freezeToolInput", "type ToolRisk")
+      + fragment('pi.on("tool_call"', 'pi.on("before_agent_start"');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+    let check!: (event: { toolName: string; input: { command: string } }) => Promise<unknown>;
+    let reads = 0;
+    new Function("exports", "pi", "readControl", "snapshotNames", code)({}, {
+      on(_name: string, fn: typeof check) { check = fn; }
+    }, () => { reads++; return { permissionMode: "bypassPermissions", runtimePolicy: "review_read_only" }; },
+    new Set(["bash", "read"]));
+    for (const toolName of ["bash", "powershell"]) {
+      await expect(check({ toolName, input: { command: "xdotool click 1" } })).resolves.toMatchObject({
+        block: true, reason: expect.stringContaining("SHELL_DESKTOP_INPUT_NOT_ALLOWED")
+      });
+    }
+    expect(reads).toBe(0);
+    await expect(check({ toolName: "bash", input: { command: "rg SendKeys src" } })).resolves.toBeUndefined();
+    await expect(check({ toolName: "read", input: { command: "xdotool click 1" } })).resolves.toBeUndefined();
+    expect(reads).toBe(2);
+  });
+
   it("only lets the model load one active workbench schema without calling a tool or adding an inactive name", async () => {
     const start = MANAGED_BRIDGE_SOURCE.lastIndexOf("if (mcp) {", MANAGED_BRIDGE_SOURCE.indexOf("const catalog = new Set<string>()"));
     const end = MANAGED_BRIDGE_SOURCE.indexOf("let compactionParent", start);

@@ -172,6 +172,27 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  test("blocks shell desktop input before Full Access and forwards source searches to native review", async () => {
+    const sdk = new FakeSdkRuntime(), adapter = adapterFor(sdk);
+    const review = vi.fn(async () => ({ verdict: "allow" as const, authorizationRevision: "original" }));
+    const nativeToolAuthorization = { required: true, capture: () => "original", assertCurrent: () => {}, review };
+    const binding = await adapter.createSession(createInput({ permissionMode: "bypassPermissions" }), { ...contextFor().context, nativeToolAuthorization });
+    const source = { ...contextFor(binding, { operationId: "shell-input" }).context, nativeToolAuthorization };
+    try {
+      await adapter.send(textPrompt("Check the tool"), source);
+      const hook = sdk.queries.at(-1)!.params.options.hooks!.PreToolUse![0]!.hooks[0]!;
+      const call = (id: string, command: string) => hook({ hook_event_name: "PreToolUse", session_id: binding.nativeSessionId!,
+        transcript_path: "unused", cwd: target.workspaceRoot, tool_name: "Bash", tool_use_id: id,
+        tool_input: { command } }, id, { signal: source.signal });
+      await expect(call("blocked", "xdotool key X")).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("SHELL_DESKTOP_INPUT_NOT_ALLOWED") }
+      });
+      expect(review).not.toHaveBeenCalled();
+      await expect(call("inspect", "rg 'xdotool key' src")).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "allow" } });
+      expect(review).toHaveBeenCalledOnce();
+    } finally { await adapter.dispose(); }
+  });
+
   test("observes edit mode and checks native PreToolUse authority even when file edits bypass canUseTool", async () => {
     const sdk = new FakeSdkRuntime(), adapter = adapterFor(sdk); let current = true;
     const review = vi.fn(async () => ({ verdict: "allow" as const, authorizationRevision: "original" }));

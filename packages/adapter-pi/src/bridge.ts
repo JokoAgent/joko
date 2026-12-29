@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { PROJECT_SNAPSHOT_REGISTRATION } from "./project-snapshot-bridge.js";
-import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES, requiresNativeRootCall } from "@joko/core";
+import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, DESKTOP_INPUT_DENIAL, isDesktopInputCommand, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES, requiresNativeRootCall } from "@joko/core";
 import { managedRuntimeFactorySource } from "./managed-runtime-factory-source.js";
 import { fitPiToolRequest, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 import {
@@ -63,7 +63,9 @@ import { createPiDeviceAccounts, createPiModelCatalogAdditions } from "./joko-ma
 import { createPiHostedExecutor } from "./joko-managed-hosted-executor.mjs";
 import { createPiShellPolicy } from "./joko-managed-shell-policy.mjs";
 
-${managedRuntimeFactorySource("requiresNativeRootCall", requiresNativeRootCall, [["fitPiToolRequest", fitPiToolRequest]])}
+${managedRuntimeFactorySource("requiresNativeRootCall", requiresNativeRootCall, [
+  ["fitPiToolRequest", fitPiToolRequest], ["isDesktopInputCommand", isDesktopInputCommand]
+])}
 
 type ApprovedRoot = { path: string; access: "read_only" | "read_write" };
 type Control = { generation: number; policyGeneration: number; permissionMode: "ask" | "auto" | "bypassPermissions"; planMode: boolean; fastMode: boolean; fastModeRoute?: { providerId: string; modelId: string }; approvedRoots: ApprovedRoot[]; runtimePolicy: "standard" | "review_read_only"; writtenAt: string };
@@ -1124,6 +1126,10 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
       freezeToolInput(event.input);
     } catch {
       return { block: true, reason: "Tool arguments could not be frozen at the final policy boundary" };
+    }
+    if ((event.toolName === "bash" || event.toolName === "powershell")
+      && typeof event.input?.command === "string" && isDesktopInputCommand(event.input.command)) {
+      return { block: true, reason: ${JSON.stringify(DESKTOP_INPUT_DENIAL)} };
     }
     let control: Control;
     try {

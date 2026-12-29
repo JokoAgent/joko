@@ -27,6 +27,12 @@ export class AcpSessionMcp {
     this.assertOwner();
   }
 
+  activeServers(): readonly AcpHttpServer[] {
+    if (this.closed || !this.mounted) return [];
+    this.mounted.assertCurrent();
+    return this.mounted.servers;
+  }
+
   private async prepare(signal: AbortSignal): Promise<AcpMcpMount | undefined> {
     signal.throwIfAborted();
     this.assertCurrent();

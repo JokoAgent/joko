@@ -12,7 +12,7 @@ import {
   type DurableProcessOwnerOptions
 } from "@joko/runtime-governance";
 import { invokeProjectSnapshotTool, projectSnapshotInstructions, projectSnapshotTools, snapshotCheckoutName } from "@joko/core";
-import { requiresNativeRootCall, MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId } from "@joko/core";
+import { requiresNativeRootCall, MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId, DESKTOP_INPUT_DENIAL, isDesktopInputCommand } from "@joko/core";
 import { assertClaudeHostedModel, claudeHostedEnvironment, claudeHostedPrompt, claudeHostedSettings, prepareClaudeHostedExecution, sameClaudeHostedExecution } from "./hosted-execution.js";
 import { CLAUDE_HOSTED_DISALLOWED_TOOLS, CLAUDE_HOSTED_EXECUTOR_SERVER, CLAUDE_HOSTED_GUEST_TOOLS, createClaudeHostedTools } from "./hosted-tools.js";
 import {
@@ -6831,6 +6831,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       signal.throwIfAborted(); runtime.assertRuntimeCurrent();
       context.assertExtraDirectoriesCurrent?.(directories);
       const toolInput = structuredClone(input.tool_input) as Record<string, unknown>;
+      if (isUnparsedToolInput(toolInput)) return denied("The tool input is incomplete.");
+      if (input.tool_name === "Bash" && typeof toolInput?.["command"] === "string" && isDesktopInputCommand(toolInput["command"])) {
+        return denied(DESKTOP_INPUT_DENIAL);
+      }
       if (context.hostedExecution) {
         const reason = this.#hostedToolDenial(runtime, input.tool_name, toolInput);
         if (reason) return denied(reason);
@@ -6896,6 +6900,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     options: ClaudeCanUseToolOptions
   ): Promise<ClaudePermissionResult> {
     if (isUnparsedToolInput(input)) return { behavior: "deny", message: "The tool input is incomplete." };
+    if (toolName === "Bash" && typeof input["command"] === "string" && isDesktopInputCommand(input["command"])) {
+      return { behavior: "deny", message: DESKTOP_INPUT_DENIAL };
+    }
     const turn = runtime.activeTurn;
     if (turn === undefined || !this.#isTurnCurrent(runtime, turn) || options.signal.aborted) {
       return { behavior: "deny", message: "The originating turn is no longer active." };

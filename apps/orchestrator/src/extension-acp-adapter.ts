@@ -28,7 +28,7 @@ import { isAntigravityProviderId } from "./session-runtime-recovery.js";
 import { AntigravityTaskReceipts } from "./antigravity-task-receipts.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
-  assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
+  assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, DESKTOP_INPUT_DENIAL, hostedExecutionEnvironmentNote, isDesktopInputCommand, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
   type AdapterContext, type BackendDescriptor, type BlobRef, type Capability, type CreateNativeSessionInput, type EventPayload,
   type HostedExecution, type MessageBlock, type NativeSessionBinding, type NativeSessionState, type PermissionMode, type PromptInput,
   parseNativeRequestPrice, type NativeRequestPrice, type ProviderModel, type TargetDescriptor, type ToolWorkDetails, type UsageSnapshot
@@ -1342,6 +1342,16 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     );
   }
 
+  private isMountedMcpCall(session: AcpLiveSession, tool: Readonly<Record<string, unknown>>): boolean {
+    const name = safeIdentifier(tool["name"]) ?? safeIdentifier(tool["title"]);
+    if (!name) return false;
+    const servers = session.localMcp?.activeServers() ?? this.options.hosted?.servers ?? [];
+    return servers.some(({ name: id }) => {
+      const prefix = name.startsWith("mcp__") ? `mcp__${id}__` : name.startsWith("mcp:") ? `mcp:${id}:` : `${id}___`;
+      return name.startsWith(prefix) && name.length > prefix.length;
+    });
+  }
+
   private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn): Promise<void> {
     const params = record(raw.params);
     if (session.closing !== undefined || raw.method !== "session/update" || params === undefined) return;
@@ -1738,6 +1748,24 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     try {
       if (!current() || (allow === undefined && deny === undefined) || ambiguous(allow) || ambiguous(deny)) {
         await transport.respond(request.id, cancelled);
+        return;
+      }
+      const command = record(tool?.["rawInput"])?.["command"];
+      if (tool?.["kind"] === "execute" && typeof command === "string" && isDesktopInputCommand(command)
+        && !this.isMountedMcpCall(session, tool)) {
+        const id = safeIdentifier(tool["toolCallId"]);
+        if (id) {
+          // A denied tool may never receive a terminal update from the engine.
+          // Settle it on the owning stream before the idle timer can report success.
+          await session.drainNotifications();
+          const previous = owner === session.binding.nativeSessionId ? session.tools.get(id) : undefined;
+          if (typeof owner === "string" && current() && (!previous || previous.turn === turn)) {
+            await this.onUpdate(session, { method: "session/update", params: { sessionId: owner, update: {
+              ...tool, sessionUpdate: "tool_call_update", status: "failed", content: [], rawOutput: DESKTOP_INPUT_DENIAL
+            } } }, turn);
+          }
+        }
+        await transport.respond(request.id, current() && deny ? { outcome: { outcome: "selected", optionId: deny } } : cancelled);
         return;
       }
       // The process may still own its prompt after the local Host retires the

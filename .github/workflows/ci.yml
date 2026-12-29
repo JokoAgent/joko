@@ -931,8 +931,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/core exec vitest run --reporter=verbose src/desktop-input.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-root-tools.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'isolates precommit MCP|aborts an in-flight product Tool call'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'isolates precommit MCP|aborts an in-flight product Tool call|blocks shell desktop input'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-codex-mcp-bridge.test.ts -t 'admits a protected handoff'
 
       - name: Check ACP prompt admission, idle tools, and account worker recovery
