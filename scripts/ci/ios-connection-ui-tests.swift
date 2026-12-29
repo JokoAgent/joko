@@ -1318,12 +1318,25 @@ final class JokoConnectionUITests: XCTestCase {
         }
         result.tap()
         reportCheckpoint("17-cross-project-result-tapped")
-        let taskHeader = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
-        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", codexTitle), object: taskHeader)
+        // A retained task can own the first header while the import sheet retires.
+        // Read the full label and bounds from the same native snapshot on each poll.
+        let headers = app.descendants(matching: .any).matching(identifier: "task.header.title")
+        let window = app.windows.firstMatch
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard window.exists, !result.exists else { return false }
+            let bounds = window.frame
+            let visible = headers.allElementsBoundByIndex.compactMap { element -> String? in
+                guard let snapshot = try? element.snapshot(), !snapshot.frame.isEmpty,
+                      bounds.contains(snapshot.frame) else { return nil }
+                return snapshot.label
+            }
+            return visible == [codexTitle]
+        }, object: nil)
         guard XCTWaiter.wait(for: [opened], timeout: 20) == .completed else {
             let state = offline.exists ? "disconnected" : !result.exists ? "left the receipt"
                 : result.isEnabled ? "result still enabled" : "result busy"
-            XCTFail("The selected import did not show the exact Codex task title (\(state)).")
+            let exact = headers.matching(NSPredicate(format: "label == %@", codexTitle)).count
+            XCTFail("The selected import did not show the exact Codex task title (\(state), headers=\(headers.count), exact=\(exact)).")
             return
         }
         reportCheckpoint("17-cross-project-header-visible")
