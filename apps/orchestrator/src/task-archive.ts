@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToUI } from "node:timers/promises";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { TaskArchiveStateSchema, type ControlTaskArchiveRequest } from "@joko/contracts";
+import { TaskArchiveStateSchema, taskSnoozeDeadline, type ControlTaskArchiveRequest } from "@joko/contracts";
 import { isTargetDeleted, type ConnectionRecord, type OperationalStore, type StoredSession } from "@joko/store";
 import type { SessionHost } from "./session-host.js";
 import type { TaskActivityRegistry } from "./task-activity.js";
@@ -210,6 +210,8 @@ export class TaskArchiveManager {
 
   #eligible(row: StoredSession, days: number, now: number, protection: ReturnType<TaskActivityRegistry["archiveProtection"]>): boolean {
     const { id, updatedAt, archived, deletedAt, pinned, hidden, worktree, remoteWorkspace } = row.descriptor;
+    // A live reminder protects against automatic archive only. Both paths still check for pending work.
+    if (taskSnoozeDeadline(row.descriptor.snooze) > now) return false;
     if (!protection.ready || protection.viewed.has(id) || protection.drafts.has(id) || archived || deletedAt !== undefined || pinned || hidden || worktree
       || remoteWorkspace || !Number.isSafeInteger(updatedAt) || updatedAt < 0 || this.ports.hasTerminal(id)) return false;
     const guard = this.ports.store.taskArchiveGuard(id);

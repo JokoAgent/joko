@@ -15287,10 +15287,10 @@ export class SessionHost {
   idleTaskArchiveBlocker(stored: StoredSession):
     "pinned" | "pending" | "running" | "automation" | "goal" | "managed" | "shared" | "worktree" | "unknown" | undefined {
     this.#assertOpen();
-    const { id, targetId, pinned, snooze, worktree } = stored.descriptor;
+    const { id, targetId, pinned, worktree } = stored.descriptor;
     const store = this.#store;
     if (pinned) return "pinned";
-    if (snooze || store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length
+    if (store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length
       || store.listQueueItems({ sessionId: id, states: ["accepted"], limit: 1 }).length
       || store.countRuns({ sessionId: id, states: ["queued", "waiting"] })) return "pending";
     if (this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)

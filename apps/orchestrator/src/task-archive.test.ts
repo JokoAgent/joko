@@ -965,6 +965,35 @@ it("waits for all viewing owners and their private drafts, then archives only el
   expect(f.store.findPendingSessionLifecycleCleanup("idle")).toBeUndefined();
 });
 
+it("keeps live snoozes through idle archive but honors the exact deadline, manual wake and accepted input", async () => {
+  const f = await fixture();
+  for (const id of ["indefinite", "future", "deadline", "expired", "woken", "sent", "late"]) f.add(id);
+  const now = f.now();
+  f.store.setSessionSnooze("indefinite", "indefinitely", now);
+  f.store.setSessionSnooze("future", now + DAY, now);
+  f.store.setSessionSnooze("deadline", now + 30_000, now);
+  f.store.setSessionSnooze("expired", now - 1, now - 100);
+  f.store.setSessionSnooze("woken", "indefinitely", now);
+  f.store.setSessionSnooze("woken", "wake", now);
+  f.store.setSessionSnooze("sent", "indefinitely", now - 100);
+  f.store.wakeSessionAfterAcceptedInput("sent", now);
+  f.store.wakeSessionAfterAcceptedInput("indefinite", now);
+  const close = f.host.closeIfActive.bind(f.host);
+  vi.spyOn(f.host, "closeIfActive").mockImplementation(async id => {
+    await close(id);
+    if (id === "late") f.store.setSessionSnooze(id, "indefinitely", f.now());
+  });
+  f.start(); f.activity.open(f.who.connection, [], ready);
+  expect(await f.archive.preview(7, () => {})).toMatchObject({ candidateCount: 4, keptCount: 3 });
+  await f.tick(29_999);
+  expect(await f.archive.preview(7, () => {})).toMatchObject({ candidateCount: 4 });
+  await f.tick(1);
+  for (const id of ["deadline", "expired", "woken", "sent"]) expect(f.archived(id), id).toBe(true);
+  for (const id of ["indefinite", "future", "late"]) expect(f.archived(id), id).toBe(false);
+  expect(f.store.findPendingSessionLifecycleCleanup("late")).toBeUndefined();
+  expect(f.archive.state().notice?.count).toBe(4);
+});
+
 it("checks again after native close and leaves no archive intent after a draft, new view or replacement", async () => {
   const f = await fixture();
   f.add("late-draft"); f.add("late-open"); f.add("late-title");
@@ -1117,6 +1146,14 @@ it("receives per-task safe skips via the real nested archive tool and never leak
   expect((await call(["new"], true, "unarchive_sessions")).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
   expect((await call(["new", "busy"], false)).structuredContent).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
   expect(f.archived("new")).toBe(false);
+  // An explicit safe archive checks pending work, independently of the inbox reminder.
+  f.add("reminder");
+  f.store.setSessionSnooze("reminder", "indefinitely", f.now());
+  f.store.setSessionSnooze("waiting", f.now() + DAY, f.now());
+  expect((await call(["reminder", "waiting"])).structuredContent?.["data"]).toMatchObject({
+    count: 1, changed: [{ session_id: "reminder", status: "archived" }], skipped: [{ session_id: "waiting", reason: "pending" }]
+  });
+  expect(f.archived("reminder")).toBe(true);
   const reasons = { missing: "not_found", pinned: "pinned", viewed: "viewed", waiting: "pending", busy: "running", drafted: "draft",
     previous: "already_archived", deleted: "deleted", error: "error", adopted: "user_engaged" };
   const result = await call(["local::new", ...Object.keys(reasons), "old"]);
