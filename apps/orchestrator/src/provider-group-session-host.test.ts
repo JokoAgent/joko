@@ -41,6 +41,7 @@ import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
 import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
 import { localHelperModels } from "./session-helper-models.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
+import { taskModelGroupDetached } from "./task-model-groups.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
@@ -763,6 +764,40 @@ it("binds an explicit handoff group with effort and Fast and inherits the same p
   expect(store.getSession(child).descriptor).toMatchObject({ effort: "medium", fastMode: "ultrafast" });
 });
 
+it("binds an explicit handoff group on an ordinary runtime and detaches without losing a pending selection", async () => {
+  const f = await fixture(true), { store, host, groups, connection } = f;
+  const { group } = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const parent = (await f.create(randomUUID())).value.sessionId, task = (await f.create(randomUUID())).value.sessionId;
+  vi.spyOn(host, "captureOwnerInputConnection").mockReturnValue({ connection, assertCurrent: () => {} });
+  const controller = new SessionHelperToolBridgeProvider({ store, host: () => host });
+  const original = host.getSessionRuntimeControl(task);
+  const change = async (args: object) => controller.callTool("call_tool", { name: "set_session_runtime", args: { session_id: task,
+    expected_generation: host.getSessionRuntimeControl(task).generation, ...args } }, undefined, {
+    sessionId: parent, targetId: "target", generation: store.getSession(parent).descriptor.binding.generation,
+    assertCurrent: () => {}, localProductScope: true, assertNativeRoot: () => {},
+    inputQueueItem: { id: "original", runId: "run", attemptId: "attempt" }
+  });
+  for (const fields of [{ model_group: null, fast: false }, { model_group: group.groupId, model: "text" },
+    { model_group: group.groupId, provider_device_id: "local" }, { model_group: null, expected_generation: 88 }]) {
+    expect((await change(fields)).isError).toBe(true);
+  }
+  expect(host.getSessionRuntimeControl(task)).toEqual(original);
+  const result = await change({ model_group: group.groupId, effort: "high", fast: false });
+  expect(result.structuredContent, JSON.stringify(result.structuredContent)).toMatchObject({ ok: true, data: {
+    model_group: "work", effective_boundary: "next_send", pending: { profile: { model: "multimodal", effort: "high" } } } });
+  const staged = host.getSessionRuntimeControl(task);
+  expect(groups.taskModels.binding(task)?.groupId).toBe("work");
+  expect((await change({ model_group: null })).structuredContent).toMatchObject({ ok: true,
+    data: { detached: true, model_group: null, generation: staged.generation, pending: { profile: { model: "multimodal" } } } });
+  expect(groups.taskModels.binding(task)).toBeUndefined();
+  expect(host.getSessionRuntimeControl(task)).toEqual(staged);
+  expect(host.sessionRuntimeFallbackEnabled(task)).toBe(false);
+  expect(taskModelGroupDetached(store, task)).toBe(true);
+  expect(taskModelGroupDetached(store, parent)).toBe(false);
+  expect((await change({ model_group: group.groupId })).structuredContent).toMatchObject({ ok: true, data: { model_group: "work" } });
+  expect(taskModelGroupDetached(store, task)).toBe(false);
+});
+
 it("binds the selected Worker route before its first assignment through RPC and the Lead tool", async () => {
   const f = await fixture(true);
   const leadId = (await f.create("worker-group-lead")).value.sessionId;
@@ -842,7 +877,7 @@ it("binds a Worker model group at its exact revision, rotates once and releases 
       expectedGoalRevision: goal.revision, label: "Reviewer", role: "review", assignment: "",
       route: { targetId: "target", permissionMode: "ask", planMode: false, fastMode: false, providerId: "test", modelId: "text" } });
     const sessionId = worker.sessionId!, read = () => manager.projectWorker(f.store.getCollaborationWorker(worker.id));
-    const pick = (expectedGroupRevision: bigint) => f.host.selectWorkerTaskModelGroup({
+    const pick = (expectedGroupRevision: bigint) => f.host.selectRuntimeModelGroup({
       sessionId, workerId: worker.id, groupId: "work", expectedGroupRevision,
       expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation
     });

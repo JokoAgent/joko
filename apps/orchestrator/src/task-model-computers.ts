@@ -1,10 +1,10 @@
-import { networkHash, type OperationalStore, type RuntimeWorkerBinding } from "@joko/store";
+import { networkHash, type OperationalStore, type PendingRuntimeHandoff } from "@joko/store";
 import { captureCompanionSource, type CompanionRouting } from "./partner-network-models.js";
 import { helperProviderDevice, type HelperModelCatalog } from "./session-helper-models.js";
 import type { SessionRuntimePatch, SessionRuntimeProfile } from "./session-runtime-control.js";
 
 type Route = Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId">;
-type SourceProof = NonNullable<RuntimeWorkerBinding["modelSource"]>;
+type SourceProof = NonNullable<PendingRuntimeHandoff["modelSource"]>;
 type RuntimeCatalog = (controller: string, device: string) => HelperModelCatalog | undefined;
 
 const unavailable = () => Object.assign(new Error("Refresh the available model computers and select one authorized source for this model."),
@@ -29,8 +29,8 @@ export class TaskModelComputers {
     const from = this.location(backendId);
     const catalog = this.catalog(controller, device);
     if (!catalog || (catalog.paired?.deviceId ?? "local") !== device) throw unavailable();
-    const providerId = patch.providerId === undefined && from.device === device && !patch.backendId
-      && modelId === base?.modelId ? base?.providerId : patch.providerId;
+    const providerId = patch.providerId === undefined && (from.engine === "plugin-acp" || from.device === device && !patch.backendId
+      && modelId === base?.modelId) ? base?.providerId : patch.providerId;
     const choices = catalog.choices.flatMap(({ select }) => {
       if (!("model" in select) || select.provider_device_id !== device || select.model !== modelId
         || providerId != null && select.provider_id !== providerId
@@ -49,7 +49,7 @@ export class TaskModelComputers {
     try {
       const routing = this.routing(), directory = routing.hosted?.groupCatalog();
       const entry = directory?.find(row => row.backendId === backendId);
-      if (!entry || entry.catalog.nativeAdapterKind === "plugin-acp") throw unavailable();
+      if (!entry) throw unavailable();
       const source = captureCompanionSource(this.store, routing, controllerDeviceId, { backendId, providerId, modelId, fastMode: false }, directory);
       if (!source) throw unavailable();
       source.check();

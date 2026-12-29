@@ -49,8 +49,6 @@ export interface RuntimeSwitchContext {
 /** A Lead may change assignment text or queue work after a selection. The
  * original team, worker, sessions and execution owners must still be live. */
 export interface RuntimeWorkerBinding {
-  /** Private proof of the paired computer or received model grant selected by the Lead. */
-  readonly modelSource?: { readonly controllerDeviceId: string; readonly key: string };
   readonly workerId: string;
   readonly goalId: string;
   readonly leadSessionId: string;
@@ -61,6 +59,8 @@ export interface RuntimeWorkerBinding {
 }
 
 export interface PendingRuntimeHandoff {
+  /** Private binding to one paired computer or received model grant. */
+  readonly modelSource?: { readonly controllerDeviceId: string; readonly key: string };
   readonly worker?: RuntimeWorkerBinding;
   /** Attribution for the eventual applied route. Never used for routing or authorization. */
   readonly routeActor?: RuntimeRouteActor;
@@ -213,6 +213,7 @@ export class SessionRuntimeHandoffStore {
   stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", options: {
     readonly fresh?: boolean; readonly nativeProvider?: boolean; readonly windowSwitch?: PendingRuntimeHandoff["windowSwitch"];
     readonly worker?: RuntimeWorkerBinding;
+    readonly modelSource?: PendingRuntimeHandoff["modelSource"];
     readonly pairedAccountQueueItemId?: string; readonly routeActor?: RuntimeRouteActor; readonly acpContinuation?: PendingRuntimeHandoff["acpContinuation"];
   } = {}): void {
     const { fresh, nativeProvider, windowSwitch, pairedAccountQueueItemId, routeActor, acpContinuation } = options;
@@ -229,6 +230,7 @@ export class SessionRuntimeHandoffStore {
           ...(routeActor === undefined ? {} : { routeActor }),
           ...(fresh ? { fresh: true } : {}),
           ...(options.worker && { worker: options.worker }),
+          ...(options.modelSource && { modelSource: options.modelSource }),
           ...(windowSwitch ? { windowSwitch } : {}),
           ...(nativeProvider ? { nativeProvider: true } : {}),
           ...(pairedAccountQueueItemId === undefined ? {} : { pairedAccountQueueItemId }),
@@ -244,9 +246,10 @@ export class SessionRuntimeHandoffStore {
       }
       const owner = current.pending.pairedAccountQueueItemId;
       const continuation = current.pending.acpContinuation;
-      const { worker: _worker, ...step } = pending;
+      const { worker: _worker, modelSource: _modelSource, ...step } = pending;
       const next = { ...current, pending: { ...step,
         ...(current.pending.worker && { worker: current.pending.worker }),
+        ...(current.pending.modelSource && { modelSource: current.pending.modelSource }),
         ...(current.pending.windowSwitch === undefined ? {} : { windowSwitch: { ...current.pending.windowSwitch,
           targetWindow: Math.min(current.pending.windowSwitch.targetWindow,
             pending.windowSwitch?.targetWindow ?? current.pending.windowSwitch.targetWindow) } }),
@@ -407,7 +410,10 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
   const adopted = value["adopted"];
   if (adopted !== undefined && (pending !== undefined || !object(adopted) || !keys(adopted, ["profile", "binding"])
     || !profile(adopted["profile"]) || !binding(adopted["binding"]))) throw invalid();
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "worker", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "windowSwitch", "nativeProvider", "pairedAccountQueueItemId", "acpContinuation"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "worker", "modelSource", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "switchContext", "fresh", "windowSwitch", "nativeProvider", "pairedAccountQueueItemId", "acpContinuation"])
+    || pending["modelSource"] !== undefined && (!object(pending["modelSource"]) || !keys(pending["modelSource"], ["controllerDeviceId", "key"])
+      || !boundedText(pending["modelSource"]["controllerDeviceId"], 512) || typeof pending["modelSource"]["key"] !== "string"
+      || !/^[a-f0-9]{64}$/u.test(pending["modelSource"]["key"]))
     || pending["worker"] !== undefined && (!runtimeWorker(pending["worker"]) || pending["pairedAccountQueueItemId"] !== undefined
       || pending["acpContinuation"] !== undefined)
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
@@ -477,10 +483,7 @@ function validConsumption(value: unknown): value is RuntimeHandoffConsumption {
 }
 
 function runtimeWorker(value: unknown): value is RuntimeWorkerBinding {
-  return object(value) && keys(value, ["workerId", "goalId", "leadSessionId", "leadGeneration", "leadBackendGeneration", "sessionGeneration", "backendGeneration", "modelSource"])
-    && (value["modelSource"] === undefined || object(value["modelSource"]) && keys(value["modelSource"], ["controllerDeviceId", "key"])
-      && boundedText(value["modelSource"]["controllerDeviceId"], 512) && typeof value["modelSource"]["key"] === "string"
-      && /^[a-f0-9]{64}$/u.test(value["modelSource"]["key"]))
+  return object(value) && keys(value, ["workerId", "goalId", "leadSessionId", "leadGeneration", "leadBackendGeneration", "sessionGeneration", "backendGeneration"])
     && ["workerId", "goalId", "leadSessionId"].every(key => boundedText(value[key], 512))
     && integer(value["leadGeneration"]) && value["leadGeneration"] > 0
     && integer(value["sessionGeneration"]) && value["sessionGeneration"] > 0

@@ -184,7 +184,7 @@ async function createFixture(models?: (store: OperationalStore) => TaskModelComp
     };
   });
 
-  const selectWorkerTaskModelGroup = vi.fn(async (input: {
+  const selectRuntimeModelGroup = vi.fn(async (input: {
     readonly sessionId: string;
     readonly groupId: string;
     readonly expectedGeneration: number;
@@ -253,7 +253,7 @@ async function createFixture(models?: (store: OperationalStore) => TaskModelComp
       isSessionActive: () => false,
       getSessionRuntimeControl: getSessionRuntimeControl as never,
       setSessionRuntimeControl: setSessionRuntimeControl as never,
-      selectWorkerTaskModelGroup: selectWorkerTaskModelGroup as never
+      selectRuntimeModelGroup: selectRuntimeModelGroup as never
     },
     readSettings: () => DEFAULT_COLLABORATION_SETTINGS
   });
@@ -310,7 +310,7 @@ async function createFixture(models?: (store: OperationalStore) => TaskModelComp
   const callTool = (sessionId: string, toolName: string, input: Record<string, unknown>) =>
     provider.callTool("call_tool", { name: toolName, args: input }, undefined, makeCtx(sessionId));
 
-  return { store, goal: goalTree.goal, worker, manager, provider, makeCtx, callTool, setSessionRuntimeControl, selectWorkerTaskModelGroup };
+  return { store, goal: goalTree.goal, worker, manager, provider, makeCtx, callTool, setSessionRuntimeControl, selectRuntimeModelGroup };
 }
 
 it("revalidates the original team and Worker under the runtime lock without fencing ordinary task changes", async () => {
@@ -409,15 +409,15 @@ describe("set_worker_runtime collaboration tool (D3-A3)", () => {
       expect(JSON.stringify(result)).not.toMatch(/private-|same-server|desktop/);
       const profile = { backendId, providerId: "other", modelId, fastMode: false };
       const saved = new SessionRuntimeHandoffStore(f.store), worker = f.store.captureRuntimeWorkerBinding("worker-session", f.worker.id);
-      const input = f.setSessionRuntimeControl.mock.calls.at(-1)![0] as unknown as { workerModelSource: { key: string; controllerDeviceId: string } };
-      expect(input.workerModelSource).toMatchObject({ controllerDeviceId: "desktop", key: expect.stringMatching(/^[0-9a-f]{64}$/u) });
-      saved.stage("worker-session", revision, profile, "agent", { worker: { ...worker, modelSource: input.workerModelSource } });
+      const input = f.setSessionRuntimeControl.mock.calls.at(-1)![0] as unknown as { modelSource: { key: string; controllerDeviceId: string } };
+      expect(input.modelSource).toMatchObject({ controllerDeviceId: "desktop", key: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+      saved.stage("worker-session", revision, profile, "agent", { worker, modelSource: input.modelSource });
       const pending = new SessionRuntimeHandoffStore(f.store).read("worker-session")!.pending!;
-      models.assertCurrent(pending.worker!.modelSource!, pending.profile);
+      models.assertCurrent(pending.modelSource!, pending.profile);
       const local = models.select("desktop", "local", {}, pending.profile);
       expect(local.route).toEqual({ backendId: "pi", providerId: "anthropic", modelId });
       revision++;
-      expect(() => models.assertCurrent(pending.worker!.modelSource!, pending.profile)).toThrow(/authorized source/);
+      expect(() => models.assertCurrent(pending.modelSource!, pending.profile)).toThrow(/authorized source/);
     }
     active = false;
     expect((await call({ provider_device_id: "share:received-pi" })).isError).toBe(true);
@@ -443,7 +443,7 @@ describe("set_worker_runtime collaboration tool (D3-A3)", () => {
     }
     expect(f.setSessionRuntimeControl).toHaveBeenCalledTimes(1);
     expect(plugin.setSessionRuntimeControl).not.toHaveBeenCalled();
-    expect(plugin.selectWorkerTaskModelGroup).not.toHaveBeenCalled();
+    expect(plugin.selectRuntimeModelGroup).not.toHaveBeenCalled();
   });
 
   it("passes persistent effort to the requested Codex Worker route without changing the running route", async () => {
@@ -545,14 +545,14 @@ describe("set_worker_runtime collaboration tool (D3-A3)", () => {
     expect(conflict.isError).toBe(true);
     expect(conflict.structuredContent).toMatchObject({ errorCode: "CONFLICT" });
 
-    // model_group binds through selectWorkerTaskModelGroup.
+    // model_group binds through selectRuntimeModelGroup.
     const grouped = await f.callTool("lead-session", "set_worker_runtime", {
       worker_id: f.worker.id,
       model_group: "fast-review",
       effort: "medium"
     });
     expect(grouped.isError, JSON.stringify(grouped.structuredContent)).toBe(false);
-    expect(f.selectWorkerTaskModelGroup).toHaveBeenCalledWith(expect.objectContaining({
+    expect(f.selectRuntimeModelGroup).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: "worker-session",
       groupId: "fast-review",
       effort: "medium"

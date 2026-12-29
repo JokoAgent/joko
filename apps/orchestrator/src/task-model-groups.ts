@@ -18,6 +18,7 @@ const CONFIG_KEY = "task-model-groups";
 const ROTATION_KEY = "task-model-group-rotation";
 const WEIGHTS_KEY = "task-model-group-weights";
 const BINDING_KEY = "task-model-group-binding";
+const DETACHED_KEY = "task-model-group-detached";
 const MAX_GROUPS = 32;
 const MAX_CANDIDATES = 16;
 const MAX_SCHEDULES = 8;
@@ -118,6 +119,17 @@ function readTaskModelGroupBinding(store: OperationalStore, sessionId: string, t
 
 export function clearTaskModelGroupBinding(store: OperationalStore, sessionId: string): void {
   if (readTaskModelGroupBinding(store, sessionId)) store.deleteSetting("session", sessionId, BINDING_KEY);
+}
+
+export function taskModelGroupDetached(store: OperationalStore, sessionId: string): boolean {
+  return store.findSetting<boolean>("session", sessionId, DETACHED_KEY)?.value === true;
+}
+
+export function detachTaskModelGroup(store: OperationalStore, sessionId: string): boolean {
+  const detached = readTaskModelGroupBinding(store, sessionId) !== undefined;
+  clearTaskModelGroupBinding(store, sessionId);
+  if (!taskModelGroupDetached(store, sessionId)) store.setSetting("session", sessionId, DETACHED_KEY, true);
+  return detached;
 }
 
 export function boundTaskModelGroupId(
@@ -621,6 +633,7 @@ export class TaskModelGroups {
       },
       bind: (sessionId, keepRotation = false) => {
         assertChoice();
+        if (taskModelGroupDetached(this.options.store, sessionId)) this.options.store.deleteSetting("session", sessionId, DETACHED_KEY);
         this.options.store.setSetting("session", sessionId, BINDING_KEY, { ...binding, rotationCommitted: keepRotation });
       }
     };

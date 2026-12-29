@@ -452,6 +452,15 @@ it("binds runtime receipts to the requested task, generation, selection and deli
     await expect(send("task", write)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   }
   const restore = runtimeCommand(5, { providerId: null, fastMode: false });
+  await expect(send("task", runtimeCommand(4, { providerDeviceId: "third" }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(4, { modelGroup: null, fastMode: false }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(4, { modelGroup: "work", modelId: "model" }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(4, { modelGroup: "work" }))).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  peer.response.mockImplementationOnce(original => encode(original, { ...applied, modelGroupId: "work" }));
+  await expect(send("task", runtimeCommand(4, { modelGroup: "work", effort: "high" }))).resolves.toMatchObject({ modelGroupId: "work" });
+  peer.response.mockImplementationOnce(original => encode(original, { ...applied, detached: true,
+    result: { case: "effectiveBoundary", value: "immediate" } }));
+  await expect(send("task", runtimeCommand(5, { modelGroup: null }))).resolves.toMatchObject({ detached: true, generation: 5n });
   expect(restore.case === "setRuntime" && runtimePatch(restore.value)).toEqual({ providerId: null, fastMode: false });
   const dispatches = peer.methods.dispatch.mock.calls.length;
   await expect(send("task", { case: "readRuntime", value: false })).rejects.toMatchObject({ code: "INVALID_ARGS" });

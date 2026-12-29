@@ -525,8 +525,8 @@ message TaskControlPeerChange {
   }
 }
 
-// Task control cannot grant an elevated permission mode or name another
-// computer. The task owner resolves the selection against its own catalog.
+// The original task owner resolves its own catalog. A paired request may
+// name the task computer itself, never a third computer's model authority.
 message TaskControlPeerRuntimePatch {
   optional uint64 expected_generation = 1;
   optional string backend_id = 2;
@@ -540,11 +540,17 @@ message TaskControlPeerRuntimePatch {
     bool fast_mode = 7;
     bool ultrafast = 8;
   }
+  optional string provider_device_id = 9;
+  oneof group_action {
+    string model_group_id = 10;
+    bool detach_model_group = 11;
+  }
 }
 
 message TaskControlPeerRuntimeProfile {
   string backend_id = 1;
   ModelSelection selection = 2;
+  string provider_device_id = 3;
 }
 
 message TaskControlPeerRuntime {
@@ -558,6 +564,8 @@ message TaskControlPeerRuntime {
     TaskControlPeerRuntimeState state = 7;
     string effective_boundary = 8;
   }
+  optional string model_group_id = 9;
+  optional bool detached = 10;
 }
 
 // Content-free lifecycle information. No prompt, history, file, credential

@@ -104,7 +104,7 @@ export interface CollaborationGoalManagerOptions {
     "closeIfActive" | "isSessionActive"
   > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
     | "currentQueueDrain" | "requestQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
-    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup" | "taskModelComputers">>;
+    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectRuntimeModelGroup" | "taskModelComputers">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
   readonly idFactory?: () => string;
@@ -2436,12 +2436,12 @@ export class CollaborationGoalManager {
       else if (base) builtin(base.backendId);
       let result: SessionRuntimeMutationResult;
       if (patch.modelGroup !== undefined) {
-        if (this.#sessionHost.selectWorkerTaskModelGroup === undefined) {
+        if (this.#sessionHost.selectRuntimeModelGroup === undefined) {
           throw new CollaborationGoalManagerError("COLLABORATION_WORKER_ROUTE_UNAVAILABLE", "Task model groups are unavailable on this host.");
         }
-        result = await this.#sessionHost.selectWorkerTaskModelGroup({
+        result = await this.#sessionHost.selectRuntimeModelGroup({
           sessionId, workerId: worker.id,
-          leadController: controller,
+          modelController: controller,
           groupId: patch.modelGroup,
           expectedGeneration,
           ...(patch.effort === undefined ? {} : { effort: patch.effort }),
@@ -2465,7 +2465,7 @@ export class CollaborationGoalManager {
         result = await this.#sessionHost.setSessionRuntimeControl({
           sessionId, workerId: worker.id,
           expectedGeneration,
-          workerModelSource: remote?.proof,
+          modelSource: remote?.proof,
           patch: {
             ...(patch.backendId === undefined ? {} : { backendId: patch.backendId }),
             ...(patch.providerId === undefined ? {} : { providerId: patch.providerId }),

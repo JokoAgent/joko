@@ -22217,7 +22217,7 @@ async function dispatchMutation(
           const owner = captureConnectionRevocation(dependencies.connections, connection);
           try {
             if (value.workerTarget) {
-              await host.selectWorkerTaskModelGroup({ sessionId: value.sessionId, workerId: value.workerTarget.workerId, expectedGeneration,
+              await host.selectRuntimeModelGroup({ sessionId: value.sessionId, workerId: value.workerTarget.workerId, expectedGeneration,
                 groupId: value.taskModelGroup.groupId, expectedGroupRevision: value.taskModelGroup.expectedRevision,
                 assertAuthority, signal: owner.signal });
             } else {

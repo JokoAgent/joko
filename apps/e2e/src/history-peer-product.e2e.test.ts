@@ -990,6 +990,40 @@ it("uses the chosen model computer on the original project for a new Pi task wit
   } finally { await remote?.close(); await local.close(); }
 });
 
+it("moves only the model supply of an existing task at the next real Pi send", { timeout: 150_000 }, async () => {
+  const { local, replies, calls } = await providerToolCaller(false);
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      await authorizeProviderTools(local, owner, writer, peer);
+      const { store, sessionHost: host } = local.application;
+      const parent = await createTask(owner, "Select a model computer");
+      const task = await createTask(owner, "Existing local task");
+      const original = store.getSession(task).descriptor;
+      const generation = host.getSessionRuntimeControl(task).generation;
+      calls.push(tool("get_session_runtime", { session_id: task }),
+        tool("set_session_runtime", { session_id: task, expected_generation: generation, provider_device_id: peer.deviceId }),
+        tool("get_session_runtime", { session_id: task }));
+      await runHistoryPrompt(owner, parent, "Move only the selected task's model source.");
+      const model = { provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID };
+      expect(replies[0]).toMatchObject({ ok: true, data: { generation, effective: { ...model, provider_device_id: "local" } } });
+      expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true,
+        data: { effective_boundary: "next_send", generation: generation + 1 } });
+      expect(replies[2]).toMatchObject({ ok: true, data: { generation: generation + 1, effective: { provider_device_id: "local" },
+        pending: { profile: { ...model, provider_device_id: peer.deviceId } } } });
+      expect(store.getSession(task).descriptor).toEqual(original);
+      expect(target.providerRequests).toHaveLength(0);
+      const message = "Continue the original task on my project.";
+      await runHistoryPrompt(owner, task, message);
+      expect(store.getSession(task).descriptor).toMatchObject({ targetId: original.targetId, title: original.title,
+        permissionMode: original.permissionMode, binding: { generation: original.binding.generation + 1 } });
+      expect(target.providerRequests.filter(request => JSON.stringify(request.body).includes(message))).toHaveLength(1);
+      expect(target.application.store.findSession(task)).toBeUndefined();
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
+
 it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
   const { local, replies, calls } = await providerToolCaller(false);
   let remote: RealPiSystemFixture | undefined;

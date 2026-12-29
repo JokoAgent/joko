@@ -1,4 +1,4 @@
-import type { RuntimeRouteActor, RuntimeWorkerBinding } from "@joko/store";
+import type { PendingRuntimeHandoff, RuntimeRouteActor, RuntimeWorkerBinding } from "@joko/store";
 import type { ProviderModel } from "@joko/core";
 import { MODEL_EFFORT_ORDER, supportsConversationOutput } from "@joko/contracts";
 
@@ -31,6 +31,7 @@ export interface SessionRuntimeAxisPatch {
 
 export interface PendingSessionRuntimeMutation {
   readonly worker?: RuntimeWorkerBinding;
+  readonly modelSource?: PendingRuntimeHandoff["modelSource"];
   readonly routeActor?: RuntimeRouteActor;
   readonly generation: number;
   readonly source: SessionRuntimeMutationSource;
@@ -114,11 +115,12 @@ export class SessionRuntimeControlRegistry {
     previous?: SessionRuntimeProfile,
     assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"],
     routeActor?: RuntimeRouteActor,
-    worker?: RuntimeWorkerBinding
+    worker?: RuntimeWorkerBinding,
+    modelSource?: PendingRuntimeHandoff["modelSource"]
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
-    state.pending = { generation: state.generation, source, profile, ...(worker && { worker }), assertSharedRoute, ...(routeActor ? { routeActor } : {}) };
+    state.pending = { generation: state.generation, source, profile, ...(worker && { worker }), ...(modelSource && { modelSource }), assertSharedRoute, ...(routeActor ? { routeActor } : {}) };
     this.#recordRouteMutation(state, source, profile, previous);
     return this.snapshot(sessionId, undefined);
   }
@@ -150,12 +152,13 @@ export class SessionRuntimeControlRegistry {
     pendingProfile: SessionRuntimeProfile,
     assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"],
     routeActor?: RuntimeRouteActor,
-    worker?: RuntimeWorkerBinding
+    worker?: RuntimeWorkerBinding,
+    modelSource?: PendingRuntimeHandoff["modelSource"]
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
     state.pending = state.pending === undefined
-      ? { generation: state.generation, source, profile: pendingProfile, ...(worker && { worker }), assertSharedRoute, ...(routeActor ? { routeActor } : {}) }
+      ? { generation: state.generation, source, profile: pendingProfile, ...(worker && { worker }), ...(modelSource && { modelSource }), assertSharedRoute, ...(routeActor ? { routeActor } : {}) }
       : { ...state.pending, generation: state.generation, profile: pendingProfile, assertSharedRoute: assertSharedRoute ?? state.pending.assertSharedRoute };
     this.#recordAxisMutation(state, source);
     return this.snapshot(sessionId, undefined);
