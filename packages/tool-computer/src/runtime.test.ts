@@ -31,6 +31,7 @@ describe("ComputerRuntime status", () => {
     }
     expect(runner.run).toHaveBeenLastCalledWith(expect.objectContaining({
       command: expect.stringMatching(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu),
+      arguments: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Mta", "-Command", expect.any(String)],
       timeoutMs: 3000, signal: abort.signal, systemPowerShellOnly: true
     }));
     abort.abort();

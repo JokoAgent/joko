@@ -183,7 +183,9 @@ export async function inspectWindowsFocus(
   try {
     const result = await runner.run({
       command: win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      arguments: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      // Keep UI Automation on a windowless MTA client. Windows PowerShell
+      // otherwise starts in STA, the model used by the target WPF window.
+      arguments: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Mta", "-Command", script],
       systemPowerShellOnly: true,
       signal,
       timeoutMs: 3_000,

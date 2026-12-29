@@ -27,6 +27,7 @@ import {
   RUN_STEPS_ALLOWED_TOOLS
 } from "./catalog.js";
 const driverContract = JSON.parse(readFileSync(new URL("./fixtures/driver-contract-0.23.2-win32.json", import.meta.url), "utf8")) as ComputerMcpToolPage;
+import { ComputerProcessError } from "./process-runner.js";
 import { ComputerRuntime } from "./runtime.js";
 import { ComputerWindowZooms, zoomCrop } from "./window-zoom.js";
 
@@ -1806,6 +1807,37 @@ describe("public computer automation surface", () => {
       expect(JSON.stringify(result)).not.toContain("private test value");
       expect(connection.callRequests).toEqual([]);
       expect(runner.run).toHaveBeenCalledOnce();
+    } finally { await provider.closeAll(); }
+  });
+
+  it("keeps a failed Windows paste probe distinct from a prior password verdict and stops before Return", async () => {
+    const connection = new FakeConnection();
+    const verdict = { exitCode: 0, stdout: "password", stderr: "", stdoutTruncated: false, stderrTruncated: false, signal: null };
+    const runner = { run: vi.fn(async () => verdict).mockResolvedValueOnce(verdict)
+      .mockRejectedValueOnce(new ComputerProcessError("timeout", { ...verdict, exitCode: null }))
+      .mockResolvedValueOnce({ ...verdict, stdoutTruncated: true })
+      .mockResolvedValueOnce({ ...verdict, stdout: "", exitCode: 16 }) };
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const provider = new UndecoratedComputerToolProvider({ platform: "win32", runtime,
+      connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("secure-windows-paste");
+    const target = { pid: 7, window_id: 2 };
+    const paste = () => provider.callTool(fence, "run_steps", { ...target, steps: [
+      { tool: "hotkey", args: { keys: ["ctrl", "v"] } }, { tool: "press_key", args: { key: "return" } }
+    ] });
+    try {
+      await expect(provider.callTool(fence, "type_text", { ...target, text: "private test value" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      for (const reason of ["unavailable", "unavailable", "focus-unconfirmed"]) {
+        await expect(paste()).resolves.toMatchObject({ isError: true, structuredContent: {
+          errorCode: "SECURE_FIELD_CHECK_UNAVAILABLE", completed_steps: 0, failed_step: 0, data: { reason }
+        } });
+      }
+      await expect(paste()).resolves.toMatchObject({ isError: true, structuredContent: {
+        errorCode: "SECURE_FIELD", completed_steps: 0, failed_step: 0
+      } });
+      expect(runner.run).toHaveBeenCalledTimes(5);
+      expect(connection.callRequests).toEqual([]);
     } finally { await provider.closeAll(); }
   });
 

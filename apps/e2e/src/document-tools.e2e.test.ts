@@ -207,20 +207,51 @@ if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-pa
   const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script, "-Editor", mode],
     { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   const commands = new BoundedCommandRunner();
-  let diagnostics = "No focus probe was launched.";
+  const probes: Array<{
+    timeoutMs: number; mta: boolean; spawnMs?: number; elapsedMs?: number; failure?: string;
+    exit?: number | null; signal?: string | null; truncated?: boolean;
+    output?: string; stdoutBytes?: number; stderrBytes?: number; unsupportedProperty?: string;
+  }> = [];
   const runtime = new ComputerRuntime({ executablePath, runner: {
     async run(request) {
-      const start = Date.now();
+      // Only record bounded probe metadata, never driver output or a UIA sample.
+      if (!request.systemPowerShellOnly) return commands.run(request);
+      const probe: typeof probes[number] = { timeoutMs: request.timeoutMs, mta: request.arguments?.includes("-Mta") === true };
+      probes.push(probe);
+      const start = performance.now();
       try {
-        const result = await commands.run(request);
-        diagnostics = `Probe exit ${result.exitCode} after ${Date.now() - start}ms, ${result.stdout.length} stdout bytes, ${result.stderr.slice(0, 512)}`;
+        const result = await commands.run({ ...request, onSpawn: pid => {
+          probe.spawnMs = Math.round(performance.now() - start);
+          request.onSpawn?.(pid);
+        } });
+        probe.exit = result.exitCode;
+        probe.signal = result.signal;
+        probe.truncated = result.stdoutTruncated || result.stderrTruncated;
+        probe.stdoutBytes = Buffer.byteLength(result.stdout);
+        probe.stderrBytes = Buffer.byteLength(result.stderr);
+        const output = result.stdout.trim(), error = result.stderr.trim();
+        probe.output = output === "ordinary" || output === "password" ? output
+          : output.startsWith("[") ? "samples" : output ? "unexpected" : "empty";
+        if (/^AutomationElementIdentifiers\.[A-Za-z]+Property$/u.test(error)) probe.unsupportedProperty = error;
         return result;
       } catch (error) {
-        diagnostics = `Probe failed after ${Date.now() - start}ms, ${String(error)}`;
+        const kind = error instanceof Error && "kind" in error ? error.kind : undefined;
+        probe.failure = kind === "timeout" || kind === "spawn" ? kind : request.signal?.aborted ? "cancelled" : "error";
         throw error;
+      } finally {
+        probe.elapsedMs = Math.round(performance.now() - start);
       }
     }
   } });
+  const checkProbe = (action: string, before: number, data?: unknown) => {
+    const reason = data && typeof data === "object" && "reason" in data ? data.reason : undefined;
+    const message = JSON.stringify({ mode, action, before, probes,
+      reason: typeof reason === "string" && ["focus-unconfirmed", "password-property-unsupported",
+        "control-type-unsupported", "unavailable"].includes(reason) ? reason : undefined });
+    expect(probes.length, message).toBe(before + 1);
+    expect(probes[before], message).toMatchObject({ timeoutMs: 3000, mta: true });
+    return message;
+  };
   const provider = new ComputerToolProvider({ runtime, allowedPids: [child.pid!], decorateCursor: false });
   try {
     const [handle] = await once(child.stdout, "data", { signal: AbortSignal.timeout(20_000) });
@@ -231,20 +262,33 @@ if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-pa
     const signal = AbortSignal.timeout(30_000);
     const expected = mode === "virtual-readonly" ? "unavailable"
       : mode === "plain" || mode === "virtual" ? "ordinary" : "password";
-    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(expected);
-    if (mode === "virtual-readonly") expect(diagnostics).toMatch(/^Probe exit 0 after \d+ms, [1-9]\d* stdout bytes, $/u);
+    const focus = async (label: string, owner: number, hwnd: number, verdict: string) => {
+      const before = probes.length;
+      const result = await runtime.windowsFocus(owner, hwnd, signal);
+      const message = checkProbe(label, before);
+      expect(result, message).toBe(verdict);
+      if (verdict === "unavailable") {
+        expect(probes[before], message).toMatchObject({ exit: 0, signal: null, truncated: false, output: "samples", stderrBytes: 0 });
+        expect(probes[before]!.stdoutBytes, message).toBeGreaterThan(0);
+      }
+    };
+    await focus("initial", pid, window_id, expected);
     expect(child.exitCode).toBeNull();
-    expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("focus-unconfirmed");
-    expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("focus-unconfirmed");
-    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(expected);
+    await focus("wrong-owner", process.pid, window_id, "focus-unconfirmed");
+    await focus("retired", pid, retired, "focus-unconfirmed");
+    await focus("recheck", pid, window_id, expected);
     if (expected === "password") {
       const session = await provider.openSession("secure-editor-" + mode);
-      await expect(provider.callTool(session, "type_text", { pid, window_id, text: "blocked" }, signal))
-        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
-      await expect(provider.callTool(session, "run_steps", { pid, window_id, steps: [
+      const beforeTyping = probes.length;
+      const typed = await provider.callTool(session, "type_text", { pid, window_id, text: "blocked" }, signal);
+      expect(typed, checkProbe("type_text", beforeTyping, typed.structuredContent?.["data"]))
+        .toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      const beforePaste = probes.length;
+      const paste = await provider.callTool(session, "run_steps", { pid, window_id, steps: [
         { tool: "hotkey", args: { keys: ["ctrl", "v"] } },
         { tool: "press_key", args: { key: "return" } }
-      ] }, signal)).resolves.toMatchObject({
+      ] }, signal);
+      expect(paste, checkProbe("run_steps", beforePaste, paste.structuredContent?.["data"])).toMatchObject({
         isError: true, structuredContent: { errorCode: "SECURE_FIELD", failed_step: 0, completed_steps: 0 }
       });
       expect(child.exitCode).toBeNull();
