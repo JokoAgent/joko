@@ -47,6 +47,37 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it("describes a new Pi-only chat connection on Save and removes the hint for additional runtimes", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const pi = { ...backends[0]!, id: "pi", name: "Pi" };
+    const saveCredential = vi.fn(), saveProvider = vi.fn();
+    const renderNew = (locale: "en" | "zh-CN") => act(async () => root.render(<ProviderEditor open
+      backends={[pi, backends[1]!]} credentials={[]} providerIds={[]} saveCredential={saveCredential} saveProvider={saveProvider}
+      onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate(locale, key, values)} />));
+    await renderNew("en");
+    const save = button("Save");
+    expect(save.hasAttribute("aria-describedby")).toBe(false);
+    const model = control<HTMLInputElement>("Model ID", "input");
+    await fill(model, "chat-one");
+    const description = () => document.getElementById(save.getAttribute("aria-describedby") ?? "");
+    expect(description()?.textContent).toContain("only in Pi");
+    await fill(model, "");
+    expect(description()).toBeNull();
+    await fill(model, "chat-two");
+    await act(async () => button("Beta runtime").click());
+    expect(description()).toBeNull();
+    await act(async () => button("Configure Beta runtime").click());
+    await act(async () => button("Pi").click());
+    expect(description()).toBeNull();
+    await act(async () => button("Beta runtime").click());
+    await act(async () => button("Remove runtime configuration").click());
+    await act(async () => button("Pi").click());
+    expect(description()?.textContent).toContain("Claude Code or Codex");
+    await renderNew("zh-CN");
+    expect(description()?.textContent).toContain("仅用于 Pi");
+  });
+
   it.each([
     ["https://localhost:11434/v1", true], ["http://127.11.12.13/v1", true], ["https://[::1]/v1", true],
     ["https://localhost.example/v1", false], ["https://127.0.0.1.example/v1", false], ["http://192.168.0.5/v1", false]

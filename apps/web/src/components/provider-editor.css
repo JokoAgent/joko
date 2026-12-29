@@ -1,6 +1,7 @@
 .provider-editor__fields > p,
 .provider-editor__fields > [role="tablist"] { margin: 0; padding: 16px 22px; }
 .provider-editor [role="tabpanel"] { min-width: 0; }
+.provider-editor__actions small { color: var(--text-soft); font-size: var(--text-12); line-height: 1.45; overflow-wrap: anywhere; }
 .provider-editor [role="tabpanel"] > .field,
 .provider-editor [role="tabpanel"] > .setting-row,
 .provider-editor [role="tabpanel"] > .provider-editor__segments,

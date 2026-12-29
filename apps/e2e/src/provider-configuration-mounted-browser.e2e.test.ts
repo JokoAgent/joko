@@ -485,6 +485,33 @@ describe("mounted Provider configuration", () => {
     return { backendId, inspector, providers: fixture.application.providers!, add, errors, page, setProtocols };
   }
 
+  mountedIt("identifies a new Pi-only chat connection on Save and reopens its original runtime", { timeout: 90_000 }, async () => {
+    const { page, inspector, errors } = await openPresets("pi", "Pi custom connection");
+    await page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true }).click();
+    await page.locator(".provider-add-wizard__custom").click();
+    const editor = page.locator(".provider-editor-modal");
+    const save = editor.getByRole("button", { name: "Save", exact: true });
+    await editor.getByLabel("Display name").first().fill("Pi relay");
+    expect(await save.getAttribute("aria-describedby")).toBeNull();
+    await editor.getByLabel("Base URL").fill("https://pi.example.test/v1");
+    await editor.locator('input[type="password"]').fill("pi-mounted-key");
+    await editor.getByLabel("Model ID", { exact: true }).fill("pi-model");
+    await editor.getByLabel("Display name").last().fill("Pi model");
+    const hint = editor.getByText(/only in Pi/);
+    await hint.waitFor({ state: "visible" });
+    expect(await save.getAttribute("aria-describedby")).toBe(await hint.getAttribute("id"));
+    expect(await hint.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height > 0)).toBe(true);
+    await save.click();
+    await editor.waitFor({ state: "hidden" });
+    const saved = (await inspector.clients.settings.getSettings({})).settings!.providers.find(item => item.displayName === "Pi relay")!;
+    expect(saved.runtimes).toMatchObject([{ backendId: "pi", models: [{ modelId: "pi-model" }] }]);
+    await page.locator(".provider-master-row", { hasText: "Pi relay" }).dblclick();
+    await editor.waitFor({ state: "visible" });
+    expect(await save.getAttribute("aria-describedby")).toBeNull();
+    expect(await hint.count()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
   for (const backend of ["claude-code", "codex", "pi"] as const) {
     mountedIt(`saves Ainestra and Open Design discovery routes for ${backend} with a manually selected model`, { timeout: 90_000 }, async () => {
       const { add, providers, inspector, errors } = await openPresets(backend, "Custom discovery");
@@ -500,6 +527,7 @@ describe("mounted Provider configuration", () => {
           await editor.getByRole("button", { name: "Add model", exact: true }).click();
           await editor.getByLabel("Model ID", { exact: true }).fill(modelId);
           await editor.getByLabel("Display name").last().fill("Selected chat");
+          expect(await editor.getByRole("button", { name: "Save", exact: true }).getAttribute("aria-describedby")).toBeNull();
         });
         const settings = (await inspector.clients.settings.getSettings({})).settings!;
         const saved = settings.providers.find(item => item.providerId === id)!;

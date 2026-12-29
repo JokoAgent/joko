@@ -103,6 +103,9 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
       && (!(value.credentialId || value.headers.length) || value.credentialOrigin === origin || !!secrets[value.backendId]?.trim() && value.headers.length === 0);
   };
   const preparedRuntimes = draft.runtimes.map(prepareRuntime);
+  const piOnlyHint = useId();
+  const showPiOnlyHint = !provider && !preset && backend?.id === "pi" && preparedRuntimes.length === 1
+    && runtime?.models.some(model => model.modelId.trim() && modelUsesTokenLimits(model));
   const invalidContext = draft.runtimes.some(item => item.models.some(invalidContextInput));
   const valid = !invalidContext && draft.id.trim() !== "" && draft.name.trim() !== "" && preparedRuntimes.length > 0 && preparedRuntimes.every(runtimeValid);
   const submit = async (): Promise<void> => {
@@ -225,7 +228,11 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
             <label className="setting-row"><span>{t("common.enabled")}</span><SwitchControl checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} /></label>
           </details>
         </fieldset>
-        <ProviderFlowFooter className="provider-editor__actions"><Button type="submit" tone="primary" disabled={!valid || retired} aria-disabled={saving || undefined}>{saving ? t("settings.customProvider.saving") : t("common.save")}</Button></ProviderFlowFooter>
+        <ProviderFlowFooter className="provider-editor__actions">
+          {showPiOnlyHint && <small id={piOnlyHint}>{t("settings.customProvider.piOnly")}</small>}
+          <Button type="submit" tone="primary" disabled={!valid || retired} aria-disabled={saving || undefined}
+            aria-describedby={showPiOnlyHint ? piOnlyHint : undefined}>{saving ? t("settings.customProvider.saving") : t("common.save")}</Button>
+        </ProviderFlowFooter>
       </form>
     </Modal>
     {open && transferCurrent && backend !== undefined && runtime !== undefined && !retired && <ProviderRuntimeTransferDialog source={runtime} sourceBackend={backend} sourceHasSecret={!!secrets[activeId]?.trim()}
