@@ -8,7 +8,7 @@ import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
   TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema, TaskControlPeerModelQuerySchema,
   TaskControlPeerProjectActionSchema, type TaskControlPeerProjectAction, type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
-import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
+import { requiresNativeRootCall, type Capability, type PartnerPrivateMessageOrigin, type SessionDescriptor, type TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { serveProjectGit } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,26 @@ afterEach(() => {
 });
 
 describe("SessionHelperToolBridgeProvider", () => {
+  it("requests a native parent proof for the actual paired queue, local execution control and workspace handoff", () => {
+    const { provider } = fixture();
+    const tool = provider.tools.find(candidate => candidate.name === "call_tool")!;
+    const needsParent = (name: string, args: unknown) => requiresNativeRootCall(tool, { name, args });
+    for (const name of ["list_session_queue", "update_session_queued_message", "cancel_session_queued_message",
+      "move_session_queued_message", "hold_session_queued_message", "steer_session_queued_message", "steer_session", "stop_session_turn"]) {
+      expect(needsParent(name, { session_id: "peer::task" }), name).toBe(true);
+      expect(needsParent(" " + name + " ", JSON.stringify({ session_id: "peer::task" })), name).toBe(true);
+      expect(needsParent(name, { session_id: "local::task" }), name).toBe(false);
+      expect(needsParent(name, { session_id: "task" }), name).toBe(false);
+    }
+    for (const session_id of ["peer::task", "local::task", "task"]) {
+      expect(needsParent("control_session", { session_id, action: "pause" })).toBe(true);
+      expect(needsParent("release_session_queue_hold", { session_id })).toBe(false);
+    }
+    const plain = { target_session_id: "local::task", message: "Local update" };
+    expect(needsParent("send_to_session", plain)).toBe(false);
+    expect(needsParent("send_to_session", { ...plain, file_paths: [join(tmpdir(), "report.txt")] })).toBe(true);
+  });
+
   it("exposes two public bridge tools and the complete categorized helper catalog", async () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);

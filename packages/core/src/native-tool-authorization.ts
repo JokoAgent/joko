@@ -162,6 +162,9 @@ export function requiresNativeRootCall(tool: {
     try { args = JSON.parse(args) as unknown; } catch { return false; }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  // Reading workspace bytes requires the original native call even when
+  // both tasks run on this computer. A plain local message reads no files.
+  if (action.trim() === "send_to_session" && (args as Record<string, unknown>)["file_paths"] !== undefined) return true;
   if (action.trim() === "send_to_session" || action.trim() === "list_available_models" || action.trim() === "list_projects") {
     for (const key of ["device", "execution_device_id", "provider_device_id", "agent_device_id"]) {
       const location = (args as Record<string, unknown>)[key];

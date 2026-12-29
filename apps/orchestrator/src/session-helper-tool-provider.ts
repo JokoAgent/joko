@@ -1018,9 +1018,11 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "reply_group_thread",
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "reply_group_thread", "control_session",
       "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS],
-    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects"],
+    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects",
+      "list_session_queue", "update_session_queued_message", "cancel_session_queued_message", "move_session_queued_message",
+      "hold_session_queued_message", "steer_session_queued_message", "steer_session", "stop_session_turn"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },

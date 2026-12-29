@@ -833,6 +833,46 @@ it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and cr
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("uses the original Pi parent to pause a local task and hand off immutable workspace bytes", { timeout: 120_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  let destination = "", path = "";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return tool("control_session", { session_id: destination, action: "pause" });
+      if (replies.length === 1 && replies[0]?.ok) return tool("send_to_session", {
+        target_session_id: destination, message: "Review this report.", file_paths: [path]
+      });
+      return { kind: "text", text: "The handoff finished." };
+    } });
+  try {
+    const owner = authorizeDesktop(local, "Workspace owner");
+    const caller = await createTask(owner, "Report author");
+    destination = await createTask(owner, "Reviewer");
+    path = join(local.workspaceDirectory, "review notes.txt");
+    await writeFile(path, "Original report");
+    await runHistoryPrompt(owner, caller, "Pause the reviewer and send my report to that task.");
+    expect(replies).toMatchObject([
+      { ok: true, data: { session_id: destination, action: "pause", result: { queuePaused: true, executionPaused: true } } },
+      { ok: true, data: { target_session_id: destination } }
+    ]);
+    const { store, artifacts } = local.application;
+    const queue = store.listQueueItems({ sessionId: destination });
+    expect(queue).toHaveLength(1);
+    const item = queue[0]!;
+    expect(item.id).toBe(replies[1]?.data?.queued_message_id);
+    expect(item.state).toBe("accepted");
+    expect(item.body.files).toHaveLength(1);
+    expect(item.body.files[0]?.workspacePath).toBeUndefined();
+    expect(JSON.stringify([item.body, replies])).not.toContain(JSON.stringify(path).slice(1, -1));
+    const { blob } = item.body.files[0]!;
+    expect(store.getArtifact(blob.id)).toMatchObject({ sessionId: destination, runId: item.runId });
+    await writeFile(path, "Replacement");
+    expect(Buffer.from((await artifacts.readBlob(blob)).data).toString()).toBe("Original report");
+  } finally { await local.close(); }
+});
+
 it("reads the original paused queue through the paired Pi service without disclosing a late page on revocation", { timeout: 120_000 }, async () => {
   const replies: HistoryResult[] = [];
   let destination = "";

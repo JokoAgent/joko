@@ -19,6 +19,8 @@ describe("native root tool admission", () => {
       { name: "get_session_runtime", args: { session_id: " local ::task" } },
       { name: "send_to_session", args: { target_session_id: "local::task" } },
       { name: "send_to_session", args: { message: "Create a new local task" } },
+      { name: "send_to_session", args: { target_session_id: "local::task", message: "Ordinary message" } },
+      { name: "list_tasks", args: { file_paths: ["report.md"] } },
       { name: "list_tasks", args: { session_id: "peer::task" } }
     ]) {
       registry.observe({ ...start, args }, root, () => true);
@@ -35,6 +37,8 @@ describe("native root tool admission", () => {
       { name: "list_projects", args: { device: "peer" } },
       { name: "list_available_models", args: { agent_device_id: "peer" } },
       { name: "send_to_session", args: { target_session_id: "peer::task" } },
+      { name: "send_to_session", args: { target_session_id: "local::task", file_paths: ["report.md"] } },
+      { name: "send_to_session", args: JSON.stringify({ target_session_id: "task", file_paths: ["one.txt", "two.txt"] }) },
       { name: " set_session_runtime ", args: JSON.stringify({ session_id: "peer::task", fast: false }) },
       { name: "delete_session", args: { session_id: "local-task" } },
       { name: "rename_project", args: { working_dir: "/projects/one", name: "Public name" } },
@@ -47,7 +51,7 @@ describe("native root tool admission", () => {
       expect(mint).toHaveBeenLastCalledWith(expect.objectContaining({ arguments: args }));
       registry.observe({ ...start, type: "tool_execution_end" }, root, () => true);
     }
-    expect(mint).toHaveBeenCalledTimes(14);
+    expect(mint).toHaveBeenCalledTimes(16);
   });
 
   it("only attributes the designated nested action to a parent ToolStart with its full original arguments", () => {
