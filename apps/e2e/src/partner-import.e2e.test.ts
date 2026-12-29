@@ -432,6 +432,70 @@ if (args === "gateway call channels.status --json") {
   }
 });
 
+it("keeps omitted Discord credentials out of the restored Partner profile, skill and memory", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-real-pi-system-e2e-"));
+  const native = join(root, ".openclaw"), workspace = join(native, "workspace");
+  const channel = "fixture-discord-channel-" + randomUUID(), other = "fixture-discord-other-" + randomUUID();
+  const fromEnv = "fixture-discord-env-" + randomUUID(), publicName = "Cedar conference board";
+  await mkdir(join(workspace, "skills", "records"), { recursive: true });
+  const config = JSON.stringify({
+    agents: { entries: [{ id: "main", default: true, name: `Analyst ${channel}` }, { id: "other" }] },
+    channels: { discord: { token: channel, accounts: { inherited: {}, separate: { token: other },
+      environment: { token: { source: "env", id: "BOT_NAME" } } }, metadata: { token: publicName } } },
+    bindings: [{ agentId: "other", match: { channel: "discord", accountId: "separate" } }]
+  });
+  await writeFile(join(native, "openclaw.json"), config);
+  await writeFile(join(native, ".env"), `BOT_NAME=${fromEnv}\n`);
+  await writeFile(join(workspace, "SOUL.md"), `Analyst notes for ${publicName}. ${channel}`);
+  await writeFile(join(workspace, "MEMORY.md"), `Retained records for ${publicName}. ${other} ${fromEnv}`);
+  await writeFile(join(workspace, "skills", "records", "SKILL.md"),
+    `---\nname: Records\ndescription: Check ${fromEnv}\n---\nUse records for ${publicName}. ${channel} ${other}\n`);
+  const options = { rootDirectory: root, keepRoot: true, enableInternalServer: true,
+    agentImportSources: { home: root, environment: {} } };
+  fixture = await RealPiSystemFixture.start(options);
+  const paired = await fixture.pair("Knowledge owner");
+  const { directory } = await paired.clients.partner.getPartnerDirectory({});
+  await paired.clients.partner.updatePartnerDefaults({ expectedDirectoryRevision: directory!.revision, capabilities: {
+    modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
+    permissionMode: PermissionMode.ASK, planMode: false
+  } });
+  const importer = (rpc: typeof paired.clients.partnerImport) => createPartnerImportApi({ rpc, ownerKey: paired.connectionId,
+    controllerId: "knowledge-import", assertCurrent() {}, newRequestId: randomUUID });
+  const api = importer(paired.clients.partnerImport);
+  const signal = new AbortController().signal;
+  const sources = await api.sources(signal);
+  const preview = await api.preview(sources.find(source => source.name.startsWith("Analyst "))!.id, signal);
+  expect(preview.entries).toContainEqual(expect.objectContaining({ category: PartnerImportCategory.BOTS, selected: false }));
+  const selected = [PartnerImportCategory.PERSONALITY, PartnerImportCategory.MEMORY, PartnerImportCategory.SKILLS];
+  const ids = preview.entries.filter(entry => selected.includes(entry.category)).map(entry => entry.id);
+  const selection = importSelectionInput(preview, new Set(ids), { requestId: "discord_knowledge_only_0001",
+    name: "Analyst", takeover: false, deferSetup: true });
+  await api.start(selection, signal);
+  const saved = await waitFor(() => api.status(selection.requestId, signal),
+    value => value !== undefined && value.status !== PartnerImportStatus.RUNNING, "knowledge without a channel", 45_000);
+  expect(saved).toMatchObject({ status: PartnerImportStatus.COMPLETE });
+  expect(fixture.application.messaging!.listConnections()).toEqual([]);
+  expect(await readFile(join(native, "openclaw.json"), "utf8")).toBe(config);
+  await fixture.close();
+  fixture = await RealPiSystemFixture.start(options);
+  const clients = fixture.clients(paired.authKey);
+  const partnerId = saved!.partnerId;
+  expect(await importer(clients.partnerImport).status(selection.requestId, signal)).toEqual(saved);
+  const { partner } = await clients.partner.getPartner({ partnerId });
+  const skills = await clients.partner.listPartnerSkills({ partnerId, limit: 10 });
+  const skill = await clients.partner.readPartnerSkill({ partnerId, skillId: skills.skills[0]!.id });
+  const memories = await clients.partner.listPartnerMemories({ partnerId });
+  const entries = memories.groups.flatMap(group => group.entries);
+  const bodies = await Promise.all(entries.map(({ entryId }) => clients.partner.readPartnerMemory({ partnerId, entryId })));
+  expect(partner!.identitySource).toContain(`Analyst notes for ${publicName}`);
+  expect(skill.skill!.body).toContain(`Use records for ${publicName}`);
+  expect(bodies.some(row => row.entry!.body.includes(`Retained records for ${publicName}`))).toBe(true);
+  const published = JSON.stringify([sources, preview, saved, partner, skills, skill, memories, bodies],
+    (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
+  for (const token of [channel, other, fromEnv]) expect(published).not.toContain(token);
+  expect(fixture.application.messaging!.listConnections()).toEqual([]);
+});
+
 it("pauses the original monitor through its own CLI and runs only the approved address after restart", { timeout: 120_000 }, async () => {
   const reads: string[] = [];
   const server = createServer((request, response) => {
