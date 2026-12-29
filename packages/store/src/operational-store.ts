@@ -13072,6 +13072,7 @@ export class OperationalStore {
   setQueuePaused(input: {
     readonly sessionId: string;
     readonly paused: boolean;
+    readonly executionPaused?: boolean;
     readonly resumeOnUserInput?: boolean;
     readonly reason?: string;
     readonly connectionId?: string;
@@ -13086,17 +13087,19 @@ export class OperationalStore {
         throw new RevisionConflictError("Queue control", input.sessionId, input.expectedRevision, current.revision);
       }
       const resumeOnUserInput = input.paused && input.resumeOnUserInput === true;
-      if (current.paused === input.paused && current.resumeOnUserInput === resumeOnUserInput
+      const executionPaused = input.paused && !resumeOnUserInput && (input.executionPaused ?? current.executionPaused);
+      if (current.paused === input.paused && current.executionPaused === executionPaused && current.resumeOnUserInput === resumeOnUserInput
         && (!input.paused || current.pauseReason === (input.reason ?? ""))) return current;
       if (input.connectionId !== undefined) this.getConnection(input.connectionId);
       const at = input.at ?? this.now();
       const result = this.database.prepare(`
         UPDATE queue_controls
-        SET paused = ?, resume_on_user_input = ?, pause_reason = ?, paused_at = ?, paused_by_connection_id = ?,
+        SET paused = ?, execution_paused = ?, resume_on_user_input = ?, pause_reason = ?, paused_at = ?, paused_by_connection_id = ?,
             updated_at = ?, revision = ?
         WHERE session_id = ? AND revision = ?
       `).run(
         boolInt(input.paused),
+        boolInt(executionPaused),
         boolInt(resumeOnUserInput),
         input.paused ? input.reason?.trim() || null : null,
         input.paused ? at : null,
@@ -14899,7 +14902,7 @@ export class OperationalStore {
       this.database.prepare("DELETE FROM session_context_handoffs WHERE session_id = ?").run(sessionId);
       this.database.prepare(`
         UPDATE queue_controls
-        SET paused = 0, pause_reason = NULL, paused_at = NULL,
+        SET paused = 0, execution_paused = 0, pause_reason = NULL, paused_at = NULL,
             paused_by_connection_id = NULL, resume_on_user_input = 0, updated_at = ?, revision = ?
         WHERE session_id = ?
       `).run(at, revision, sessionId);
@@ -26551,6 +26554,7 @@ function queueControlFromRow(row: Row, at: number): QueueControlRecord {
   return {
     sessionId: stringValue(row["session_id"]),
     paused: booleanValue(row["paused"]),
+    executionPaused: booleanValue(row["execution_paused"]),
     resumeOnUserInput: booleanValue(row["resume_on_user_input"]),
     ...optionalString("pauseReason", row["pause_reason"]),
     ...optionalNumber("pausedAt", row["paused_at"]),

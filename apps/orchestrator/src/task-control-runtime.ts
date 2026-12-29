@@ -16,6 +16,11 @@ import { isSharedQueueItemVisible } from "./task-sharing-visibility.js";
 export const helperQueueStates = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
 const blockCodes = ["PROVIDER_GROUP_UNAVAILABLE", "NOT_FOUND", "STARTUP_FAILED", "DISPATCH_UNKNOWN"];
 
+export function validQueueBlock(block: TaskControlPeerQueueBlock) {
+  return !block.$unknown?.length && blockCodes.includes(block.code)
+    && /^[^\s\u0000-\u001f\u007f]{1,256}$/u.test(block.queueItemId);
+}
+
 /** Recovery refers to the current durable head, never to a previous failed run. */
 export function queueHeadBlock(store: OperationalStore, head: QueueItemRecord | undefined) {
   if (!head || head.held || !isSharedQueueItemVisible(store, head)) return;
@@ -98,7 +103,7 @@ export function readRuntime(store: OperationalStore, host: Pick<SessionHost, "ge
     lastActivityAtMs: BigInt(last?.emittedAt ?? task.updatedAt), activeState: active?.state,
     gracefulStopState: !active ? "idle" : backend.capabilities.get("turn.abort")?.supported ? "available" : "unsupported",
     handoffState: runtime.handoffState, fallbackEnabled: host.sessionRuntimeFallbackEnabled(),
-    queuePaused: control.paused, queueBlock
+    queuePaused: control.paused, executionPaused: control.executionPaused, queueBlock
   } } });
 }
 
@@ -123,8 +128,8 @@ export function validRuntimeReceipt(sessionId: string, change: RuntimeCommand, v
     if (result.case !== "state") return false;
     const state = result.value;
     return !state.$unknown?.length && (!state.baseline || validProfile(state.baseline))
-      && (!state.queueBlock || !state.queueBlock.$unknown?.length && blockCodes.includes(state.queueBlock.code)
-        && /^[^\s\u0000-\u001f\u007f]{1,256}$/u.test(state.queueBlock.queueItemId))
+      && (!state.executionPaused || state.queuePaused)
+      && (!state.queueBlock || validQueueBlock(state.queueBlock))
       && ["user", "system", "schedule"].includes(state.source) && state.turnGeneration > 0n && state.turnGeneration <= safe
       && (state.attention === undefined || ["awaiting", "done", "error"].includes(state.attention))
       && (state.startedAtMs === undefined || stamp(state.startedAtMs)) && stamp(state.lastActivityAtMs)
@@ -162,7 +167,7 @@ export function runtimePayload(sessionId: string, value: TaskControlPeerRuntime)
   if (value.result.case !== "state") throw new Error("Missing runtime state.");
   const state = value.result.value;
   return { ...common, phase: state.phase, active: state.activeState !== undefined,
-    queue_paused: state.queuePaused, ...(state.queueBlock && { queue_block: queueBlockPayload(state.queueBlock) }),
+    execution_paused: state.executionPaused, queue_paused: state.queuePaused, ...(state.queueBlock && { queue_block: queueBlockPayload(state.queueBlock) }),
     record_status: state.phase === "archived" || state.phase === "deleted" ? state.phase : "active",
     source: state.source, attention: state.attention ?? null, workflow: "task", turn_generation: Number(state.turnGeneration),
     started_at: state.startedAtMs === undefined ? null : new Date(Number(state.startedAtMs)).toISOString(),

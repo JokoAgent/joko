@@ -94,7 +94,7 @@ export function queuePayload(id: string, first: TaskControlPeerQueuePage, entrie
   const state = runtime.value;
   const stalled = first.stalledHead;
   return {
-    session_id: id, phase: state.phase, active: state.activeState !== undefined, queue_paused: state.queuePaused,
+    session_id: id, phase: state.phase, active: state.activeState !== undefined, execution_paused: state.executionPaused, queue_paused: state.queuePaused,
     ...(state.activeState && { current_action_summary: state.activeState, graceful_stop_state: state.gracefulStopState }),
     ...(state.queueBlock && { queue_block: queueBlockPayload(state.queueBlock) }),
     ...(selected && { queued_message_id: selected }),

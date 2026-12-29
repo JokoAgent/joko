@@ -41,7 +41,7 @@ import { activeTurn, boundTaskPage, historySource, historyVisibility, listHistor
   type TaskHistoryContext } from "./task-history-list.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import type { SessionRuntimePatch } from "./session-runtime-control.js";
-import { appliedRuntime, helperQueueStates as QUEUE_STATES, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
+import { appliedRuntime, helperQueueStates as QUEUE_STATES, queueBlockPayload, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
   type RuntimeCommand } from "./task-control-runtime.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -3346,6 +3346,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           case "NOT_AUTHORIZED":
           case "PERMISSION_DENIED": return reject(PeerFailure.PERMISSION_DENIED);
           case "RETRY_NOT_STARTED": return reject(PeerFailure.RETRY_NOT_STARTED);
+          case "QUEUED_MESSAGE_NOT_FOUND": return reject(PeerFailure.QUEUED_MESSAGE_NOT_FOUND);
+          case "COMPACT_FAILED": return reject(PeerFailure.COMPACT_FAILED);
           case "MESSAGE_CONSUMING": return reject(PeerFailure.MESSAGE_CONSUMING);
           case "MESSAGE_HELD": return reject(PeerFailure.MESSAGE_HELD);
           case "UNSUPPORTED_CAPABILITY": return reject(PeerFailure.UNSUPPORTED_CAPABILITY);
@@ -3802,9 +3804,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     switch (result.case) {
       case "stoppedGeneration": return result.value === 0n ? { session_id, status: "no-active-turn" }
         : { session_id, status: "requested", turn_generation: Number(result.value) };
-      case "paused": return { session_id, action: input["action"], result: { executionPaused: result.value, queuePaused: result.value } };
+      case "execution": return { session_id, action: input["action"], result: { executionPaused: result.value.executionPaused, queuePaused: result.value.queuePaused,
+        ...(result.value.queueBlock && { queueBlock: queueBlockPayload(result.value.queueBlock) }) } };
       case "compacted": return { session_id, action: "compact", result: { status: "requested", noop: !result.value } };
-      case "retryQueueItemId": return { session_id, action: "retry", result: { status: "requested", queued_message_id: result.value } };
+      case "retryQueueItemId": return { session_id, action: "retry", result: { status: "requested", queued_message_id: result.value, executionPaused: false, queuePaused: false } };
       case "steer": return result.value === TaskControlPeerQueueSteer.STEERED ? { session_id, queued_message_id, delivery: "steered" }
         : { session_id, queued_message_id, delivery: "queued", reason: TaskControlPeerQueueSteer[result.value] };
       case "cancelled": case "updated": case "position": case "held": return { session_id, queued_message_id, [result.case]: result.value };

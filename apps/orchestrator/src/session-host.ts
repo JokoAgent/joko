@@ -452,7 +452,10 @@ interface PendingInteraction {
   readonly attemptId?: string;
   readonly approval?: { readonly connectionId: string; readonly assertCurrent: () => void };
   readonly resolve: (decision: InteractionDecision) => void;
-  readonly expiryTimer?: ReturnType<typeof setTimeout>;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  expiryDeadline?: number;
+  remainingMs?: number;
+  deferred?: { readonly decision: InteractionDecision; readonly connectionId?: string };
   readonly abortSignal?: AbortSignal;
   readonly abortListener?: () => void;
 }
@@ -6052,6 +6055,11 @@ export class SessionHost {
     // a post-commit RPC failure.
     if (this.#disposed) return;
     this.#store.getSession(sessionId);
+    const paused = this.#store.getQueueControl(sessionId).executionPaused;
+    for (const [id, pending] of this.#pendingInteractions) {
+      if (pending.sessionId === sessionId) this.#syncInteractionPause(id, pending, paused);
+    }
+    if (paused) return;
     this.#restoreProviderGroupRecoveries(sessionId);
     if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
     void this.drain(sessionId);
@@ -14764,12 +14772,20 @@ export class SessionHost {
     });
     this.#store.afterCommit(() => {
       this.notifyServiceInteractionSettled(interaction.sessionId, interaction.id);
-      if (pending?.generation === generation) this.#settleInteractionWaiter(id, pending, decision);
+      if (pending?.generation === generation) {
+        if (decision.kind !== "cancelled" && this.#store.getQueueControl(interaction.sessionId).executionPaused) {
+          // The original answer has committed once. Keep only the live native
+          // callback suspended. No approval is replayed after a restart.
+          pending.deferred = { decision, connectionId };
+          this.#syncInteractionPause(id, pending, true);
+        } else this.#settleInteractionWaiter(id, pending, decision);
+      }
       this.refreshRunSilenceWatchdog(interaction.sessionId);
       if (decision.kind === "plan_review" && decision.decision === "execute") {
         this.#dismissPendingInteractions(
           new Set([interaction.sessionId]),
-          "Plan mode ended after the approved plan was scheduled for execution."
+          "Plan mode ended after the approved plan was scheduled for execution.",
+          { preserveDeferred: id }
         );
       }
       if (this.isLocalCodexPlanReview(interaction)) this.wakeQueueAfterPlanReview(interaction.sessionId);
@@ -15153,6 +15169,38 @@ export class SessionHost {
     this.#pendingInteractions.delete(id);
     clearPendingInteractionExpiry(pending);
     pending.resolve(decision);
+  }
+
+  #syncInteractionPause(id: string, pending: PendingInteraction, paused: boolean): void {
+    if (paused) {
+      if (pending.expiryTimer !== undefined) {
+        clearTimeout(pending.expiryTimer);
+        pending.expiryTimer = undefined;
+        pending.remainingMs = Math.max(0, pending.expiryDeadline! - Date.now());
+        pending.expiryDeadline = undefined;
+      }
+      return;
+    }
+    if (pending.deferred) {
+      const { decision, connectionId } = pending.deferred;
+      let accepted = false;
+      try {
+        pending.approval?.assertCurrent();
+        const task = this.#store.getSession(pending.sessionId);
+        accepted = !pending.abortSignal?.aborted && !task.descriptor.archived && this.isOwnerInboxToolTask(task)
+          && task.descriptor.binding.generation === pending.generation
+          && this.backendInstanceGenerationOwnsContext(pending.sessionId, pending.backendInstanceGeneration, pending.runId, pending.attemptId)
+          && (!pending.runId || !pending.attemptId || this.isActiveRunAttempt(pending.sessionId, pending.runId, pending.attemptId))
+          && (connectionId === undefined || this.#store.getConnection(connectionId).state === "active");
+      } catch { /* A retired approval cannot release the old native request. */ }
+      this.#settleInteractionWaiter(id, pending, accepted ? decision : { kind: "cancelled" });
+      this.refreshRunSilenceWatchdog(pending.sessionId);
+      return;
+    }
+    if (pending.expiryTimer === undefined && pending.remainingMs !== undefined) {
+      pending.expiryDeadline = Date.now() + pending.remainingMs;
+      pending.expiryTimer = setTimeout(() => this.expirePendingInteraction(id, pending.generation), pending.remainingMs);
+    }
   }
 
   private wakeQueueAfterPlanReview(sessionId: string): void {
@@ -15842,7 +15890,7 @@ export class SessionHost {
   #dismissPendingInteractions(
     sessionIds: ReadonlySet<string>,
     reason: string,
-    options?: { readonly preserveAsyncQuestions?: boolean }
+    options?: { readonly preserveAsyncQuestions?: boolean; readonly preserveDeferred?: string }
   ): ReadonlySet<string> {
     const dismissedPlanReviews = new Set<string>();
     if (sessionIds.size === 0) return dismissedPlanReviews;
@@ -15872,6 +15920,12 @@ export class SessionHost {
         this.#pendingInteractions.delete(interaction.id);
         clearPendingInteractionExpiry(pending);
         pending.resolve({ kind: "cancelled" });
+      }
+    }
+    // Resolved answers awaiting execution are no longer in the open list.
+    for (const [id, pending] of this.#pendingInteractions) {
+      if (pending.deferred && id !== options?.preserveDeferred && sessionIds.has(pending.sessionId)) {
+        this.#settleInteractionWaiter(id, pending, { kind: "cancelled" });
       }
     }
     for (const sessionId of sessionIds) this.refreshRunSilenceWatchdog(sessionId);
@@ -20094,7 +20148,7 @@ export class SessionHost {
 
   private nextQueueItemForDispatch(sessionId: string): QueueItemRecord | undefined {
     const control = this.#store.getQueueControl(sessionId);
-    if (control.paused && (control.pausedByConnectionId === undefined || control.resumeOnUserInput)) return undefined;
+    if (control.paused && (control.executionPaused || control.pausedByConnectionId === undefined || control.resumeOnUserInput)) return undefined;
     const blocked = this.#store.findMissingWorkspaceHead(sessionId);
     if (blocked && this.canRetryFailedQueueInput(blocked)) return;
     return this.#store.findAcceptedNativeSteer(sessionId, control.paused)
@@ -23332,15 +23386,14 @@ export class SessionHost {
         ...(attemptId === undefined ? {} : { attemptId }),
         ...(approval === undefined ? {} : { approval }),
         resolve: resolvePromise,
-        ...(timeoutMs === undefined ? {} : {
-          expiryTimer: setTimeout(() => this.expirePendingInteraction(interaction.id, generation), timeoutMs)
-        }),
+        ...(timeoutMs === undefined ? {} : { remainingMs: timeoutMs }),
         ...(signal === undefined ? {} : {
           abortSignal: signal,
           abortListener: () => this.cancelPendingInteractionFromAdapter(interaction.id, generation)
         })
       };
       this.#pendingInteractions.set(interaction.id, pending);
+      if (timeoutMs !== undefined) this.#syncInteractionPause(interaction.id, pending, this.#store.getQueueControl(sessionId).executionPaused);
       if (pending.abortSignal !== undefined && pending.abortListener !== undefined) {
         pending.abortSignal.addEventListener("abort", pending.abortListener, { once: true });
         if (pending.abortSignal.aborted) pending.abortListener();

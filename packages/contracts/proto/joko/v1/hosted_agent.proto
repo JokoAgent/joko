@@ -513,6 +513,7 @@ message TaskControlPeerRuntimeState {
   bool fallback_enabled = 11;
   bool queue_paused = 12;
   TaskControlPeerQueueBlock queue_block = 13;
+  bool execution_paused = 14;
 }
 
 // Later pages must still refer to the same visible queue and task runtime.
@@ -570,13 +571,19 @@ message TaskControlPeerQueueUpdate {
   string message = 2;
 }
 
+message TaskControlPeerExecutionState {
+  bool execution_paused = 1;
+  bool queue_paused = 2;
+  TaskControlPeerQueueBlock queue_block = 3;
+}
+
 message TaskControlPeerQueueResult {
   oneof applied {
     string update_token = 1;
     bool updated = 2;
     bool cancelled = 3;
     uint32 position = 4;
-    bool paused = 5;
+    TaskControlPeerExecutionState execution = 5;
     // Zero means there was no active turn.
     uint64 stopped_generation = 6;
     bool compacted = 7;
@@ -617,6 +624,8 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_RETRY_NOT_STARTED = 18;
   TASK_CONTROL_PEER_FAILURE_UNSUPPORTED_CAPABILITY = 19;
   TASK_CONTROL_PEER_FAILURE_MESSAGE_CONSUMING = 20;
+  TASK_CONTROL_PEER_FAILURE_COMPACT_FAILED = 21;
+  TASK_CONTROL_PEER_FAILURE_QUEUED_MESSAGE_NOT_FOUND = 22;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

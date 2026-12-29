@@ -131,6 +131,16 @@ it("binds queue writes to the original action and rejects malformed edits before
     original, result: { case: "failure", value: TaskControlPeerFailure.MESSAGE_HELD }
   })));
   await expect(send("task", steer)).rejects.toMatchObject({ code: "MESSAGE_HELD" });
+  const resume = create(TaskControlPeerQueueActionSchema, { ...input, queueItemId: "", action: { case: "setPaused", value: false } });
+  const block = { code: "DISPATCH_UNKNOWN", queueItemId: "original" };
+  for (const value of [{ executionPaused: true }, { queuePaused: true }, { queueBlock: { ...block, code: "WORKDIR_MISSING" } },
+    { queuePaused: true, queueBlock: block }]) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "queueResult", value: { applied: { case: "execution", value } } }
+    })));
+    if (value.queueBlock === block) await expect(send("task", resume)).resolves.toMatchObject({ applied: { case: "execution", value } });
+    else await expect(send("task", resume)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
 });
 
 it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {

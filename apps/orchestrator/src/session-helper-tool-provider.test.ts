@@ -1628,7 +1628,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const provider = new SessionHelperToolBridgeProvider({ store: here.store, host: () => host as unknown as SessionHost, taskControl });
     const session_id = "away::session-a";
     const control = (action: string) => callNested(provider, "control_session", { session_id, action }, input);
-    expect(resultData(await control("pause"))).toMatchObject({ result: { queuePaused: true } });
+    expect(resultData(await control("pause"))).toMatchObject({ result: { queuePaused: true, executionPaused: true } });
     expect(there.store.getQueueControl("session-a").paused).toBe(true);
     expect(here.store.getQueueControl("session-a").paused).toBe(false);
     const send = async (message: string) => resultData(await callNested(provider, "send_to_session", {
@@ -1690,7 +1690,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(there.store.listQueueItems({ sessionId: "session-a", states: ["accepted"] })[0]?.id).toBe(second["queued_message_id"]);
     expect(resultData(await cancel())).toMatchObject({ session_id, cancelled: true });
     expect(read().state).toBe("cancelled");
-    expect(resultData(await control("resume"))).toMatchObject({ result: { queuePaused: false } });
+    expect(resultData(await control("resume"))).toMatchObject({ result: { queuePaused: false, executionPaused: false } });
     expect(errorData(await control("retry"))).toMatchObject({ errorCode: "RETRY_NOT_STARTED" });
     expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "no-active-turn" });
     there.store.createRun({ id: "active", sessionId: "session-a", source: "user", state: "running", createdAt: NOW + 100, startedAt: NOW + 100 });
@@ -1762,7 +1762,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(selected).not.toHaveProperty("queue_stall");
     store.setQueuePaused({ sessionId: "session-b", paused: true, traceId: "pause", at: now });
     expect(await read()).not.toHaveProperty("queue_stall");
-    expect(resultData(await callNested(reader, "get_session_runtime", { session_id: "session-b" }))).toMatchObject({ queue_paused: true });
+    expect(resultData(await callNested(reader, "get_session_runtime", { session_id: "session-b" }))).toMatchObject({ queue_paused: true, execution_paused: false });
     store.setQueuePaused({ sessionId: "session-b", paused: false, traceId: "unpause", at: now });
     expect(await read()).not.toHaveProperty("queue_stall");
     now += 60_000;

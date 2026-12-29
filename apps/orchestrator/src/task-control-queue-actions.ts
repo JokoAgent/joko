@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { create } from "@bufbuild/protobuf";
 import {
-  TaskControlPeerQueueActionSchema, TaskControlPeerQueueResultSchema, TaskControlPeerQueueSteer, type TaskControlPeerQueueAction, type TaskControlPeerQueueResult
+  TaskControlPeerExecutionStateSchema, TaskControlPeerQueueActionSchema, TaskControlPeerQueueResultSchema, TaskControlPeerQueueSteer,
+  type TaskControlPeerQueueAction, type TaskControlPeerQueueResult
 } from "@joko/contracts";
-import type { OperationalStore } from "@joko/store";
+import { JokoError } from "@joko/core";
+import { NotFoundError, type OperationalStore } from "@joko/store";
 import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { peerReviews } from "./session-helper-peer-review.js";
 import type { SessionHost } from "./session-host.js";
 import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "./task-control-peer.js";
+import { helperQueueStates, queueHeadBlock } from "./task-control-runtime.js";
 import { activeTurn } from "./task-history-list.js";
 import { taskServiceInputOrigin } from "./task-message-origin.js";
 
@@ -66,19 +69,37 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
     }
     case "setPaused": {
       const current = store.getQueueControl(id);
-      if (current.interactionLocked || current.resumeOnUserInput || current.pauseReason
-        || store.listQueueItems({ sessionId: id, states: ["dispatch_unknown"], limit: 1 }).length) throw stale();
-      if (current.paused !== action.value) {
-        store.setQueuePaused({ sessionId: id, paused: action.value, expectedRevision: current.revision, traceId });
+      if (current.interactionLocked || current.resumeOnUserInput || current.pauseReason) throw stale();
+      const unknown = store.listQueueItems({ sessionId: id, states: ["dispatch_unknown"], limit: 1 })[0];
+      if (!action.value && unknown) {
+        const queueBlock = queueHeadBlock(store, unknown);
+        if (!queueBlock || !current.paused) throw stale();
+        return { case: "execution", value: create(TaskControlPeerExecutionStateSchema, {
+          executionPaused: current.executionPaused, queuePaused: true, queueBlock
+        }) };
       }
-      if (!action.value) host.requestQueueDrain?.(id);
-      return { case: "paused", value: action.value };
+      if (current.paused !== action.value || current.executionPaused !== action.value) {
+        store.setQueuePaused({ sessionId: id, paused: action.value, executionPaused: action.value, expectedRevision: current.revision, traceId });
+      }
+      host.requestQueueDrain?.(id);
+      check();
+      const control = store.getQueueControl(id);
+      const queueBlock = action.value ? undefined : queueHeadBlock(store, store.listQueueItems({ sessionId: id, states: helperQueueStates, limit: 1 })[0]);
+      return { case: "execution", value: create(TaskControlPeerExecutionStateSchema, {
+        executionPaused: control.executionPaused, queuePaused: control.paused, queueBlock
+      }) };
     }
     case "compact": {
       if (!host.compactWithBinding || action.value && backend.adapterKind !== "pi") {
         throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "Only Pi accepts custom compaction instructions.");
       }
-      const receipt = await host.compactWithBinding(id, action.value || undefined, undefined, check);
+      const receipt = await host.compactWithBinding(id, action.value || undefined, undefined, check).catch(error => {
+        if (error instanceof JokoError && !error.publicError.stateMayHaveChanged) {
+          throw new SessionHelperError("COMPACT_FAILED", "The Backend could not compact this task.");
+        }
+        throw error;
+      });
+      check();
       return { case: "compacted", value: receipt.outcome === "compacted" };
     }
     case "retry": {
@@ -103,7 +124,12 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
       return { case: "retryQueueItemId", value: retry.value.queueItemId };
     }
   }
-  const item = store.getQueueItem(queueItemId);
+  let item;
+  try { item = store.getQueueItem(queueItemId); }
+  catch (error) {
+    if (error instanceof NotFoundError) throw new SessionHelperError("QUEUED_MESSAGE_NOT_FOUND", "The original task queue item could not be found.");
+    throw error;
+  }
   if (item.sessionId !== id) throw new SessionHelperError("QUEUED_MESSAGE_NOT_FOUND", "The queued message belongs to a different task.");
   const origin = taskServiceInputOrigin(store, id, item.operationId);
   const body = store.getOperation(item.operationId).body;

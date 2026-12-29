@@ -18,6 +18,7 @@ import {
 import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
 import * as contract from "@joko/contracts";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
+import { applyQueueAction } from "./task-control-queue-actions.js";
 import {
   JokoError,
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
@@ -9424,6 +9425,8 @@ describe("SessionHost", () => {
       if (outcome === "unknown") {
         await host.currentQueueDrain(sessionId);
         expect(item().state).toBe("dispatch_unknown");
+        await expect(applyQueueAction(store, host, sessionId, senderSessionId, "", { case: "setPaused", value: false }, () => {}))
+          .resolves.toMatchObject({ case: "execution", value: { queuePaused: true, queueBlock: { code: "DISPATCH_UNKNOWN", queueItemId: selected } } });
         expect(sent).toEqual(["steer:selected"]);
       } else {
         await eventually(() => item().state === "completed" && store.getQueueItem(older).state === "completed");
@@ -20299,6 +20302,89 @@ describe("SessionHost", () => {
     expect(fixture.store.listEvents({ sessionId }).filter((event) =>
       event.payload.type === "interaction_resolved" && event.payload.interactionId === interaction.id
     )).toHaveLength(0);
+  });
+
+  it.each(["answer", "timeout", "revoked", "owner resume", "queue only"] as const)(
+    "pauses task execution without losing the original native interaction (%s)", async mode => {
+      const adapter = new InteractionFakeAdapter({ id: "paused-confirm", kind: "extension_confirm", extensionId: "test",
+        title: "Proceed?", message: "Proceed", timeoutMs: 1_000 });
+      const { host, store, connection } = await createFixture(adapter);
+      const sessionId = (await host.createSession({ operationId: "paused-interaction-task", connection,
+        targetId: "target-one", title: "Pause", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const pause = (value: boolean) => applyQueueAction(store, host, sessionId, "sender", "", { case: "setPaused", value }, () => {});
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        host.enqueueInput({ operationId: "paused-interaction", connection, sessionId,
+          prompt: { text: "confirm", images: [], files: [], mentions: [], disposition: "prompt" } });
+        await vi.waitFor(() => expect(store.listInteractions({ sessionId, status: "open" })).toHaveLength(1), { interval: 1 });
+        const prompt = store.listInteractions({ sessionId, status: "open" })[0]!;
+        await vi.advanceTimersByTimeAsync(200);
+        if (mode === "queue only") store.setQueuePaused({ sessionId, paused: true, traceId: "manual pause" });
+        else await expect(pause(true)).resolves.toMatchObject({ case: "execution", value: { executionPaused: true, queuePaused: true } });
+        expect(store.getQueueControl(sessionId).executionPaused).toBe(mode !== "queue only");
+        const decision = { kind: "extension", result: { kind: "confirmed", value: true } } as const;
+        const native = { kind: "confirmed", confirmed: true };
+        if (mode !== "timeout") {
+          const answer = () => host.resolveInteraction(prompt.id, prompt.generation, decision, "answer", undefined, connection.id);
+          answer();
+          expect(answer).toThrow(InvalidStateTransitionError);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (mode === "queue only") { expect(adapter.decision).toEqual(native); return; }
+        expect(adapter.decision).toBeUndefined();
+        if (mode === "revoked") store.revokeConnection(connection.id);
+        if (mode === "owner resume") {
+          store.setQueuePaused({ sessionId, paused: false, traceId: "owner resume" });
+          host.requestQueueDrain(sessionId);
+        } else await expect(pause(false)).resolves.toMatchObject({ case: "execution", value: { executionPaused: false, queuePaused: false } });
+        await vi.advanceTimersByTimeAsync(0);
+        if (mode === "timeout") {
+          await vi.advanceTimersByTimeAsync(700);
+          expect(adapter.decision).toBeUndefined();
+          await vi.advanceTimersByTimeAsync(100);
+          expect(store.getInteraction(prompt.id).status).toBe("dismissed");
+        }
+        expect(adapter.decision).toEqual(mode === "revoked" || mode === "timeout" ? { kind: "cancelled" } : native);
+        expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "interaction_resolved")).toHaveLength(mode === "timeout" ? 0 : 1);
+      } finally { vi.useRealTimers(); }
+    }
+  );
+
+  it("retries one safe task input through a system continuation and rechecks compaction before delivery", async () => {
+    const sent: string[] = [];
+    const adapter = new class extends FakeBackendAdapter {
+      override async send(input: PromptInput, context: AdapterContext) {
+        sent.push(input.text);
+        if (sent.length === 1) throw new JokoError({ code: "OFFLINE_BEFORE_SEND", message: "No connection.",
+          phase: "dispatch", retryable: true, stateMayHaveChanged: false, recovery: "Retry when online." });
+        await super.send(input, context);
+      }
+    }(PI_LIKE_PROFILE);
+    const describe = adapter.describe.bind(adapter);
+    vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await describe(), adapterKind: "codex" }));
+    const compact = vi.spyOn(adapter, "compact").mockResolvedValue("noop");
+    const { host, store, connection } = await createFixture(adapter);
+    const sessionId = (await host.createSession({ operationId: "retry-task", connection, targetId: "target-one", title: "Retry",
+      fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const original = host.enqueueInput({ sessionId, connection, operationId: "retry-original",
+      prompt: { text: "try once", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    await eventually(() => store.getQueueItem(original.queueItemId).state === "failed");
+    const retry = () => applyQueueAction(store, host, sessionId, "sender", "", { case: "retry", value: true }, () => {});
+    const receipt = await retry();
+    if (receipt.case !== "retryQueueItemId") throw new Error("Missing retry admission");
+    const result = () => store.getQueueItem(receipt.value);
+    expect(store.getRun(result().runId).descriptor).toMatchObject({ source: "system", parentRunId: original.runId });
+    await eventually(() => result().state === "completed");
+    await expect(retry()).rejects.toMatchObject({ code: "RETRY_NOT_STARTED" });
+    expect(sent).toEqual(["try once", "try once"]);
+    const request = (check: () => void) => applyQueueAction(store, host, sessionId, "sender", "", { case: "compact", value: "" }, check);
+    let active = true;
+    const revoked = request(() => { if (!active) throw new Error("retired"); });
+    active = false;
+    await expect(revoked).rejects.toThrow("retired");
+    expect(compact).not.toHaveBeenCalled();
+    await expect(request(() => {})).resolves.toEqual({ case: "compacted", value: false });
+    expect(compact).toHaveBeenCalledTimes(1);
   });
 
   it("durably dismisses a timed Pi extension interaction when its native deadline expires", async () => {

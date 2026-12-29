@@ -922,6 +922,7 @@ CREATE INDEX session_task_tags_by_tag
 CREATE TABLE queue_controls (
         session_id TEXT PRIMARY KEY REFERENCES product_sessions(id) ON DELETE CASCADE,
         paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
+        execution_paused INTEGER NOT NULL DEFAULT 0 CHECK (execution_paused IN (0, 1) AND (execution_paused = 0 OR paused = 1)),
         resume_on_user_input INTEGER NOT NULL DEFAULT 0 CHECK (resume_on_user_input IN (0, 1) AND (resume_on_user_input = 0 OR paused = 1)),
         pause_reason TEXT,
         paused_at INTEGER,

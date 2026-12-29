@@ -19,7 +19,7 @@ import { validHandoffReceipt } from "./session-helper-worktree.js";
 import { validProjectAction, validProjectResult } from "./task-control-projects.js";
 import { validProjectPage, validProjectQuery } from "./session-helper-projects.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
-import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
+import { validQueueBlock, validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 import { validQueuePage, validQueueQuery } from "./task-control-queue.js";
 
 const required = ["task_control"] as const;
@@ -84,6 +84,8 @@ const errors = {
   TASK_BUSY: "The remote task still has active or queued work.",
   MESSAGE_HELD: "Release this message in the task queue before steering it.",
   MESSAGE_CONSUMING: "The original queued message is already being delivered.",
+  QUEUED_MESSAGE_NOT_FOUND: "The original task queue item could not be found.",
+  COMPACT_FAILED: "The task computer could not compact this task.",
   RETRY_NOT_STARTED: "The task computer could not safely retry the original input.",
   UNSUPPORTED_CAPABILITY: "The task computer does not support the requested operation.",
   CHECKPOINT_UNAVAILABLE: "The task computer could not confirm a complete workspace checkpoint.",
@@ -113,6 +115,8 @@ function failure(code: Failure) {
     case Failure.TASK_BUSY: return new TaskControlError("TASK_BUSY");
     case Failure.MESSAGE_HELD: return new TaskControlError("MESSAGE_HELD");
     case Failure.MESSAGE_CONSUMING: return new TaskControlError("MESSAGE_CONSUMING");
+    case Failure.QUEUED_MESSAGE_NOT_FOUND: return new TaskControlError("QUEUED_MESSAGE_NOT_FOUND");
+    case Failure.COMPACT_FAILED: return new TaskControlError("COMPACT_FAILED");
     case Failure.RETRY_NOT_STARTED: return new TaskControlError("RETRY_NOT_STARTED");
     case Failure.UNSUPPORTED_CAPABILITY: return new TaskControlError("UNSUPPORTED_CAPABILITY");
     case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
@@ -181,7 +185,12 @@ function validQueueResult({ action }: TaskControlPeerQueueAction, { applied, $un
     case "steer": return applied.case === "steer" && [TaskControlPeerQueueSteer.STEERED, TaskControlPeerQueueSteer.NO_ACTIVE_TURN,
       TaskControlPeerQueueSteer.STEER_UNSUPPORTED, TaskControlPeerQueueSteer.INPUT_BOUNDARY_BUSY, TaskControlPeerQueueSteer.STEER_UNCERTAIN].includes(applied.value);
     case "move": return applied.case === "position" && applied.value <= action.value;
-    case "setPaused": return applied.case === "paused" && applied.value === action.value;
+    case "setPaused": {
+      if (applied.case !== "execution" || applied.value.$unknown?.length) return false;
+      const { executionPaused, queuePaused, queueBlock } = applied.value;
+      return action.value ? executionPaused && queuePaused && !queueBlock
+        : (!queueBlock || validQueueBlock(queueBlock)) && (queuePaused ? queueBlock?.code === "DISPATCH_UNKNOWN" : !executionPaused);
+    }
     case "retry": return applied.case === "retryQueueItemId" && localTask(applied.value);
     case "stopTurn": return applied.case === "stoppedGeneration" && applied.value <= BigInt(Number.MAX_SAFE_INTEGER);
     case "compact": return applied.case === "compacted";

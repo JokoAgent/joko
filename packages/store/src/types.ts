@@ -1445,6 +1445,8 @@ export interface DesktopHostAuthorizationRecord {
 export interface QueueControlRecord {
   readonly sessionId: SessionId;
   readonly paused: boolean;
+  /** A task execution pause also suspends pending native interaction callbacks. */
+  readonly executionPaused: boolean;
   /** Only an explicit user admission may release a restart-owned pause. */
   readonly resumeOnUserInput: boolean;
   readonly pauseReason?: string;
