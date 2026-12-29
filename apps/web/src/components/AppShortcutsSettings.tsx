@@ -98,9 +98,8 @@ export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
 }
 
 /**
- * Application shortcut editor. Only executable, visible
- * actions for the current platform are listed; persisted overrides remain
- * local UI preferences.
+ * Shortcut bindings are limited to executable actions. The Wayland capture
+ * notice has no binding, registration, or editing controls.
  */
 export function AppShortcutsSettings({ controller, overrides, t, platform = currentAppShortcutPlatform() }: {
   readonly controller: AppController;
@@ -320,6 +319,12 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   };
 
   const filteredDefinitions = definitions.filter(matchesDefinitionFilter);
+  const showWaylandCaptureNotice = platform === "linux" && waylandVoice !== undefined && !capture && filterMode === "all"
+    && matchesAppShortcutSearch({
+      label: t("settings.shortcuts.items.capture-region.label"),
+      description: [t("settings.shortcuts.waylandCapture"), t("settings.shortcuts.unsupported"), "capture-region"].join(" "),
+      combos: [], platform, query: searchQuery
+    });
   const filteredPartners = partners.filter((partner) => {
     const id = partnerShortcutId(partner.id);
     const customized = Object.prototype.hasOwnProperty.call(overrides, id);
@@ -523,6 +528,16 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
             </div>
           );
         })}
+        {showWaylandCaptureNotice && (
+          <div className="shortcut-settings__row" id="settings-shortcut-capture-region" data-shortcut-id="capture-region"
+            role="group" aria-disabled="true" aria-label={t("settings.shortcuts.items.capture-region.label")}>
+            <div className="shortcut-settings__copy">
+              <strong>{t("settings.shortcuts.items.capture-region.label")}</strong>
+              <span>{t("settings.shortcuts.waylandCapture")}</span>
+            </div>
+            <span className="shortcut-settings__binding">{t("settings.shortcuts.unsupported")}</span>
+          </div>
+        )}
         {showQuickSwitchRow && (
           <div className="shortcut-settings__range" data-shortcut-quick-switch-range>
             <button
@@ -639,7 +654,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
             </div>
           );
         })}
-        {filteredDefinitions.length === 0 && !showQuickSwitchRow && filteredPartners.length === 0 && (
+        {filteredDefinitions.length === 0 && !showWaylandCaptureNotice && !showQuickSwitchRow && filteredPartners.length === 0 && (
           <div className="shortcut-settings__empty" role="status">
             <span>{t("settings.shortcuts.emptyFilter")}</span>
             {isFiltering && (

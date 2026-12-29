@@ -48,8 +48,20 @@ it("shows only the live portal receipt, opens settings on a click and preserves 
     expect(configure).toHaveBeenCalledTimes(1);
     expect(holder.textContent).toContain("cancelled");
     await act(async () => notify({ state: "bound", hyprland: false, trigger: "Super+V" }));
-    expect(holder.querySelector("kbd")?.textContent).toBe("Super+V");
+    expect(holder.querySelector("kbd")?.textContent).toBe("Meta + V");
     expect(holder.textContent).not.toContain("joko:voice-input");
+    for (const [trigger, shown] of [
+      ["Press <Shift><Primary>space", "Ctrl + Shift + Space"],
+      ["mod4+Mod1+control+KP_Enter", "Ctrl + Alt + Meta + Enter"],
+      ["<ctrl><Primary>bracketleft", "Ctrl + ["],
+      ["shift+prior", "Shift + PageUp"],
+      ["F24", "F24"], ["press left", "←"], ["mod4++", "mod4++"],
+      ["Raw binding", "Raw binding"], ["<Other>space", "<Other>space"]
+    ] as const) {
+      await act(async () => notify({ state: "bound", hyprland: false, trigger }));
+      expect(holder.querySelector("kbd")?.textContent).toBe(shown);
+    }
+    expect(configure).toHaveBeenCalledTimes(1);
     await act(async () => notify({ state: "identity", hyprland: false }));
     expect(holder.querySelector("kbd")).toBeNull();
     expect(holder.textContent).toContain("installed desktop entry");

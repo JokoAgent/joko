@@ -360,6 +360,60 @@ describe("application shortcut settings", () => {
     expect(container.querySelector("[data-shortcut-quick-switch-range]")).toBeNull();
   });
 
+  it("only explains unavailable region capture on Wayland, including shortcut search but no binding filters", async () => {
+    const rootElement = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(rootElement);
+    roots.push(root);
+    const configure = vi.fn(async () => true);
+    const setAppShortcutOverride = vi.fn();
+    const controller = { setAppShortcutOverride } as unknown as AppController;
+    const render = async (session: "wayland" | "x11" | "browser", lang: "en" | "zh-CN" = "en") => {
+      vi.stubGlobal("jokoDesktop", session === "browser" ? undefined : {
+        platform: "linux", applicationMenu: { configure: vi.fn(async () => undefined) },
+        ...(session === "x11" && { regionCapture: { configure } }),
+        globalVoice: { wayland: {
+          read: async () => session === "wayland" ? { state: "disabled", hyprland: false } : undefined,
+          subscribe: () => () => {}
+        } }
+      });
+      await act(async () => root.render(<AppShortcutsSettings key={session} controller={controller} platform="linux" overrides={{}}
+        t={(name, params) => translate(lang, name, params)} />));
+    };
+    const row = () => rootElement.querySelector('[data-shortcut-id="capture-region"]');
+    try {
+      await render("wayland");
+      expect(row()?.getAttribute("aria-disabled")).toBe("true");
+      expect(row()?.textContent).toContain("X11");
+      expect(row()?.querySelector("button, kbd, input")).toBeNull();
+      const search = required(rootElement.querySelector<HTMLInputElement>("input[type=search]"));
+      for (const query of ["Wayland capture", "Xorg", "Not supported", "capture-region"]) {
+        await setSearchValue(search, query);
+        expect(row()).not.toBeNull();
+        expect(rootElement.querySelector(".shortcut-settings__empty")).toBeNull();
+      }
+      await setSearchValue(search, "other action");
+      expect(row()).toBeNull();
+      await setSearchValue(search, "");
+      for (const label of ["Customized", "Unset", "All"]) {
+        const option = required([...rootElement.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+          .find(button => button.textContent === label));
+        await act(async () => option.click());
+        expect(row() !== null).toBe(label === "All");
+      }
+      await render("wayland", "zh-CN");
+      expect(row()?.textContent).toContain("区域截图");
+      expect(row()?.textContent).toContain("Wayland");
+      expect(configure).not.toHaveBeenCalled();
+      expect(setAppShortcutOverride).not.toHaveBeenCalled();
+      await render("x11");
+      expect(row()?.hasAttribute("aria-disabled")).toBe(false);
+      expect(row()?.textContent).toContain("Capture now");
+      expect(configure).toHaveBeenCalledOnce();
+      await render("browser");
+      expect(row()).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("reports capture-region system registration failures and lists active Partner direct-open shortcuts", async () => {
     const configureCapture = vi.fn(async () => false);
     vi.stubGlobal("jokoDesktop", {
