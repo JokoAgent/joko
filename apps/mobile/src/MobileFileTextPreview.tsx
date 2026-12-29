@@ -258,6 +258,9 @@ function FileDiagramReader({ preview, colors, locale, client, owner, mermaid, th
   const instanceId = (mermaid ? "file-diagram:" : "file-drawio:") + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
   const current = () => lifecycle.ownsRenderer(token)
     && (!preview.workspaceEntry || client?.filesMarkdownResourceOwnerKey(preview) === owner);
+  const fail = () => {
+    if (current() && lifecycle.finishRenderer(token)) setFailed(true);
+  };
   const { pages } = preview;
   const transfer = useMemo(() => pages && mobileDiagramTransfer(instanceId,
     mermaid ? richRuntime.mermaidScript : drawioRuntime.script, pages), [instanceId, mermaid, pages]);
@@ -294,16 +297,16 @@ function FileDiagramReader({ preview, colors, locale, client, owner, mermaid, th
           try {
             if (!viewer.current) throw new Error("The diagram was closed.");
             viewer.current.injectJavaScript(part);
-          } catch { setFailed(true); }
+          } catch { fail(); }
           return;
         }
       }
       const status = mermaid ? parseMobileMarkdownRichStatus(raw, instanceId) : parseMobileDrawioStatus(raw, instanceId);
       if (status?.state === "ready" && (!transfer || transfer.complete)) lifecycle.onRendererReady(token);
-      else if (status?.state === "error") setFailed(true);
+      else if (status?.state === "error") fail();
     }}
-    onError={() => { if (current()) setFailed(true); }}
-    onHttpError={() => { if (current()) setFailed(true); }}
+    onError={fail}
+    onHttpError={fail}
     onContentProcessDidTerminate={() => { lifecycle.onRendererProcessLost(token); }}
     onRenderProcessGone={() => { lifecycle.onRendererProcessLost(token); }} />;
 }

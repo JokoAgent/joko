@@ -185,6 +185,57 @@ describe("native file reading", () => {
     }
   );
 
+  it.each([
+    ["ios", "plan.mmd", "flowchart LR\nA-->B", "onContentProcessDidTerminate"],
+    ["android", "plan.drawio", "<mxfile><diagram>Plan</diagram></mxfile>", "onRenderProcessGone"]
+  ] as const)("retires failed %s diagram callbacks and recovers only the original %s", async (platform, fileName, text, lost) => {
+    native.platform = platform;
+    const container = document.createElement("div"); const root = createRoot(container);
+    const { props, revoke } = diagram(fileName, text);
+    const status = (view: NonNullable<typeof native.web>, state: "error" | "ready") => {
+      const instanceId = view.source.html.match(/instanceId="([^"]+)"/)?.[1];
+      expect(instanceId).toBeTruthy();
+      view.onMessage!({ nativeEvent: { data: JSON.stringify({ type: fileName === "plan.mmd" ? "joko-rich-markdown/status" : "joko-drawio/status",
+        instanceId, state, height: 48 }) } });
+    };
+    const retry = async () => {
+      expect(container.querySelector("[data-document]")).toBeNull();
+      const button = container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!;
+      await act(async () => button.click());
+      expect(container.querySelector("[data-document]")).not.toBeNull();
+      return native.web!;
+    };
+    const canLoad = (view: NonNullable<typeof native.web>) => view.onShouldStartLoadWithRequest({ url: "about:blank" });
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, props)));
+      const first = native.web!;
+      await act(async () => first[lost]!());
+      const replacement = native.web!;
+      expect(replacement.source.html).not.toBe(first.source.html);
+      expect(canLoad(first)).toBe(false);
+      expect(canLoad(replacement)).toBe(true);
+      await act(async () => { status(first, "ready"); first[lost]!(); });
+      expect(native.web!.source).toBe(replacement.source);
+      await act(async () => replacement[lost]!());
+      const retried = await retry();
+      expect(canLoad(replacement)).toBe(false);
+      await act(async () => status(retried, "error"));
+      expect(canLoad(retried)).toBe(false);
+      const next = await retry();
+      await act(async () => next.onHttpError!());
+      expect(canLoad(next)).toBe(false);
+      const final = await retry();
+      await act(async () => { status(next, "error"); next[lost]!(); status(final, "ready"); });
+      expect(canLoad(final)).toBe(true);
+      await act(async () => revoke());
+      await act(async () => { final[lost]!(); status(final, "ready"); });
+      expect(canLoad(final)).toBe(false);
+      expect(container.querySelector("[data-document],button")).toBeNull();
+      expect(container.textContent).toBe("Preview unavailable");
+      expect(native.inject).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("requires a fresh preview after workspace replacement and keeps independent draw.io attachments usable", async () => {
     const container = document.createElement("div"); const root = createRoot(container);
     const { props, revoke } = diagram("plan.drawio", "<mxfile><diagram/></mxfile>");
