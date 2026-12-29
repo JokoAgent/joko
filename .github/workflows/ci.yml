@@ -245,6 +245,60 @@ jobs:
           path: ${{ runner.temp }}/installation-receipts.log
           if-no-files-found: error
           retention-days: 3
+      - name: Verify Skill proposals through restart
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/skill-learning.e2e.test.ts -t 'keeps Skill learning list'
+      - name: Verify concurrent Skill market publication receipts
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/skill-publication-manager.test.ts -t 'during market cleanup'
+      - name: Verify document publication after a workspace or external grant changes
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts src/task-attachment.test.ts -t 'preserves Markdown task state|builds editable Word structure|publishes only to the exact approved directory|preserves the workspace document|bounds document readback|exact parser retires|on-demand'
+      - name: Verify browser reads, proxy ownership and bundled recipe dispatch
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts src/mac-browser-handoff.test.ts src/provider-target-mode.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts src/browser-advisory-loginwall.test.ts src/browser-automation-node.test.ts src/browser-render.test.ts src/hosted-agent-claude-web-fetch.test.ts src/personal-development-upstream.test.ts
+      - name: Verify idle event heartbeat and original cursor replay
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: |
+          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/event-stream.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/shared-owner-events.test.ts src/gateway.event-connection.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'keeps an authenticated event stream alive'
+      - name: Cancel only the original pending checkout and retain unsent mobile input
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts src/provisional-worktree.test.ts src/project-extension-query.test.ts -t 'on-demand|archive restore references|cancels only the original pending project creation|requires a durable plan before remote checkout|sparse profile'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NewSessionPage.native-recovery.test.tsx src/gateway.worktree.test.ts src/local-state.test.ts src/local-state-preferences.test.ts src/offline-task-creation.test.ts src/components/PortableSessionDialogs.test.tsx -t 'on-demand|sparse profile'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePendingNewTaskConversation.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileNewTaskWorktree.test.tsx src/new-task-draft-store.test.ts src/mobile-client.test.ts src/network.test.ts -t 'sparse profile'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'dispatched creation|closes the stop gate before pending persistence'
+      - name: Return an independent task summary to its original Partner messaging conversation
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-messaging.test.ts -t 'returns the parent summary|routes a safe native overflow recovery'
+      - name: Recover terminal messaging progress from original delivery receipts
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: |
+          pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts src/discord/transport.test.ts
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/messaging-store.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/feishu-session-notifications.test.ts
+      - name: Drain accepted DingTalk, Feishu and WeCom callbacks before terminal disconnects
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/dingtalk/api.test.ts src/dingtalk/stream.test.ts src/dingtalk/normalize.test.ts src/dingtalk/transport.test.ts src/dingtalk/text.test.ts src/feishu/api.test.ts src/feishu/stream.test.ts src/feishu/transport.test.ts src/normalization-limits.test.ts src/slack/socket.test.ts src/slack/transport.test.ts src/telegram/normalize.test.ts src/wechat/media.test.ts src/wechat/transport.test.ts src/wecom/transport.test.ts
+      - name: Check native output limits, empty replies and owner continuations
+        if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/core exec vitest run --reporter=verbose src/provider-refusal.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'marks complete Pi receipts|settles the final Pi output limit|settles the final Pi provider refusal|classifies the empty final reply|managed MCP complete-output envelope|recording online and after history replay'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-history.test.ts -t 'immediate omission'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'reconciles protocol-valid native history after service recovery'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply|fills a native child notification|joins a managed child request|accounts fresh root and native child frames|projects native task lifecycle|publishes buffered native child messages'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/native-query-usage.test.ts src/projection.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/shared-model-limit.e2e.test.ts
   portable-collaboration:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native workspaces, task inputs and collaboration
@@ -1415,21 +1469,6 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopRemoteDesktopSettings.test.tsx
           pnpm --filter @joko/personal-development exec vitest run --reporter=verbose src/owner.test.ts -t 'source tag for each merge channel'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-helper-tool-provider.test.ts -t 'keeps private partner traffic'
-      - name: Verify Skill proposals through restart
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/skill-learning.e2e.test.ts -t 'keeps Skill learning list'
-      - name: Verify concurrent Skill market publication receipts
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/skill-publication-manager.test.ts -t 'during market cleanup'
-      - name: Verify document publication after a workspace or external grant changes
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts src/task-attachment.test.ts -t 'preserves Markdown task state|builds editable Word structure|publishes only to the exact approved directory|preserves the workspace document|bounds document readback|exact parser retires|on-demand'
-      - name: Verify browser reads, proxy ownership and bundled recipe dispatch
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        shell: bash
-        run: |
-          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts src/mac-browser-handoff.test.ts src/provider-target-mode.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts src/browser-advisory-loginwall.test.ts src/browser-automation-node.test.ts src/browser-render.test.ts src/hosted-agent-claude-web-fetch.test.ts src/personal-development-upstream.test.ts
       - name: Check spreadsheet bounds, presentation packages, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -1451,45 +1490,6 @@ jobs:
         run: |
           pnpm --filter @joko/desktop exec tsc -p tsconfig.json
           node apps/desktop/scripts/smoke-local-asr.mjs
-      - name: Verify idle event heartbeat and original cursor replay
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: |
-          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/event-stream.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/shared-owner-events.test.ts src/gateway.event-connection.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'keeps an authenticated event stream alive'
-      - name: Cancel only the original pending checkout and retain unsent mobile input
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts src/provisional-worktree.test.ts src/project-extension-query.test.ts -t 'on-demand|archive restore references|cancels only the original pending project creation|requires a durable plan before remote checkout|sparse profile'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NewSessionPage.native-recovery.test.tsx src/gateway.worktree.test.ts src/local-state.test.ts src/local-state-preferences.test.ts src/offline-task-creation.test.ts src/components/PortableSessionDialogs.test.tsx -t 'on-demand|sparse profile'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePendingNewTaskConversation.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileNewTaskWorktree.test.tsx src/new-task-draft-store.test.ts src/mobile-client.test.ts src/network.test.ts -t 'sparse profile'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'dispatched creation|closes the stop gate before pending persistence'
-      - name: Return an independent task summary to its original Partner messaging conversation
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-messaging.test.ts -t 'returns the parent summary|routes a safe native overflow recovery'
-      - name: Recover terminal messaging progress from original delivery receipts
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: |
-          pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/telegram/transport.test.ts src/discord/transport.test.ts
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/messaging-store.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/feishu-session-notifications.test.ts
-      - name: Drain accepted DingTalk, Feishu and WeCom callbacks before terminal disconnects
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/dingtalk/api.test.ts src/dingtalk/stream.test.ts src/dingtalk/normalize.test.ts src/dingtalk/transport.test.ts src/dingtalk/text.test.ts src/feishu/api.test.ts src/feishu/stream.test.ts src/feishu/transport.test.ts src/normalization-limits.test.ts src/slack/socket.test.ts src/slack/transport.test.ts src/telegram/normalize.test.ts src/wechat/media.test.ts src/wechat/transport.test.ts src/wecom/transport.test.ts
-      - name: Check native output limits, empty replies and owner continuations
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        shell: bash
-        run: |
-          pnpm --filter @joko/core exec vitest run --reporter=verbose src/provider-refusal.test.ts
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'marks complete Pi receipts|settles the final Pi output limit|settles the final Pi provider refusal|classifies the empty final reply|managed MCP complete-output envelope|recording online and after history replay'
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-history.test.ts -t 'immediate omission'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'reconciles protocol-valid native history after service recovery'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply|fills a native child notification|joins a managed child request|accounts fresh root and native child frames|projects native task lifecycle|publishes buffered native child messages'
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/native-query-usage.test.ts src/projection.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/shared-model-limit.e2e.test.ts
       - name: Check account-bound reference prices in the catalog and native model bindings
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
