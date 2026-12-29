@@ -1116,7 +1116,7 @@ type HelperHost = Pick<
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
 > & Partial<Pick<SessionHost, "validateTarget" | "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
-  | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
+  | "isOwnerInboxToolTask" | "isOwnerModelLead" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "captureToolWorkspace" | "ownsLocalTaskRuntime"
   | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerTaskMessage" | "steerQueuedTaskMessage"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
@@ -2476,9 +2476,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
-  #canSelectModels(caller: SessionDescriptor, context: BridgeToolCallContext): boolean {
+  #canSelectModels(caller: SessionDescriptor, context: BridgeToolCallContext, readForLead = false): boolean {
     return !!context.localProductScope && !!context.assertCurrent && !!this.#localModels
-      && this.#host()?.isOwnerInboxToolTask?.(this.#store.getSession(caller.id)) === true
+      && (this.#host()?.isOwnerInboxToolTask?.(this.#store.getSession(caller.id)) === true
+        || readForLead && this.#host()?.isOwnerModelLead?.(this.#store.getSession(caller.id)) === true)
       && !this.#taskHistory.partnerLink?.(caller.id) && !this.#isPartnerCanonicalTask(caller.id)
       && !this.#store.hasAdmittedTaskGuestInput(caller.id) && this.#canSendTaskMessage(caller, undefined);
   }
@@ -2545,7 +2546,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     const host = this.#requireHost();
     const deny = () => new SessionHelperError("PERMISSION_DENIED", "The model catalog needs the original local owner input.");
-    if (!this.#canSelectModels(caller, context) || !host.captureOwnerInputConnection || !context.inputQueueItem) throw deny();
+    const readForLead = !location || location.device === "local";
+    if (!this.#canSelectModels(caller, context, readForLead) || !host.captureOwnerInputConnection || !context.inputQueueItem) throw deny();
     const capture = () => {
       try { return host.captureOwnerInputConnection!(caller.id, context.inputQueueItem!); }
       catch { throw deny(); }
@@ -2555,7 +2557,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       signal?.throwIfAborted();
       context.assertCurrent!();
       try { owner.assertCurrent(); } catch { throw deny(); }
-      if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context)) throw deny();
+      if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context, readForLead)) throw deny();
     };
     check();
     const compact = !!query || !!overview || input["scenario"] !== undefined || input["days"] !== undefined || offset !== undefined;
@@ -2637,7 +2639,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "fork_session" || tool.name === "rewind_session") return localOwner && !caller.planMode && !!context.inputQueueItem
           && !!this.#host()?.captureOwnerInputConnection && (tool.name === "fork_session" ? !!this.#host()?.deriveSession
             : !!this.#historyRewind && !!this.#host()?.messageRewindBoundary);
-        if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
+        if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context, true);
         if (tool.name === "list_projects") return localOwner && !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "rename_project" || tool.name === "remove_project" || tool.name === "create_project"
           || tool.name === "get_project_info" || tool.name === "get_project_icon" || tool.name === "update_project_info") {

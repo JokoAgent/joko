@@ -279,6 +279,7 @@ import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
 import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import { WorkerRuntimeModels } from "./worker-runtime-models.js";
 import type { HelperDeletionExecutor } from "./session-helper-deletion.js";
 import type { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
@@ -1603,6 +1604,9 @@ export async function createOrchestratorApplication(
     store, providers, localModelCatalogSettings,
     ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
   }, sessionHostForHelperTools, providerGroups?.taskModels);
+  const helperPairedModels = (controller: string, device: string) => sessionHostForHelperTools && hostedAgentSources && pairedHelperModels({
+    store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
+  }, sessionHostForHelperTools, { hosted: hostedAgentSources, peers: devicePeers }, controller, device);
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     providerAccess: () => providerGroups && providerSharing && new SessionHelperProviderAccess({
@@ -1739,9 +1743,7 @@ export async function createOrchestratorApplication(
     peerDialogues: managedDialogues,
     localModels: helperLocalModels,
     pairedLocations: controller => hostedAgentSources ? pairedHelperLocations({ hosted: hostedAgentSources, peers: devicePeers }, controller) : new Map(),
-    pairedModels: (controller, device) => sessionHostForHelperTools && hostedAgentSources && pairedHelperModels({
-      store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
-    }, sessionHostForHelperTools, { hosted: hostedAgentSources, peers: devicePeers }, controller, device),
+    pairedModels: helperPairedModels,
     modelFacts: {
       defaultModel: () => appDefaultModels?.current(),
       peekUsage: (backendId, providerId) => providers.list(backendId).some(provider =>
@@ -2728,6 +2730,8 @@ export async function createOrchestratorApplication(
     } });
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
     subscriptionCapacity,
+    workerRuntimeModels: new WorkerRuntimeModels(store, () => ({ hosted: hostedAgentSources, peers: devicePeers }),
+      (controller, device) => device === "local" ? helperLocalModels() : helperPairedModels(controller, device)),
     sshProjectDirectories: new SshProjectDirectories(store, remoteHosts, remoteExecution),
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),

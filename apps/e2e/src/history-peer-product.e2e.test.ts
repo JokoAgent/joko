@@ -369,7 +369,8 @@ async function withPairedHistory(local: RealPiSystemFixture, remote: RealPiSyste
     const original = local.application.store.getConnection(here.connectionId);
     await waitFor(async () => peers.listForCapabilities(original, ["task_control", "history_read"]).some(row => row.targetDeviceId === peer.deviceId)
       && peers.captureLocalDesktopController()?.connection.id === here.connectionId, Boolean, "the owner history and control grants", 30_000);
-    await run(here, there, peer);
+    try { await run(here, there, peer); }
+    finally { await local.application.hostedAgentSources?.releaseTransportSessions(); }
   } finally {
     vi.restoreAllMocks();
     routes.abort();
@@ -902,6 +903,59 @@ async function providerToolCaller(taskSharing: boolean) {
     } });
   return { local, calls, replies };
 }
+
+it("keeps a local Worker on its project when its Pi Lead changes only the authorized model computer", { timeout: 150_000 }, async () => {
+  const { local, replies, calls } = await providerToolCaller(false);
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: () => ({ kind: "text", text: "On the chosen computer." }) });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      await authorizeProviderTools(local, owner, writer, peer);
+      const { collaboration } = owner.clients, { store } = local.application;
+      const lead = await createTask(owner, "Review Lead");
+      const goal = (await collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId: lead,
+        expectedSessionGeneration: 1n, title: "Runtime", objective: "Verify the original Worker." })).tree!.goal!;
+      const worker = (await collaboration.createCollaborationWorker({ operationId: randomUUID(), goalId: goal.goalId,
+        callerLeadSessionId: lead, expectedGoalRevision: goal.revision, label: "Reviewer", role: "review", assignment: "",
+        targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        effort: "off", fastMode: false, permissionMode: PermissionMode.AUTO, planMode: false })).worker!;
+      const id = worker.sessionId!, before = store.getSession(id).descriptor;
+      const change = (provider_device_id: string): RealPiProviderReply => ({ kind: "tool", name: "mcp__joko_collaboration__call_tool",
+        callId: randomUUID(), arguments: { name: "set_worker_runtime", args: { worker_id: worker.workerId, provider_device_id } } });
+      calls.push(tool("list_available_models", { provider_device_id: peer.deviceId, query: REAL_PI_MODEL_ID }), change(peer.deviceId));
+      await runHistoryPrompt(owner, lead, "Use the same model for my Reviewer on the task computer.");
+      const route = local.application.hostedAgentSources!.groupCatalog().find(row => row.source.targetDeviceId === peer.deviceId
+        && row.catalog.nativeAdapterKind === "pi" && row.available)!;
+      const model = { provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID };
+      expect(replies[0], JSON.stringify(replies[0])).toMatchObject({ ok: true, data: { choices: expect.arrayContaining([
+        expect.objectContaining({ select: { ...model, agent_kind: route.backendId, provider_device_id: peer.deviceId } })
+      ]) } });
+      expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ worker_id: worker.workerId, session_id: id,
+        status: "deferred", effective_boundary: "next_send", effective: { ...model, provider_device_id: "local" },
+        pending: { profile: { ...model, backend_id: route.backendId, provider_device_id: peer.deviceId } } });
+      expect(store.getSession(id).descriptor).toEqual(before);
+      expect(target.providerRequests).toHaveLength(0);
+      const message = "Inspect the same assignment on the selected model.";
+      await collaboration.sendCollaborationWorkerMessage({ operationId: randomUUID(), goalId: goal.goalId,
+        workerId: worker.workerId, callerLeadSessionId: lead, expectedWorkerRevision: worker.revision,
+        expectedSessionGeneration: worker.sessionGeneration!, message });
+      const item = await waitFor(async () => store.listQueueItems({ sessionId: id }).find(row => row.body.text === message),
+        value => !!value && ["completed", "failed", "dispatch_unknown"].includes(value.state), "the original remote model delivery", 45_000);
+      expect(item?.state, JSON.stringify(store.getRun(item!.runId).descriptor.error)).toBe("completed");
+      expect(store.getSession(id).descriptor).toMatchObject({ backendId: route.backendId, targetId: before.targetId, modelId: before.modelId,
+        permissionMode: before.permissionMode, binding: { generation: before.binding.generation + 1 } });
+      expect(target.providerRequests.filter(request => JSON.stringify(request.body).includes(message))).toHaveLength(1);
+      expect(target.application.store.findSession(id)).toBeUndefined();
+      expect(store.getSession(lead).descriptor.backendId).toBe("pi");
+      calls.push(change("local"));
+      await runHistoryPrompt(owner, lead, "Restore my Reviewer's original model computer.");
+      expect(replies[2], JSON.stringify(replies[2])).toMatchObject({ worker_id: worker.workerId, session_id: id, status: "deferred",
+        effective_boundary: "next_send", effective: { provider_device_id: peer.deviceId },
+        pending: { profile: { ...model, backend_id: "pi", provider_device_id: "local" } } });
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
 
 it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
   const { local, replies, calls } = await providerToolCaller(false);

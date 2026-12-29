@@ -151,12 +151,13 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
   ),
   nestedTool(
     "set_worker_runtime",
-    "Change an existing local worker's Backend, Provider, model, model group, effort, or Fast selection in place. Engine switches take effect at the next send_to_worker; mid-turn model/axis updates defer until the active turn completes.",
+    "Change an existing local Worker's built-in engine, model, model group, effort or Fast setting. Use provider_device_id from list_available_models alone to keep its model on another authorized source, or local to return. A Backend requires a model. Do not mix model_group with a direct route. Engine and computer switches take effect at the next send_to_worker. Other mid-turn changes wait for the turn to finish.",
     "lead",
     false,
     objectSchema({
       worker_id: ID_SCHEMA,
       backend_id: ID_SCHEMA,
+      provider_device_id: { type: "string", minLength: 1, maxLength: 128 },
       provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
       model: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 96 },
@@ -341,7 +342,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     objectSchema({ role: { type: "string", enum: ["lead", "worker", "any"] } }),
     false
   ),
-  tool(
+  { ...tool(
     CALL_TOOL,
     "Call one Joko collaboration Goal tool returned by list_tools.",
     objectSchema({
@@ -349,7 +350,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
       args: { type: "object", additionalProperties: true }
     }, ["name", "args"]),
     true
-  )
+  ), nativeRootActions: ["set_worker_runtime"] }
 ]);
 
 type Caller =
@@ -365,13 +366,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   readonly tools = BRIDGE_TOOLS;
   readonly #store: OperationalStore;
   readonly #manager: CollaborationGoalManager;
-  readonly #ownerInput?: Pick<SessionHost, "captureOwnerInputConnection">;
+  readonly #ownerInput?: Pick<SessionHost, "captureOwnerInputConnection" | "isOwnerModelLead">;
   readonly #paired?: PairedWorkerExecution;
   readonly #leadDevices?: PairedWorkerLeadTools;
   readonly #captureImages?: ReturnType<typeof createCollaborationImageHandoff>;
 
   constructor(options: { readonly store: OperationalStore; readonly manager: CollaborationGoalManager; readonly paired?: PairedWorkerExecution;
-    readonly ownerInput?: Pick<SessionHost, "captureOwnerInputConnection">;
+    readonly ownerInput?: Pick<SessionHost, "captureOwnerInputConnection" | "isOwnerModelLead">;
     readonly leadDevices?: PairedWorkerLeadTools; readonly captureImages?: ReturnType<typeof createCollaborationImageHandoff> }) {
     this.#store = options.store;
     this.#ownerInput = options.ownerInput;
@@ -640,9 +641,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       return publicWorkerResult(result);
     }
     if (name === "set_worker_runtime") {
-      assertKeys(input, ["worker_id", "backend_id", "provider_id", "model", "model_group", "effort", "fast", "expected_generation"]);
+      assertKeys(input, ["worker_id", "backend_id", "provider_device_id", "provider_id", "model", "model_group", "effort", "fast", "expected_generation"]);
       const workerRef = requiredId(input, "worker_id");
       const backendId = optionalId(input["backend_id"], "backend_id");
+      const providerDeviceId = optionalText(input["provider_device_id"], "provider_device_id", 128)?.trim();
+      if (providerDeviceId !== undefined && !/^[A-Za-z0-9_.:-]+$/u.test(providerDeviceId)) {
+        throw new CollaborationToolError("INVALID_ARGS", "Choose a listed provider_device_id.");
+      }
       const providerValue = input["provider_id"];
       const providerId = providerValue === null
         ? null
@@ -661,9 +666,27 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         goalId: lead.goalId,
         workerRef,
         callerLeadSessionId: lead.session.id,
+        captureController: () => {
+          assertCaller();
+          if (!this.#ownerInput || !context.localProductScope || !context.inputQueueItem || !context.assertCurrent || !context.assertNativeRoot) {
+            throw new AuthorizationError("Selecting a model computer requires the local Lead owner's input.");
+          }
+          context.assertNativeRoot();
+          const owner = this.#ownerInput.captureOwnerInputConnection(lead.session.id, context.inputQueueItem);
+          return { deviceId: owner.connection.deviceId, assertCurrent: () => {
+            context.assertNativeRoot!();
+            owner.assertCurrent();
+            const current = this.#store.getSession(lead.session.id);
+            if (owner.planMode || current.descriptor.planMode || current.descriptor.permissionMode !== lead.session.permissionMode
+              || !this.#ownerInput!.isOwnerModelLead(current)) {
+              throw new AuthorizationError("The original Lead no longer owns this model selection.");
+            }
+          } };
+        },
         ...(expectedGeneration === undefined ? {} : { expectedGeneration }),
         patch: {
           ...(backendId === undefined ? {} : { backendId }),
+          ...(providerDeviceId === undefined ? {} : { providerDeviceId }),
           ...(providerId === undefined ? {} : { providerId }),
           ...(modelId === undefined ? {} : { modelId }),
           ...(modelGroup === undefined ? {} : { modelGroup }),
@@ -677,6 +700,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       const effectiveBoundary = result.effectiveBoundary ?? (result.status === "deferred" ? "next_turn" : "immediate");
       const formatProfile = (profile: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly effort?: string; readonly fastMode: boolean | "ultrafast" }) => ({
         backend_id: profile.backendId,
+        provider_device_id: this.#manager.workerModelDevice(profile.backendId),
         provider_id: profile.providerId,
         model: profile.modelId,
         effort: profile.effort ?? null,

@@ -79,6 +79,8 @@ export type CollaborationGoalManagerErrorCode =
   | "COLLABORATION_WORKER_RELEASE_UNKNOWN"
   | "COLLABORATION_WORKER_ROUTE_UNAVAILABLE"
   | "REMOTE_WORKER_NOT_SUPPORTED"
+  | "UNSUPPORTED_CAPABILITY"
+  | "ROUTE_UNAVAILABLE"
   | "WORKER_NOT_MUTABLE"
   | "INVALID_ARGS";
 
@@ -102,7 +104,7 @@ export interface CollaborationGoalManagerOptions {
     "closeIfActive" | "isSessionActive"
   > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
     | "currentQueueDrain" | "requestQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
-    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup">>;
+    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup" | "workerRuntimeModels">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
   readonly idFactory?: () => string;
@@ -2312,14 +2314,23 @@ export class CollaborationGoalManager {
     };
   }
 
+  workerModelDevice(backendId: string): string {
+    if (this.#store.getBackend(backendId).descriptor.adapterKind !== "hosted") return "local";
+    const models = this.#sessionHost.workerRuntimeModels;
+    if (!models) throw new CollaborationGoalManagerError("ROUTE_UNAVAILABLE", "The model computer is unavailable.");
+    return models.location(backendId).device;
+  }
+
   async setWorkerRuntime(
     input: {
       readonly goalId: string;
       readonly workerRef: string;
       readonly callerLeadSessionId: string;
       readonly expectedGeneration?: number;
+      readonly captureController?: () => { readonly deviceId: string; readonly assertCurrent: () => void };
       readonly patch: {
         readonly backendId?: string;
+        readonly providerDeviceId?: string;
         readonly providerId?: string | null;
         readonly modelId?: string;
         readonly modelGroup?: string;
@@ -2364,9 +2375,9 @@ export class CollaborationGoalManager {
     const { patch } = input;
     if (
       patch.modelGroup !== undefined
-      && (patch.backendId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)
+      && (patch.backendId !== undefined || patch.providerDeviceId !== undefined || patch.providerId !== undefined || patch.modelId !== undefined)
     ) {
-      throw new CollaborationGoalManagerError("INVALID_ARGS", "model_group cannot be combined with backend_id, provider_id, or model.");
+      throw new CollaborationGoalManagerError("INVALID_ARGS", "model_group cannot be combined with backend_id, provider_device_id, provider_id, or model.");
     }
     if (patch.backendId !== undefined && (patch.modelId === undefined || patch.modelId === "")) {
       throw new CollaborationGoalManagerError("INVALID_ARGS", "model is required when backend_id is specified.");
@@ -2374,6 +2385,7 @@ export class CollaborationGoalManager {
     if (
       patch.modelGroup === undefined
       && patch.backendId === undefined
+      && patch.providerDeviceId === undefined
       && patch.providerId === undefined
       && patch.modelId === undefined
       && patch.effort === undefined
@@ -2384,12 +2396,30 @@ export class CollaborationGoalManager {
     const sessionId = worker.sessionId;
     const target = { goalId: goal.id, leadSessionId: goal.leadSessionId, goalRevision: goal.revision,
       workerId: worker.id, workerRevision: worker.revision, sessionId, sessionGeneration: BigInt(worker.sessionGeneration) };
+    const models = this.#sessionHost.workerRuntimeModels;
+    let owner: ReturnType<NonNullable<typeof input.captureController>> | undefined;
+    const controller = () => {
+      owner ??= input.captureController?.();
+      if (!owner?.deviceId) throw new AuthorizationError("Selecting a model computer requires the original owner input.");
+      owner.assertCurrent();
+      return owner.deviceId;
+    };
+    const builtin = (backendId: string) => {
+      const kind = this.#store.getBackend(backendId).descriptor.adapterKind;
+      if (kind === "hosted") controller();
+      if (kind === "plugin-acp" || kind === "hosted" && models?.location(backendId).engine === "plugin-acp") {
+        throw new CollaborationGoalManagerError("UNSUPPORTED_CAPABILITY", "Change a plugin engine in the Worker's own task window.");
+      }
+      if (kind === "hosted" && !models) throw new CollaborationGoalManagerError("ROUTE_UNAVAILABLE", "The model computer is unavailable.");
+    };
     const assertWorker = () => {
       assertCurrent();
+      owner?.assertCurrent();
       const workerSession = currentWorkerRuntimeSession(this.#store, target);
       if (!workerSession) throw new CollaborationGoalManagerError("WORKER_NOT_MUTABLE", "The worker or its team changed.");
       if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId)
-        && (patch.modelGroup !== undefined || (patch.backendId !== undefined && patch.backendId !== workerSession.backendId))) {
+        && (patch.modelGroup !== undefined || patch.providerDeviceId !== undefined
+          || (patch.backendId !== undefined && patch.backendId !== workerSession.backendId))) {
         throw new AuthorizationError("A plugin team worker cannot switch backends or model groups outside its approved plan.");
       }
     };
@@ -2400,6 +2430,10 @@ export class CollaborationGoalManager {
       }
       const snapshot = this.#sessionHost.getSessionRuntimeControl(sessionId);
       const expectedGeneration = input.expectedGeneration ?? snapshot.generation;
+      const base = snapshot.pending?.profile ?? snapshot.effective;
+      builtin(worker.backendId);
+      if (patch.backendId) builtin(patch.backendId);
+      else if (base) builtin(base.backendId);
       let result: SessionRuntimeMutationResult;
       if (patch.modelGroup !== undefined) {
         if (this.#sessionHost.selectWorkerTaskModelGroup === undefined) {
@@ -2407,6 +2441,7 @@ export class CollaborationGoalManager {
         }
         result = await this.#sessionHost.selectWorkerTaskModelGroup({
           sessionId, workerId: worker.id,
+          leadController: controller,
           groupId: patch.modelGroup,
           expectedGeneration,
           ...(patch.effort === undefined ? {} : { effort: patch.effort }),
@@ -2415,20 +2450,35 @@ export class CollaborationGoalManager {
           ...(input.signal === undefined ? {} : { signal: input.signal })
         });
       } else {
+        const backendId = patch.backendId ?? base?.backendId ?? worker.backendId;
+        const currentDevice = this.workerModelDevice(backendId);
+        const device = patch.providerDeviceId ?? currentDevice;
+        if (patch.backendId && currentDevice !== device) {
+          throw new CollaborationGoalManagerError("INVALID_ARGS", "The selected Backend belongs to another model computer.");
+        }
+        const explicit = patch.providerDeviceId !== undefined || device !== "local";
+        const selected = explicit && models?.select(device === "local" ? "" : controller(), device, patch, base);
+        if (explicit && !selected) throw new CollaborationGoalManagerError("ROUTE_UNAVAILABLE", "The model directory is unavailable.");
+        const remote = selected && device !== "local" ? models!.capture(controller(), selected.route) : undefined;
+        const assertSelection = () => { assertWorker(); if (selected) selected.check(); remote?.check(); };
+        assertSelection();
         result = await this.#sessionHost.setSessionRuntimeControl({
           sessionId, workerId: worker.id,
           expectedGeneration,
+          workerModelSource: remote?.proof,
           patch: {
             ...(patch.backendId === undefined ? {} : { backendId: patch.backendId }),
             ...(patch.providerId === undefined ? {} : { providerId: patch.providerId }),
             ...(patch.modelId === undefined ? {} : { modelId: patch.modelId }),
+            ...(patch.providerDeviceId !== undefined && selected ? selected.route : {}),
             ...(patch.effort === undefined ? {} : { effort: patch.effort }),
             ...(patch.fastMode === undefined ? {} : { fastMode: patch.fastMode })
           },
           source: "agent",
-          assertAuthority: assertWorker,
+          assertAuthority: assertSelection,
           allowNativeProviderHandoff: true
         });
+        assertSelection();
       }
       return {
         workerId: worker.id,

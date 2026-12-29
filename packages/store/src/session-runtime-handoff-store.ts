@@ -49,6 +49,8 @@ export interface RuntimeSwitchContext {
 /** A Lead may change assignment text or queue work after a selection. The
  * original team, worker, sessions and execution owners must still be live. */
 export interface RuntimeWorkerBinding {
+  /** Private proof of the paired computer or received model grant selected by the Lead. */
+  readonly modelSource?: { readonly controllerDeviceId: string; readonly key: string };
   readonly workerId: string;
   readonly goalId: string;
   readonly leadSessionId: string;
@@ -475,7 +477,10 @@ function validConsumption(value: unknown): value is RuntimeHandoffConsumption {
 }
 
 function runtimeWorker(value: unknown): value is RuntimeWorkerBinding {
-  return object(value) && keys(value, ["workerId", "goalId", "leadSessionId", "leadGeneration", "leadBackendGeneration", "sessionGeneration", "backendGeneration"])
+  return object(value) && keys(value, ["workerId", "goalId", "leadSessionId", "leadGeneration", "leadBackendGeneration", "sessionGeneration", "backendGeneration", "modelSource"])
+    && (value["modelSource"] === undefined || object(value["modelSource"]) && keys(value["modelSource"], ["controllerDeviceId", "key"])
+      && boundedText(value["modelSource"]["controllerDeviceId"], 512) && typeof value["modelSource"]["key"] === "string"
+      && /^[a-f0-9]{64}$/u.test(value["modelSource"]["key"]))
     && ["workerId", "goalId", "leadSessionId"].every(key => boundedText(value[key], 512))
     && integer(value["leadGeneration"]) && value["leadGeneration"] > 0
     && integer(value["sessionGeneration"]) && value["sessionGeneration"] > 0

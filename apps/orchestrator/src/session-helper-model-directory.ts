@@ -163,7 +163,7 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
     const source = modelDirectoryRef(providerDevice, route.backendId, route.providerId), id = modelDirectoryRef(source, route.modelId);
     if (members.has(id)) return id;
     sources.set(source, { provider_id: route.providerId, provider_device_id: providerDevice,
-      name: sourceName(route), origin: catalog.paired ? "device" : "local" });
+      name: sourceName(route), origin: !catalog.paired ? "local" : providerDevice.startsWith("share:") ? "share" : "device" });
     if (!catalog.paired && !usage.has(source)) usage.set(source, facts?.peekUsage(route.backendId, route.providerId));
     const data = quota(usage.get(source), route, context.now);
     const pool = data?.model ? id : source;

@@ -113,22 +113,36 @@ export function localHelperModels(
   } };
 }
 
+/** Received grants use a public, per-grant Backend id. A peer and a share
+ * hosted on the same computer must remain independently selectable. */
+export function helperProviderDevice(entry: ReturnType<NonNullable<CompanionRouting["hosted"]>["groupCatalog"]>[number]) {
+  return entry.received ? "share:" + entry.backendId : entry.source.targetDeviceId;
+}
+
 export function pairedHelperLocations(routing: CompanionRouting, controller: string) {
   const locations = new Map<string, string>();
   for (const entry of routing.hosted?.groupCatalog() ?? []) {
-    const id = entry.source.targetDeviceId;
-    if (!entry.available || entry.received || entry.source.controllerDeviceId !== controller || !controller
+    const id = helperProviderDevice(entry);
+    if (!entry.available || !controller
       || !entry.catalog.nodeId || !usableModelKey(id) || id === "local" || id.length > 128 || locations.has(id)) continue;
     try {
-      if (!routing.peers?.captureBinding(controller, id, ["native_agents"])) continue;
+      if (entry.received) {
+        const provider = entry.catalog.providers.find(row => row.providerId === entry.received?.providerId);
+        if (!provider?.models.some(model => {
+          if (!model.key?.modelId || !routing.hosted) return false;
+          try { routing.hosted.captureCardModelTarget(entry.backendId, provider.providerId, model.key.modelId, controller)(); return true; }
+          catch { return false; }
+        })) continue;
+      } else if (id.startsWith("share:") || entry.source.controllerDeviceId !== controller
+        || !routing.peers?.captureBinding(controller, id, ["native_agents"])) continue;
       locations.set(id, helperModelLabel(entry.name) || id);
     } catch { /* A retired or unpaired computer is not discoverable. */ }
   }
   return locations;
 }
 
-/** Reading a paired catalog never switches the project or confers authority
- * on a share, another controller's Backend, or a provider group member. */
+/** Only an original paired binding or an independently accepted model grant
+ * can contribute a direct choice. Neither authorizes another controller. */
 export function pairedHelperModels(deps: ModelSourceCatalogDependencies, host: Pick<SessionHost, "listSelectableTaskModels">,
   routing: CompanionRouting, controller: string, deviceId: string): HelperModelCatalog | undefined {
   const directory = routing.hosted?.groupCatalog();
@@ -139,24 +153,26 @@ export function pairedHelperModels(deps: ModelSourceCatalogDependencies, host: P
   const unavailable = () => Object.assign(new Error("The paired model is no longer available."), { code: "CAPABILITY_NOT_AVAILABLE" });
   const selectable = (backend: BackendDescriptor, model: ProviderModel) => {
     const row = projectModelSource(deps, toProtoModelDescriptor(backend.id, model), backend);
-    return row.available && row.source?.kind === ModelSourceKind.DEVICE && !row.source.grouped ? row : undefined;
+    return row.available && row.source?.kind === (deviceId.startsWith("share:") ? ModelSourceKind.SHARE : ModelSourceKind.DEVICE)
+      && !row.source.grouped ? row : undefined;
   };
   for (const { descriptor: backend } of deps.store.listBackends()) {
     const backendId = backend.id;
     if (backend.adapterKind !== "hosted" || !usableModelKey(backendId)) continue;
     const entry = directory.find(item => item.backendId === backendId);
-    if (!entry?.available || entry.received || entry.source.controllerDeviceId !== controller || entry.source.targetDeviceId !== deviceId
+    if (!entry?.available || helperProviderDevice(entry) !== deviceId
+      || (entry.received ? !entry.received.providerId : entry.source.controllerDeviceId !== controller || deviceId.startsWith("share:"))
       || !["pi", "codex", "claude-agent-sdk-stdio", "plugin-acp"].includes(entry.catalog.nativeAdapterKind)) continue;
     for (const model of host.listSelectableTaskModels(backendId, backend.models)) {
       const { providerId, modelId } = model;
-      if (!usableModelKey(providerId) || !usableModelKey(modelId, true)) continue;
+      if (entry.received && providerId !== entry.received.providerId || !usableModelKey(providerId) || !usableModelKey(modelId, true)) continue;
       const row = selectable(backend, model);
       if (!row?.source) continue;
       let active;
       try {
         active = captureCompanionSource(deps.store, routing, controller, { backendId, providerId, modelId, fastMode: false }, directory);
       } catch { continue; }
-      if (!active || active.executionDeviceId !== deviceId) continue;
+      if (!active || active.executionDeviceId !== (entry.received ? entry.catalog.nodeId : deviceId)) continue;
       const { key, check } = active;
       sources.set(backendId, { engine: entry.catalog.nativeAdapterKind, key });
       choices.push({ select: { agent_kind: backendId, provider_id: providerId, model: modelId, provider_device_id: deviceId },

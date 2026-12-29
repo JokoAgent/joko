@@ -6,7 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import { SetSessionRuntimeMutationSchema } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
-import { EXTENSION_TASK_OWNER_SCOPE, OperationalStore } from "@joko/store";
+import { EXTENSION_TASK_OWNER_SCOPE, OperationalStore, SessionRuntimeHandoffStore } from "@joko/store";
 
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import {
@@ -16,20 +16,24 @@ import {
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { SessionRuntimeControlError } from "./session-host.js";
 import { assertWorkerRuntimeTarget } from "./worker-runtime-target.js";
+import { WorkerRuntimeModels } from "./worker-runtime-models.js";
+import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import type { CompanionRouting } from "./partner-network-models.js";
+import type { HostedAgentSources } from "./hosted-agent-sources.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function createFixture() {
+async function createFixture(models?: (store: OperationalStore) => WorkerRuntimeModels, adapterKind = "pi") {
   const dir = mkdtempSync(join(tmpdir(), "joko-set-worker-runtime-"));
   const store = new OperationalStore(join(dir, "store.db"));
 
   store.upsertBackend({
     id: "pi",
     displayName: "Pi",
-    adapterKind: "pi",
+    adapterKind,
     version: "1.0.0",
     health: "healthy",
     installationState: "installed",
@@ -240,6 +244,7 @@ async function createFixture() {
   const manager = new CollaborationGoalManager({
     store,
     sessionHost: {
+      workerRuntimeModels: models?.(store),
       createServiceSession: createServiceSession as never,
       enqueueServiceInput: vi.fn(),
       resume: vi.fn(),
@@ -347,6 +352,100 @@ it("revalidates the original team and Worker under the runtime lock without fenc
 });
 
 describe("set_worker_runtime collaboration tool (D3-A3)", () => {
+  it("stages the same model on the chosen computer and fences a changed peer or share before next_send", async () => {
+    let revision = 1, active = true;
+    const modelId = "claude-sonnet-4-6";
+    const source = (backendId: string, deviceId: string, shared: boolean) => ({
+      backendId, available: true, source: { backendId: "pi", controllerDeviceId: shared ? "server" : "desktop", targetDeviceId: deviceId },
+      name: "Original", catalog: { nodeId: "same-server", nativeAdapterKind: "pi", instanceGeneration: 1n,
+        providers: [{ providerId: "other", displayName: "Remote", models: [{ key: { providerId: "other", modelId } }] }] },
+      ...(shared ? { received: { providerId: "other", joinId: "private-join", memberId: "private-member",
+        shareId: "private-share", generation: BigInt(revision) } } : {})
+    });
+    const entries = () => [source("office-pi", "office", false), source("received-pi", "same-server", true)];
+    const hosted = {
+      groupCatalog: entries, modelAvailable: () => active,
+      captureCardModelTarget: () => {
+        const held = revision;
+        return () => { if (!active || held !== revision) throw new Error("Old grant."); };
+      }
+    } as unknown as HostedAgentSources;
+    const routing: CompanionRouting = { hosted, peers: { captureBinding: () => ({
+      identity: { relationId: "private-relation", relationRevision: revision }
+    }) } as unknown as CompanionRouting["peers"] };
+    let models!: WorkerRuntimeModels;
+    const f = await createFixture(store => {
+      const base = store.getBackend("pi").descriptor;
+      for (const { backendId } of entries()) store.upsertBackend({
+        ...base, id: backendId, adapterKind: "hosted", models: [{ ...base.models[0]!, providerId: "other" }]
+      });
+      const deps = { store, hostedAgentSources: hosted };
+      const host = { listSelectableTaskModels: (id: string) => store.getBackend(id).descriptor.models };
+      return models = new WorkerRuntimeModels(store, () => routing, (controller, device) => device === "local"
+        ? localHelperModels(deps, host) : pairedHelperModels(deps, host, routing, controller, device));
+    });
+    const connection = f.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test" });
+    const authority = vi.fn();
+    const tool = new CollaborationToolBridgeProvider({ store: f.store, manager: f.manager,
+      ownerInput: { isOwnerModelLead: () => true, captureOwnerInputConnection: () => ({ connection, assertCurrent: authority }) } });
+    const call = (args: Record<string, unknown>, local = true, native = true) => tool.callTool("call_tool", {
+      name: "set_worker_runtime", args: { worker_id: f.worker.id, ...args }
+    }, undefined, { ...f.makeCtx("lead-session"), assertCurrent: vi.fn(), ...(native && { assertNativeRoot: vi.fn() }), ...(local && { localProductScope: true as const }),
+      inputQueueItem: { id: "input", runId: "lead", attemptId: "original" } });
+    expect([...pairedHelperLocations(routing, "desktop").keys()]).toEqual(["office", "share:received-pi"]);
+    for (const patch of [{ provider_device_id: "missing" }, { provider_device_id: "office", model: "missing" },
+      { provider_device_id: "office", backend_id: "codex", model: modelId }, { provider_device_id: "office", provider_id: "anthropic" }]) {
+      expect((await call(patch)).isError).toBe(true);
+    }
+    expect((await call({ provider_device_id: "office" }, false)).isError).toBe(true);
+    expect((await call({ provider_device_id: "office" }, true, false)).isError).toBe(true);
+    expect((await call({ backend_id: "office-pi", model: modelId }, false)).isError).toBe(true);
+    expect(f.setSessionRuntimeControl).not.toHaveBeenCalled();
+    for (const [device, backendId] of [["office", "office-pi"], ["share:received-pi", "received-pi"]] as const) {
+      const result = await call({ provider_device_id: device });
+      expect(result.structuredContent).toMatchObject({ data: { status: "deferred", effective_boundary: "next_send",
+        effective: { provider_device_id: "local", model: modelId },
+        pending: { profile: { backend_id: backendId, provider_device_id: device, provider_id: "other", model: modelId } } } });
+      expect(JSON.stringify(result)).not.toMatch(/private-|same-server|desktop/);
+      const profile = { backendId, providerId: "other", modelId, fastMode: false };
+      const saved = new SessionRuntimeHandoffStore(f.store), worker = f.store.captureRuntimeWorkerBinding("worker-session", f.worker.id);
+      const input = f.setSessionRuntimeControl.mock.calls.at(-1)![0] as unknown as { workerModelSource: { key: string; controllerDeviceId: string } };
+      expect(input.workerModelSource).toMatchObject({ controllerDeviceId: "desktop", key: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+      saved.stage("worker-session", revision, profile, "agent", { worker: { ...worker, modelSource: input.workerModelSource } });
+      const pending = new SessionRuntimeHandoffStore(f.store).read("worker-session")!.pending!;
+      models.assertCurrent(pending.worker!.modelSource!, pending.profile);
+      const local = models.select("desktop", "local", {}, pending.profile);
+      expect(local.route).toEqual({ backendId: "pi", providerId: "anthropic", modelId });
+      revision++;
+      expect(() => models.assertCurrent(pending.worker!.modelSource!, pending.profile)).toThrow(/authorized source/);
+    }
+    active = false;
+    expect((await call({ provider_device_id: "share:received-pi" })).isError).toBe(true);
+    expect(f.setSessionRuntimeControl).toHaveBeenCalledTimes(2);
+    expect(authority).toHaveBeenCalled();
+  });
+
+  it("reports the selected model computer and rejects plugin engine changes from a Lead", async () => {
+    const f = await createFixture();
+    const tool = COLLABORATION_GOAL_NESTED_TOOLS.find(item => item.name === "set_worker_runtime")!;
+    expect(tool.inputSchema).toMatchObject({ properties: { provider_device_id: { type: "string" } } });
+    const change = (patch: Record<string, unknown>) => f.callTool("lead-session", "set_worker_runtime", { worker_id: f.worker.id, ...patch });
+    expect((await change({ provider_device_id: "local", model_group: "fast" })).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+    f.store.upsertBackend({ ...f.store.getBackend("pi").descriptor, id: "acp", adapterKind: "plugin-acp" });
+    expect((await change({ backend_id: "acp", model: "claude-sonnet-4-6" })).structuredContent)
+      .toMatchObject({ errorCode: "UNSUPPORTED_CAPABILITY" });
+    expect(f.setSessionRuntimeControl).not.toHaveBeenCalled();
+    expect((await change({ effort: "high" })).structuredContent).toMatchObject({ data: { effective: { provider_device_id: "local" } } });
+    const plugin = await createFixture(undefined, "plugin-acp");
+    for (const patch of [{ effort: "low" }, { model_group: "fast" }]) {
+      expect((await plugin.callTool("lead-session", "set_worker_runtime", { worker_id: plugin.worker.id, ...patch })).structuredContent)
+        .toMatchObject({ errorCode: "UNSUPPORTED_CAPABILITY" });
+    }
+    expect(f.setSessionRuntimeControl).toHaveBeenCalledTimes(1);
+    expect(plugin.setSessionRuntimeControl).not.toHaveBeenCalled();
+    expect(plugin.selectWorkerTaskModelGroup).not.toHaveBeenCalled();
+  });
+
   it("passes persistent effort to the requested Codex Worker route without changing the running route", async () => {
     const f = await createFixture();
     const tool = COLLABORATION_GOAL_NESTED_TOOLS.find(item => item.name === "set_worker_runtime");
