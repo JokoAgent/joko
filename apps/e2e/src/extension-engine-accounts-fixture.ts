@@ -33,7 +33,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
   if (method === "usage" && (observed === "verify" || observed === "signed-out" || observed === "usage-unavailable")) return respond(id, null);
   if (method === "usage") return respond(id, { updatedAt: Date.now(), windows: [
-    { label: "All models", remainingPercent: file ? 63.5 : 0, resetsAt: Date.now() + 120000, windowMinutes: 60 },
+    { label: "All models", remainingPercent: !file ? 0 : observed === "after-usage" ? 43.5 : 63.5, resetsAt: Date.now() + 120000, windowMinutes: 60 },
     { label: "Restricted model", models: ["restricted"], remainingPercent: 0 }
   ], balances: [{ currency: "USD", amount: "12.0000" }, { currency: "EUR", amount: "2.20" }], token: "never-public" });
   if (method === "accountLogin" && params.methodId === "token") {

@@ -8,7 +8,8 @@ import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { abortRunMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import type { RealPiSystemFixture } from "./real-pi-fixture.js";
 
-export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture, owner: Awaited<ReturnType<RealPiSystemFixture["pair"]>>, backendId: string, targetId: string) {
+export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture, owner: Awaited<ReturnType<RealPiSystemFixture["pair"]>>,
+  backendId: string, targetId: string, scenario: "account windows" | "capacity windows") {
   const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
   try {
     const open = async (label: string) => {
@@ -77,6 +78,62 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     const timeline = observer.page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
     await timeline.waitFor();
     const initial = (await clients.session.getSession({ sessionId })).session!;
+    async function reconnect() {
+      await observer.page.reload({ waitUntil: "domcontentloaded" });
+      const savedNodes = observer.page.getByRole("button", { name: "Saved nodes", exact: true });
+      const taskAccount = observer.page.getByRole("button", { name: "Task account", exact: true });
+      if (await Promise.race([savedNodes.waitFor().then(() => true), taskAccount.waitFor().then(() => false)])) {
+        await savedNodes.click();
+        await observer.page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
+          .getByRole("button", { name: "Connect", exact: true }).click();
+      }
+      return taskAccount;
+    }
+
+    if (scenario === "capacity windows") {
+      await account.getByText("Est. capacity · Learning · 0% of 10% observed", { exact: true }).click();
+      await account.getByText(/This computer needs to observe a 10% quota change/).waitFor();
+      const segmented = queueRunIdFrom(await submit(clients.operation, connectionId,
+        sendInputMutation(sessionId, initial.version!.generation, "segmented ACP response")));
+      const { run } = await waitFor(() => clients.run.getRun({ runId: segmented }),
+        result => result.run?.state === RunState.SUCCEEDED, "the segmented ACP reply");
+      expect(run?.usage?.usage).toMatchObject({ inputTokens: 10n, outputTokens: 4n, totalTokens: 14n });
+      await timeline.getByText("ACP final answer.", { exact: true }).waitFor();
+      await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
+      const task = observer.page.getByRole("dialog", { name: "Task account" });
+      await task.getByText("Independent identity", { exact: true }).waitFor();
+      await task.getByText(/63\.5/).waitFor();
+      const beforeLearning = observer.requests.reads;
+      expect(await task.getByText(/Learning/).count()).toBe(0);
+      // The segmented response reports 14 tokens. One change from 63.5 to
+      // 43.5 percent remaining teaches only the original independent login.
+      await writeFile(browserState, "after-usage");
+      await refresh.click();
+      await account.getByText(/43\.5/).waitFor();
+      const learned = (await readAccounts()).find(row => row.id === accountId)!;
+      expect(learned.quota?.windows[0]?.capacity).toMatchObject({ status: "ready", sampleCount: 1,
+        observedDeltaPercent: 20, fullTokens: 70, remainingTokens: 30, currentWindowTokens: 14 });
+      expect(learned.quota?.windows[1]?.capacity).toBeUndefined();
+      const estimate = "Est. capacity · ~<1k tokens · ~<1k tokens left";
+      await Promise.all([account, task].map(panel => panel.getByText(estimate, { exact: true }).waitFor()));
+      expect(await editor.settings.getByRole("group", { name: "Original", exact: true }).getByText(estimate).count()).toBe(0);
+      await writeFile(browserState, "available");
+      await refresh.click();
+      await task.getByText(/63\.5/).waitFor();
+      expect(observer.requests.reads).toBe(beforeLearning);
+      await task.getByRole("button", { name: "Close", exact: true }).click();
+      await task.waitFor({ state: "hidden" });
+      await observer.page.getByRole("button", { name: "Task account", exact: true }).click();
+      await task.getByText(estimate, { exact: true }).waitFor();
+      await writeFile(browserState, "signed-out");
+      await refresh.click();
+      await task.getByText(/Signed out/).waitFor({ timeout: 10_000 });
+      expect(await task.getByText(/Est\. capacity/).count()).toBe(0);
+      await (await reconnect()).click();
+      await task.getByText(/Signed out/).waitFor();
+      expect(await task.getByText(/Est\. capacity/).count()).toBe(0);
+      return;
+    }
     const prompt = "single ACP response";
     const replyRun = queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, initial.version!.generation, prompt)));
     await waitFor(() => clients.run.getRun({ runId: replyRun }), result => result.run?.state === RunState.SUCCEEDED, "the ACP foreground reply");
@@ -178,14 +235,7 @@ export async function exerciseMountedEngineAccounts(fixture: RealPiSystemFixture
     await task.getByText(/Signed out/).waitFor({ timeout: 10_000 });
     expect(await task.getByText(/63\.5/).count()).toBe(0);
     expect(observer.requests.reads).toBe(taskReads);
-    await observer.page.reload({ waitUntil: "domcontentloaded" });
-    const savedNodes = observer.page.getByRole("button", { name: "Saved nodes", exact: true });
-    const taskAccount = observer.page.getByRole("button", { name: "Task account", exact: true });
-    if (await Promise.race([savedNodes.waitFor().then(() => true), taskAccount.waitFor().then(() => false)])) {
-      await savedNodes.click();
-      await observer.page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
-        .getByRole("button", { name: "Connect", exact: true }).click();
-    }
+    const taskAccount = await reconnect();
     await expectSettledPlan();
     const tail = await mountedRows();
     // Reload follows the newest turn. Use the timeline's history control to

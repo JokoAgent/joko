@@ -30,6 +30,8 @@ it("recovers a paired ACP Worker's accepted assignment after execution restarts"
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
   "propagates original account and native task changes between two mounted ACP windows", { timeout: 120_000 }, () => exerciseAcp("account windows"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
+  "learns an ACP quota from the original account's task in two mounted windows", { timeout: 120_000 }, () => exerciseAcp("capacity windows"));
+it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
   "continues the last inline media error once from the mounted task and removes the stale action", { timeout: 120_000 }, () => exerciseAcp("inline media browser"));
 
 async function continueFromTask(fixture: RealPiSystemFixture, sessionId: string, runId: string) {
@@ -67,7 +69,8 @@ async function continueFromTask(fixture: RealPiSystemFixture, sessionId: string,
   } finally { await browser.close(); }
 }
 
-async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "paired worker restart" | "inline media browser") {
+async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "capacity windows" | "paired worker restart" | "inline media browser") {
+  const accountWindows = scenario === "account windows" || scenario === "capacity windows";
   const verification = scenario === "owner verification";
   const engineKey = verification ? "agy" : "fixture";
   const shared = scenario === "shared account quota", pairedWorker = scenario === "paired worker restart";
@@ -76,7 +79,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
     ...(byok ? { providerApi: "anthropic-messages" as const, providerUsage: { promptTokens: 29, completionTokens: 8 },
       providerResponder: async () => ({ kind: "text" as const, text: "Original model response" }) } : {}),
-    webDirectory: scenario === "account windows" || scenario === "inline media browser" || scenario === "engine preferences"
+    webDirectory: accountWindows || scenario === "inline media browser" || scenario === "engine preferences"
       ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
@@ -100,7 +103,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }
     const sourceRoot = join(fixture.rootDirectory, "task-engines");
     const packageRoot = join(sourceRoot, "engine");
-    const hasAccounts = scenario === "engine accounts" || scenario === "account windows" || scenario === "original login quota" || remote;
+    const hasAccounts = scenario === "engine accounts" || accountWindows || scenario === "original login quota" || remote;
     const originalLogin = join(fixture.rootDirectory, "native-login.json");
     await mkdir(join(sourceRoot, ".agents", "plugins"), { recursive: true });
     await mkdir(join(packageRoot, "extensions"), { recursive: true });
@@ -226,7 +229,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect((await mutate({ case: "completeExtensionSetup", value: { extensionId, attemptId: currentAttempt, expectedRevision: (await extension()).revision } })).state)
         .toBe(OperationState.SUCCEEDED);
       if (shared) await exerciseSharedAcpQuota(fixture, owner, backendId, targetId);
-      else if (scenario === "account windows") await exerciseMountedEngineAccounts(fixture, owner, backendId, targetId);
+      else if (accountWindows) await exerciseMountedEngineAccounts(fixture, owner, backendId, targetId, scenario);
       else if (scenario === "paired workspace" || pairedWorker) await exercisePairedAcp(fixture, owner, backendId, targetId, pairedWorker);
       else if (scenario === "original login quota") await exerciseOriginalLoginUsage(originalLogin, clients, backendId);
       else await exerciseEngineAccounts(fixture, { clients, connectionId, authKey }, backendId, targetId);
