@@ -778,7 +778,7 @@ function usageCopy(locale: MobileSupportedLocale) {
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
     sharedQuota: "共享额度", unlimited: "不限额",
     byModel: "今日各模型用量", otherModels: "其他模型",
-    cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
+    cancel: "取消读取", retry: "重试", refresh: "快照已过期，请重新读取。"
   } : {
     title: "Usage and quotas", choose: "Choose paired computers to see today’s usage without switching your connection.",
     automatic: "Choose automatically", automaticHint: "Compare the last seven days of usage and available accounts across paired computers. If your usual computer is offline, show another one temporarily.", away: "Standing in for",
@@ -789,7 +789,7 @@ function usageCopy(locale: MobileSupportedLocale) {
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
     sharedQuota: "Shared quota", unlimited: "Unlimited",
     byModel: "Today’s tokens by model", otherModels: "Other models",
-    cancel: "Cancel read", refresh: "Snapshot expired. Choose the computer again."
+    cancel: "Cancel read", retry: "Retry", refresh: "Snapshot expired. Read usage again."
   };
 }
 
@@ -917,6 +917,19 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     read.controller.abort();
     setReads(previous => previous.filter(row => row.controller !== read.controller));
   };
+  const retryUsage = (read: Read) => {
+    if (!foreground || read.controller.signal.aborted || !controllers.current.includes(read.controller)) return;
+    if (read.automatic) {
+      load(visible.map(row => row.profile), false, { previous: remembered.current.get(read.automatic) ?? read.automatic.previous });
+      return;
+    }
+    // Keep successful receipts and in-flight reads on other computers intact.
+    read.controller.abort();
+    const controller = new AbortController();
+    controllers.current = controllers.current.map(item => item === read.controller ? controller : item);
+    setReads(previous => previous.map(row => row.controller === read.controller
+      ? { client, route: read.route, all: read.all, controller } : row));
+  };
 
   useEffect(() => {
     for (const read of reads) if (!visible.some(row => row.read === read)) read.controller.abort();
@@ -1000,8 +1013,11 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       {waiting ? <>
         <Notice text={copy.loading} colors={colors} />
         <Button label={copy.cancel} onPress={() => { stop(); setReads([]); }} colors={colors} />
-      </> : !selection ? <ErrorNotice text={visible.some(row => row.read.error === "refresh" || row.read.result && !row.result)
-        ? copy.refresh : visible.every(row => row.read.error === "offline") ? copy.offline : copy.failed} colors={colors} />
+      </> : !selection ? <>
+        <ErrorNotice text={visible.some(row => row.read.error === "refresh" || row.read.result && !row.result)
+          ? copy.refresh : visible.every(row => row.read.error === "offline") ? copy.offline : copy.failed} colors={colors} />
+        <Button label={copy.retry} onPress={() => retryUsage(visible[0]!.read)} colors={colors} />
+      </>
         : usual && selection.shown.key !== selection.choice.key && <InformationRow label={copy.away}
           value={usual.displayName + " · " + usual.origin} colors={colors} />}
     </View>}
@@ -1017,6 +1033,9 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         </>}
         {read.error && <ErrorNotice text={copy[read.error]} colors={colors} />}
         {read.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
+        {(read.error || read.result && !result) && <Button label={copy.retry}
+          accessibilityLabel={read.all ? copy.retry + " · " + label : copy.retry}
+          onPress={() => retryUsage(read)} colors={colors} />}
         {result && <>
           {!read.all && tokens}
           {!read.all && widgetReady && <>

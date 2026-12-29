@@ -1692,6 +1692,42 @@ describe("MobileSettingsScreen", () => {
     expect(setWidgetUsage).toHaveBeenLastCalledWith(undefined);
   });
 
+  it.each(["en", "zh-CN"] as const)("retries only the failed usage routes and never enrolls newly paired computers (%s)", async locale => {
+    const zh = locale === "zh-CN", retry = zh ? "重试" : "Retry";
+    const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example", displayName: "Office" };
+    const extra = { ...profile, profileId: "new", serverId: "new-server", origin: "https://new.example" };
+    let failed = new Set([remote.profileId]);
+    const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => {
+      if (failed.has(profileId)) throw new Error("private diagnostic");
+      const now = Date.now();
+      return { profileId, name: "Verified " + profileId, receivedAt: now, expiresAt: now + 60_000, partial: false, isCurrent: () => !signal.aborted,
+        tokenCard: { profileId, totalTokens: 73n, day: new Date(now).toISOString().slice(0, 10), generatedAt: now, receivedAt: now }, quotas: [] };
+    });
+    const client = mobileClient({ readComputerUsage: read });
+    const view = mount({ state: mobileState({ saved: [profile, remote] }), client, locale: { ...readyLocale, effectiveLocale: locale } });
+    act(() => button(view.container, zh ? "用量与配额" : "Usage and quotas").click());
+    await act(async () => button(view.container, zh ? "所有已配对电脑" : "All paired computers").click());
+    expect(view.container.textContent).not.toContain("private diagnostic");
+    const retained = read.mock.calls[0]![1];
+    failed.clear();
+    await act(async () => button(view.container, retry + " · Office · https://office.example").click());
+    expect(read.mock.calls.map(call => call[0])).toEqual([profile.profileId, remote.profileId, remote.profileId]);
+    expect(retained.aborted).toBe(false);
+    expect(view.container.textContent).toContain("Verified office");
+    failed = new Set([profile.profileId, remote.profileId]);
+    await act(async () => button(view.container, zh ? "自动选择电脑" : "Choose automatically").click());
+    view.rerender({ state: mobileState({ saved: [profile, remote, extra] }) });
+    failed.clear();
+    await act(async () => button(view.container, retry).click());
+    expect(read.mock.calls.slice(5).map(call => [call[0], call[2]])).toEqual([[profile.profileId, "automatic"], [remote.profileId, "automatic"]]);
+    expect(view.container.textContent).toContain("73 ·");
+    failed.add(remote.profileId);
+    await act(async () => button(view.container, "Office · https://office.example").click());
+    view.rerender({ state: mobileState({ saved: [profile, { ...remote, entryId: "new" }] }) });
+    expect(view.container.textContent).not.toContain(retry);
+    expect(read).toHaveBeenCalledTimes(8);
+  });
+
   it("only reads the tapped saved computer from Settings and clears its single-source tokens and quotas on replacement", async () => {
     const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example", displayName: "Office" };
     const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
