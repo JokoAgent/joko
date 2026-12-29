@@ -8,7 +8,7 @@ import { ProviderGroupMemberQuota } from "./ProviderGroupMemberQuota.js";
 import "./provider-group-settings.css";
 
 export const providerGroupSettingsMessageKeys = ["title", "body", "provider", "loading", "loadFailed", "saveFailed", "conflict", "saved", "refresh", "save", "delete", "reloadDraft", "strategy",
-  "leastBusy", "roundRobin", "ordered", "weighted", "drain", "headroom", "lowestCost", "retiredStrategies", "autoSwitch", "members", "noCandidates", "unavailable", "capacity", "weight", "paused", "localPause", "moveUp", "moveDown", "invalidNumbers",
+  "leastBusy", "roundRobin", "ordered", "weighted", "drain", "headroom", "lowestCost", "retiredStrategies", "autoSwitch", "allowFast", "allowFastHint", "members", "noCandidates", "unavailable", "capacity", "weight", "paused", "localPause", "moveUp", "moveDown", "invalidNumbers",
   "usage", "period", "all", "last30Days", "last7Days", "today", "specificDay", "person", "node", "model", "turns", "tokens", "cost", "estimated", "incomplete", "noUsage",
   "accountQuota", "quotaShared", "quotaUnsupported", "quotaOffline", "primaryWindow", "secondaryWindow", "credits", "unlimited", "remaining", "resets", "observed", "extraUsage", "resetCredits",
   "quotaExhausted", "creditsAvailable", "creditsNone", "extraDisabled", "windowMinutes", "localAccounts", "keyAccount", "subscriptionAccount"] as const;
@@ -19,7 +19,7 @@ export interface ProviderGroupSettingsProps {
   readonly providers: readonly { readonly backendId: string; readonly providerId: string; readonly displayName: string }[];
 }
 interface DraftMember { readonly value: contract.ProviderGroupMember; readonly capacity: string; readonly weight: string; }
-interface Draft { readonly strategy: contract.ProviderGroupStrategy; readonly autoSwitch: boolean; readonly members: readonly DraftMember[]; }
+interface Draft { readonly strategy: contract.ProviderGroupStrategy; readonly autoSwitch: boolean; readonly fastEdit?: boolean; readonly members: readonly DraftMember[]; }
 const retiredStrategies: Partial<Record<contract.ProviderGroupStrategy, ProviderGroupSettingsMessage>> = {
   [contract.ProviderGroupStrategy.ROUND_ROBIN]: "roundRobin", [contract.ProviderGroupStrategy.WEIGHTED]: "weighted",
   [contract.ProviderGroupStrategy.DRAIN]: "drain", [contract.ProviderGroupStrategy.MOST_HEADROOM]: "headroom",
@@ -94,7 +94,9 @@ function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
     return () => { live = false; };
   }, [api, provider.backendId, provider.providerId, readVersion]);
   const change = (value: Draft) => { if (owner.current) owner.current.dirty = true; setDraft(value); };
-  const config = draft && validDraft(draft);
+  // An unrelated draft must not undo an owner restriction loaded after a revision conflict.
+  const allowFast = snapshot?.fastPolicySupported ? draft?.fastEdit ?? snapshot.config?.allowFast : snapshot?.config?.allowFast;
+  const config = draft && validDraft(draft, allowFast);
   const retired = draft && retiredStrategies[draft.strategy];
   const mutate = async (deleting: boolean) => {
     const current = owner.current; if (!current || !snapshot || current.writing || busy || !deleting && !config) return;
@@ -124,6 +126,11 @@ function GroupPanel({ api, provider, t }: { readonly api: ProviderGroupSettingsA
       </select></label>
       <div className="setting-row provider-group-settings__toggle"><div><strong>{t("settings.providerGroups.autoSwitch")}</strong></div><SwitchControl checked={draft.autoSwitch} disabled={busy} aria-label={t("settings.providerGroups.autoSwitch")}
         onChange={event => change({ ...draft, autoSwitch: event.target.checked })} /></div>
+      {snapshot?.fastPolicySupported && <div className="setting-row provider-group-settings__toggle">
+        <div className="setting-row__copy"><strong>{t("settings.providerGroups.allowFast")}</strong><p>{t("settings.providerGroups.allowFastHint")}</p></div>
+        <SwitchControl checked={allowFast !== false} disabled={busy || !draft.members.length} aria-label={t("settings.providerGroups.allowFast")}
+          onChange={event => change({ ...draft, fastEdit: event.target.checked })} />
+      </div>}
       <h4>{t("settings.providerGroups.members")}</h4>
       {!rows.length && <p>{t("settings.providerGroups.noCandidates")}</p>}
       {rows.map(candidate => {
@@ -204,9 +211,9 @@ function memberDraft(value: contract.ProviderGroupMember): DraftMember {
 }
 function toDraft(value: contract.ProviderGroupConfig): Draft { return { strategy: value.pick ?? value.strategy, autoSwitch: value.autoSwitch, members: value.members.map(memberDraft) }; }
 function parseInteger(value: string, maximum: number): number | undefined { const number = Number(value); return /^\d+$/u.test(value) && Number.isSafeInteger(number) && number >= 1 && number <= maximum ? number : undefined; }
-function validDraft(value: Draft): contract.ProviderGroupConfig | undefined {
+function validDraft(value: Draft, allowFast: boolean | undefined): contract.ProviderGroupConfig | undefined {
   if (value.members.some(member => (member.capacity !== "unlimited" && !parseInteger(member.capacity, 16)) || !parseInteger(member.weight, 100))) return undefined;
-  return create(contract.ProviderGroupConfigSchema, { ...contract.providerGroupStrategyFields(value.strategy), autoSwitch: value.autoSwitch, members: value.members.map(member => ({
+  return create(contract.ProviderGroupConfigSchema, { ...contract.providerGroupStrategyFields(value.strategy), autoSwitch: value.autoSwitch, allowFast, members: value.members.map(member => ({
     ...member.value, capacity: member.capacity === "unlimited" ? 4 : Number(member.capacity), unlimitedCapacity: member.capacity === "unlimited", weight: Number(member.weight)
   })) });
 }

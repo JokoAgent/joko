@@ -95,6 +95,7 @@ function assertSnapshot(value: contract.ProviderGroupSnapshot | undefined, key: 
 }
 function assertConfig(value: contract.ProviderGroupConfig): void {
   if (![contract.ProviderGroupStrategy.LEAST_BUSY, contract.ProviderGroupStrategy.ROUND_ROBIN, contract.ProviderGroupStrategy.ORDERED, contract.ProviderGroupStrategy.WEIGHTED].includes(value.strategy)
+    || value.allowFast !== undefined && typeof value.allowFast !== "boolean"
     || value.members.length > 512 || new Set(value.members.map(member => member.key)).size !== value.members.length) throw new Error("Invalid Provider group config.");
   value.members.forEach(assertMember);
 }

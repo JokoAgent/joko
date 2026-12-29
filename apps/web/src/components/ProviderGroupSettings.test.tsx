@@ -13,13 +13,14 @@ const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 const t: ProviderGroupSettingsTranslator = key => key.split(".").at(-1)!;
-function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true, unlimitedCapacity?: boolean, savedPick?: contract.ProviderGroupStrategy) {
+function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true, unlimitedCapacity?: boolean, savedPick?: contract.ProviderGroupStrategy,
+  fast?: { allowFast?: boolean }) {
   const key = { backendId: "native", providerId: "provider" }, member = create(contract.ProviderGroupMemberSchema, { key: "member", kind,
     ...key, nativeBackendId: key.backendId, nodeId: "node", displayName: "This computer", capacity: 4, unlimitedCapacity, weight: 1 });
-  let snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: 1n, config: {
+  let snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: 1n, fastPolicySupported: !!fast, config: { ...fast,
     ...contract.providerGroupStrategyFields(savedPick ?? contract.ProviderGroupStrategy.LEAST_BUSY), autoSwitch: true, members: [member] } });
   const get = vi.fn(async () => snapshot), update = vi.fn(async (_key: typeof key, revision: bigint, config: contract.ProviderGroupConfig | undefined) => {
-    expect(revision).toBe(snapshot.revision); snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: revision + 1n, config }); return snapshot;
+    expect(revision).toBe(snapshot.revision); snapshot = create(contract.ProviderGroupSnapshotSchema, { key, revision: revision + 1n, config, fastPolicySupported: !!fast }); return snapshot;
   });
   const usage = vi.fn(async () => [create(contract.ProviderGroupUsageRowSchema, { group: key, memberKey: "old-member", nodeId: "old-node", nodeName: "Removed computer", partyId: "person", partyName: "Person",
     modelId: "model", turns: 2n, totalTokens: 14n, costMicros: 1000001n, currencyCode: "USD", estimated: true, tokensComplete: true, costComplete: false })]);
@@ -32,6 +33,38 @@ function fixture(kind = contract.ProviderGroupMemberKind.LOCAL, available = true
 async function mount(f: ReturnType<typeof fixture>) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   await act(async () => root.render(<ProviderGroupSettings api={f.api} nodeName="Owner" providers={[{ ...f.key, displayName: "Native Provider" }]} t={t} />)); return { container, root }; }
 function button(container: HTMLElement, text: string) { const value = [...container.querySelectorAll("button")].find(button => button.textContent === text); if (!value) throw new Error("Missing " + text); return value; }
+it("offers Fast only for supported groups, preserving unset and explicit restrictions across other edits", async () => {
+  const control = (view: HTMLElement) => view.querySelector<HTMLButtonElement>('[role="switch"][aria-label="allowFast"]');
+  expect(control((await mount(fixture())).container)).toBeNull();
+  const f = fixture(undefined, true, undefined, undefined, {}), { container } = await mount(f);
+  expect(control(container)?.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).toContain("allowFastHint");
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[0]![2]?.allowFast).toBeUndefined();
+  await act(async () => control(container)!.click());
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[1]![2]?.allowFast).toBe(false);
+  expect(control(container)?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="autoSwitch"]')!.click());
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[2]![2]).toMatchObject({ autoSwitch: false, allowFast: false });
+  await act(async () => control(container)!.click());
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls[3]![2]).toMatchObject({ autoSwitch: false, allowFast: true });
+});
+it("keeps a concurrently disabled group Fast policy when the owner retries an unrelated edit", async () => {
+  const f = fixture(undefined, true, undefined, undefined, { allowFast: true }), { container } = await mount(f);
+  const capacity = container.querySelector<HTMLInputElement>('input[type="number"]')!;
+  await input(capacity, "9");
+  const remote = (await f.get()).config!;
+  await f.update(f.key, 1n, create(contract.ProviderGroupConfigSchema, { ...remote, allowFast: false }));
+  f.update.mockRejectedValueOnce(new ConnectError("Changed", Code.Aborted));
+  await act(async () => button(container, "save").click());
+  expect(container.textContent).toContain("conflict");
+  expect(container.querySelector('[aria-label="allowFast"]')?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => button(container, "save").click());
+  expect(f.update.mock.calls.at(-1)?.[2]).toMatchObject({ allowFast: false, members: [{ capacity: 9 }] });
+});
 it("saves a family, group and source reserve together and can clear the family independently", async () => {
   const source = { providerRouteId: "provider-family/openai", sourceKey: "provider-family/openai", modelId: "text" };
   const catalog = create(contract.ListTaskModelGroupsResponseSchema, { sources: [{ source, available: true, providerName: "OpenAI" }],
