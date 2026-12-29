@@ -568,7 +568,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts src/provider-group-hosted-lifecycle.test.ts src/hosted-agent-guest-peer.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill|pauses the original monitor'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-model-relay.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts src/session-navigation-coordinator.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts src/extension-message-attachments.test.ts src/extension-targets.test.ts

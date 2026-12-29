@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { promises as fs } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -428,6 +429,94 @@ if (args === "gateway call channels.status --json") {
   } finally {
     try { await fixture?.close({ removeRoot: true }); }
     finally { fixture = undefined; await discord.close(); }
+  }
+});
+
+it("pauses the original monitor through its own CLI and runs only the approved address after restart", { timeout: 120_000 }, async () => {
+  const reads: string[] = [];
+  const server = createServer((request, response) => {
+    reads.push(request.method + " " + request.url);
+    response.writeHead(200, { "content-type": "text/plain" }).end("Cedar observation " + reads.length);
+  });
+  await new Promise<void>((ready, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", ready);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing the test monitor address.");
+    const root = await mkdtemp(join(tmpdir(), "joko-real-pi-system-e2e-"));
+    const native = join(root, ".hermes"), bin = join(root, ".local", "bin");
+    const jobs = join(native, "cron", "jobs.json");
+    await mkdir(dirname(jobs), { recursive: true });
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(native, "config.yaml"), "name: Orchard\n");
+    const monitor = { id: "original", name: "Original monitor", prompt: "Report the local observation.", enabled: true,
+      schedule: { kind: "cron", expr: "0 9 1 1 *" }, monitor_url: `http://127.0.0.1:${address.port}/cedar` };
+    await writeFile(jobs, JSON.stringify([monitor]));
+    const cli = `const fs = require("node:fs");
+if (process.cwd() !== process.env.HERMES_HOME || process.argv.slice(2).join(" ") !== "cron pause original") process.exit(1);
+const jobs = JSON.parse(fs.readFileSync("cron/jobs.json", "utf8"));
+if (jobs.length !== 1 || jobs[0].id !== "original" || !jobs[0].enabled) process.exit(2);
+jobs[0].enabled = false;
+fs.writeFileSync("cron/jobs.json", JSON.stringify(jobs));
+fs.appendFileSync("pause.log", "original\\n");`;
+    if (process.platform === "win32") {
+      await writeFile(join(bin, "hermes.cjs"), cli);
+      await writeFile(join(bin, "hermes.cmd"), `@"${process.execPath}" "%~dp0hermes.cjs" %*\r\n`);
+    } else await writeFile(join(bin, "hermes"), `#!${process.execPath}\n${cli}\n`, { mode: 0o700 });
+    const options = { rootDirectory: root, keepRoot: true, enableInternalServer: true,
+      agentImportSources: { home: root, environment: { PATH: bin, SYSTEMROOT: process.env.SYSTEMROOT } },
+      providerResponder: () => ({ kind: "text" as const, text: JSON.stringify({ localReminder: true, reads: [] }) }) };
+    fixture = await RealPiSystemFixture.start(options);
+    const paired = await fixture.pair("Monitor owner"), { clients, connectionId } = paired;
+    const model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID };
+    const { directory } = await clients.partner.getPartnerDirectory({});
+    await clients.partner.updatePartnerDefaults({ expectedDirectoryRevision: directory!.revision, capabilities: {
+      modelChain: [{ ...model, fastMode: false }], permissionMode: PermissionMode.BYPASS_PERMISSIONS, planMode: false } });
+    const auxiliary = (await clients.settings.getSettings({})).settings!.auxiliaryText!;
+    await submit(clients.operation, connectionId, create(OperationMutationSchema, { payload: { case: "updateAuxiliaryTextSettings",
+      value: { expectedRevision: auxiliary.revision, models: [model] } } }));
+    const api = createPartnerImportApi({ rpc: clients.partnerImport, ownerKey: connectionId,
+      controllerId: "monitor-import", assertCurrent() {}, newRequestId: randomUUID });
+    const signal = new AbortController().signal;
+    const [source] = await api.sources(signal);
+    const preview = await api.preview(source!.id, signal);
+    const schedule = preview.entries.find(entry => entry.category === PartnerImportCategory.AUTOMATIONS)!;
+    expect(schedule.enabled).toBe(true);
+    const selection = importSelectionInput(preview, new Set([schedule.id]), {
+      requestId: "owner_import_monitor_0001", name: "Orchard", takeover: true, deferSetup: false
+    });
+    expect(reads).toEqual([]);
+    await api.start(selection, signal);
+    const saved = await waitFor(() => api.status(selection.requestId, signal),
+      value => value !== undefined && value.status !== PartnerImportStatus.RUNNING, "monitor takeover", 45_000);
+    expect(saved, JSON.stringify(saved?.checks)).toMatchObject({ status: PartnerImportStatus.COMPLETE });
+    expect(saved!.checks).toContainEqual(expect.objectContaining({ entryId: schedule.id, status: PartnerImportCheckStatus.TAKEN_OVER }));
+    expect(reads).toEqual(["GET /cedar"]);
+    expect(JSON.parse(await readFile(jobs, "utf8"))).toEqual([{ ...monitor, enabled: false }]);
+    expect(JSON.stringify(fixture.providerRequests)).not.toContain(monitor.monitor_url);
+    await fixture.close();
+    fixture = await RealPiSystemFixture.start(options);
+    const partnerId = saved!.partnerId;
+    const routines = (await fixture.pair("Restored owner")).clients.partnerRoutine;
+    const catalog = await routines.listPartnerRoutines({ partnerId });
+    const imported = catalog.routines.filter(item => !item.builtin);
+    expect(imported).toMatchObject([{ definition: { name: monitor.name, enabled: true } }]);
+    const { id: routineId, revision } = imported[0]!;
+    await routines.runPartnerRoutine({ partnerId, routineId, expectedPartnerRevision: catalog.partnerRevision,
+      expectedRevision: revision, requestId: "monitor_first_read_0001" });
+    const history = await waitFor(() => routines.listPartnerRoutineRuns({ partnerId, routineId }),
+      result => result.runs[0]?.status === RoutineRunStatus.SUCCESS || result.runs[0]?.status === RoutineRunStatus.FAILED,
+      "approved monitor delivery", 45_000);
+    expect(history.runs[0]?.status).toBe(RoutineRunStatus.SUCCESS);
+    expect(reads).toEqual(["GET /cedar", "GET /cedar"]);
+    expect(await readFile(join(native, "pause.log"), "utf8")).toBe("original\n");
+    const prompts = JSON.stringify(fixture.providerRequests.map(row => row.body));
+    expect(prompts).toContain("Cedar observation 2");
+    expect(prompts).not.toContain(monitor.monitor_url);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
 
