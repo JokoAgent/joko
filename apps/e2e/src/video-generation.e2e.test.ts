@@ -301,6 +301,8 @@ it("keeps configured video requests, frames, cancellation and clip recovery tied
     expect(stale.isError).toBe(true);
     expect(submissions).toHaveLength(7);
     expect(polls).toHaveLength(3);
+    expect(store.listEvents({ sessionId }).some(({ payload }) => payload.type === "compaction"
+      && payload.state === "completed" && payload.automatic && payload.reason === "threshold")).toBe(true);
   } finally {
     try { await fixture?.close({ removeRoot: true }); }
     finally {

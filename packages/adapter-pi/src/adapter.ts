@@ -106,7 +106,7 @@ import {
   type PolicyDecisionReply
 } from "./policy-decision-bridge.js";
 import { isPiCompactionNoopRejection } from "./compaction.js";
-import { PI_WORKING_CONTEXT_GUARD_SOURCE, readPiWorkingContext, writePiModelImageInput, writePiWorkingContext } from "./working-context.js";
+import { PI_WORKING_CONTEXT_GUARD_SOURCE, readPiWorkingContext, writePiCompactionBudgets, writePiModelImageInput, writePiWorkingContext } from "./working-context.js";
 import {
   assertCompatibleState,
   assertManagedBridgeHandshake,
@@ -684,6 +684,7 @@ interface PiRuntime {
     readonly id: string;
     readonly context: AdapterContext;
     readonly timing: "idle" | "before_prompt" | "after_turn";
+    readonly imageRequest?: PiNativeLifecycle["imageRequest"];
     readonly cancellation: AbortController;
     nativeIdentity?: NativeMessageIdentity;
     nativeReady?: { readonly promise: Promise<boolean>; readonly resolve: (started: boolean) => void };
@@ -741,6 +742,7 @@ interface PiNativeLifecycle {
   initialUserMessageSeen: boolean;
   agentStarted: boolean;
   settlementReceived: boolean;
+  imageRequest?: { readonly tokens: number; readonly window: number };
   requestRecoveryTainted?: boolean;
   recoveredCacheRoutes?: Set<string>;
 }
@@ -2778,7 +2780,8 @@ export class PiBackendAdapter implements
   }
 
   async #compactAtConfiguredThreshold(runtime: PiRuntime, context: AdapterContext,
-    timing: NonNullable<PiRuntime["thresholdCompaction"]>["timing"] = "idle"): Promise<void> {
+    timing: NonNullable<PiRuntime["thresholdCompaction"]>["timing"] = "idle",
+    imageRequest?: PiNativeLifecycle["imageRequest"]): Promise<void> {
     if (
       runtime.control.runtimePolicy !== "standard"
       || !runtime.autoCompaction
@@ -2789,7 +2792,7 @@ export class PiBackendAdapter implements
       return;
     }
     const operation: NonNullable<PiRuntime["thresholdCompaction"]> = {
-      id: randomUUID(), context, timing, cancellation: new AbortController()
+      id: randomUUID(), context, timing, imageRequest, cancellation: new AbortController()
     };
     runtime.thresholdCompaction = operation;
     const cancelOriginal = () => {
@@ -2838,7 +2841,13 @@ export class PiBackendAdapter implements
       || contextTokens < 0
       || contextWindow <= 0
     ) return;
-    const crossesThreshold = () => runtime.autoCompaction && contextTokens / contextWindow >= runtime.autoCompactionThresholdPercent / 100;
+    // Providers may exclude image input from their reported usage. Only use
+    // the final accepted wire estimate to schedule the native summary. Never
+    // publish it as provider usage, or reuse it on a later turn or model.
+    const imageRequest = operation.imageRequest;
+    const scheduledTokens = imageRequest && imageRequest.window === usage?.contextWindow
+      ? Math.max(contextTokens, imageRequest.tokens) : contextTokens;
+    const crossesThreshold = () => runtime.autoCompaction && scheduledTokens / contextWindow >= runtime.autoCompactionThresholdPercent / 100;
     if (!crossesThreshold()) return;
 
     let started = false;
@@ -5858,6 +5867,12 @@ export class PiBackendAdapter implements
       if (imageInput !== undefined && profile.providerId && profile.modelId) {
         await writePiModelImageInput(preparedAgentHome.path, profile.providerId, profile.modelId, imageInput);
       }
+      if (profile.runtimePolicy === "standard" && options.settings?.compaction?.keepRecentTokens === undefined) {
+        await writePiCompactionBudgets(preparedAgentHome.path, mergeProviderModels(catalog.models, options.nativeModels ?? []),
+          { providerId: profile.providerId, modelId: profile.modelId, budget: workingContextWindow,
+            imageInput, thresholdPercent: autoCompactionThresholdPercent },
+          defaultAutoCompactionThresholdPercent, appendPrompt, mcpBridge?.tools ?? []);
+      }
       redactValues = [
         ...[...secretNames]
           .map((name) => env[name])
@@ -6337,8 +6352,8 @@ export class PiBackendAdapter implements
       const capturedLearningTurn = lifecycle?.currentPartnerLearningTurn;
       const requestWindowStatus = isExtensionUiRequest(event) && event.method === "setStatus"
         && rawEvent.statusKey === PI_REQUEST_WINDOW_STATUS;
-      const requestOverflow = requestWindowStatus && rawEvent.statusText === "overflow"
-        && lifecycle?.agentStarted === true && !lifecycle.settlementReceived && !runningExtensionCommand;
+      const requestWindowLifecycle = requestWindowStatus && lifecycle?.agentStarted
+        && !lifecycle.settlementReceived && !runningExtensionCommand ? lifecycle : undefined;
       const rootInput = event.type === "tool_execution_start" ? lifecycle?.userOccurrences.at(-1) : undefined;
       const queueItemId = capturedEventContext.inputQueueItemId;
       const queueInput = lifecycle !== undefined && rootInput?.message !== undefined
@@ -6410,7 +6425,16 @@ export class PiBackendAdapter implements
             );
           } else if (isExtensionUiRequest(event)) {
             if (requestWindowStatus) {
-              if (requestOverflow) runtime.translator.recordRequestWindowOverflow();
+              if (!requestWindowLifecycle) return;
+              delete requestWindowLifecycle.imageRequest;
+              if (rawEvent.statusText === "overflow") {
+                runtime.translator.recordRequestWindowOverflow();
+              } else if (typeof rawEvent.statusText === "string") {
+                const match = /^images:([1-9]\d{0,8}):([1-9]\d{0,8})$/u.exec(rawEvent.statusText);
+                if (match && Number(match[1]) <= Number(match[2])) {
+                  requestWindowLifecycle.imageRequest = { tokens: Number(match[1]), window: Number(match[2]) };
+                }
+              }
               return;
             }
             if (rootRequest !== undefined) {
@@ -6481,7 +6505,7 @@ export class PiBackendAdapter implements
               // Complete relative-threshold compaction before publishing the
               // turn's terminal `done`; this keeps SessionHost's durable queue
               // fence closed for the whole automatic compaction lifecycle.
-              await this.#compactAtConfiguredThreshold(runtime, eventContext, "after_turn");
+              await this.#compactAtConfiguredThreshold(runtime, eventContext, "after_turn", lifecycle.imageRequest);
             }
             runtime.translator.setContext(eventContext);
             if (event.type === "agent_settled" && lifecycle !== undefined) {

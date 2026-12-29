@@ -1,9 +1,15 @@
 export const PI_REQUEST_WINDOW_STATUS = "joko-request-window";
+export const PI_ON_DEMAND_SERVERS = ["joko-scheduler", "joko-document-tools", "joko-remote-host-tools",
+  "joko_plugin_authoring", "joko_plugin_market", "joko_lsp",
+  "joko_partner_routines", "joko_partner_workbench", "joko_partner_profile"];
+export const PI_ON_DEMAND_COLLABORATION = ["create_worker", "create_workers", "create_paired_worker",
+  "manage_paired_worker", "list_execution_targets"];
 export const PI_CHILD_WINDOW_ERROR = "The subagent request exceeds the context window even with shortened tool results. Retry with smaller inputs.";
 
 /** Serialized into the managed extension. Only the outgoing wire representation is
  * projected. Tool calls, persisted messages and attachment bytes stay intact. */
-export function fitPiToolRequest(payload: unknown, contextWindow: number | undefined): unknown {
+export function fitPiToolRequest(payload: unknown, contextWindow: number | undefined,
+  observeImageRequest?: (tokens: number, window: number) => void): unknown {
   type Row = Record<string, unknown>;
   const record = (value: unknown): value is Row => value !== null && typeof value === "object" && !Array.isArray(value);
   const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -29,12 +35,14 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
 
   // Count wire punctuation, allowing two more characters per field/element.
   // Charge non-ASCII UTF-16 units conservatively and images independently of base64 size.
+  let hasImages = false;
   function estimate(messages: unknown[]): number {
     let units = 0;
     const wire = JSON.stringify([messages, ...overhead], (key, value: unknown) => {
       if (key) units += 2;
       if (record(value) && (value.type === "image" || value.type === "input_image" || value.type === "image_url"
         || (record(value.inlineData) && typeof value.inlineData.mimeType === "string" && value.inlineData.mimeType.startsWith("image/")))) {
+        hasImages = true;
         units += 1200 * 4;
         return null;
       }
@@ -90,6 +98,7 @@ export function fitPiToolRequest(payload: unknown, contextWindow: number | undef
   for (;;) {
     const available = contextWindow - estimate(projected);
     if (available >= reserve) {
+      if (hasImages) observeImageRequest?.(contextWindow - available, contextWindow);
       const result = projected === rows ? payload : { ...payload, [field]: projected };
       if (!limitKey || !positive(ceiling) || ceiling <= available) return result;
       return limitKey === "maxOutputTokens" ? { ...result, config: { ...config, maxOutputTokens: available } }

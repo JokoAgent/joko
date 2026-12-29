@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { PROJECT_SNAPSHOT_REGISTRATION } from "./project-snapshot-bridge.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, DESKTOP_INPUT_DENIAL, isDesktopInputCommand, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES, requiresNativeRootCall } from "@joko/core";
 import { managedRuntimeFactorySource } from "./managed-runtime-factory-source.js";
-import { fitPiToolRequest, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
+import { fitPiToolRequest, PI_ON_DEMAND_COLLABORATION, PI_ON_DEMAND_SERVERS, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
   MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
@@ -928,19 +928,32 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
   // This hook runs on the final Provider-specific payload for every ordinary
   // prompt, steer, follow-up, retry, and queued turn. Orchestrator validates model
   // eligibility before toggling the generation-fenced control value.
+  let finalImageRequest: string | undefined;
+  let reportedImageRequest = false;
   pi.on("before_provider_request", (event, ctx) => {
+    finalImageRequest = undefined;
     hostedExecutor?.assertModel(ctx.model?.provider, ctx.model?.id);
     const fastMode = fastModeForModel(readControl(), ctx.model, Number(process.env.JOKO_PI_SUBAGENT_DEPTH) > 0);
     const prepared = learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, fastMode) ?? event.payload, ctx.model);
     const request = sanitizeChatToolHistory(prepared, ctx.model);
     if (request == null) return;
-    const fitted = fitPiToolRequest(request, ctx.model?.contextWindow);
+    const fitted = fitPiToolRequest(request, ctx.model?.contextWindow, (tokens, window) => {
+      finalImageRequest = "images:" + tokens + ":" + window;
+    });
     if (fitted !== null) return fitted;
     try {
       ctx.ui.setStatus(${JSON.stringify(PI_REQUEST_WINDOW_STATUS)}, "overflow");
     } finally {
       ctx.abort();
     }
+  });
+
+  // Pi may retry or continue after a tool call. Use only a successful last
+  // request, and withdraw a previous estimate if a continuation replaced it.
+  pi.on("agent_before_settle", (event, ctx) => {
+    const status = event.outcome === "completed" ? finalImageRequest : undefined;
+    if (status || reportedImageRequest) ctx.ui.setStatus(${JSON.stringify(PI_REQUEST_WINDOW_STATUS)}, status);
+    reportedImageRequest = status !== undefined;
   });
 
   // Override model and direct-user bash execution so provider/MCP credentials
@@ -1272,6 +1285,8 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     return { messages };
   });
   pi.on("agent_settled", () => {
+    finalImageRequest = undefined;
+    reportedImageRequest = false;
     pendingTransientPrompt = undefined;
     activeTransientPrompt = undefined;
   });
@@ -1465,14 +1480,12 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     // The full workbench schemas alone can exhaust a small model's window.
     // Pi projects hidden declarations out of both the prompt and the wire.
     const catalog = new Set<string>();
-    const grouped = new Set(["joko-scheduler", "joko-document-tools", "joko-remote-host-tools",
-      "joko_plugin_authoring", "joko_plugin_market", "joko_lsp",
-      "joko_partner_routines", "joko_partner_workbench", "joko_partner_profile"]);
+    const grouped = new Set(${JSON.stringify(PI_ON_DEMAND_SERVERS)});
     for (const descriptor of mcp.tools) {
       const toolName = descriptor.runtimeName ?? "mcp__" + descriptor.serverId + "__" + descriptor.name;
       if (toolName === "joko_load_tool") throw new Error("Reserved tool name");
       if (grouped.has(descriptor.serverId) || (descriptor.serverId === "joko_collaboration" &&
-        ["create_worker", "create_workers", "create_paired_worker", "manage_paired_worker", "list_execution_targets"].includes(descriptor.name))) {
+        ${JSON.stringify(PI_ON_DEMAND_COLLABORATION)}.includes(descriptor.name))) {
         catalog.add(toolName);
       }
       pi.registerTool({
@@ -1574,6 +1587,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
   });
   pi.on("session_compact_failed", () => { compactionParent = undefined; });
   pi.on("session_compact", (event, ctx) => {
+    finalImageRequest = undefined;
     const before = compactionParent;
     compactionParent = undefined;
     if (ctx.mode !== "rpc" || before === undefined || event.reason !== before.reason) return;

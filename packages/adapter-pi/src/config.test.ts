@@ -14,8 +14,38 @@ import {
 } from "./config.js";
 import { copilotModelsUrl } from "./copilot-account.js";
 import { mkdtemp } from "./test-paths.js";
+import { writePiCompactionBudgets } from "./working-context.js";
 
 describe("managed Pi catalog", () => {
+  it("scopes native compaction retention to the effective window, mounted schemas and exact model", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-retention-"));
+    const provider = { id: "local", api: "openai-completions" as const, baseUrl: "http://127.0.0.1:8080/v1", keyless: true,
+      models: [
+        { id: "image", contextWindow: 64_000, input: ["text", "image"] as const },
+        { id: "text", contextWindow: 16_384, input: ["text"] as const },
+        { id: "large", contextWindow: 64_000 }
+      ] };
+    const { models } = await provisionManagedCatalog(home, [provider]);
+    const selection = { providerId: "local", modelId: "image", thresholdPercent: 50, budget: 16_000 };
+    const tool = { name: "work", serverId: "joko-scheduler", description: "x".repeat(24_000),
+      inputSchema: { type: "object" }, requiresPermission: true };
+    const read = async () => JSON.parse(await readFile(join(home, "settings.json"), "utf8")).compaction;
+    await writePiCompactionBudgets(home, models, selection, 75, "", [tool]);
+    const initial = await read();
+    expect(initial.modelOverrides["local/image"].keepRecentTokens).toBeGreaterThan(3900);
+    expect(initial.modelOverrides["local/image"].keepRecentTokens).toBeLessThan(4000);
+    expect(initial.modelOverrides["local/text"].keepRecentTokens).toBe(6144);
+    expect(initial.modelOverrides["local/large"]).toBeUndefined();
+    expect(initial.reserveTokens).toBe(0);
+    await writePiCompactionBudgets(home, models, selection, 75, "", [{ ...tool, serverId: "active" }]);
+    expect((await read()).modelOverrides["local/image"].keepRecentTokens).toBe(1);
+    await writePiCompactionBudgets(home, models, { ...selection, imageInput: false }, 75, "", [tool]);
+    expect((await read()).modelOverrides["local/image"].keepRecentTokens).toBe(4000);
+    await provisionManagedCatalog(home, [provider], { compaction: { keepRecentTokens: 321 } });
+    await writePiCompactionBudgets(home, models, selection, 75, "", [tool]);
+    expect(await read()).toEqual({ reserveTokens: 0, keepRecentTokens: 321 });
+  });
+
   it("sends the vLLM thinking budget only for reasoning Chat models of the selected preset and respects explicit compatibility", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-vllm-"));
     const model = { id: "reasoning", reasoning: true, contextWindow: 32_768, maxTokens: 8192 };

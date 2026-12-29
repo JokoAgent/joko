@@ -229,6 +229,11 @@ class ScriptedPiProcess extends EventEmitter {
     this.#send({ type: "extension_ui_request", id, method: "input", title, placeholder: "" });
   }
 
+  imageBudget(statusText: string): void {
+    this.#send({ type: "extension_ui_request", id: "image-budget", method: "setStatus",
+      statusKey: "joko-request-window", statusText });
+  }
+
   #send(value: unknown): void {
     this.stdout.write(Buffer.from(`${JSON.stringify(value)}\n`, "utf8"));
   }
@@ -2134,6 +2139,46 @@ describe("PiBackendAdapter", () => {
       terminalRelease();
       await adapter.dispose();
     }
+  });
+
+  it("uses the current image request only for native threshold scheduling and keeps billed usage unchanged", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-image-budget-"));
+    let child!: ScriptedPiProcess;
+    const adapter = createPiAdapter({
+      agentHome: root, sessionRoot: root, versionProbe: async () => "pi 1.5.2",
+      settings: { compaction: { enabled: true, thresholdPercent: 75 } },
+      providers: [{ id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions",
+        keyless: true, models: [{ id: "test-model", contextWindow: 16_384, maxTokens: 1024 }] }],
+      processFactory: spec => {
+        child = new ScriptedPiProcess(spec, { holdAgentLifecycle: true, compactEmitsEvents: true,
+          contextUsage: { tokens: 10, contextWindow: 16_384 } });
+        return child as unknown as PiProcessHandle;
+      }
+    });
+    const target = { id: "project", backendId: adapter.id, displayName: "Project", workspaceRoot: root, managed: false, trusted: true };
+    const events: EventPayload[] = [], context = makeContext(target, events);
+    try {
+      const binding = await adapter.createSession({ target, providerId: "local", modelId: "test-model", fastMode: false, permissionMode: "ask" }, context);
+      const current = { ...context, binding };
+      const turn = async (...values: string[]) => {
+        await adapter.send({ text: "review", disposition: "prompt", images: [], files: [], mentions: [] }, current);
+        for (const value of values) child.imageBudget(value);
+        child.settle();
+        await flushAdapterEvents();
+        return child.commands.filter(command => command.type === "compact").length;
+      };
+      expect(await turn("images:12287:16384")).toBe(0);
+      expect(await turn("images:15800:32000")).toBe(0);
+      expect(await turn("images:20000:16384")).toBe(0);
+      expect(await turn("images:12600:16384", "")).toBe(0);
+      expect(await turn("images:12288:16384")).toBe(1);
+      expect(await turn()).toBe(1);
+      await adapter.setAutoCompaction(false, current);
+      expect(await turn("images:13600:16384")).toBe(1);
+      expect(events.filter(event => event.type === "compaction" && event.state === "completed"))
+        .toEqual([expect.objectContaining({ tokensBefore: 80, automatic: true })]);
+      expect(JSON.stringify(events)).not.toContain("images:");
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
   it("enforces the relative threshold before publishing turn settlement and suppresses manual RPC duplicates", async () => {

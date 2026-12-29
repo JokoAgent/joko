@@ -145,6 +145,24 @@ describe("managed Pi bridge boundaries", () => {
     expect(fitPiToolRequest({ ...request, messages: [...request.messages, { type: "image", data: "" }] }, 1000)).toBeNull();
   });
 
+  it("reports only a fitted image tool request for window scheduling", () => {
+    const observations: number[][] = [];
+    const observe = (tokens: number, window: number) => { observations.push([tokens, window]); };
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+    const user = { role: "user", content: [image] };
+    const tool = { role: "tool", content: "output ".repeat(6000) };
+    const request = { messages: [user, tool], max_tokens: 4096 };
+    expect(fitPiToolRequest({ messages: [user] }, 4096, observe)).toEqual({ messages: [user] });
+    expect(fitPiToolRequest({ messages: [tool] }, 4096, observe)).toBeTruthy();
+    expect(fitPiToolRequest(request, 1000, observe)).toBeNull();
+    expect(observations).toEqual([]);
+    const fitted = fitPiToolRequest(request, 4096, observe) as typeof request;
+    expect(fitted.messages[0]).toBe(user);
+    expect(fitted.max_tokens).toBeGreaterThanOrEqual(512);
+    expect(observations).toEqual([[4096 - fitted.max_tokens, 4096]]);
+    expect(observations[0]![0]).toBeGreaterThan(1200);
+  });
+
   it("uses Fast Mode only for the exact authorized Provider and model", () => {
     const start = MANAGED_BRIDGE_SOURCE.indexOf("function fastModeForModel(");
     const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction transientPromptImage", start);
