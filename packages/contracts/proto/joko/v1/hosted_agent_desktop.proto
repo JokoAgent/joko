@@ -42,6 +42,7 @@ message OpenDesktopHostedAgentDelegateResponse {
   bool supports_history_read = 6;
   bool supports_provider_script_read = 7;
   bool supports_task_control = 8;
+  bool supports_provider_share_manage = 9;
 }
 message InvokeDesktopHostedAgentDelegateRequest {
   uint32 format = 1;

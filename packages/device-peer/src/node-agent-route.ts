@@ -479,7 +479,7 @@ function validateCapabilities(values: readonly DevicePeerCapabilityKind[]): void
       && value !== DevicePeerCapabilityKind.NATIVE_AGENTS && value !== DevicePeerCapabilityKind.EXTENSION_SYNC
       && value !== DevicePeerCapabilityKind.COLLABORATION_WORKERS && value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS
       && value !== DevicePeerCapabilityKind.HISTORY_READ && value !== DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ
-      && value !== DevicePeerCapabilityKind.TASK_CONTROL)) throw routeFailure();
+      && value !== DevicePeerCapabilityKind.TASK_CONTROL && value !== DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE)) throw routeFailure();
 }
 
 function validateDeviceKind(value: DeviceKind): void {

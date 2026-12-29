@@ -456,6 +456,7 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
   return {
     supportsHistoryRead: base.supportsHistoryRead, supportsExtensionSync: base.supportsExtensionSync,
     supportsCollaborationWorkers: base.supportsCollaborationWorkers, supportsProviderScriptRead: base.supportsProviderScriptRead,
+    supportsProviderShareManage: base.supportsProviderShareManage,
     supportsTaskControl: true,
     async invoke(method, bytes, signal, principal) {
       if (method !== HostedAgentPeerMethod.TASK_CONTROL) return base.invoke(method, bytes, signal, principal);

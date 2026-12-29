@@ -9,6 +9,8 @@ import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { ownerUsageHistorySources } from "./provider-usage-history.js";
+import { serveProviderShareChange } from "./provider-share-management.js";
+import type { ProviderSharingHost } from "./provider-sharing-host.js";
 import { ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
 import type { ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
@@ -46,6 +48,7 @@ export interface ProviderGroupRuntimeOptions {
   readonly activeTurns: (backendId: string, providerId: string) => number;
   readonly assertRemoteAllowed: (key: ProviderGroupKey) => void;
   readonly scriptSettings?: ScheduleScriptSettings;
+  readonly sharingHost?: ProviderSharingHost;
   readonly refreshSources?: (signal: AbortSignal) => Promise<void>;
   readonly sharing?: ProviderSharingDirectoryPort;
   readonly ownedRecipients?: (group: ProviderGroupKey) => readonly ProviderSharingRecipient[];
@@ -250,6 +253,10 @@ export class ProviderGroupRuntime {
         usage: this.scriptUsage, settings: this.#options.scriptSettings, sources: () => this.sources(),
         assertRemoteAllowed: this.#options.assertRemoteAllowed
       }, bytes, signal, check),
+      ...(this.#options.sharingHost && { manageProviderShare: (bytes, signal, check) => serveProviderShareChange({
+        host: this.#options.sharingHost!, nodeId: this.#options.nodeId, sources: () => this.sources(),
+        assertRemoteAllowed: this.#options.assertRemoteAllowed
+      }, bytes, signal, check) }),
       memberAccountUsage: (key, revision, memberKey, signal) => this.memberAccountUsage(key, revision, memberKey, signal),
       schedulingState: async (key, modelId, signal, includePluginModel) => {
         this.#options.assertRemoteAllowed(key);

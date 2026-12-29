@@ -57,6 +57,7 @@ enum HostedAgentPeerMethod {
   HOSTED_AGENT_PEER_METHOD_HISTORY_QUERY = 28;
   HOSTED_AGENT_PEER_METHOD_PROVIDER_SCRIPT_READ = 29;
   HOSTED_AGENT_PEER_METHOD_TASK_CONTROL = 30;
+  HOSTED_AGENT_PEER_METHOD_PROVIDER_SHARE_MANAGE = 31;
 }
 
 // A Device command carries exactly one local task mutation. The authenticated
@@ -744,6 +745,9 @@ message ProviderScriptMember {
   string member_id = 3;
   string name = 4;
   string status = 5;
+  // Owner transport only. Scripts receive the projected member list.
+  uint64 share_revision = 6;
+  uint64 member_generation = 7;
 }
 message ProviderScriptMembers { repeated ProviderScriptMember members = 1; }
 message ProviderScriptModelAccess {
@@ -753,6 +757,36 @@ message ProviderScriptModelAccess {
   HostedAgentModelAccess models = 4;
   HostedAgentModelAccess provider_models = 5;
   repeated string available_models = 6;
+}
+// No guest credential, nested device, invitation or budget mutation is
+// representable here. Bind the change to the original owner's catalog.
+message ProviderShareManageRequest {
+  string operation_id = 1;
+  string node_id = 2;
+  string backend_id = 3;
+  uint64 instance_generation = 4;
+  string provider_id = 5;
+  string share_id = 6;
+  uint64 share_revision = 7;
+  string member_id = 8;
+  uint64 member_generation = 9;
+  oneof change {
+    string status = 10;
+    HostedAgentModelAccess models = 11;
+  }
+}
+message ProviderShareManageResponse {
+  string operation_id = 1;
+  string node_id = 2;
+  string backend_id = 3;
+  uint64 instance_generation = 4;
+  string provider_id = 5;
+  string share_id = 6;
+  string member_id = 7;
+  oneof result {
+    string status = 8;
+    ProviderScriptModelAccess access = 9;
+  }
 }
 message ProviderScriptReadResponse {
   string node_id = 1;

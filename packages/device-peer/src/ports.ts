@@ -38,6 +38,7 @@ export interface DevicePeerNativeAgentPort {
   readonly supportsHistoryRead?: boolean;
   readonly supportsTaskControl?: boolean;
   readonly supportsProviderScriptRead?: boolean;
+  readonly supportsProviderShareManage?: boolean;
   invoke(method: HostedAgentPeerMethod, request: Uint8Array, signal: AbortSignal,
     authority: { readonly controllerDeviceId: string; readonly workerSource?: Pick<import("@joko/contracts").PairedWorkerSourceLabels, "deviceName" | "leadTitle"> }): Promise<Uint8Array>;
   /** Retires only the native authority owned by this exact route instance. */

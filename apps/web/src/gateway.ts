@@ -24566,6 +24566,7 @@ function mapDevicePeer(descriptor: ProtoDevicePeerDescriptor): DevicePeerView {
     else if (capability === DevicePeerCapabilityKind.EXTENSION_SYNC) capabilities.push("extension_sync");
     else if (capability === DevicePeerCapabilityKind.COLLABORATION_WORKERS) capabilities.push("collaboration_workers");
     else if (capability === DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ) capabilities.push("provider_script_read");
+    else if (capability === DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE) capabilities.push("provider_share_manage");
     else if (capability === DevicePeerCapabilityKind.HISTORY_READ) capabilities.push("history_read");
     else if (capability === DevicePeerCapabilityKind.TASK_CONTROL) capabilities.push("task_control");
     else throw new GatewayError("Orchestrator returned an unknown Device peer capability.");

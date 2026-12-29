@@ -9,6 +9,7 @@ export function devicePeerNativeAgentMethodCapability(method: HostedAgentPeerMet
   if (method === HostedAgentPeerMethod.HISTORY_QUERY) return DevicePeerCapabilityKind.HISTORY_READ;
   if (method === HostedAgentPeerMethod.TASK_CONTROL) return DevicePeerCapabilityKind.TASK_CONTROL;
   if (method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ) return DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ;
+  if (method === HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE) return DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE;
   return DevicePeerCapabilityKind.NATIVE_AGENTS;
 }
 
@@ -32,6 +33,7 @@ export function devicePeerNativeAgentMethodEffect(method: HostedAgentPeerMethod)
     case HostedAgentPeerMethod.READ_ARTIFACT:
     case HostedAgentPeerMethod.HISTORY_QUERY: return "read_only";
     case HostedAgentPeerMethod.UPDATE_SETTINGS:
+    case HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE:
     case HostedAgentPeerMethod.TASK_CONTROL:
     case HostedAgentPeerMethod.WORKER_COMMAND:
     case HostedAgentPeerMethod.GROUP_PICK:

@@ -6,6 +6,7 @@ import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability
 import { ScheduleScriptUsage, type ScheduleUsagePorts } from "./schedule-script-usage.js";
 import { ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { ownerUsageHistorySources } from "./provider-usage-history.js";
+import { pairedProviderShareManager, serveProviderShareChange } from "./provider-share-management.js";
 import { pairedProviderReader, ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
@@ -64,36 +65,59 @@ function pairedFixture() {
   const f = fixture();
   f.capabilities.push("settings.read", "providers.paired.read");
   const permissions = new Set<contract.ScheduleScriptPermission>(["usage.read", "settings.read", "providers.paired.read"]);
-  const settings = new ScheduleScriptSettings({ nodeId: "node", listOwnedShares: () => [
+  const owned = [
     create(contract.ProviderSharingOwnedSchema, {
-      shareId: "share-1", backendId: "pi", providerId: "sub", providerName: "private-name", invitations: [{ linkId: "private-link" }],
-      members: [{ memberId: "owner", person: { name: "One" }, homeServerId: "private-home", status: "active",
+      shareId: "share-1", revision: 1n, backendId: "pi", providerId: "sub", providerName: "private-name", invitations: [{ linkId: "private-link" }],
+      members: [{ memberId: "owner", generation: 1n, person: { name: "One" }, homeServerId: "private-home", status: "active",
         modelAccess: contract.toRemoteModelAccess(["model"]) }], availableModels: [{ key: { modelId: "model" } }]
     }),
     create(contract.ProviderSharingOwnedSchema, {
       shareId: "private-share", backendId: "pi", providerId: "disabled", members: [{ memberId: "private-other" }]
     })
-  ] });
+  ];
+  const host = { list: () => owned, member: vi.fn((request: contract.SetProviderShareMemberRequest) => {
+    const share = owned[0]!;
+    share.members[0]!.status = request.action === "pause" ? "paused" : "active";
+    share.revision++;
+    return share;
+  }), setModelAccess: vi.fn((request: contract.SetProviderShareModelAccessRequest) => {
+    const share = owned[0]!;
+    share.members[0]!.modelAccess = request.access;
+    share.revision++;
+    return share;
+  }) };
+  const settings = new ScheduleScriptSettings({ nodeId: "node", listOwnedShares: host.list });
   const usage = new ScheduleScriptUsage(f.ports);
   const sources = () => [{ ...f.source, nativeBackendInstanceGeneration: 7 },
     { ...f.source, key: "group", providerId: "group", nativeBackendInstanceGeneration: 7 }];
-  const state = { allowed: true, current: true, available: true, guest: false, wrongResponse: false, leak: false, generation: 7n };
+  const state = { allowed: true, current: true, available: true, guest: false, wrongResponse: false, leak: false, generation: 7n,
+    editAfterRead: false, revokeAfterRead: false, staleReceipt: false };
   const check = () => { if (!state.current) throw new Error("private-retired"); };
   const assertRemoteAllowed = vi.fn(() => { if (!state.allowed) throw new Error("private-disabled"); });
   const service = withProviderGroupPeerPort({ invoke: async () => { throw new Error("No native fallback"); }, retire: async () => {} }, {
-    readScriptProviders: (bytes, signal, guard) => serveProviderScriptRead({ usage, settings, sources, assertRemoteAllowed }, bytes, signal, guard)
+    readScriptProviders: (bytes, signal, guard) => serveProviderScriptRead({ usage, settings, sources, assertRemoteAllowed }, bytes, signal, guard),
+    manageProviderShare: (bytes, signal, guard) => serveProviderShareChange({ host, nodeId: "node", sources, assertRemoteAllowed }, bytes, signal, guard)
   } as ProviderGroupConnectOptions);
-  const authority: DevicePeerAuthority = { controllerDeviceId: "controller", capabilities: ["native_agents", "provider_script_read"],
+  const authority: DevicePeerAuthority = { controllerDeviceId: "controller", capabilities: ["native_agents", "provider_script_read", "provider_share_manage"],
     identity: { targetDeviceId: "peer", targetDeviceRevision: 1n, relationId: "relation", relationRevision: 1n, routeGeneration: 4 },
     assertCurrent: check };
   const dispatch = vi.fn<DevicePeerOwner["dispatch"]>(async (captured, input) => {
     const command = input.payload as contract.DevicePeerCommand;
     expect(captured).toBe(authority);
-    expect(command).toMatchObject({ capability: contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ,
+    const write = input.capability === "provider_share_manage";
+    expect(command).toMatchObject(write ? { capability: contract.DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE,
+      effect: contract.DevicePeerEffectKind.SIDE_EFFECT } : { capability: contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ,
       effect: contract.DevicePeerEffectKind.READ_ONLY });
     if (command.action.case !== "invokeHostedAgent") throw new Error("Unexpected action");
     const { method, requestBytes } = command.action.value;
     let responseBytes = await service.invoke(method, requestBytes, input.signal!, { controllerDeviceId: captured.controllerDeviceId });
+    if (!write && state.editAfterRead) owned[0]!.revision++;
+    if (!write && state.revokeAfterRead) state.current = false;
+    if (write && state.staleReceipt) {
+      const decoded = fromBinary(contract.ProviderShareManageResponseSchema, responseBytes);
+      decoded.memberId = "other";
+      responseBytes = toBinary(contract.ProviderShareManageResponseSchema, decoded);
+    }
     if (state.wrongResponse || state.leak) {
       const decoded = fromBinary(contract.ProviderScriptReadResponseSchema, responseBytes);
       if (state.wrongResponse) decoded.nodeId = "wrong";
@@ -110,17 +134,50 @@ function pairedFixture() {
         hostServerId: "node", nativeBackendId: "pi", providerId: "sub" } } : {}),
       catalog: create(contract.HostedAgentBackendCatalogSchema, { nodeId: "node", backendId: "pi", instanceGeneration: state.generation,
         providers: ["sub", "group", "disabled"].map(providerId => ({ providerId, connected: true, remoteInvocationEnabled: providerId !== "disabled" })) }) }],
-    captureProviderScriptReader: () => pairedProviderReader({ dispatch }, authority, check)
+    captureProviderScriptReader: () => pairedProviderReader({ dispatch }, authority, check),
+    captureProviderShareManager: () => ({ read: pairedProviderReader({ dispatch }, authority, check),
+      change: pairedProviderShareManager({ dispatch }, authority, check) })
   });
   const local = new ScheduleScriptUsage({ ...f.ports, nodeId: "local-node", readAccountUsage: async () => { throw new Error("No local fallback"); } });
   const broker = new HostScheduleScriptCapabilityBroker(f.store as unknown as OperationalStore, {} as SessionHost,
     local, undefined, undefined, settings, undefined, devices);
   const send = (method: string, params: Record<string, unknown> = {}) => broker.call({ id: "read", method, params },
     permissions, { schedule: f.schedule, signal: new AbortController().signal, runId: "run", assertCurrent() {} });
-  return { ...f, send, state, service, dispatch, permissions };
+  return { ...f, send, state, service, dispatch, permissions, devices, host };
 }
 
 describe("paired Provider script reads", () => {
+  it("binds member changes to the exact owner and grant without granting mutations to an authorized script", async () => {
+    const { devices, host, send, dispatch, state } = pairedFixture();
+    const context = { schedule: { backendId: "pi" }, controllerDeviceId: "controller", signal: new AbortController().signal, assertCurrent() {} };
+    const status = (action: string, value = context) => devices.change("peer", "helper-share-" + "0".repeat(64), undefined, "owner",
+      { case: "status", value: action }, value);
+    const models = (ids?: string[]) => devices.change("peer", "helper-share-" + (ids ? "1" : "2").repeat(64), "sub", "owner",
+      { case: "models", value: contract.toRemoteModelAccess(ids) }, context);
+    await expect(send("settings.set_provider_share_member_status", { device: "peer", memberId: "owner", status: "pause" })).rejects.toBeDefined();
+    await expect(status("pause", { ...context, controllerDeviceId: "other" })).rejects.toBeDefined();
+    expect(dispatch).not.toHaveBeenCalled();
+    await expect(status("remove")).rejects.toBeDefined();
+    await expect(models(["missing"])).rejects.toBeDefined();
+    expect(host.member).not.toHaveBeenCalled();
+    expect(host.setModelAccess).not.toHaveBeenCalled();
+    expect(await status("pause")).toEqual({ scope: "device", deviceId: "peer", memberId: "owner", status: "paused", shutdown: "requested" });
+    expect(host.member).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share-1", memberId: "owner", generation: 1n, action: "pause" }));
+    expect(await models([])).toMatchObject({ models: [], providerModels: null, availableModels: ["model"] });
+    expect(await models()).toMatchObject({ models: null });
+    expect(host.setModelAccess.mock.calls[0]![0]).toMatchObject({ expectedRevision: 2n, memberGeneration: 1n });
+    expect(host.setModelAccess.mock.calls[0]![0]).not.toHaveProperty("budget");
+    state.editAfterRead = true;
+    await expect(status("resume")).rejects.toBeDefined();
+    expect(host.member).toHaveBeenCalledTimes(1);
+    state.editAfterRead = false;
+    state.staleReceipt = true;
+    await expect(status("resume")).rejects.toBeDefined();
+    expect(host.member).toHaveBeenCalledTimes(2);
+    state.revokeAfterRead = true;
+    await expect(status("pause")).rejects.toBeDefined();
+    expect(host.member).toHaveBeenCalledTimes(2);
+  });
   it("counts owner devices once, separates relays and current share members and rechecks both live grants", async () => {
     const { send, state, ports, permissions, capabilities } = pairedFixture();
     const store = new OperationalStore(":memory:");

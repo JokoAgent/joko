@@ -6,6 +6,7 @@ import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { safeMemberId, type ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { safeUsageId, type ProviderReadContext, type ScheduleScriptUsage } from "./schedule-script-usage.js";
+import { providerShareChangeView } from "./provider-share-management.js";
 
 const required = ["native_agents", "provider_script_read"] as const;
 const maxRequest = 32 * 1024;
@@ -85,8 +86,7 @@ async function readProjection({ usage, settings }: OwnerPorts, query: ReadQuery,
     }
     case "members": {
       if (!settings || !query.value) unavailable();
-      const { members } = settings.read("settings.list_provider_share_members", {}, context);
-      if (!members) unavailable();
+      const members = settings.ownerMembers(context);
       return { case: query.case, value: create(contract.ProviderScriptMembersSchema, { members }) };
     }
     case "access": {
@@ -168,7 +168,8 @@ function resultView(request: contract.ProviderScriptReadRequest, response: contr
   }
 }
 
-type Sources = Pick<HostedAgentSources, "groupCatalog" | "captureProviderScriptReader">;
+type Sources = Pick<HostedAgentSources, "groupCatalog" | "captureProviderScriptReader"> &
+  Partial<Pick<HostedAgentSources, "captureProviderShareManager">>;
 
 export class ScheduleScriptDevices {
   constructor(private readonly sources: Sources) {}
@@ -190,14 +191,46 @@ export class ScheduleScriptDevices {
     });
   }
 
-  async read(deviceId: string, method: string, providerId: string | undefined, memberId: string | undefined, context: ProviderReadContext) {
+  #select(deviceId: string, providerId: string | undefined, context: ProviderReadContext) {
     context.assertCurrent();
-    const routes = this.#routes(context.schedule.backendId).filter(item => item.source.targetDeviceId === deviceId);
+    const routes = this.#routes(context.schedule.backendId).filter(item => item.source.targetDeviceId === deviceId &&
+      (context.controllerDeviceId === undefined || item.source.controllerDeviceId === context.controllerDeviceId));
     if (routes.length !== 1) unavailable();
     const entry = routes[0]!;
     const providers = entry.catalog.providers.filter(provider => provider.connected && provider.remoteInvocationEnabled &&
       safeUsageId(provider.providerId)).map(provider => provider.providerId);
     if (!providers.length || providerId && !providers.includes(providerId)) unavailable();
+    return { entry, providers };
+  }
+
+  /** Owner helpers have no script broker entry for this method. Capture both
+   * operations on the same route before reading the current membership. */
+  async change(deviceId: string, operationId: string, providerId: string | undefined, memberId: string,
+    change: contract.ProviderShareManageRequest["change"], context: ProviderReadContext) {
+    if (!context.controllerDeviceId || !this.sources.captureProviderShareManager) unavailable();
+    const { entry, providers } = this.#select(deviceId, providerId, context);
+    const manager = this.sources.captureProviderShareManager(entry.backendId);
+    const { nodeId, backendId, instanceGeneration } = entry.catalog;
+    const scope = { nodeId, backendId, instanceGeneration };
+    const read = create(contract.ProviderScriptReadRequestSchema, { ...scope, providerIds: providerId ? [providerId] : providers,
+      query: { case: "members", value: true } });
+    const preview = await manager.read(read, context.signal);
+    context.assertCurrent();
+    resultView(read, preview);
+    if (preview.result.case !== "members") unavailable();
+    const matches = preview.result.value.members.filter(member => member.memberId === memberId);
+    if (matches.length !== 1) unavailable();
+    const selected = matches[0]!;
+    const request = create(contract.ProviderShareManageRequestSchema, { ...scope, operationId, memberId, change,
+      providerId: selected.providerId, shareId: selected.shareId, memberGeneration: selected.memberGeneration, shareRevision: selected.shareRevision });
+    context.signal.throwIfAborted(); context.assertCurrent();
+    const receipt = await manager.change(request, context.signal);
+    context.signal.throwIfAborted(); context.assertCurrent();
+    return { scope: "device", deviceId, ...providerShareChangeView(request, receipt) };
+  }
+
+  async read(deviceId: string, method: string, providerId: string | undefined, memberId: string | undefined, context: ProviderReadContext) {
+    const { entry, providers } = this.#select(deviceId, providerId, context);
     let query: ReadQuery;
     switch (method) {
       case "usage.get_subscription_usage": query = { case: "subscriptions", value: true }; break;

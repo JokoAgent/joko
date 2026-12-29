@@ -11,6 +11,7 @@ export interface ProviderReadContext {
   /** Present only on the owning computer for an authorized Device read. */
   readonly providers?: ReadonlySet<string>;
   readonly includePartyIds?: boolean;
+  readonly controllerDeviceId?: string;
   assertCurrent(): void;
 }
 

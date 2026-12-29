@@ -38,6 +38,21 @@ export function safeMemberId(value: unknown): string {
 export class ScheduleScriptSettings {
   constructor(private readonly ports: ScheduleScriptSettingsPorts) {}
 
+  /** Transport-only change preconditions. Never expose a share revision or
+   * generation to a script or let a tool choose its own revision. */
+  ownerMembers(context: ProviderReadContext) {
+    context.signal.throwIfAborted();
+    context.assertCurrent();
+    const members = this.ports.listOwnedShares().flatMap(share => share.backendId === context.schedule.backendId &&
+      (!context.providers || context.providers.has(share.providerId)) ? share.members.map(member => ({
+        shareId: share.shareId, providerId: share.providerId, memberId: member.memberId, status: member.status,
+        name: redactSecrets(member.person?.name ?? ""), shareRevision: share.revision, memberGeneration: member.generation
+      })) : []);
+    context.signal.throwIfAborted();
+    context.assertCurrent();
+    return members;
+  }
+
   read(
     method: typeof settingsMethods[number]["method"],
     params: Readonly<Record<string, unknown>>,

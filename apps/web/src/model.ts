@@ -380,7 +380,7 @@ export interface DevicePeerView {
   readonly name: string;
   readonly kind: "desktop" | "service";
   readonly platform: string;
-  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding" | "remote_desktop" | "native_agents" | "extension_sync" | "collaboration_workers" | "history_read" | "provider_script_read" | "task_control")[];
+  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding" | "remote_desktop" | "native_agents" | "extension_sync" | "collaboration_workers" | "history_read" | "provider_script_read" | "task_control" | "provider_share_manage")[];
 }
 
 export interface CollaborationDraftLeadView {

@@ -56,7 +56,17 @@ export function withProviderGroupPeerPort(base: DevicePeerNativeAgentPort, optio
   const controllers = new Map<string, Client<typeof contract.ProviderGroupService>>();
   return { supportsExtensionSync: base.supportsExtensionSync, supportsCollaborationWorkers: base.supportsCollaborationWorkers,
     supportsHistoryRead: base.supportsHistoryRead, supportsProviderScriptRead: !!options.readScriptProviders,
+    supportsProviderShareManage: !!options.manageProviderShare,
     invoke: async (kind, bytes, signal, authority) => {
+    if (kind === contract.HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE) {
+      if (!options.manageProviderShare || !authority.controllerDeviceId) throw new ConnectError("Device change unavailable.", Code.PermissionDenied);
+      const active = AbortSignal.any([signal, lifetime.signal]);
+      const check = () => { active.throwIfAborted(); assertAuthorityCurrent(); };
+      check();
+      const result = options.manageProviderShare(bytes, active, check);
+      check();
+      return result;
+    }
     if (kind === contract.HostedAgentPeerMethod.PROVIDER_SCRIPT_READ) {
       if (!options.readScriptProviders || !authority.controllerDeviceId) throw new ConnectError("Device read unavailable.", Code.PermissionDenied);
       const active = AbortSignal.any([signal, lifetime.signal]);
