@@ -12,6 +12,20 @@ function fixture(baseUrl = "https://api.deepseek.com/v1") {
   return { reader, fetcher, credentials, advance: (ms: number) => { now += ms; }, replace: (next?: AccountBalanceIdentity) => { identity = next; }, identity: () => identity!, now: () => now };
 }
 describe("official API-key account data", () => {
+  it("only peeks at the current credential's cached observation without probing, refreshing or keeping a replacement's data", async () => {
+    const f = fixture();
+    expect(f.reader.peek("pi", "provider")).toBeUndefined();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await f.reader.get("pi", "provider");
+    expect(f.reader.peek("pi", "provider")).toMatchObject({ stale: false, observedAt: f.now(), snapshot: { kind: "deepseek" } });
+    expect(f.reader.peek("other", "provider")).toBeUndefined();
+    f.advance(300_001);
+    expect(f.reader.peek("pi", "provider")).toMatchObject({ stale: true, snapshot: { kind: "deepseek" } });
+    f.replace({ ...f.identity(), key: "account-two", reference: "ref-two" });
+    expect(f.reader.peek("pi", "provider")).toBeUndefined();
+    expect(f.fetcher).toHaveBeenCalledOnce();
+    f.reader.dispose();
+  });
   it.each(["https://proxy.example/v1", "https://api.deepseek.com.evil.test/v1", "http://api.deepseek.com", "https://name@api.deepseek.com", "https://api.deepseek.com:444/v1", "https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4", "https://api.z.ai/api/anthropic-unrelated"])("does not claim %s", url => {
     expect(accountBalanceIntegration(url)).toBeUndefined();
   });

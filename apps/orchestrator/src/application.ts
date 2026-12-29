@@ -3896,6 +3896,7 @@ export async function createOrchestratorApplication(
     taskViews: extensionTaskViews,
     deviceSync: extensionDeviceSync,
     providerUsage: new ExtensionProviderUsage({ groups: providerGroups, home: providerSharing.home,
+      peekBalance: (backendId, providerId) => providerAccountBalance.peek(backendId, providerId),
       priceOverrides: backendId => {
         const backend = store.getBackend(backendId).descriptor;
         if (backend.adapterKind === "hosted") return [];

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { SessionDescriptor } from "@joko/core";
 import { ExtensionProviderUsage } from "./extension-provider-usage.js";
+import type { ProviderAccountBalanceProvider } from "./provider-account-balance.js";
 import { quoteExtensionModels } from "./extension-model-prices.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ScheduleScriptDevices } from "./schedule-script-device.js";
@@ -28,13 +29,42 @@ function fixture() {
   const taskModels = { list: vi.fn(), binding: vi.fn() };
   const store = { snapshot: vi.fn(({ backendId, providerId }) => ({ backendId, providerId, revision: 1n, cleanup: [] })) };
   const insights = vi.fn();
-  const api = new ExtensionProviderUsage({ priceOverrides, groups: { scriptDevices, scriptUsage, store, taskModels, taskMember: () => undefined,
+  const peekBalance = vi.fn<ProviderAccountBalanceProvider["peek"]>();
+  const api = new ExtensionProviderUsage({ priceOverrides, peekBalance, groups: { scriptDevices, scriptUsage, store, taskModels, taskMember: () => undefined,
     sources: () => [source], ownerTaskQuota }, home: { insights }, quotaTask, captureOrigin: () => origin });
   const owner = { backendId: source.backendId, assertCurrent: vi.fn(), signal: new AbortController().signal,
     sourceSessionId: task.id, sourceInput: { id: "input", attemptId: "attempt", runId: "run" } };
   const call = (kind: string, args: object) => api.request(owner, { type: "provider-usage", kind, args });
-  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner, taskModels, store, insights };
+  return { call, origin, source, task, quotaTask, ownerTaskQuota, scriptDevices, account, api, priceOverrides, owner, taskModels, store, insights, peekBalance };
 }
+
+it("reads only cached metered values for the same local route without refreshing or disclosing private billing data", async () => {
+  const { call, source, ownerTaskQuota, peekBalance } = fixture();
+  Object.assign(source, { accessKind: "apiKey" });
+  const query = { providerId: "provider" };
+  expect(await call("inspectProvider", query)).toMatchObject({ result: { accessKind: "api", billingMode: "metered", quota: null } });
+  const observedAt = Date.now();
+  const row = { currency: "CNY", totalBalance: "78.5", grantedBalance: "60", toppedUpBalance: "18.5" };
+  peekBalance.mockReturnValueOnce({ observedAt, stale: true, snapshot: { kind: "deepseek", isAvailable: true,
+    balances: [row, { ...row, currency: "private-name" }, { ...row, totalBalance: "-1", currency: "USD" }] } });
+  const response = await call("inspectProvider", query);
+  expect(response).toMatchObject({ result: { plan: null, quota: { status: "stale", updatedAt: observedAt, windows: [], balances: [
+    { currency: "CNY", remaining: 78.5, total: null, resetsAt: null },
+    { currency: "USD", remaining: null, total: null, resetsAt: null }
+  ] } } });
+  expect(JSON.stringify(response)).not.toMatch(/grantedBalance|toppedUpBalance|private-name|isAvailable|dashboardUrl/u);
+  Object.assign(source, { accessKind: "customEndpoint" });
+  peekBalance.mockReturnValueOnce({ observedAt, stale: false, snapshot: { kind: "zhipu", noPlan: false,
+    level: "private-name", fiveHour: { usedPercent: 0 }, weekly: { usedPercent: 45 } } });
+  expect(await call("inspectProvider", query)).toMatchObject({ result: { plan: null, quota: { status: "available", windows: [
+    { id: "five_hour", remainingPercent: 100 }, { id: "seven_day", remainingPercent: 55 }
+  ] } } });
+  expect(peekBalance).toHaveBeenCalledWith("installed", "provider");
+  expect(ownerTaskQuota).not.toHaveBeenCalled();
+  Object.assign(source, { accessKind: "subscription" });
+  await call("inspectProvider", query);
+  expect(peekBalance).toHaveBeenCalledTimes(3);
+});
 
 it("projects the four approved plugin reads without credentials, private identities or mutation privileges", async () => {
   const { call, ownerTaskQuota } = fixture();

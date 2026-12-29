@@ -55,6 +55,17 @@ export class ProviderAccountBalanceProvider {
   constructor(readonly providers: Pick<ProviderCatalogManager, "describeAccountBalance" | "useAccountBalanceCredential">,
     readonly fetcher: typeof fetch = globalThis.fetch, readonly now: () => number = Date.now) {}
 
+  /** Approved usage reads may inspect an existing observation, but cannot
+   * exercise a credential or join an in-flight refresh. */
+  peek(backendId: string, providerId: string) {
+    const cached = this.#cache.get(JSON.stringify([backendId, providerId]));
+    if (!cached?.result.snapshot || !cached.result.observedAt) return;
+    const identity = this.providers.describeAccountBalance(backendId, providerId);
+    if (!identity?.reference || identity.key !== cached.identity) return;
+    return { snapshot: cached.result.snapshot, observedAt: cached.result.observedAt,
+      stale: !!cached.result.stale || cached.expiresAt <= this.now() };
+  }
+
   async get(backendId: string, providerId: string, forceRefresh = false, signal?: AbortSignal): Promise<AccountBalanceResult> {
     signal?.throwIfAborted();
     const slot = JSON.stringify([backendId, providerId]), identity = this.providers.describeAccountBalance(backendId, providerId);

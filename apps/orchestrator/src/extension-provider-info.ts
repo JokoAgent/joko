@@ -1,5 +1,6 @@
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow, SessionDescriptor } from "@joko/core";
 import { z } from "zod";
+import type { ProviderAccountBalanceProvider } from "./provider-account-balance.js";
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { PROVIDER_GROUP_QUOTA_MAX_AGE_MS, selectedModelBucket } from "./provider-group-quota.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
@@ -23,6 +24,7 @@ export interface ProviderInfoServices {
     readonly taskModels: Pick<ProviderGroupRuntime["taskModels"], "list" | "binding">;
   };
   readonly home: Pick<ProviderSharingHome, "insights">;
+  readonly peekBalance: ProviderAccountBalanceProvider["peek"];
   quotaTask(id: string): SessionDescriptor | undefined;
 }
 
@@ -123,7 +125,10 @@ function planOf(name: string | undefined, agentKind: string) {
     tier: key.startsWith("max_") || agentKind === "claude-code" ? key : null };
 }
 
-function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: string | undefined, now: number) {
+interface MonetaryBalance { readonly currency: string; readonly amount: string }
+
+function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: string | undefined, now: number,
+  amounts?: readonly MonetaryBalance[], expired = false) {
   const bucket = model ? selectedModelBucket(snapshot?.buckets, model, now) : undefined;
   const account = bucket ?? snapshot;
   const credits = account?.credits ?? snapshot?.credits;
@@ -146,12 +151,17 @@ function usageView(snapshot: ProviderAccountUsageSnapshot | undefined, model: st
   for (const row of snapshot?.modelWindows ?? []) if (!model || row.modelId === model) append("scoped", row.window);
   windows.sort((a, b) => Number(!!a.scoped) - Number(!!b.scoped) || a.windowMinutes - b.windowMinutes);
   const balance = credits?.balance;
-  const balances = balance && /^\d+(?:\.\d+)?$/u.test(balance) && Number.isFinite(Number(balance))
-    ? [{ currency: "credits", remaining: Number(balance), total: null, resetsAt: null }] : undefined;
-  const stale = updatedAt === null || updatedAt > now || now - updatedAt >= PROVIDER_GROUP_QUOTA_MAX_AGE_MS ||
+  const balances = (amounts ?? []).flatMap(({ currency, amount }) => {
+    if (!/^[a-z]{3}$/iu.test(currency)) return [];
+    const remaining = /^\d+(?:\.\d+)?$/u.test(amount) && Number.isFinite(Number(amount)) ? Number(amount) : null;
+    return [{ currency, remaining, total: null, resetsAt: null }];
+  });
+  if (balance && /^\d+(?:\.\d+)?$/u.test(balance) && Number.isFinite(Number(balance)))
+    balances.push({ currency: "credits", remaining: Number(balance), total: null, resetsAt: null });
+  const stale = expired || updatedAt === null || updatedAt > now || now - updatedAt >= PROVIDER_GROUP_QUOTA_MAX_AGE_MS ||
     windows.some(item => item.resetsAt !== null && item.resetsAt <= now);
-  return { updatedAt, windows, ...(balances ? { balances } : {}), status: credits?.unlimited ? "unlimited"
-    : !windows.length && !balances ? "unavailable" : stale ? "stale" : "available" };
+  return { updatedAt, windows, ...(balances.length ? { balances } : {}), status: credits?.unlimited ? "unlimited"
+    : !windows.length && !balances.length ? "unavailable" : stale ? "stale" : "available" };
 }
 
 export async function inspectExtensionProvider(query: Query, services: ProviderInfoServices, context: ProviderReadContext) {
@@ -161,6 +171,7 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
   const source = route.source;
   if (!source) return { ...identity, at: new Date().toISOString(), accessKind: "unknown", billingMode: "unknown", plan: null, quota: null };
   let snapshot: ProviderAccountUsageSnapshot | undefined, unlimited = false;
+  let amounts: readonly MonetaryBalance[] | undefined, expired = false;
   if (source.kind === "share") {
     if (!source.received) return denied();
     const view = await home.insights(source.received.joinId, false, { deviceId: context.controllerDeviceId ?? groups.scriptUsage.nodeId,
@@ -180,13 +191,24 @@ export async function inspectExtensionProvider(query: Query, services: ProviderI
       primaryWindow: account.primaryWindow, secondaryWindow: account.secondaryWindow,
       modelWindows: account.modelWindows.flatMap(row => row.window ? [{ modelId: row.modelId, displayName: "", window: row.window }] : [])
     };
+  } else if (source.kind === "local" && (source.accessKind === "apiKey" || source.accessKind === "customEndpoint")) {
+    const cached = services.peekBalance(source.backendId, source.providerId);
+    if (cached) {
+      expired = cached.stale;
+      const { observedAt, snapshot: account } = cached;
+      snapshot = { providerId: source.providerId, observedAt };
+      if (account.kind === "deepseek") amounts = account.balances.map(row => ({ currency: row.currency, amount: row.totalBalance }));
+      else if (!account.noPlan) snapshot = { ...snapshot,
+        primaryWindow: account.fiveHour && { ...account.fiveHour, windowMinutes: 300 },
+        secondaryWindow: account.weekly && { ...account.weekly, windowMinutes: 10_080 } };
+    }
   } else {
     snapshot = await groups.ownerTaskQuota(source.backendId, source.providerId, context.signal);
     if (snapshot && snapshot.providerId !== source.providerId) return denied();
   }
   source.assertCurrent();
   if (resolve(query, services, context).key !== route.key) return denied();
-  const now = Date.now(), quota = usageView(snapshot, route.selected, now);
+  const now = Date.now(), quota = usageView(snapshot, route.selected, now, amounts, expired);
   const shared = source.kind === "share";
   const accessKind = shared ? quota.balances ? "managed" : quota.windows.length ? "subscription" : "unknown"
     : source.accessKind === "subscription" ? "subscription" : source.accessKind === "managed" ? "managed"
