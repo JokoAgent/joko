@@ -487,6 +487,26 @@ it("counts the owner's local and device caches before a share exists, rejects st
   } finally { await f.close(); }
 });
 
+it("blocks owner dispatch and rejects replacing an unreadable token policy without affecting sibling Providers", async () => {
+  const f = await fixture();
+  try {
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const account = { backendId: "native", providerId: "provider", backendInstanceGeneration: 1n };
+    await rpc.setProviderShareOwnerTokenLimit({ account, operationId: "original-policy", change: { case: "maxTokens", value: 100n } });
+    const scope = "provider-owner-limit.v1";
+    const key = f.database.listSettings("service", scope)[0]!.key;
+    for (const limit of ["100", 0, 1.5, 1_000_000_000_001]) {
+      const damaged = f.database.setSetting("service", scope, key, { format: 1, limit });
+      await expect(rpc.getProviderShareOwnerTokenLimit({ account })).rejects.toMatchObject({ code: Code.Unavailable });
+      await expect(rpc.setProviderShareOwnerTokenLimit({ account, operationId: "clear-" + damaged.revision,
+        expectedRevision: damaged.revision, change: { case: "clear", value: true } })).rejects.toMatchObject({ code: Code.Unavailable });
+      expect(() => f.native.ownerLimits.assertAllowed(account)).toThrow(/cannot be read/u);
+      expect(f.database.findSetting("service", scope, key)).toEqual(damaged);
+      expect(() => f.native.ownerLimits.assertAllowed({ ...account, providerId: "foreign-provider" })).not.toThrow();
+    }
+  } finally { await f.close(); }
+});
+
 it("keeps unavailable usage distinct from zero and clears a paused owner without affecting the Provider grant", async () => {
   const f = await fixture();
   try {
