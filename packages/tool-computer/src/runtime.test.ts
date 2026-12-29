@@ -319,6 +319,19 @@ describe("ComputerRuntime explicit actions", () => {
     }));
   });
 
+  it("keeps a metadata-only CLI read bound to the same display or pointer request", async () => {
+    const runner = queuedRunner([result('{"width":1200}'), result('{"x":200}')]);
+    const runtime = new ComputerRuntime({ platform: "linux", runner });
+    await expect(runtime.callCliFallback("get_screen_size", { metadataOnly: true })).resolves.toEqual({ width: 1200 });
+    await expect(runtime.callCliFallback("get_cursor_position", { metadataOnly: true })).resolves.toEqual({ x: 200 });
+    expect(runner.run).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      arguments: ["call", "get_desktop_state"], stdin: '{"metadata_only":"display"}\n'
+    }));
+    expect(runner.run).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      arguments: ["call", "get_desktop_state"], stdin: '{"metadata_only":"pointer"}\n'
+    }));
+  });
+
   it("rejects malformed or failed one-shot state fallback output", async () => {
     const runtime = new ComputerRuntime({
       platform: "linux",

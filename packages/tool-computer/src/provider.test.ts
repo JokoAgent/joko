@@ -3112,6 +3112,85 @@ describe("public computer automation surface", () => {
     }
   });
 
+  it("uses only declared driver primitives while preserving public input guards and safe replay", async () => {
+    const omitted = ["hotkey", "right_click", "double_click", "move_cursor", "get_screen_size", "get_cursor_position", "get_accessibility_tree"];
+    const tools = modernDriverCatalog().filter(tool => !omitted.includes(tool.name)).map(tool => {
+      const props = { ...tool.inputSchema["properties"] as Record<string, unknown> };
+      if (tool.name === "click") props["button"] = { enum: ["none", "left", "right"] };
+      if (tool.name === "get_desktop_state") props["metadata_only"] = { enum: ["display", "pointer"] };
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties: props } };
+    });
+    const target = { pid: 7, window_id: 4 };
+    const point = { ...target, x: 9, y: 12 };
+    let systemPrompt = false;
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools }),
+      callTool: async (name, args) => {
+        if (name === "list_apps") return { structuredContent: { apps: [
+          { running: true, pid: 7, name: "Notes", command: "private" }, { running: false, pid: 11 }
+        ] } };
+        if (name === "list_windows") return { structuredContent: { windows: [
+          { ...target, app_name: "Notes", title: "Work", secret: "private" },
+          { pid: 12, window_id: 3, is_on_screen: false }
+        ] } };
+        if (name === "get_desktop_state") return { structuredContent: { ok: true, received: args["metadata_only"] } };
+        if (systemPrompt) throw new Error("That window is a system security or consent prompt. Stop.");
+        return { structuredContent: { ok: true, effect: "confirmed" } };
+      }
+    });
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "linux", allowedPids: [], connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("primitives");
+    const dir = mkdtempSync(join(tmpdir(), "joko-replay-buttons-"));
+    try {
+      const result = await provider.callTool(fence, "get_accessibility_tree", {});
+      expect(result.structuredContent).toEqual({
+        apps: [{ name: "Notes", pid: 7, bundle_id: null }], windows: [{ ...target, app_name: "Notes", title: "Work" }]
+      });
+      await expect(provider.callTool(fence, "right_click", { ...point, pid: 12 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "PID_NOT_ALLOWED" } });
+      await expect(provider.callTool(fence, "hotkey", { ...target, keys: ["cmd+ctrl", "q"] }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "HOTKEY_BLOCKED" } });
+      for (const keys of [["ctrl", "shift"], ["ctrl", "a", "b"]]) {
+        await expect(provider.callTool(fence, "hotkey", { ...target, keys }))
+          .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+      }
+      expect(connection.callRequests.map(c => c.name)).toEqual(["list_windows", "list_apps"]);
+      await provider.callTool(fence, "hotkey", { ...target, keys: ["ctrl+shift", "a"] });
+      await provider.callTool(fence, "double_click", point);
+      await provider.callTool(fence, "right_click", point);
+      await provider.callTool(fence, "move_cursor", { x: 10, y: 11, session: "untrusted" });
+      expect(connection.callRequests.slice(2)).toMatchObject([
+        { name: "press_key", arguments: { ...target, modifiers: ["ctrl", "shift"], key: "a" } },
+        { name: "click", arguments: { ...point, count: 2 } },
+        { name: "click", arguments: { ...point, button: "right" } },
+        { name: "click", arguments: { x: 10, y: 11, button: "none" } }
+      ]);
+      expect(connection.callRequests.at(-1)?.arguments["session"]).not.toBe("untrusted");
+      for (const [tool, received] of [["get_screen_size", "display"], ["get_cursor_position", "pointer"]] as const) {
+        await expect(provider.callTool(fence, tool, {})).resolves.toMatchObject({ structuredContent: { received } });
+        expect(connection.callRequests.at(-1)).toMatchObject({ name: "get_desktop_state", arguments: { metadata_only: received } });
+        expect(connection.callRequests.at(-1)?.arguments).not.toHaveProperty("screenshot_out_file");
+      }
+      writeTrajectoryAction(dir, "turn-01", { tool: "click", arguments: { ...point, button: "left" } });
+      writeTrajectoryAction(dir, "turn-02", { tool: "click", arguments: { ...point, button: "right" } });
+      writeTrajectoryAction(dir, "turn-03", { tool: "click", arguments: { x: 1, y: 3, button: "none" } });
+      await expect(provider.callTool(fence, "replay_trajectory", { dir, delay_ms: 0 }))
+        .resolves.toMatchObject({ structuredContent: { data: { succeeded: 3 } } });
+      expect(connection.callRequests.slice(-3).map(c => c.arguments["button"])).toEqual([undefined, "right", "none"]);
+      const before = connection.callRequests.length;
+      writeTrajectoryAction(dir, "turn-04", { tool: "click", arguments: { ...point, button: "none" } });
+      await expect(provider.callTool(fence, "replay_trajectory", { dir, delay_ms: 0 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "TRAJECTORY_VALIDATION_FAILED" } });
+      expect(connection.callRequests).toHaveLength(before);
+      systemPrompt = true;
+      await expect(provider.callTool(fence, "right_click", point))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SYSTEM_DIALOG_REQUIRES_PERSON" } });
+      expect(connection.callRequests).toHaveLength(before + 1);
+    } finally { await provider.closeAll(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("locates a single app and resolves named steps against new, uncompacted window reads", async () => {
     let reads = 0;
     const tools = modernDriverCatalog().map(tool => tool.name === "click" ? {

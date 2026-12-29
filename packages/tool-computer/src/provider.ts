@@ -20,6 +20,7 @@ import {
   type RunStepsAllowedToolName
 } from "./catalog.js";
 import { batchClicks, selectBatchElement, selectBatchWindow, splitLocator, type ElementLocator } from "./run-steps.js";
+import { desktopOverview, driverProperty, driverRequest, recordedRequest, usesDesktopMetadata } from "./driver-requests.js";
 import { safeComputerEnvironment } from "./process-runner.js";
 import { adviseAction, adviseAttachedRead, compactWindowTree, isSelectionOnlyClick } from "./result-advice.js";
 import { hasInputProgress, textInputError, textInputFailure } from "./text-input.js";
@@ -1196,6 +1197,30 @@ export class ComputerToolProvider {
     try {
       result = await this.#withReconnect<ComputerToolCallResult>(entry, signal, async (connection, operationSignal) => {
         entry.driverTools ??= await this.#readToolCatalog(connection, operationSignal);
+        if (name === "get_accessibility_tree" && !entry.driverTools.some(tool => tool.name === name)) {
+          const overview: Record<string, unknown> = {};
+          for (const source of ["list_windows", "list_apps"] as const) {
+            const args = source === "list_windows" && driverProperty(entry.driverTools, source, "on_screen_only")
+              ? { on_screen_only: true } : {};
+            operationSignal.throwIfAborted();
+            this.#assertCurrent(entry);
+            assertInputCurrent?.();
+            const original = await callDriverTool(
+              connection, source, prepareDriverArguments(entry, source, args), operationSignal,
+              entry.driverTools.find(tool => tool.name === source)?.outputSchema
+            );
+            const stale = staleToolResult(original);
+            if (stale !== undefined) throw new StaleTransportError(stale);
+            if (driverResultFailed(original)) return original;
+            const key = source === "list_apps" ? "apps" : "windows";
+            overview[key] = driverResultPayload(original)?.[key];
+          }
+          operationSignal.throwIfAborted();
+          this.#assertCurrent(entry);
+          assertInputCurrent?.();
+          const result = desktopOverview(overview["apps"], overview["windows"]);
+          return result ? jsonToolResult(result) : errorToolResult("OBSERVATION_UNAVAILABLE", { tool: name });
+        }
         if (managedScreenshot) {
           if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
           return this.#callManagedWindowScreenshot(entry, connection, arguments_, operationSignal, context);
@@ -1204,7 +1229,7 @@ export class ComputerToolProvider {
           if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
           return this.#callManagedDesktopScreenshot(entry, connection, arguments_, operationSignal, context);
         }
-        const dispatch = async (prepared: Record<string, unknown>): Promise<ComputerToolCallResult> => {
+        const dispatch = async (prepared: Record<string, unknown>, primitive: ComputerPublicToolName = name): Promise<ComputerToolCallResult> => {
           if (observationArgs !== undefined || (followup !== undefined && followup !== "automatic")) {
             operationSignal.throwIfAborted();
             this.#assertCurrent(entry);
@@ -1270,13 +1295,17 @@ export class ComputerToolProvider {
             }
           }
           dispatched = true;
-          const outputSchema = entry.driverTools?.find((tool) => tool.name === name)?.outputSchema;
-          return callDriverTool(connection, name, prepared, operationSignal, outputSchema, readOnly);
+          const outputSchema = entry.driverTools?.find((tool) => tool.name === primitive)?.outputSchema;
+          return callDriverTool(connection, primitive, prepared, operationSignal, outputSchema, readOnly, name);
         };
         const platform = this.#runtime.platformSummary().platform;
         if (chunks === undefined) {
-          const prepared = prepareDriverArguments(entry, name, arguments_, validatedDesktopRecord, platform);
-          const response = await dispatch(prepared);
+          const request = driverRequest(entry.driverTools, name, arguments_);
+          if (!request) return errorToolResult("INVALID_ARGS", {
+            tool: name, sent: false, message: "A shortcut must specify one key in addition to its modifiers."
+          });
+          const prepared = prepareDriverArguments(entry, request.name, request.args, validatedDesktopRecord, platform);
+          const response = await dispatch(prepared, request.name);
           const stale = staleToolResult(response);
           if (stale !== undefined) throw new StaleTransportError(stale);
           return response;
@@ -1310,7 +1339,7 @@ export class ComputerToolProvider {
         retainOnUnknownAction: observationArgs !== undefined || executionOptions?.suppressAutoPostcheck === true,
         singleRead: followup !== undefined && followup !== "automatic",
         beforeReconnect: async (error) => {
-          const fallback = await this.#fallbackAfterFailure(name, arguments_, error, signal);
+          const fallback = await this.#fallbackAfterFailure(name, arguments_, error, signal, entry.driverTools);
           return fallback === undefined
             ? { handled: false }
             : { handled: true, value: fallback };
@@ -1431,7 +1460,7 @@ export class ComputerToolProvider {
         }
         return this.#postcheck(entry, name, arguments_, expected, unknown, signal);
       }
-      const fallback = await this.#fallbackAfterFailure(name, arguments_, error, signal);
+      const fallback = await this.#fallbackAfterFailure(name, arguments_, error, signal, entry.driverTools);
       if (fallback !== undefined) {
         recordDiscoveredPids(entry, name, driverResultPayload(fallback));
         return fallback;
@@ -2724,7 +2753,8 @@ export class ComputerToolProvider {
     name: ComputerPublicToolName,
     arguments_: Readonly<Record<string, unknown>>,
     error: unknown,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    tools: readonly ComputerToolDescriptor[] = []
   ): Promise<ComputerToolCallResult | undefined> {
     if (error instanceof ComputerToolProviderError && error.code === "connect_failed"
       && (name !== "list_windows" || !(error.underlying instanceof ComputerDeadlineError)
@@ -2734,7 +2764,7 @@ export class ComputerToolProvider {
         (name === "get_screen_size" || name === "get_cursor_position")
         && shouldUseCliFallbackAfterError(error)
       ) {
-        const fallback = await this.#runtime.callCliFallback(name, { signal });
+        const fallback = await this.#runtime.callCliFallback(name, { signal, metadataOnly: usesDesktopMetadata(tools, name) });
         return fallback === undefined ? undefined : jsonToolResult(fallback);
       }
       if (
@@ -3129,6 +3159,12 @@ function nativeRefusal(
   const code = [failure["errorCode"], failure["code"], failure["error"]].find(
     (value): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,80}$/iu.test(value)
   ) ?? "COMPUTER_DRIVER_ERROR";
+  if (code === "SYSTEM_DIALOG_REQUIRES_PERSON" ||
+    (code === "COMPUTER_DRIVER_ERROR" && /^That window is a system security or consent prompt\b/iu.test(message))) {
+    return errorToolResult("SYSTEM_DIALOG_REQUIRES_PERSON", {
+      tool: name, hint: "Ask the owner to handle this system security or consent prompt."
+    });
+  }
   if (code === "STALE_SNAPSHOT" || (code === "COMPUTER_DRIVER_ERROR" && /\belement_token is stale\b/iu.test(message))) {
     return errorToolResult("STALE_SNAPSHOT", {
       tool: name, reason: "stale_element_token",
@@ -3372,12 +3408,13 @@ async function callDriverTool(
   arguments_: Readonly<Record<string, unknown>>,
   signal: AbortSignal,
   outputSchema?: Readonly<Record<string, unknown>>,
-  readOnly = true
+  readOnly = true,
+  publicTool = name
 ): Promise<ComputerToolCallResult> {
   let response: ComputerToolCallResult;
   try {
     const call = connection.callTool(name, arguments_, signal);
-    response = await (LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name)
+    response = await (LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(publicTool)
       ? controlledPromise(call, LIGHTWEIGHT_REQUEST_TIMEOUT_MS, signal)
       : call);
   } catch (error) {
@@ -3401,7 +3438,7 @@ async function callDriverTool(
     }
     const code = "code" in error ? error.code : undefined;
     if ((name === "zoom" && code === "screenshot_context_missing")
-      || (name === "hotkey" && code === "window_not_key")
+      || (publicTool === "hotkey" && code === "window_not_key")
       || (name === "click" && code === "select_menu_would_raise_window")
       || (name === "set_value" && /No option matching/iu.test(error.message))) {
       return { isError: true, structuredContent: {
@@ -3718,21 +3755,22 @@ async function prepareTrajectory(
       }
       const rawArguments = decoded["arguments"] ?? {};
       if (!isRecord(rawArguments)) return trajectoryValidationError("Recorded arguments must be an object.", turn);
+      const request = recordedRequest(decoded["tool"], rawArguments);
       let normalized: Record<string, unknown>;
       try {
-        normalized = normalizeComputerToolArguments(decoded["tool"], rawArguments);
+        normalized = normalizeComputerToolArguments(request.name, request.args);
       } catch {
         return trajectoryValidationError("Recorded arguments do not match the current schema.", turn);
       }
       if (prepareReplayActionPaths !== undefined) {
-        const prepared = await prepareReplayActionPaths(decoded["tool"], normalized, signal);
-        actions.push({ turn, tool: decoded["tool"], arguments: prepared.arguments, assertPathsCurrent: prepared.assertPathsCurrent });
+        const prepared = await prepareReplayActionPaths(request.name, normalized, signal);
+        actions.push({ turn, tool: request.name, arguments: prepared.arguments, assertPathsCurrent: prepared.assertPathsCurrent });
       } else {
-        const safeArguments = await constrainTrajectoryActionPaths(actionPathRoot, decoded["tool"], normalized);
+        const safeArguments = await constrainTrajectoryActionPaths(actionPathRoot, request.name, normalized);
         if (safeArguments === undefined) {
           return trajectoryValidationError("Recorded action path leaves the trajectory directory.", turn);
         }
-        actions.push({ turn, tool: decoded["tool"], arguments: safeArguments });
+        actions.push({ turn, tool: request.name, arguments: safeArguments });
       }
     }
     if (actions.length === 0) return trajectoryValidationError("No replayable turns were found.");

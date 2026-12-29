@@ -755,12 +755,13 @@ export class ComputerRuntime {
 
   async callCliFallback(
     name: ComputerCliFallbackTool,
-    options: { readonly signal?: AbortSignal } = {}
+    options: { readonly signal?: AbortSignal; readonly metadataOnly?: boolean } = {}
   ): Promise<Readonly<Record<string, unknown>> | undefined> {
+    const args = options.metadataOnly ? { metadata_only: name === "get_screen_size" ? "display" : "pointer" } : {};
     const result = await this.#runner.run({
       command: this.executablePath(),
-      arguments: ["call", name],
-      stdin: "{}\n",
+      arguments: ["call", options.metadataOnly ? "get_desktop_state" : name],
+      stdin: JSON.stringify(args) + "\n",
       timeoutMs: CLI_FALLBACK_TIMEOUT_MS,
       signal: options.signal,
       maximumStdoutBytes: 256 * 1024,
