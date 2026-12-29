@@ -1,5 +1,6 @@
 import type { JSX, ReactNode } from "react";
 import { AlertCircle, CalendarClock, RotateCcw, X } from "lucide-react";
+import { isAcpMediaFailure } from "@joko/contracts";
 import type { ErrorView, TimelineItemView } from "../model.js";
 import type { UsageLimitRecoveryHint } from "../usage-limit-recovery.js";
 import type { ExecutableRecoveryAction } from "./coding-ui-behavior.js";
@@ -29,7 +30,7 @@ export function ErrorTailBanner({ item, inputDispatch, actions, usageLimitRecove
         <AlertCircle className="error-tail-banner__icon" aria-hidden="true" />
         <div className="error-tail-banner__copy">
           <strong>{title}</strong>
-          <span>{error?.code === "ACP_INLINE_MEDIA_LIMIT" ? t("timeline.errorInlineMediaRecovery") : error?.message ?? item.text ?? t("errorTail.fallback")}</span>
+          <span>{isAcpMediaFailure(error?.code) ? t("timeline.errorInlineMediaRecovery") : error?.message ?? item.text ?? t("errorTail.fallback")}</span>
           {source && <small>{t("errorTail.failedModel", { provider: source.providerId, model: source.modelId })}</small>}
           {actionFailure !== undefined && <small>{t("errorTail.actionFailed", { message: actionFailure })}</small>}
         </div>
@@ -37,7 +38,7 @@ export function ErrorTailBanner({ item, inputDispatch, actions, usageLimitRecove
           <div className="error-tail-banner__actions">
             {actions.map((action, index) => (
               <Button key={action.id} tone="ghost" className={index === 0 ? "is-primary" : undefined} onClick={() => onAction(error, action)}>
-                <RotateCcw aria-hidden="true" />{error.code === "ACP_INLINE_MEDIA_LIMIT" && action.kind === "retry"
+                <RotateCcw aria-hidden="true" />{isAcpMediaFailure(error.code) && action.kind === "retry"
                   ? t("errorTail.continueWithoutMedia") : action.label || recoveryActionLabel(action.kind, t)}
               </Button>
             ))}

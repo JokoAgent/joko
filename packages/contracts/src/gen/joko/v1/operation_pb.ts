@@ -5305,8 +5305,8 @@ export type RetryRunMutation = Message<"joko.v1.RetryRunMutation"> & {
   runId: string;
 
   /**
-   * Explicitly continue a terminal ACP inline-media failure on a fresh
-   * native session. No attachment from the failed turn may be submitted.
+   * Explicitly continue after ACP_INLINE_MEDIA_LIMIT or ACP_UNREADABLE_MEDIA
+   * in a fresh native session. Never resubmit the failed turn's attachments.
    *
    * @generated from field: bool continue_without_media = 2;
    */

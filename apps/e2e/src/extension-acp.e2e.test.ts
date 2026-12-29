@@ -23,7 +23,7 @@ import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js"
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
 const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
-  "inline media live", "inline media cold", "inline media superseded", "engine preferences", "input resources"] as const;
+  "inline media live", "inline media cold", "inline media superseded", "unreadable media", "engine preferences", "input resources"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -123,9 +123,11 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     const acceptsImages = scenario !== "input resources";
+    const unreadable = scenario === "unreadable media";
+    const mediaRecovery = scenario.startsWith("inline media") || unreadable;
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
       : `const acceptsImages = ${acceptsImages};\n`
-        + `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
+        + `const mediaRecovery = ${mediaRecovery}, unreadable = ${unreadable}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -408,7 +410,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
       expect(await readFile(join(folder, "receipt"), "utf8")).toBe("Original attachment\nWorkspace bytes");
     }
-    if (scenario.startsWith("inline media") || !acceptsImages) {
+    if (mediaRecovery || !acceptsImages) {
       if (acceptsImages) expect((await terminalRun(await send("Check both pages"))).run?.state).toBe(RunState.SUCCEEDED);
       const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
       const upload = (await clients.artifact.beginBlobUpload({ fileName: "private-page.png", mediaType: "image/png",
@@ -429,14 +431,15 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
         await fixture.close();
         return;
       }
+      const code = unreadable ? "ACP_UNREADABLE_MEDIA" : "ACP_INLINE_MEDIA_LIMIT";
       expect(store.getRun(runId).descriptor.error).toMatchObject({
-        code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, stateMayHaveChanged: true
+        code, retryable: true, stateMayHaveChanged: true
       });
       expect(run).toMatchObject({ state: RunState.FAILED, error: {
-        code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, nativeSessionImpact: StateImpact.MAY_HAVE_CHANGED,
+        code, retryable: true, nativeSessionImpact: StateImpact.MAY_HAVE_CHANGED,
         queueImpact: StateImpact.MAY_HAVE_CHANGED, workspaceImpact: StateImpact.MAY_HAVE_CHANGED
       } });
-      expect(run?.error?.message).not.toContain("private-diagnostic");
+      expect(run?.error?.message).not.toMatch(/private-diagnostic|INVALID_ARGUMENT/u);
       const failed = store.getSession(sessionId).descriptor;
       const wire = () => readFile(join(fixture.workspaceDirectory, "media-requests"), "utf8");
       expect(await wire()).toBe("original\nrejected\n");
@@ -451,7 +454,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
         expect(store.getSession(sessionId).descriptor.binding).toEqual(failed.binding);
         expect(store.findRunByParentId(runId)).toBeUndefined();
       } else {
-        if (scenario === "inline media cold") await sessionHost.closeIfActive(sessionId);
+        if (scenario === "inline media cold" || unreadable) await sessionHost.closeIfActive(sessionId);
         const operationId = randomUUID();
         const mounted = scenario === "inline media browser";
         const admitted = mounted ? await continueFromTask(fixture, sessionId, runId) : await submit(clients.operation, connectionId, retry, operationId);
@@ -1169,7 +1172,9 @@ input.on("line", line => {
       }
       if (prompt === "Finish page two" && params.prompt.some(part => part.type === "image" && part.data.startsWith("iVBOR"))) {
         record("rejected");
-        return send({ id, error: { code: -32603, message: "private-diagnostic: request inline media budget exceeded" } });
+        return send({ id, error: { code: -32603, message: unreadable
+          ? "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed."
+          : "private-diagnostic: request inline media budget exceeded" } });
       }
       if (prompt === "A different question" && nativeId === "managed-acp-session") {
         record("ordinary");
@@ -1177,7 +1182,7 @@ input.on("line", line => {
       }
       if (nativeId !== "second-acp-session" || model !== "alpha" || params.prompt.some(part => part.type !== "text")
         || !["Check both pages", "Page one is complete", "Finish page two", "Do not repeat completed work"].every(text => prompt.includes(text))
-        || /private-page|iVBOR|private-diagnostic|inline media limit|base64/i.test(prompt)) {
+        || /private-page|iVBOR|private-diagnostic|inline media limit|INVALID_ARGUMENT|damaged attachment|base64/i.test(prompt)) {
         record("unexpected");
         return send({ id, error: { code: -32603, message: "Invalid continuation" } });
       }

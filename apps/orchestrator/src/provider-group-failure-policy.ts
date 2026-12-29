@@ -1,4 +1,5 @@
 import { isPiRequestLimit } from "@joko/core";
+import { isAcpMediaFailure } from "@joko/contracts";
 import { isAcpTransientEntityNotFoundError, isAcpTransientInvalidArgumentError } from "./session-runtime-recovery.js";
 
 export interface ProviderGroupFailureSignals {
@@ -37,7 +38,7 @@ const STAY = new Map([
 const CODEX_STAY = new Map([["contextWindowExceeded", "context"], ["badRequest", "invalid-request"], ["cyberPolicy", "policy"], ["sandboxError", "local"]]);
 const PUBLIC_STAY = new Map([["INVALID_REQUEST", "invalid-request"], ["INVALID_ARGUMENT", "invalid-request"],
   ["SILENT_STOP_EXHAUSTED", "local"], ["CLAUDE_CODE_EMPTY_RESPONSE", "local"],
-  ["CLAUDE_CODE_CONTEXT_LIMIT", "context"], ["CLAUDE_CODE_TURN_LIMIT", "context"], ["ACP_INLINE_MEDIA_LIMIT", "context"],
+  ["CLAUDE_CODE_CONTEXT_LIMIT", "context"], ["CLAUDE_CODE_TURN_LIMIT", "context"],
   ["SANDBOX_ERROR", "local"], ["TOOL_USE_LOOP_DETECTED", "tool-loop"]]);
 /** All group entry points use this policy after the native same-member retry.
  * Classification never publishes the raw error text, which can contain input. */
@@ -54,7 +55,7 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (code === "SESSION_CLOSED_MID_TURN" || code === "HOSTED_AGENT_LOCAL_ADMISSION") return stay("local");
   if (phase !== "run" && code && TASK_STATE.has(code)) return stay("task-state");
   const known = STAY.get(reason) ?? CODEX_STAY.get(signals.codexErrorInfo ?? "") ?? PUBLIC_STAY.get(code ?? ""); if (known) return stay(known);
-  if (signals.sdkError === "max_output_tokens" || code === "CONTEXT_OVERFLOW" || code === "OUTPUT_LIMIT" || isPiRequestLimit(code)
+  if (signals.sdkError === "max_output_tokens" || code === "CONTEXT_OVERFLOW" || code === "OUTPUT_LIMIT" || isPiRequestLimit(code) || isAcpMediaFailure(code)
     || /context.{0,20}(?:length|window|limit|overflow|too long)|maximum context|prompt is too long|history.{0,20}(?:too large|oversized)/iu.test(message)) return stay("context");
   if (signals.toolLoop) return stay("tool-loop");
   if (/\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/iu.test(message)

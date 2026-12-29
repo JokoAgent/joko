@@ -1030,6 +1030,23 @@ it.each(["result", "error"] as const)("keeps only the ACP plan preceding the pro
   } finally { await f.adapter.dispose(); }
 });
 
+it("classifies unreadable ACP media once without retrying the original prompt or exposing its diagnostic", async () => {
+  const f = acpLifecycleFixture();
+  try {
+    await f.start();
+    await f.send();
+    const unrelated = { method: "session/update", params: { sessionId: "foreign", update: { sessionUpdate: "usage_update", used: 1, size: 2 } } };
+    f.receivePromptChunk(unrelated, { error: { code: -32603, message:
+      "agent executor error: INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed." } }, unrelated);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+    expect(f.prompts).toHaveLength(1);
+    expect(f.emit.mock.calls.map(([event]) => event).filter(event => event.type === "error")).toMatchObject([
+      { terminal: true, error: { code: "ACP_UNREADABLE_MEDIA", retryable: true, stateMayHaveChanged: true } }
+    ]);
+    expect(JSON.stringify(f.emit.mock.calls)).not.toContain("INVALID_ARGUMENT");
+  } finally { await f.adapter.dispose(); }
+});
+
 it("classifies an ACP prompt policy rejection without disclosing the upstream diagnostic", async () => {
   const f = acpLifecycleFixture();
   try {

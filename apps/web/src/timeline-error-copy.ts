@@ -11,6 +11,7 @@ export type TimelineErrorKind =
   | "request"
   | "context"
   | "inlineMedia"
+  | "unreadableMedia"
   | "attachment"
   | "workspace"
   | "busy"
@@ -30,6 +31,15 @@ export interface TimelineErrorCopy {
 }
 
 const COPY_BY_KIND = {
+  unreadableMedia: copy(
+    "unreadableMedia",
+    "timeline.errorUnreadableMediaTitle",
+    "timeline.errorUnreadableMediaMessage",
+    "timeline.errorInlineMediaRecovery",
+    "Attachment unreadable",
+    "The task engine could not read an empty or damaged attachment.",
+    "Continue with text and work progress in a fresh session without sending earlier attachments again."
+  ),
   inlineMedia: copy(
     "inlineMedia",
     "timeline.errorInlineMediaTitle",
@@ -187,6 +197,7 @@ const COPY_BY_KIND = {
 
 const PUBLISHED_ERROR_CODES = {
   inlineMedia: ["ACP_INLINE_MEDIA_LIMIT"],
+  unreadableMedia: ["ACP_UNREADABLE_MEDIA"],
   capacity: [
     "RATE_LIMITED",
     "UPSTREAM_OVERLOADED",

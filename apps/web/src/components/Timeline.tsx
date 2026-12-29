@@ -1,7 +1,7 @@
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
+import { isAcpMediaFailure, sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
 import { pairedTaskMessageLabel, richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
@@ -2731,7 +2731,7 @@ export function ErrorBlock({ item, locale, onRetry, onRecovery, recoveryContext,
   const actions = error === undefined || recoveryContext === undefined ? [] : executableRecoveryActions(error, recoveryContext);
   const source = item.failedInput?.failedModel;
   const typedRetry = actions.some((action) => action.kind === "retry");
-  const mediaRetry = error?.code === "ACP_INLINE_MEDIA_LIMIT" ? t?.("errorTail.continueWithoutMedia") ?? "Continue without media" : undefined;
+  const mediaRetry = isAcpMediaFailure(error?.code) ? t?.("errorTail.continueWithoutMedia") ?? "Continue without media" : undefined;
   const friendlyCopy = error === undefined ? undefined : timelineErrorCopy(error.code);
   const [rawOpen, setRawOpen] = useState(false);
   const title = friendlyCopy === undefined

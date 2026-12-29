@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { modelWindowRequiresRebuild, readTaskMessageSource } from "@joko/contracts";
+import { isAcpMediaFailure, modelWindowRequiresRebuild, readTaskMessageSource } from "@joko/contracts";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { taskReplyAddress } from "./task-reply.js";
@@ -4959,7 +4959,7 @@ export class SessionHost {
 
   manualRetryPrompt(run: RunDescriptor, source: QueueItemRecord): PromptInput {
     const stored = this.#store.getSession(run.sessionId);
-    if (run.error?.code === "ACP_INLINE_MEDIA_LIMIT") {
+    if (isAcpMediaFailure(run.error?.code)) {
       this.#assertMediaContinuationSource(stored, run, source);
       return { text: CONTINUE_WITHOUT_MEDIA, images: [], files: [], mentions: [], disposition: "prompt" };
     }
@@ -19496,7 +19496,7 @@ export class SessionHost {
     const original = user && store.findEvent(user.eventId);
     const active = store.listQueueItems({ sessionId: id, states: ["accepted", "dispatching", "dispatch_unknown", "backend_accepted"], limit: 2 });
     const handoff = this.#runtimeHandoffs.read(id);
-    if (run.sessionId !== id || run.state !== "failed" || run.error?.code !== "ACP_INLINE_MEDIA_LIMIT"
+    if (run.sessionId !== id || run.state !== "failed" || !isAcpMediaFailure(run.error?.code)
       || run.source !== "user" || !run.activeAttemptId || source.runId !== run.id || source.state !== "failed"
       || source.attemptId !== run.activeAttemptId || source.backendAcceptedAt === undefined || !owns(source)
       || original?.runId !== run.id || original.operationId !== source.operationId || original.generation !== binding.generation
@@ -20112,7 +20112,7 @@ export class SessionHost {
           continue;
         }
         const parent = this.#store.getRun(pending.runId).descriptor.parentRunId;
-        if (parent && this.#store.findRun(parent)?.descriptor.error?.code === "ACP_INLINE_MEDIA_LIMIT") {
+        if (parent && isAcpMediaFailure(this.#store.findRun(parent)?.descriptor.error?.code)) {
           if (!await this.#prepareMediaContinuation(pending)) {
             if (this.#store.getQueueItem(pending.id).state === "failed") continue;
             return;

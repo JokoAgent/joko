@@ -255,7 +255,7 @@ export class RpcRemoteFault extends Error {
 
   constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
     acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind,
-    readonly acpInlineMediaLimit = false) {
+    readonly acpMediaFailure?: "inline_limit" | "unreadable") {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -332,13 +332,17 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
   // Match the native method, code and diagnostic at the transport boundary.
   // A quoted payload in error.data alone must never retire a healthy task.
   const detail = objectRecord(data);
-  const inlineMediaLimit = requestMethod === "session/prompt" && code === -32603 && !refused && !accountFailure && !transientFault
-    && typeof message === "string" && message.length <= 16_384 && /\brequest inline media budget exceeded\b/iu.test(message)
+  const promptFailure = requestMethod === "session/prompt" && code === -32603 && !refused && !accountFailure && !transientFault
+    && typeof message === "string" && message.length <= 16_384
     && !/\b(?:quota|usage limit|rate limit|unauthorized|forbidden|permission denied|HTTP [45]\d\d)\b/iu.test(message)
     && (detail?.["reason"] == null || detail["reason"] === "acp-request-failed")
     && !detail?.["diagnosticOnly"] && !["status", "statusCode", "httpStatus", "errorStatus", "sdkError"].some(key => detail?.[key] != null);
+  const mediaFailure = !promptFailure ? undefined
+    : /\brequest inline media budget exceeded\b/iu.test(message) ? "inline_limit"
+    : /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/iu.test(message)
+      ? "unreadable" : undefined;
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    accountFailure, refused, transientFault, inlineMediaLimit);
+    accountFailure, refused, transientFault, mediaFailure);
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

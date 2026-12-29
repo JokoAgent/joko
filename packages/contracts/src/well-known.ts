@@ -137,6 +137,11 @@ export function reviewImageMimeType(path: string): string | undefined {
   return dot < 0 ? undefined : reviewImageRasterMimeByExtension.get(name.slice(dot).toLowerCase());
 }
 
+/** These failures require an explicit text-only continuation on the original task. */
+export function isAcpMediaFailure(code: string | undefined): code is "ACP_INLINE_MEDIA_LIMIT" | "ACP_UNREADABLE_MEDIA" {
+  return code === "ACP_INLINE_MEDIA_LIMIT" || code === "ACP_UNREADABLE_MEDIA";
+}
+
 /** Queue wait durations are measured from the version timestamp of the same item. */
 export function queueQuotaRetryAt(item: QueueItem): number | undefined {
   const stamp = item.version?.updatedAt;

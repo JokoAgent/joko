@@ -1,7 +1,7 @@
 import { callExtensionComposer } from "./composer-extensions.js";
 import { EXTENSION_APPEARANCE_MAX_BYTES, extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionSelectedText, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
-import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
+import { allowsModelRoute, isAcpMediaFailure, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { acceptsPluginSetting, readPluginSettingSnapshot, toPluginSetting } from "@joko/contracts";
 import { fromAuxiliaryTextRef, toAuxiliaryTextRef } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
@@ -3214,7 +3214,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async retry(runId: string, queueItem?: QueueItemView): Promise<void> {
     const raw = this.#rawSnapshot;
     const source = raw?.runs.find(run => run.runId === runId);
-    const withoutMedia = source?.error?.code === "ACP_INLINE_MEDIA_LIMIT";
+    const withoutMedia = isAcpMediaFailure(source?.error?.code);
     if (withoutMedia && (this.#taskSharing !== undefined || queueItem || !raw
       || latestRetryableUncontinuedRun(raw.runs, source.sessionId)?.runId !== runId)) {
       throw new GatewayError("The original media failure is no longer available to continue.");
@@ -16062,7 +16062,7 @@ function latestRetryableUncontinuedRun(
     && run.error?.retryable === true
     && !continuedRunIds.has(run.runId)
   ).at(-1);
-  return candidate?.error?.code === "ACP_INLINE_MEDIA_LIMIT" && runs.some(run => run.sessionId === sessionId
+  return candidate && isAcpMediaFailure(candidate.error?.code) && runs.some(run => run.sessionId === sessionId
     && (run.version?.revision?.value ?? 0n) > (candidate.version?.revision?.value ?? 0n)) ? undefined : candidate;
 }
 
@@ -17496,7 +17496,7 @@ export function mapSnapshot(
     ) failedRunsBySession.set(run.sessionId, run);
   }
   for (const [id, failed] of failedRunsBySession) {
-    if (failed.error?.code === "ACP_INLINE_MEDIA_LIMIT" && latestRetryableUncontinuedRun(snapshot.runs, id)?.runId !== failed.runId) {
+    if (isAcpMediaFailure(failed.error?.code) && latestRetryableUncontinuedRun(snapshot.runs, id)?.runId !== failed.runId) {
       failedRunsBySession.delete(id);
     }
   }
@@ -18732,10 +18732,10 @@ function mapSession(
       && activeRun.targetId === session.targetId && activeRun.backendId === session.backendId
       ? { activeAttemptId: activeRun.activeAttemptId } : {}),
     ...(activeRun?.startedAt === undefined ? {} : { activeRunStartedAt: timestampMs(activeRun.startedAt) }),
-    ...(retryRun === undefined || retryRun.error?.code === "ACP_INLINE_MEDIA_LIMIT"
+    ...(retryRun === undefined || isAcpMediaFailure(retryRun.error?.code)
       && (activeRun || session.archived || session.nativeBinding?.runtimeGeneration && retryRun.version?.generation
         && retryRun.version.generation !== session.nativeBinding.runtimeGeneration) ? {} : {
-      retryRunId: retryRun.runId, ...(retryRun.error?.code === "ACP_INLINE_MEDIA_LIMIT" && { continueWithoutMedia: true as const })
+      retryRunId: retryRun.runId, ...(isAcpMediaFailure(retryRun.error?.code) && { continueWithoutMedia: true as const })
     }),
     ...(session.activeNativeEntryId.length === 0 ? {} : { nativeLeafId: session.activeNativeEntryId })
   };
