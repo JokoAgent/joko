@@ -49,6 +49,7 @@ interface SnapshotMeta {
   readonly elements: Map<string, SnapshotElement>;
   elementPoints?: Map<number, ComputerScreenPoint | undefined>;
   secureElements?: Set<number>;
+  secureFocus?: "focused" | "uncertain";
 }
 
 export interface DesktopCaptureRecord {
@@ -282,6 +283,21 @@ export class ComputerWindowSnapshotTracker {
   isSecureElement(snapshotId: string, index: number): boolean {
     const id = this.#aliases.get(snapshotId) ?? snapshotId;
     return this.#metadataById.get(id)?.secureElements?.has(index) === true;
+  }
+
+  recordSecureFocus(snapshotId: string, risk: "focused" | "uncertain"): void {
+    const meta = this.#metadataById.get(snapshotId);
+    if (meta) meta.secureFocus = risk;
+  }
+
+  hasSecureFocus(processId: number, windowId: number | undefined, includeUncertain: boolean): boolean {
+    // A pid-only target cannot rule out any of the process's current windows.
+    for (const { id } of this.#latestByWindow.values()) {
+      const meta = id === undefined ? undefined : this.#metadataById.get(id);
+      if (!meta || meta.processId !== processId || (windowId !== undefined && meta.windowId !== windowId)) continue;
+      if (meta.secureFocus === "focused" || (includeUncertain && meta.secureFocus === "uncertain")) return true;
+    }
+    return false;
   }
 
   recordElementPoint(snapshotId: string, index: number, point: ComputerScreenPoint | undefined): void {

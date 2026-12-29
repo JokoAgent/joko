@@ -10,6 +10,25 @@ import {
 } from "./snapshot-tracker.js";
 
 describe("ComputerWindowSnapshotTracker carryForward and isReusablePostcheckState", () => {
+  it("retains focus risk across identical postchecks until the original window is retired or replaced", () => {
+    const tracker = new ComputerWindowSnapshotTracker();
+    const observation = tracker.record(5, 6);
+    tracker.record(5, 7);
+    tracker.recordSecureFocus(observation, "uncertain");
+    expect(tracker.carryForward(observation, 5, 6, "replacement")).toBe(true);
+    expect(tracker.hasSecureFocus(5, undefined, true)).toBe(true);
+    expect(tracker.hasSecureFocus(5, 6, false)).toBe(false);
+    expect(tracker.hasSecureFocus(5, 7, true)).toBe(false);
+    expect(tracker.hasSecureFocus(4, undefined, true)).toBe(false);
+    tracker.recordSecureFocus(observation, "focused");
+    expect(tracker.hasSecureFocus(5, undefined, false)).toBe(true);
+    tracker.record(5, 6);
+    expect(tracker.hasSecureFocus(5, undefined, true)).toBe(false);
+    tracker.recordSecureFocus(tracker.record(5, 6), "focused");
+    tracker.invalidate(5, 6);
+    expect(tracker.hasSecureFocus(5, 6, true)).toBe(false);
+  });
+
   it("recognizes no_change and value-only diffs while rejecting structural or failed postchecks", () => {
     expect(isReusablePostcheckState({ ok: true, since_status: "no_change" })).toBe(true);
     expect(isReusablePostcheckState({

@@ -1544,6 +1544,39 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("keeps focused and uncertain password metadata attached to the observed window", async () => {
+    let elements: object[] = [{ is_password: true, focused: false, isFocused: true }];
+    const connection = new FakeConnection({ callTool: async name => ({
+      structuredContent: name === "get_window_state" ? { ok: true, elements } : { ok: true, effect: "confirmed" }
+    }) });
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "linux", connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("focus-metadata");
+    const target = { pid: 7, window_id: 2 };
+    const observe = () => provider.callTool(fence, "get_window_state", { ...target, include_screenshot: false });
+    const type = () => provider.callTool(fence, "type_text", { ...target, text: "private" });
+    try {
+      await observe();
+      await expect(type()).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      elements = [{ element_index: 1, subrole: "AXSecureTextField" }, { element_index: 2 }];
+      await observe();
+      await expect(provider.callTool(fence, "run_steps", { ...target, steps: [
+        { tool: "hotkey", args: { keys: ["ctrl", "v"] } }, { tool: "press_key", args: { key: "return" } }
+      ] })).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "SECURE_FIELD", completed_steps: 0, failed_step: 0 }
+      });
+      expect(connection.callRequests.filter(c => c.name !== "get_window_state")).toEqual([]);
+      elements = [{ secure: true }, { is_focused: true }];
+      await observe();
+      await expect(type()).resolves.toMatchObject({ structuredContent: { ok: true } });
+      elements = [{ secure: true, focused: false }];
+      await observe();
+      await expect(type()).resolves.toMatchObject({ structuredContent: { ok: true } });
+      expect(connection.callRequests.filter(c => c.name === "type_text")).toHaveLength(2);
+    } finally { await provider.closeAll(); }
+  });
+
   it("refuses password fields by focus, scoped token, and observed element index on macOS", async () => {
     let observation = 0;
     const connection = new FakeConnection({ callTool: async (name) => {

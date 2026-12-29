@@ -1135,7 +1135,11 @@ export class ComputerToolProvider {
         });
       }
       const observedSecure = element?.secure === true
-        || (typeof snapshot === "string" && typeof index === "number" && entry.snapshots.isSecureElement(snapshot, index));
+        || (typeof snapshot === "string" && typeof index === "number" && entry.snapshots.isSecureElement(snapshot, index))
+        || (index === undefined && typeof arguments_["pid"] === "number" && entry.snapshots.hasSecureFocus(
+          arguments_["pid"], typeof arguments_["window_id"] === "number" ? arguments_["window_id"] : undefined,
+          focus === undefined && this.#checkSecureInputTarget === undefined
+        ));
       if (observedSecure) {
         return errorToolResult("SECURE_FIELD", {
           tool: name,
@@ -4474,6 +4478,9 @@ function stampSnapshotId(
   if (Array.isArray(payload?.["elements"])) {
     const elements = payload["elements"] as unknown[];
     const counts = new Map<string, number>();
+    let sawFocus = false;
+    let secureFocus = false;
+    let secureMissingFocus = false;
     for (const element of elements) {
       if (isRecord(element) && typeof element["element_token"] === "string") {
         const token = element["element_token"];
@@ -4485,6 +4492,11 @@ function stampSnapshotId(
       const index = typeof element["element_index"] === "number" ? element["element_index"] : undefined;
       const point = trackElementPoints ? elementCenter(element["frame"]) : undefined;
       const secure = isSecureElementMetadata(element);
+      const states = [element["focused"], element["is_focused"], element["isFocused"]];
+      if (states.includes(true)) {
+        sawFocus = true;
+        if (secure) secureFocus = true;
+      } else if (secure && !states.includes(false)) secureMissingFocus = true;
       // Record index membership even when this platform does not need coordinates.
       if (index !== undefined) snapshots.recordElementPoint(snapshotId, index, point);
       if (secure && index !== undefined) snapshots.recordSecureElement(snapshotId, index);
@@ -4495,6 +4507,8 @@ function stampSnapshotId(
       delete output["element_token"];
       return accepted === undefined ? output : { ...output, element_token: accepted };
     });
+    if (secureFocus) snapshots.recordSecureFocus(snapshotId, "focused");
+    else if (!sawFocus && secureMissingFocus) snapshots.recordSecureFocus(snapshotId, "uncertain");
   }
   // Register all tokens and secure indices before removing duplicate UI metadata.
   return replaceJsonResultPayload(result, compactWindowTree(stamped));
