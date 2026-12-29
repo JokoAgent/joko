@@ -86,6 +86,11 @@ export class DesktopMcpAppHost {
         const opened = await createClient(McpAppNativeService, route.transport).operate({ view: request, operation: McpAppNativeOperation.OPEN,
           supportsPackageAssets: true }, { timeoutMs: 120_000 });
         const document = opened.document;
+        if (!document && opened.initializeIssue) {
+          route.assertCurrent();
+          return toBinary(McpAppServiceOperateResponseSchema,
+            create(McpAppServiceOperateResponseSchema, { initializeIssue: opened.initializeIssue }));
+        }
         if (!document || !document.viewId || Buffer.byteLength(document.html) > MAX_BYTES) throw new Error("Invalid application document");
         try {
           route.assertCurrent();

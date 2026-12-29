@@ -1,4 +1,22 @@
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { McpInitializeIssue_Category as Category, type McpInitializeIssue } from "@joko/contracts";
+
+export function mobileMcpInitializeMessage(issue: McpInitializeIssue, locale: MobileSupportedLocale): string {
+  const zh = locale === "zh-CN";
+  switch (issue.category) {
+    case Category.UNAUTHORIZED:
+    case Category.BEARER_CHALLENGE:
+      return zh ? "MCP 服务器拒绝认证。请在电脑上检查授权设置。" : "The MCP server rejected authentication. Check its authorization on the computer.";
+    case Category.HTTP_CLIENT:
+    case Category.HTTP_REDIRECT:
+      return zh ? "请求被拒绝或重定向。请检查 MCP 服务器地址和访问设置。" : "The request was refused or redirected. Check the MCP server address and access settings.";
+    case Category.HTTP_SERVER:
+      return zh ? "MCP 服务器出错。请稍后重试。" : "The MCP server encountered an error. Try again later.";
+    case Category.NETWORK:
+      return zh ? "无法连接 MCP 服务器。请检查电脑的网络连接。" : "Could not reach the MCP server. Check the computer’s network connection.";
+    default: return mobileMcpAppMessages(locale).failed;
+  }
+}
 const en = { app: "Application", retry: "Retry", failed: "Unable to load this application. Check the task and server connection, then retry.",
   unavailable: "An interactive application requires the native host and an active task connection.", readOnly: "Shared application history is read-only." };
 const zh = { app: "应用", retry: "重试", failed: "应用加载失败。请检查任务及服务器连接后重试。", unavailable: "交互应用需要原生承载层和有效的任务连接。", readOnly: "共享应用历史记录为只读。" };

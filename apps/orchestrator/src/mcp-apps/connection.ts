@@ -21,6 +21,7 @@ import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { getSharedMcpJsonSchemaValidator } from '../mcp-json-schema-validator.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
 import { connectPluginApp, type PluginAppConfig } from './plugin.js';
+import { McpInitializeAttempt } from './initialize.js';
 
 export interface AppNetworkServerConfig {
   id: string;
@@ -108,7 +109,7 @@ export class AppConnection {
     client.fallbackNotificationHandler = async message => { this.listeners.forEach(listener => listener(message)); };
   }
 
-  private async transport(config: AppNetworkServerConfig | PluginAppConfig, client: Client): Promise<Transport> {
+  private async transport(config: AppNetworkServerConfig | PluginAppConfig, client: Client, attempt: McpInitializeAttempt): Promise<Transport> {
     if (config.transport === 'plugin') return connectPluginApp(config);
     const url = new URL(config.url);
     const requestInit = { headers: config.headers, redirect: 'error' as const };
@@ -117,7 +118,7 @@ export class AppConnection {
       if (target.origin !== url.origin || target.username || target.password || target.hash)
         throw new Error('MCP_APP_INVALID_SERVER_DESTINATION');
       this.config.assertCredentialsCurrent?.();
-      return fetch(input, { ...init, redirect: 'error' });
+      return attempt.request(redirect => fetch(input, { ...init, redirect }));
     };
     const transport: Transport =
       config.transport === 'sse'
@@ -169,19 +170,22 @@ export class AppConnection {
         this.connecting = undefined;
       };
       client.onclose = retire;
-      this.connecting = this.transport(config, client).then(async transport => {
+      const attempt = new McpInitializeAttempt();
+      this.connecting = this.transport(config, client, attempt).then(async transport => {
         if (this.closed || this.client !== client) {
           await transport.close();
           throw new Error('MCP_APP_CONNECTION_CLOSED');
         }
         await client.connect(transport, { timeout: 30_000 });
+        attempt.finish();
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
         this.watch(client);
         return client;
       }).catch(async (error) => {
+        const failure = attempt.failure(error);
         retire();
         await client.close().catch(() => {});
-        throw error;
+        throw failure;
       });
     }
     if (!signal) return this.connecting;

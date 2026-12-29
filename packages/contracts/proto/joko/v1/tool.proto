@@ -5,6 +5,7 @@ package joko.v1;
 import "google/protobuf/timestamp.proto";
 import "joko/v1/common.proto";
 import "joko/v1/interaction.proto";
+import "joko/v1/mcp_app.proto";
 import "joko/v1/workspace.proto";
 
 enum ToolProviderKind {
@@ -261,6 +262,8 @@ message McpServerDescriptor {
     StreamableHttpMcpConfiguration streamable_http = 13;
     SseMcpConfiguration sse = 14;
   }
+  // Volatile, scoped to this server generation and cleared by a successful handshake.
+  McpInitializeIssue initialize_issue = 15;
 }
 
 // Refers to a secret held by the credential channel; never contains its value.

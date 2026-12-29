@@ -5,7 +5,7 @@ import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileMcpAppView, MobileMcpAppState } from "./mobile-mcp-app-view";
 import { MobileMcpAppSlot, useMobileMcpAppViews } from "./MobileMcpAppViews";
-import { mobileMcpAppMessages } from "./mobile-mcp-app-messages";
+import { mobileMcpAppMessages, mobileMcpInitializeMessage } from "./mobile-mcp-app-messages";
 import { mobileRadius } from "./mobile-surface-style";
 
 export function MobileMcpAppCard({ card, colors, locale, enabled, visible, readOnly }: { readonly card: McpAppCard;
@@ -44,7 +44,7 @@ export function MobileMcpAppCard({ card, colors, locale, enabled, visible, readO
       {MobileMcpAppSlot && interactive && <MobileMcpAppSlot surfaceId={interactive.id} style={styles.fill} />}
     </View> : <><Text style={[styles.caption, { color: colors.muted }]}>{readOnly ? copy.readOnly : card.localOnly
       ? locale === "zh-CN" ? "请在安装此插件的电脑上打开应用。" : "Open this application on the computer where the plugin is installed."
-      : state.failed ? copy.failed : copy.unavailable}</Text>
+      : state.failed ? state.initializeIssue ? mobileMcpInitializeMessage(state.initializeIssue, locale) : copy.failed : copy.unavailable}</Text>
       {!!card.text && <Text selectable style={[styles.history, { color: colors.ink }]}>{card.text}</Text>}</>}
   </View>;
 }

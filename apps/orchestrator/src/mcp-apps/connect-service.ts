@@ -5,6 +5,7 @@ import { McpUiHostContextSchema } from "@modelcontextprotocol/ext-apps/app-bridg
 import type { ConnectionManager } from "../connection-manager.js";
 import type { McpAppsManager } from "./manager.js";
 import type { McpAppSurfaces } from "./surface.js";
+import { McpInitializeError } from "./initialize.js";
 
 export function createMcpAppConnectService(manager: McpAppsManager | undefined, surfaces: McpAppSurfaces | undefined,
   connections: ConnectionManager): ServiceImpl<typeof contract.McpAppService> {
@@ -41,6 +42,11 @@ export function createMcpAppConnectService(manager: McpAppsManager | undefined, 
             } catch (error) {
               stop();
               if (document !== undefined) await host.teardown(caller, request.sessionId, document.viewId).catch(() => undefined);
+              if (!document && error instanceof McpInitializeError) {
+                context.signal.throwIfAborted();
+                assertCaller();
+                return create(contract.McpAppServiceOperateResponseSchema, { initializeIssue: error.issue });
+              }
               throw error;
             } finally { context.signal.removeEventListener("abort", cancel); }
           }

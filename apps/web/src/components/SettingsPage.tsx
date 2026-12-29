@@ -126,6 +126,7 @@ import { HostedAgentSettings } from "./HostedAgentSettings.js";
 import { DesktopLocalAgentSettings } from "./DesktopLocalAgentSettings.js";
 import { NativeTaskStatusSettings } from "./NativeTaskStatusSettings.js";
 import { McpServerEditor } from "./McpServerEditor.js";
+import { mcpInitializeMessage } from "./mcp-initialize-issue.js";
 import { ProviderOrderList } from "./ProviderOrderList.js";
 import { randomUuid, sha256Hex } from "../web-crypto.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
@@ -6009,7 +6010,8 @@ export function McpSettings({ controller, snapshot, runAction, showHeading = tru
     {showHeading && <SettingsSectionHeading title={t("settings.mcp")} body={t("settings.mcpBody")} actions={<Button tone="primary" onClick={(event) => openEditor(event.currentTarget)}>{t("settings.addMcp")}</Button>} />}
     <section className="settings-card settings-list">
       {snapshot.settings.mcpServers.map((server) => <article key={server.id}>
-        <div><StatusDot state={server.state} label={server.state} /><span><strong>{server.name}</strong><small>{server.transport} · {server.endpoint || server.command || t("settings.managedLoopback")} · {t("settings.toolsGeneration", { tools: server.toolCount, generation: server.generation.toString() })}</small></span></div>
+        <div><StatusDot state={server.state} label={server.state} /><span><strong>{server.name}</strong><small>{server.transport} · {server.endpoint || server.command || t("settings.managedLoopback")} · {t("settings.toolsGeneration", { tools: server.toolCount, generation: server.generation.toString() })}</small>
+          {server.initializeIssue && <small role="status">{mcpInitializeMessage(server.initializeIssue, t)}</small>}</span></div>
         <div><Pill tone={server.state === "connected" ? "success" : server.state === "error" ? "danger" : "warning"}>{server.state}</Pill><Button disabled={!server.enabled} onClick={() => runAction(`restart-mcp:${server.id}`, () => controller.restartMcpServer(server.id))}>{t("common.restart")}</Button>{server.transport !== "loopback" && <><IconButton label={t("settings.editMcp", { name: server.name })} onClick={(event) => openEditor(event.currentTarget, server)}><Pencil aria-hidden="true" /></IconButton><IconButton label={`${t("common.delete")} ${server.name}`} onClick={() => setRemoval({ server, owner })}><Trash2 aria-hidden="true" /></IconButton></>}</div>
       </article>)}
       {snapshot.settings.mcpServers.length === 0 && <p className="muted">{t("settings.noMcp")}</p>}

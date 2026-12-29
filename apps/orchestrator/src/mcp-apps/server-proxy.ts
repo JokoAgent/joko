@@ -8,12 +8,14 @@ import {
   type Progress, type Request, type RequestId, type ServerCapabilities, type ServerRequest, type ServerNotification,
 } from "@modelcontextprotocol/sdk/types.js";
 import { AppConnection } from "./connection.js";
+import { McpInitializeError } from "./initialize.js";
 import { toolVisibleTo } from "./protocol.js";
 
 export type McpModelRequestExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 export interface McpModelChannel {
   readonly connection: AppConnection;
   assertCurrent(): void;
+  reportInitialize?(issue?: McpInitializeError["issue"]): void;
   release(): Promise<void>;
 }
 interface FrozenTool {
@@ -55,7 +57,10 @@ class ModelProxyServer extends McpServer {
       send: async (message, options?: TransportSendOptions) => {
         if (isJSONRPCResultResponse(message) && initializing.delete(message.id)) {
           try { message = { ...message, result: { ...message.result, ...await this.readInitialize() } }; }
-          catch { message = { jsonrpc: "2.0", id: message.id, error: { code: ErrorCode.InternalError, message: "MCP_INITIALIZE_FAILED" } }; }
+          catch (error) {
+            message = { jsonrpc: "2.0", id: message.id, error: { code: ErrorCode.InternalError,
+              message: error instanceof McpInitializeError ? error.message : "MCP_INITIALIZE_FAILED" } };
+          }
         } else if (isJSONRPCErrorResponse(message) && message.id !== undefined) initializing.delete(message.id);
         await transport.send(message, options);
       },
@@ -89,7 +94,12 @@ export function createMcpModelProxy(options: Options): McpServer | undefined {
     channel.assertCurrent(); const client = await channel.connection.getClient(signal); channel.assertCurrent(); signal?.throwIfAborted(); return client;
   };
   server = new ModelProxyServer(options.name, async () => {
-    const client = await currentClient();
+    const client = await currentClient().catch((error: unknown) => {
+      channel.assertCurrent();
+      if (error instanceof McpInitializeError) channel.reportInitialize?.(error.issue);
+      throw error;
+    });
+    channel.reportInitialize?.();
     return options.redact({ capabilities: client.getServerCapabilities() ?? {}, instructions: client.getInstructions() });
   });
   const pending = new Map<RequestId, AbortController>();

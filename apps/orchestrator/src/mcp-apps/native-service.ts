@@ -5,6 +5,7 @@ import { McpUiHostContextSchema } from "@modelcontextprotocol/ext-apps/app-bridg
 import type { ConnectionManager } from "../connection-manager.js";
 import type { McpAppsManager } from "./manager.js";
 import { MCP_APPS_MAX_BYTES } from "./protocol.js";
+import { McpInitializeError } from "./initialize.js";
 
 /** Browser-owned fetch metadata excludes the public Renderer; native owners use their revocable Connection. */
 export function createMcpAppNativeService(manager: McpAppsManager | undefined, connections: ConnectionManager): ServiceImpl<typeof contract.McpAppNativeService> {
@@ -45,6 +46,10 @@ export function createMcpAppNativeService(manager: McpAppsManager | undefined, c
             } });
           } catch (error) {
             stop(); if (document) await host.teardown(caller, view.sessionId, document.viewId).catch(() => undefined);
+            if (!document && error instanceof McpInitializeError) {
+              context.signal.throwIfAborted(); check();
+              return create(contract.McpAppNativeServiceOperateResponseSchema, { initializeIssue: error.issue });
+            }
             throw error;
           } finally { context.signal.removeEventListener("abort", cancel); }
         }

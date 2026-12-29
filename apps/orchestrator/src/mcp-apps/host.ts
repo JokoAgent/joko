@@ -14,6 +14,7 @@ import type { McpAppRecord, McpAppDocument } from './types.js';
 import { MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from './types.js';
 import type { McpAppMessageGuard } from './message.js';
 import { AppConnection, type AppServerConfig } from './connection.js';
+import { McpInitializeError } from './initialize.js';
 import { PluginViewRetention } from '../plugin-view-retention.js';
 import { readPluginPage } from './plugin.js';
 import { withAppTheme } from './theme.js';
@@ -683,6 +684,16 @@ export class McpAppsHost {
       return document;
     } catch (error) {
       if (ownsDetachedConnection) await this.releaseConnection(connection).catch(() => {});
+      if (error instanceof McpInitializeError) {
+        signal.throwIfAborted();
+        const latest = await this.deps.readCard(sessionId, clientId);
+        const source = this.currentConfig(record.serverId, sessionId);
+        if (owner !== this.deps.owner() || !source || latest.serverId !== record.serverId
+          || latest.serverRevision !== record.serverRevision || this.serverRevision(source) !== record.serverRevision)
+          throw new Error('MCP_APP_SERVER_CHANGED');
+        config.assertCredentialsCurrent?.();
+        signal.throwIfAborted();
+      }
       throw error;
     }
   }

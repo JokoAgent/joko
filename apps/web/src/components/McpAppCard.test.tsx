@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { McpAppCardSchema, McpAppOperation, McpAppServiceOperateResponseSchema } from "@joko/contracts";
+import { McpAppCardSchema, McpAppOperation, McpAppServiceOperateResponseSchema, McpInitializeIssue_Category as Category } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { McpAppApi } from "../model.js";
@@ -24,6 +24,24 @@ function controller(operate: ReturnType<typeof vi.fn>, serverId = "one", guest =
     snapshot: { generation: 1n }, ...(guest ? { sessionAccess: { role: "guest" } } : {}) },
     mcpAppApi: () => ({ operate, openSurface }), openHttpLink: vi.fn(async () => {}) } as unknown as AppController;
 }
+
+it.each([
+  [Category.UNAUTHORIZED, "mcpApps.unauthorized"], [Category.BEARER_CHALLENGE, "mcpApps.bearerChallenge"],
+  [Category.HTTP_CLIENT, "mcpApps.httpClientError"], [Category.HTTP_REDIRECT, "mcpApps.httpClientError"],
+  [Category.NETWORK, "mcpApps.networkError"], [Category.HTTP_SERVER, "mcpApps.httpServerError"]
+] as const)("shows only a classified initialization failure and retires it on retry (%s)", async (category, key) => {
+  const f = mount();
+  const operate = vi.fn().mockResolvedValueOnce(create(McpAppServiceOperateResponseSchema, { initializeIssue: { category } }))
+    .mockResolvedValue(create(McpAppServiceOperateResponseSchema, { viewId: "view", proxyUrl: "https://node.example.test/mcp-apps/proxy/opaque" }));
+  await act(async () => f.root.render(<McpAppTimelineProvider controller={controller(operate)}><McpAppCard card={card} locale="en" t={t} /></McpAppTimelineProvider>));
+  expect(f.element.querySelector("[role=alert]")?.textContent).toBe(t(key));
+  expect(f.element.querySelector("iframe")).toBeNull();
+  expect(f.element.textContent).toContain("Public answer");
+  await act(async () => f.element.querySelector<HTMLButtonElement>("button")!.click());
+  expect(f.element.querySelector("[role=alert]")).toBeNull();
+  expect(f.element.querySelector("iframe")).not.toBeNull();
+  expect(operate.mock.calls.filter(([request]) => request.operation === McpAppOperation.OPEN)).toHaveLength(2);
+});
 
 it("shows public content and a local-only explanation without opening a remote application", async () => {
   const f = mount(), operate = vi.fn();

@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/mcp_app.proto.
  */
 export const file_joko_v1_mcp_app: GenFile = /*@__PURE__*/
-  fileDesc("ChVqb2tvL3YxL21jcF9hcHAucHJvdG8SB2pva28udjEi3AEKCk1jcEFwcENhcmQSDwoHY2FyZF9pZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEg0KBXRpdGxlGAMgASgJEgwKBHRleHQYBCABKAkSDwoHcGVuZGluZxgFIAEoCBIRCgljYW5jZWxsZWQYBiABKAgSEAoIaXNfZXJyb3IYByABKAgSLgoKdXBkYXRlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFwoKbG9jYWxfb25seRgJIAEoCEgAiAEBQg0KC19sb2NhbF9vbmx5IrsCChtNY3BBcHBTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIrCglvcGVyYXRpb24YAiABKA4yGC5qb2tvLnYxLk1jcEFwcE9wZXJhdGlvbhIPCgdjYXJkX2lkGAMgASgJEg8KB3ZpZXdfaWQYBCABKAkSDwoHb3Blbl9pZBgFIAEoCRIUCgxjb250ZXh0X2pzb24YBiABKAkSFAoMZGlzcGxheV9tb2RlGAcgASgJEhMKC3VpX293bmVyX2lkGAggASgJEhUKDXdpbmRvd19oaWRkZW4YCSABKAgSHwoSaW50ZXJhY3Rpb25fYWdlX21zGAogASgNSACIAQESGAoQb2Zmc2NyZWVuX2FnZV9tcxgLIAEoDUIVChNfaW50ZXJhY3Rpb25fYWdlX21zIngKHE1jcEFwcFNlcnZpY2VPcGVyYXRlUmVzcG9uc2USDwoHdmlld19pZBgBIAEoCRIRCglwcm94eV91cmwYAiABKAkSFgoOcHJlZmVyc19ib3JkZXIYAyABKAgSHAoUYmFja2dyb3VuZF9yZXRlbnRpb24YBCABKAgi8wEKFE1jcEFwcE5hdGl2ZURvY3VtZW50Eg8KB3ZpZXdfaWQYASABKAkSDAoEaHRtbBgCIAEoCRILCgNjc3AYAyABKAkSFgoOcHJlZmVyc19ib3JkZXIYBCABKAgSFwoPY29ubmVjdF9kb21haW5zGAUgAygJEhgKEHJlc291cmNlX2RvbWFpbnMYBiADKAkSFQoNZnJhbWVfZG9tYWlucxgHIAMoCRIYChBiYXNlX3VyaV9kb21haW5zGAggAygJEhUKDXBhY2thZ2VfZW50cnkYCSABKAkSHAoUYmFja2dyb3VuZF9yZXRlbnRpb24YCiABKAgikwIKIU1jcEFwcE5hdGl2ZVNlcnZpY2VPcGVyYXRlUmVxdWVzdBIyCgR2aWV3GAEgASgLMiQuam9rby52MS5NY3BBcHBTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QSMQoJb3BlcmF0aW9uGAIgASgOMh4uam9rby52MS5NY3BBcHBOYXRpdmVPcGVyYXRpb24SFAoMbWVzc2FnZV9qc29uGAMgASgJEg0KBWFmdGVyGAQgASgEEg8KB2xpbmtfaWQYBSABKAkSCwoDdXJsGAYgASgJEg8KB3N1Y2Nlc3MYByABKAgSHwoXc3VwcG9ydHNfcGFja2FnZV9hc3NldHMYCCABKAgSEgoKYXNzZXRfcGF0aBgJIAEoCSKtAQoiTWNwQXBwTmF0aXZlU2VydmljZU9wZXJhdGVSZXNwb25zZRIvCghkb2N1bWVudBgBIAEoCzIdLmpva28udjEuTWNwQXBwTmF0aXZlRG9jdW1lbnQSEwoLZXZlbnRzX2pzb24YAiABKAkSGQoRbGlua192YWxpZF9mb3JfbXMYAyABKA0SDQoFYXNzZXQYBCABKAwSFwoPYXNzZXRfbWltZV90eXBlGAUgASgJKpMCCg9NY3BBcHBPcGVyYXRpb24SIQodTUNQX0FQUF9PUEVSQVRJT05fVU5TUEVDSUZJRUQQABIaChZNQ1BfQVBQX09QRVJBVElPTl9PUEVOEAESIQodTUNQX0FQUF9PUEVSQVRJT05fQ0FOQ0VMX09QRU4QAhIdChlNQ1BfQVBQX09QRVJBVElPTl9DT05URVhUEAMSIgoeTUNQX0FQUF9PUEVSQVRJT05fRElTUExBWV9NT0RFEAQSHgoaTUNQX0FQUF9PUEVSQVRJT05fVEVBUkRPV04QBRIdChlNQ1BfQVBQX09QRVJBVElPTl9TVVNQRU5EEAYSHAoYTUNQX0FQUF9PUEVSQVRJT05fUkVTVU1FEAcqrQIKFU1jcEFwcE5hdGl2ZU9wZXJhdGlvbhIoCiRNQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fVU5TUEVDSUZJRUQQABIhCh1NQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fT1BFThABEiQKIE1DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9NRVNTQUdFEAISIQodTUNQX0FQUF9OQVRJVkVfT1BFUkFUSU9OX1BPTEwQAxIrCidNQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fQVVUSE9SSVpFX0xJTksQBBIoCiRNQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fTElOS19SRVNVTFQQBRInCiNNQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fUkVBRF9BU1NFVBAGMmcKDU1jcEFwcFNlcnZpY2USVgoHT3BlcmF0ZRIkLmpva28udjEuTWNwQXBwU2VydmljZU9wZXJhdGVSZXF1ZXN0GiUuam9rby52MS5NY3BBcHBTZXJ2aWNlT3BlcmF0ZVJlc3BvbnNlMnkKE01jcEFwcE5hdGl2ZVNlcnZpY2USYgoHT3BlcmF0ZRIqLmpva28udjEuTWNwQXBwTmF0aXZlU2VydmljZU9wZXJhdGVSZXF1ZXN0Gisuam9rby52MS5NY3BBcHBOYXRpdmVTZXJ2aWNlT3BlcmF0ZVJlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("ChVqb2tvL3YxL21jcF9hcHAucHJvdG8SB2pva28udjEi3AEKCk1jcEFwcENhcmQSDwoHY2FyZF9pZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEg0KBXRpdGxlGAMgASgJEgwKBHRleHQYBCABKAkSDwoHcGVuZGluZxgFIAEoCBIRCgljYW5jZWxsZWQYBiABKAgSEAoIaXNfZXJyb3IYByABKAgSLgoKdXBkYXRlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFwoKbG9jYWxfb25seRgJIAEoCEgAiAEBQg0KC19sb2NhbF9vbmx5IrsCChtNY3BBcHBTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIrCglvcGVyYXRpb24YAiABKA4yGC5qb2tvLnYxLk1jcEFwcE9wZXJhdGlvbhIPCgdjYXJkX2lkGAMgASgJEg8KB3ZpZXdfaWQYBCABKAkSDwoHb3Blbl9pZBgFIAEoCRIUCgxjb250ZXh0X2pzb24YBiABKAkSFAoMZGlzcGxheV9tb2RlGAcgASgJEhMKC3VpX293bmVyX2lkGAggASgJEhUKDXdpbmRvd19oaWRkZW4YCSABKAgSHwoSaW50ZXJhY3Rpb25fYWdlX21zGAogASgNSACIAQESGAoQb2Zmc2NyZWVuX2FnZV9tcxgLIAEoDUIVChNfaW50ZXJhY3Rpb25fYWdlX21zIr0CChJNY3BJbml0aWFsaXplSXNzdWUSNgoIY2F0ZWdvcnkYASABKA4yJC5qb2tvLnYxLk1jcEluaXRpYWxpemVJc3N1ZS5DYXRlZ29yeRIYCgtodHRwX3N0YXR1cxgCIAEoDUgAiAEBIsQBCghDYXRlZ29yeRIYChRDQVRFR09SWV9VTlNQRUNJRklFRBAAEhkKFUNBVEVHT1JZX1VOQVVUSE9SSVpFRBABEh0KGUNBVEVHT1JZX0JFQVJFUl9DSEFMTEVOR0UQAhIYChRDQVRFR09SWV9IVFRQX0NMSUVOVBADEhgKFENBVEVHT1JZX0hUVFBfU0VSVkVSEAQSGgoWQ0FURUdPUllfSFRUUF9SRURJUkVDVBAFEhQKEENBVEVHT1JZX05FVFdPUksQBkIOCgxfaHR0cF9zdGF0dXMirwEKHE1jcEFwcFNlcnZpY2VPcGVyYXRlUmVzcG9uc2USDwoHdmlld19pZBgBIAEoCRIRCglwcm94eV91cmwYAiABKAkSFgoOcHJlZmVyc19ib3JkZXIYAyABKAgSHAoUYmFja2dyb3VuZF9yZXRlbnRpb24YBCABKAgSNQoQaW5pdGlhbGl6ZV9pc3N1ZRgFIAEoCzIbLmpva28udjEuTWNwSW5pdGlhbGl6ZUlzc3VlIvMBChRNY3BBcHBOYXRpdmVEb2N1bWVudBIPCgd2aWV3X2lkGAEgASgJEgwKBGh0bWwYAiABKAkSCwoDY3NwGAMgASgJEhYKDnByZWZlcnNfYm9yZGVyGAQgASgIEhcKD2Nvbm5lY3RfZG9tYWlucxgFIAMoCRIYChByZXNvdXJjZV9kb21haW5zGAYgAygJEhUKDWZyYW1lX2RvbWFpbnMYByADKAkSGAoQYmFzZV91cmlfZG9tYWlucxgIIAMoCRIVCg1wYWNrYWdlX2VudHJ5GAkgASgJEhwKFGJhY2tncm91bmRfcmV0ZW50aW9uGAogASgIIpMCCiFNY3BBcHBOYXRpdmVTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QSMgoEdmlldxgBIAEoCzIkLmpva28udjEuTWNwQXBwU2VydmljZU9wZXJhdGVSZXF1ZXN0EjEKCW9wZXJhdGlvbhgCIAEoDjIeLmpva28udjEuTWNwQXBwTmF0aXZlT3BlcmF0aW9uEhQKDG1lc3NhZ2VfanNvbhgDIAEoCRINCgVhZnRlchgEIAEoBBIPCgdsaW5rX2lkGAUgASgJEgsKA3VybBgGIAEoCRIPCgdzdWNjZXNzGAcgASgIEh8KF3N1cHBvcnRzX3BhY2thZ2VfYXNzZXRzGAggASgIEhIKCmFzc2V0X3BhdGgYCSABKAki5AEKIk1jcEFwcE5hdGl2ZVNlcnZpY2VPcGVyYXRlUmVzcG9uc2USLwoIZG9jdW1lbnQYASABKAsyHS5qb2tvLnYxLk1jcEFwcE5hdGl2ZURvY3VtZW50EhMKC2V2ZW50c19qc29uGAIgASgJEhkKEWxpbmtfdmFsaWRfZm9yX21zGAMgASgNEg0KBWFzc2V0GAQgASgMEhcKD2Fzc2V0X21pbWVfdHlwZRgFIAEoCRI1ChBpbml0aWFsaXplX2lzc3VlGAYgASgLMhsuam9rby52MS5NY3BJbml0aWFsaXplSXNzdWUqkwIKD01jcEFwcE9wZXJhdGlvbhIhCh1NQ1BfQVBQX09QRVJBVElPTl9VTlNQRUNJRklFRBAAEhoKFk1DUF9BUFBfT1BFUkFUSU9OX09QRU4QARIhCh1NQ1BfQVBQX09QRVJBVElPTl9DQU5DRUxfT1BFThACEh0KGU1DUF9BUFBfT1BFUkFUSU9OX0NPTlRFWFQQAxIiCh5NQ1BfQVBQX09QRVJBVElPTl9ESVNQTEFZX01PREUQBBIeChpNQ1BfQVBQX09QRVJBVElPTl9URUFSRE9XThAFEh0KGU1DUF9BUFBfT1BFUkFUSU9OX1NVU1BFTkQQBhIcChhNQ1BfQVBQX09QRVJBVElPTl9SRVNVTUUQByqtAgoVTWNwQXBwTmF0aXZlT3BlcmF0aW9uEigKJE1DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9VTlNQRUNJRklFRBAAEiEKHU1DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9PUEVOEAESJAogTUNQX0FQUF9OQVRJVkVfT1BFUkFUSU9OX01FU1NBR0UQAhIhCh1NQ1BfQVBQX05BVElWRV9PUEVSQVRJT05fUE9MTBADEisKJ01DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9BVVRIT1JJWkVfTElOSxAEEigKJE1DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9MSU5LX1JFU1VMVBAFEicKI01DUF9BUFBfTkFUSVZFX09QRVJBVElPTl9SRUFEX0FTU0VUEAYyZwoNTWNwQXBwU2VydmljZRJWCgdPcGVyYXRlEiQuam9rby52MS5NY3BBcHBTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QaJS5qb2tvLnYxLk1jcEFwcFNlcnZpY2VPcGVyYXRlUmVzcG9uc2UyeQoTTWNwQXBwTmF0aXZlU2VydmljZRJiCgdPcGVyYXRlEiouam9rby52MS5NY3BBcHBOYXRpdmVTZXJ2aWNlT3BlcmF0ZVJlcXVlc3QaKy5qb2tvLnYxLk1jcEFwcE5hdGl2ZVNlcnZpY2VPcGVyYXRlUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * Public card projection. Tool arguments, View-only results and HTML stay private.
@@ -147,6 +147,77 @@ export const McpAppServiceOperateRequestSchema: GenMessage<McpAppServiceOperateR
   messageDesc(file_joko_v1_mcp_app, 1);
 
 /**
+ * Only evidence from the original initialization transport. Never include a
+ * response body, header text, URL, SDK exception or credential in this record.
+ *
+ * @generated from message joko.v1.McpInitializeIssue
+ */
+export type McpInitializeIssue = Message<"joko.v1.McpInitializeIssue"> & {
+  /**
+   * @generated from field: joko.v1.McpInitializeIssue.Category category = 1;
+   */
+  category: McpInitializeIssue_Category;
+
+  /**
+   * @generated from field: optional uint32 http_status = 2;
+   */
+  httpStatus?: number | undefined;
+};
+
+/**
+ * Describes the message joko.v1.McpInitializeIssue.
+ * Use `create(McpInitializeIssueSchema)` to create a new message.
+ */
+export const McpInitializeIssueSchema: GenMessage<McpInitializeIssue> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mcp_app, 2);
+
+/**
+ * @generated from enum joko.v1.McpInitializeIssue.Category
+ */
+export enum McpInitializeIssue_Category {
+  /**
+   * @generated from enum value: CATEGORY_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: CATEGORY_UNAUTHORIZED = 1;
+   */
+  UNAUTHORIZED = 1,
+
+  /**
+   * @generated from enum value: CATEGORY_BEARER_CHALLENGE = 2;
+   */
+  BEARER_CHALLENGE = 2,
+
+  /**
+   * @generated from enum value: CATEGORY_HTTP_CLIENT = 3;
+   */
+  HTTP_CLIENT = 3,
+
+  /**
+   * @generated from enum value: CATEGORY_HTTP_SERVER = 4;
+   */
+  HTTP_SERVER = 4,
+
+  /**
+   * @generated from enum value: CATEGORY_HTTP_REDIRECT = 5;
+   */
+  HTTP_REDIRECT = 5,
+
+  /**
+   * @generated from enum value: CATEGORY_NETWORK = 6;
+   */
+  NETWORK = 6,
+}
+
+/**
+ * Describes the enum joko.v1.McpInitializeIssue.Category.
+ */
+export const McpInitializeIssue_CategorySchema: GenEnum<McpInitializeIssue_Category> = /*@__PURE__*/
+  enumDesc(file_joko_v1_mcp_app, 2, 0);
+
+/**
  * @generated from message joko.v1.McpAppServiceOperateResponse
  */
 export type McpAppServiceOperateResponse = Message<"joko.v1.McpAppServiceOperateResponse"> & {
@@ -171,6 +242,13 @@ export type McpAppServiceOperateResponse = Message<"joko.v1.McpAppServiceOperate
    * @generated from field: bool background_retention = 4;
    */
   backgroundRetention: boolean;
+
+  /**
+   * OPEN failure only. No view or document was issued.
+   *
+   * @generated from field: joko.v1.McpInitializeIssue initialize_issue = 5;
+   */
+  initializeIssue?: McpInitializeIssue | undefined;
 };
 
 /**
@@ -178,7 +256,7 @@ export type McpAppServiceOperateResponse = Message<"joko.v1.McpAppServiceOperate
  * Use `create(McpAppServiceOperateResponseSchema)` to create a new message.
  */
 export const McpAppServiceOperateResponseSchema: GenMessage<McpAppServiceOperateResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mcp_app, 2);
+  messageDesc(file_joko_v1_mcp_app, 3);
 
 /**
  * @generated from message joko.v1.McpAppNativeDocument
@@ -242,7 +320,7 @@ export type McpAppNativeDocument = Message<"joko.v1.McpAppNativeDocument"> & {
  * Use `create(McpAppNativeDocumentSchema)` to create a new message.
  */
 export const McpAppNativeDocumentSchema: GenMessage<McpAppNativeDocument> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mcp_app, 3);
+  messageDesc(file_joko_v1_mcp_app, 4);
 
 /**
  * @generated from message joko.v1.McpAppNativeServiceOperateRequest
@@ -301,7 +379,7 @@ export type McpAppNativeServiceOperateRequest = Message<"joko.v1.McpAppNativeSer
  * Use `create(McpAppNativeServiceOperateRequestSchema)` to create a new message.
  */
 export const McpAppNativeServiceOperateRequestSchema: GenMessage<McpAppNativeServiceOperateRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mcp_app, 4);
+  messageDesc(file_joko_v1_mcp_app, 5);
 
 /**
  * @generated from message joko.v1.McpAppNativeServiceOperateResponse
@@ -331,6 +409,13 @@ export type McpAppNativeServiceOperateResponse = Message<"joko.v1.McpAppNativeSe
    * @generated from field: string asset_mime_type = 5;
    */
   assetMimeType: string;
+
+  /**
+   * OPEN failure only. No view or document was issued.
+   *
+   * @generated from field: joko.v1.McpInitializeIssue initialize_issue = 6;
+   */
+  initializeIssue?: McpInitializeIssue | undefined;
 };
 
 /**
@@ -338,7 +423,7 @@ export type McpAppNativeServiceOperateResponse = Message<"joko.v1.McpAppNativeSe
  * Use `create(McpAppNativeServiceOperateResponseSchema)` to create a new message.
  */
 export const McpAppNativeServiceOperateResponseSchema: GenMessage<McpAppNativeServiceOperateResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mcp_app, 5);
+  messageDesc(file_joko_v1_mcp_app, 6);
 
 /**
  * @generated from enum joko.v1.McpAppOperation

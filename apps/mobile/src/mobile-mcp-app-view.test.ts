@@ -2,6 +2,8 @@ import { create } from "@bufbuild/protobuf";
 import { McpAppNativeDocumentSchema, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileMcpAppView } from "./mobile-mcp-app-view";
+import { McpInitializeIssue_Category as Category } from "@joko/contracts";
+import { mobileMcpInitializeMessage } from "./mobile-mcp-app-messages";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
 const native = vi.hoisted(() => ({ close: vi.fn(async () => {}), prepare: vi.fn(), sequence: 0 }));
 vi.mock("expo-crypto", () => ({ getRandomBytes: (count: number) => new Uint8Array(count).fill(++native.sequence) }));
@@ -24,6 +26,17 @@ function fixture() {
   const removed = vi.fn(), view = new MobileMcpAppView({ ownerKey: "owner", metadata, native: rpc }, "task", "card", vi.fn(), removed, vi.fn());
   return { view, metadata, rpc, removed, complete };
 }
+it("presents a classified failure without opening a native document or restoring an old page", async () => {
+  const f = fixture();
+  f.rpc.mockResolvedValueOnce(create(McpAppNativeServiceOperateResponseSchema, { initializeIssue: { category: Category.NETWORK } }));
+  await f.view.open({ platform: "mobile" });
+  expect(f.view.state).toMatchObject({ failed: true, loading: false, initializeIssue: { category: Category.NETWORK } });
+  expect(mobileMcpInitializeMessage(f.view.state.initializeIssue!, "zh-CN")).toContain("无法连接");
+  expect(mobileMcpInitializeMessage(f.view.state.initializeIssue!, "en")).toContain("network");
+  expect(native.prepare).not.toHaveBeenCalled();
+  expect(f.removed).toHaveBeenCalledExactlyOnceWith();
+  expect(f.metadata.mock.calls[0]?.[0]).toMatchObject({ operation: McpAppOperation.CANCEL_OPEN });
+});
 it("keeps the original native surface and response bridge alive until Host teardown completes", async () => {
   const f = fixture(); await f.view.open({ platform: "mobile" });
   f.view.inject = vi.fn();

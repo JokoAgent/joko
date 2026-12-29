@@ -1,4 +1,10 @@
 import { create } from "@bufbuild/protobuf";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { McpAppOperation, McpAppServiceOperateRequestSchema, McpInitializeIssue_Category as Category } from "@joko/contracts";
+import { AppConnection } from "./connection.js";
+import { createMcpAppConnectService } from "./connect-service.js";
+import type { McpAppSurfaces } from "./surface.js";
 import { Code, type HandlerContext } from "@connectrpc/connect";
 import { McpAppNativeOperation, McpAppNativeServiceOperateRequestSchema } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
@@ -21,6 +27,48 @@ function fixture() {
   const context = (headers: Record<string, string> = {}) => ({ requestHeader: new Headers(headers), signal: new AbortController().signal }) as HandlerContext;
   return { manager, connections, host, operate, request, context, revoke: () => { current = false; } };
 }
+it("classifies real MCP initialization failures without following redirects or publishing HTTP data", async () => {
+  let status = 401, challenge = "", redirected = false;
+  const server = createServer((request, response) => {
+    if (request.url === "/target") redirected = true;
+    if (status === 0) { request.socket.destroy(); return; }
+    response.writeHead(status, { "www-authenticate": challenge, location: "/target" }).end("secret-body");
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test address");
+    for (const [result, header, category] of [
+      [401, 'Basic realm="tenant, Bearer secret"', Category.UNAUTHORIZED],
+      [401, 'Basic realm="secret", bearer=abc', Category.UNAUTHORIZED],
+      [401, 'Basic realm="secret", bEaReR scope="read"', Category.BEARER_CHALLENGE],
+      [403, 'Bearer realm="secret"', Category.HTTP_CLIENT],
+      [307, "", Category.HTTP_REDIRECT], [503, "", Category.HTTP_SERVER], [0, "", Category.NETWORK]
+    ] as const) {
+      status = result; challenge = header;
+      const f = fixture();
+      const failed = async () => {
+        const connection = new AppConnection({ id: "original", transport: result === 403 ? "sse" : "http",
+          url: "http://127.0.0.1:" + address.port + "/private" });
+        try { await connection.getClient(); throw new Error("Unexpected success"); }
+        finally { await connection.close(); }
+      };
+      f.host.open.mockImplementation(failed);
+      const supply = vi.fn();
+      const web = createMcpAppConnectService(f.manager as unknown as McpAppsManager,
+        { supply } as unknown as McpAppSurfaces, f.connections as unknown as ConnectionManager).operate!;
+      const open = create(McpAppServiceOperateRequestSchema, { ...f.request.view!, operation: McpAppOperation.OPEN });
+      for (const reply of [await web(open, f.context()), await f.operate(f.request, f.context())]) {
+        expect(reply).toMatchObject({ initializeIssue: { category, ...(result && { httpStatus: result }) } });
+        expect(JSON.stringify(reply)).not.toMatch(/secret|private|Bearer|127\.0\.0\.1|target|Private View/u);
+      }
+      expect(supply).not.toHaveBeenCalled(); expect(f.manager.retainNativeView).not.toHaveBeenCalled();
+      expect(redirected).toBe(false);
+    }
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
 it("excludes browser fetch and non-native devices before reading private documents", async () => {
   const f = fixture();
   for (const name of ["origin", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"]) {

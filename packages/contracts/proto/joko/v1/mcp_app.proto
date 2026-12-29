@@ -45,12 +45,30 @@ message McpAppServiceOperateRequest {
   uint32 offscreen_age_ms = 11;
 }
 
+// Only evidence from the original initialization transport. Never include a
+// response body, header text, URL, SDK exception or credential in this record.
+message McpInitializeIssue {
+  enum Category {
+    CATEGORY_UNSPECIFIED = 0;
+    CATEGORY_UNAUTHORIZED = 1;
+    CATEGORY_BEARER_CHALLENGE = 2;
+    CATEGORY_HTTP_CLIENT = 3;
+    CATEGORY_HTTP_SERVER = 4;
+    CATEGORY_HTTP_REDIRECT = 5;
+    CATEGORY_NETWORK = 6;
+  }
+  Category category = 1;
+  optional uint32 http_status = 2;
+}
+
 message McpAppServiceOperateResponse {
   string view_id = 1;
   string proxy_url = 2;
   bool prefers_border = 3;
   // The host may retain an initialized local plugin card while the window is hidden.
   bool background_retention = 4;
+  // OPEN failure only. No view or document was issued.
+  McpInitializeIssue initialize_issue = 5;
 }
 
 service McpAppService {
@@ -101,6 +119,8 @@ message McpAppNativeServiceOperateResponse {
   uint32 link_valid_for_ms = 3;
   bytes asset = 4;
   string asset_mime_type = 5;
+  // OPEN failure only. No view or document was issued.
+  McpInitializeIssue initialize_issue = 6;
 }
 
 service McpAppNativeService {

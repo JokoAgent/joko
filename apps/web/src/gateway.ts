@@ -24456,6 +24456,7 @@ function mapMcpServer(server: McpServerDescriptor): McpServerView {
   return {
     id: server.mcpServerId,
     name: server.displayName,
+    ...(server.initializeIssue && { initializeIssue: server.initializeIssue }),
     transport,
     endpoint: transport === "https" ? streamableHttp!.endpoint : transport === "sse" ? sse!.endpoint : "",
     state: server.state === McpServerState.DISABLED ? "disabled" : server.state === McpServerState.STARTING ? "starting" : server.state === McpServerState.CONNECTED ? "connected" : server.state === McpServerState.DEGRADED ? "degraded" : server.state === McpServerState.ERROR ? "error" : "disconnected",

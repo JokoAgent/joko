@@ -4702,6 +4702,7 @@ export interface CredentialView {
 }
 
 export interface McpServerView {
+  readonly initializeIssue?: import("@joko/contracts").McpInitializeIssue;
   readonly id: string;
   readonly name: string;
   readonly transport: "loopback" | "https" | "sse" | "stdio";

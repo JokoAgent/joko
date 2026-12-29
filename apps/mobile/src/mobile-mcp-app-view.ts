@@ -1,10 +1,15 @@
 import { getRandomBytes } from "expo-crypto";
-import { McpAppNativeOperation, McpAppOperation, type McpAppNativeDocument } from "@joko/contracts";
+import { McpAppNativeOperation, McpAppOperation, type McpAppNativeDocument, type McpInitializeIssue } from "@joko/contracts";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
 import { prepareMcpAppNativeDocument, type PreparedMcpAppNativeDocument } from "./mobile-mcp-app-document";
 
 export type AppRpc = { jsonrpc: "2.0"; method?: string; id?: number | string; params?: Record<string, unknown>; [key: string]: unknown };
-export interface MobileMcpAppState { readonly loading: boolean; readonly height: number; readonly failed: boolean }
+export interface MobileMcpAppState {
+  readonly loading: boolean;
+  readonly height: number;
+  readonly failed: boolean;
+  readonly initializeIssue?: McpInitializeIssue;
+}
 const token = () => [...getRandomBytes(24)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 const UI_OWNER = token();
 
@@ -57,8 +62,14 @@ export class MobileMcpAppView {
   async open(context: Record<string, unknown>): Promise<void> {
     try {
       const response = await this.#api.native({ view: { ...this.#view(), contextJson: JSON.stringify(context) }, operation: McpAppNativeOperation.OPEN });
+      if (response.initializeIssue && !response.document && !this.closing) {
+        this.#update({ loading: false, failed: true, initializeIssue: response.initializeIssue });
+        await this.close();
+        return;
+      }
       const document = response.document; if (!document?.viewId) throw new Error("MCP_APP_INVALID_DOCUMENT");
       this.document = document;
+      if (response.initializeIssue) throw new Error("MCP_APP_INVALID_DOCUMENT");
       if (this.closing) { await this.#api.metadata({ ...this.#view(), operation: McpAppOperation.TEARDOWN }); return; }
       const native = await prepareMcpAppNativeDocument(document, this.bridgeKey);
       if (this.closing) { await native.close(); return; }

@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { translate } from "../i18n.js";
+import { create } from "@bufbuild/protobuf";
+import { McpInitializeIssueSchema, McpInitializeIssue_Category as Category } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { emptySnapshot, type CredentialView, type McpServerDraft, type McpServerView } from "../model.js";
 import {
@@ -69,6 +71,20 @@ describe("MCP server editor", () => {
         { target: "environment", name: "MCP_TENANT", credentialId: "credential-reference-tenant" }
       ]
     });
+  });
+
+  it("renders a scoped MCP authentication challenge and clears it on a server change", async () => {
+    const base = emptySnapshot(), controller = { state: { connectionGeneration: 1 } } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    roots.push(root);
+    const show = (current: McpServerView) => act(async () => root.render(<McpSettings controller={controller}
+      snapshot={{ ...base, settings: { ...base.settings, mcpServers: [current] } }}
+      runAction={vi.fn()} t={(key, values) => translate("zh-CN", key, values)} />));
+    await show({ ...server(), transport: "https", initializeIssue: create(McpInitializeIssueSchema, {
+      category: Category.BEARER_CHALLENGE, httpStatus: 401 }) });
+    expect(container.textContent).toContain("HTTP 401 · " + translate("zh-CN", "mcpApps.bearerChallenge"));
+    await show({ ...server(), generation: 2n });
+    expect(container.textContent).not.toContain("HTTP 401");
   });
 
   it("requires confirmation for the current saved MCP revision before deletion", async () => {

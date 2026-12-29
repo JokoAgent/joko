@@ -1,4 +1,5 @@
-import { McpAppOperation, type McpAppCard as Card, type McpAppServiceOperateResponse } from "@joko/contracts";
+import { McpAppOperation, type McpAppCard as Card, type McpAppServiceOperateResponse, type McpInitializeIssue } from "@joko/contracts";
+import { mcpInitializeMessage } from "./mcp-initialize-issue.js";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AppController } from "../controller.js";
 import type { McpAppApi } from "../model.js";
@@ -69,9 +70,10 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
   const container = useRef<HTMLDivElement>(null), dialog = useRef<HTMLDialogElement>(null);
   const latest = useRef({ locale, actions }); latest.current = { locale, actions };
   const [visible, setVisible] = useState(false), [attempt, setAttempt] = useState(0), [failed, setFailed] = useState(false);
+  const [issue, setIssue] = useState<McpInitializeIssue>();
   const [loading, setLoading] = useState(true), [height, setHeight] = useState(320), [fullscreen, setFullscreen] = useState(false);
   const [border, setBorder] = useState(true), [canFullscreen, setCanFullscreen] = useState(false);
-  const heightKey = JSON.stringify([card.sessionId, card.cardId]);
+  const heightKey = JSON.stringify([actions.ownerKey, card.sessionId, card.cardId]);
   const inViewport = useRef(false);
   const lastInteraction = useRef(0);
   const revealed = useRef(false);
@@ -155,7 +157,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     let disposeBrowserSurface: (() => void) | undefined;
     const uiOwnerId = actions.uiOwnerId, openId = randomUuid(), abort = new AbortController(), browserLifetime = new AbortController();
     let timeout: number | undefined;
-    setLoading(true); setFailed(false); setCanFullscreen(false);
+    setLoading(true); setFailed(false); setIssue(undefined); setCanFullscreen(false);
     const guard = new AppFrameHeight();
     let restored = recalledHeight(heightKey, element.clientWidth);
     let measured = false, expanded = false;
@@ -259,8 +261,14 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       if (disposed || closing) return;
       const document = await api.operate({ sessionId: card.sessionId, cardId: card.cardId, uiOwnerId, openId, operation: McpAppOperation.OPEN,
         contextJson: JSON.stringify(contextFor(latest.current.locale, element)) }, abort.signal);
+      if (document.initializeIssue && !document.viewId) {
+        if (!disposed && !closing) setIssue(document.initializeIssue);
+        fail();
+        return;
+      }
       opened = document;
       if (disposed || closing) { await operate(McpAppOperation.TEARDOWN, { viewId: document.viewId }); return; }
+      if (document.initializeIssue) throw new Error("Ambiguous application response.");
       const url = new URL(document.proxyUrl);
       const nativeSurface = window.jokoDesktop?.mcpApps !== undefined && url.protocol === "joko-mcp-app:";
       if ((!nativeSurface && !["https:", "http:"].includes(url.protocol)) || url.username || url.password) throw new Error("Invalid application surface.");
@@ -330,7 +338,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     <header><strong>{card.title || t("mcpApps.app")}</strong>{actions.api && loading && visible && !failed && <Spinner />}
       {actions.api && visible && (canFullscreen || fullscreen) && !loading && !failed && <Button data-collapse={fullscreen || undefined} tone="ghost" onClick={() => displayMode(fullscreen ? "inline" : "fullscreen")}>{t(fullscreen ? "mcpApps.collapse" : "mcpApps.expand")}</Button>}
       {failed && <Button tone="ghost" onClick={() => setAttempt(value => value + 1)}>{t("common.retry")}</Button>}</header>
-    {failed && <p role="alert">{t("mcpApps.failed")}</p>}
+    {failed && <p role="alert">{issue ? mcpInitializeMessage(issue, t) : t("mcpApps.failed")}</p>}
     {(failed || actions.api === undefined) && card.text && <p className="mcp-app-card__fallback">{card.text}</p>}
     {actions.api === undefined && <p>{t(actions.readOnly ? "mcpApps.readOnly" : card.localOnly && !actions.local ? "mcpApps.localOnly" : "mcpApps.unavailable")}</p>}
     <div ref={container} className="mcp-app-card__surface" style={{ height: failed || actions.api === undefined ? 0 : fullscreen ? undefined : height }} />

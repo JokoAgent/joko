@@ -14347,6 +14347,7 @@ function optionalUnsignedBigInt(value: unknown): bigint | undefined {
 function mapMcpServerDescriptor(item: NativeMcpServerDescriptor): contract.McpServerDescriptor {
   return create(contract.McpServerDescriptorSchema, {
     mcpServerId: item.id,
+    initializeIssue: item.initializeIssue,
     displayName: item.displayName,
     transport: item.transport === "stdio" ? contract.McpTransport.STDIO : item.transport === "sse" ? contract.McpTransport.HTTP_SSE : contract.McpTransport.HTTPS_STREAMABLE_HTTP,
     endpointDisplay: item.endpointDisplay,

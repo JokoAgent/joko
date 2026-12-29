@@ -43,6 +43,7 @@ import { nativeAuthCredentialDigest, verifyRemoteNativeAuthRunnerAttestation } f
 import { MCP_APPS_EXTENSION, toolVisibleTo, uiToolUri } from "./mcp-apps/protocol.js";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { AppConnection, type AppServerConfig } from "./mcp-apps/connection.js";
+import { McpInitializeAttempt, McpInitializeError } from "./mcp-apps/initialize.js";
 import type { McpAppCapture, McpAppCaptureInput } from "./mcp-apps/manager.js";
 import type { McpModelChannel } from "./mcp-apps/server-proxy.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
@@ -148,6 +149,7 @@ export interface McpToolDescriptor {
 }
 
 export interface McpServerDescriptor {
+  readonly initializeIssue?: McpInitializeError["issue"];
   readonly id: string;
   readonly displayName: string;
   readonly transport: McpServerInput["transport"];
@@ -665,6 +667,7 @@ export class McpRouter {
   readonly #runtimes = new Map<string, Map<number, Runtime>>();
   readonly #states = new Map<string, {
     readonly state: McpServerState;
+    readonly initializeIssue?: McpInitializeError["issue"];
     readonly generation: number;
     readonly error?: string;
     readonly errorCode?: McpToolDiscoveryErrorCode;
@@ -1111,6 +1114,15 @@ export class McpRouter {
     let released = false;
     const connection = new AppConnection({ ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) }, peer);
     const channel: ModelChannel = { connection, grant, runtime,
+      reportInitialize: issue => {
+        channel.assertCurrent();
+        config.assertCredentialsCurrent?.();
+        const state = this.#states.get(serverId);
+        if (state?.generation !== generation || this.#servers.get(serverId)?.generation !== generation) return;
+        const { initializeIssue: previous, ...rest } = state;
+        if (previous?.category === issue?.category && previous?.httpStatus === issue?.httpStatus) return;
+        this.#states.set(serverId, issue ? { ...rest, initializeIssue: issue } : rest);
+      },
       assertCurrent: () => {
         assertPeer(); snapshot.assertCurrent();
         if (released || this.#runtime(serverId, generation) !== runtime || this.#modelConnections.get(connection) !== channel) throw new Error("MCP model channel retired.");
@@ -3069,6 +3081,7 @@ export class McpRouter {
           state: "error",
           generation: server.generation,
           error: message,
+          ...(error instanceof McpInitializeError && { initializeIssue: error.issue }),
           ...(errorCode === undefined ? {} : { errorCode })
         });
       }
@@ -3144,6 +3157,7 @@ export class McpRouter {
       displayName: server.input.displayName,
       transport: server.input.transport,
       endpointDisplay: server.input.transport === "stdio" ? server.input.command : safeEndpointDisplay(server.input.endpoint),
+      ...(state.initializeIssue && { initializeIssue: { ...state.initializeIssue } }),
       enabled: server.input.enabled,
       state: state.state,
       runtimeGeneration: server.generation,
@@ -3348,8 +3362,10 @@ export class SdkMcpClientFactory implements McpClientFactory {
       capabilities: { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } },
       jsonSchemaValidator: getSharedMcpJsonSchemaValidator()
     });
-    client.onclose = () => { void appConnection?.close(); input.onClose(); };
-    client.onerror = input.onError;
+    const attempt = new McpInitializeAttempt();
+    let connected = false;
+    client.onclose = () => { void appConnection?.close(); if (connected) input.onClose(); };
+    client.onerror = error => { if (connected) input.onError(error); };
     let transport: Transport;
     if (input.config.transport === "stdio") {
       const env: Record<string, string> = {
@@ -3385,7 +3401,7 @@ export class SdkMcpClientFactory implements McpClientFactory {
           throw new Error("MCP request destination is outside its configured origin.");
         }
         input.assertCurrent?.();
-        return nativeFetch(url, { ...init, redirect: "error" });
+        return attempt.request(redirect => nativeFetch(url, { ...init, redirect }));
       };
       const options = { requestInit: { headers, redirect: "error" as const }, fetch };
       transport = input.config.transport === "sse"
@@ -3401,10 +3417,13 @@ export class SdkMcpClientFactory implements McpClientFactory {
           timeout = setTimeout(() => reject(new Error("MCP connection timed out.")), this.connectionTimeoutMs);
         })
       ]);
+      attempt.finish();
+      connected = true;
     } catch (error) {
+      const failure = attempt.failure(error);
       await transport.close().catch(() => undefined);
       await client.close().catch(() => undefined);
-      throw error;
+      throw failure;
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
     }

@@ -4,13 +4,16 @@ import type { PartnerLearningTurnSource } from "@joko/core";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMcpModelProxy } from "./mcp-apps/server-proxy.js";
 import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { managedSubagentRunRoot, managedSubagentSessionKey } from "@joko/adapter-pi";
-import { BackendModelAccessUpdateSchema, GEMINI_CHAT_ENDPOINT } from "@joko/contracts";
+import { BackendModelAccessUpdateSchema, GEMINI_CHAT_ENDPOINT, McpInitializeIssue_Category as Category } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import {
   ANDROID_TOOL_NAMES,
@@ -382,6 +385,65 @@ describe("McpRouter", () => {
       expect(catalog()).toEqual(saved);
     } finally { await router.dispose(); store.close(); await rm(root, { force: true, recursive: true }); }
   }, 20_000);
+
+  it("binds an MCP initialization issue to the current registration and clears it on a successful retry", async () => {
+    const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
+    let blocked = true;
+    const server = createServer(async (request, response) => {
+      if (blocked) {
+        response.writeHead(401, { "www-authenticate": 'Bearer realm="private-realm"' }).end("private-error");
+        return;
+      }
+      if (request.method !== "POST") { response.writeHead(405).end(); return; }
+      let raw = "";
+      for await (const chunk of request) raw += String(chunk);
+      const message = JSON.parse(raw);
+      if (message.id === undefined) { response.writeHead(202).end(); return; }
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion,
+        serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {} } }
+        : { tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }] };
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+    try {
+      server.listen(0, "127.0.0.1"); await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test address");
+      const input = { id: "initialize", displayName: "App", enabled: true, transport: "streamable_http" as const,
+        endpoint: "http://127.0.0.1:" + address.port + "/mcp", credentialBindings: [] };
+      const failed = await f.router.upsert(input);
+      expect(failed).toMatchObject({ state: "error", initializeIssue: { category: Category.BEARER_CHALLENGE, httpStatus: 401 } });
+      expect(failed.error).not.toContain("private");
+      blocked = false;
+      const connected = await f.router.restart(input.id);
+      expect(connected.state).toBe("connected");
+      expect(connected.initializeIssue).toBeUndefined();
+      expect(f.router.get(input.id).initializeIssue).toBeUndefined();
+      const snapshot = f.router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+        sessionId: "session-remote", targetId: "target-remote", expectedPiGeneration: 1 });
+      const handshake = async () => {
+        const proxy = createMcpModelProxy({ name: input.id, tools: [], redact: value => value,
+          open: peer => f.router.createAppModelChannel(snapshot, input.id, peer, () => undefined),
+          callTool: async () => { throw new Error("No tool calls are expected."); } })!;
+        const client = new Client({ name: "test-client", version: "1" }), [local, remote] = InMemoryTransport.createLinkedPair();
+        try { await Promise.all([proxy.connect(remote), client.connect(local)]); }
+        finally { await client.close(); await proxy.close(); }
+      };
+      blocked = true;
+      await expect(handshake()).rejects.toThrow("MCP_INITIALIZE_FAILED BEARER_CHALLENGE HTTP 401");
+      expect(f.router.get(input.id).initializeIssue?.category).toBe(Category.BEARER_CHALLENGE);
+      blocked = false;
+      await handshake();
+      expect(f.router.get(input.id).initializeIssue).toBeUndefined();
+      await f.router.restart(input.id);
+      blocked = true;
+      await expect(handshake()).rejects.toThrow();
+      expect(f.router.get(input.id).initializeIssue).toBeUndefined();
+    } finally {
+      await f.router.dispose();
+      server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+      f.store.close(); await rm(f.root, { recursive: true, force: true });
+    }
+  });
 
   it("fences an already-open remote model channel at the HTTP request after its Vault header is deleted", async () => {
     const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
