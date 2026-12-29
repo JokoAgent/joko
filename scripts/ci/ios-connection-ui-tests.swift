@@ -506,6 +506,40 @@ final class JokoConnectionUITests: XCTestCase {
         return nil
     }
 
+    // The PTY view can appear while a different application window is still first
+    // in the accessibility tree. Inspect the field and the Send button in their
+    // own window. Never type into the WebView or another visible text field.
+    private func readyTerminalInput() throws -> XCUIElement {
+        let window = app.windows.containing(.button, identifier: "deviceTerminal.send").firstMatch
+        let input = window.textFields.matching(identifier: "deviceTerminal.input").firstMatch
+        let deadline = Date().addingTimeInterval(30)
+        var previous: CGRect?
+        var samples = 0, visible = 0, enabled = 0, hittable = 0
+        repeat {
+            samples += 1
+            if let field = try? input.snapshot(), field.identifier == "deviceTerminal.input",
+               !field.frame.isEmpty, !field.frame.isInfinite,
+               let bounds = try? window.snapshot().frame, bounds.contains(field.frame) {
+                visible += 1
+                if field.isEnabled {
+                    enabled += 1
+                    if input.isHittable {
+                        hittable += 1
+                        if previous == field.frame { return input }
+                        previous = field.frame
+                        Thread.sleep(forTimeInterval: 0.2)
+                        continue
+                    }
+                }
+            }
+            previous = nil
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        throw NSError(domain: "JokoTerminalInput", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Terminal input did not stabilize. Samples \(samples), visible \(visible), enabled \(enabled), hittable \(hittable)."
+        ])
+    }
+
     private func verifyOriginalDeviceTerminal(_ inputs: [String: String]) throws {
         let computer = try XCTUnwrap(inputs["terminalComputer"])
         let command = try XCTUnwrap(inputs["terminalCommand"])
@@ -522,10 +556,7 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Open device \(computer)"].firstMatch, "the original Desktop device")
         tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
         reportCheckpoint("11-device-terminal-open-tapped")
-        let input = app.textFields["deviceTerminal.input"].firstMatch
-        // The editor mounts disabled while the PTY view is being claimed.
-        // Sample live bounds and interactivity together after the toolbar reflows.
-        waitForStableLayout(input, requireButton: true, timeout: 30)
+        let input = try readyTerminalInput()
         reportCheckpoint("11-device-terminal-ready")
         tap(input, atCenter: true)
         let send = app.buttons["deviceTerminal.send"].firstMatch
