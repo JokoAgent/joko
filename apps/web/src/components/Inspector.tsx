@@ -72,7 +72,7 @@ import { randomUuid } from "../web-crypto.js";
 import { readTerminalShellPreference } from "../terminal-preferences.js";
 import { useLiveBrowserTakeover, withLiveBrowserTakeover } from "../browser-takeover-expiry.js";
 import { browserPageKey } from "../browser-page-key.js";
-import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkMutationDraft, WorkspaceDiffHunkView, WorkspaceDiffLineSelection, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceGitReviewSourcesView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
+import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkMutationDraft, WorkspaceDiffHunkView, WorkspaceDiffLineSelection, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceGitReviewSourcesView, WorkspaceGitStatusView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { INSPECTOR_DEFAULT_RATIO, INSPECTOR_MIN_WIDTH, SESSION_MAIN_MIN_WIDTH, inspectorPointerWidth, inspectorRatioForWidth, inspectorResizeDeltaForKey, inspectorWidthForRatio, normalizeInspectorRatio, type InspectorSide } from "./inspector-resize.js";
 import {
@@ -269,19 +269,8 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
   const gitWriteBlock = workspace === undefined
     ? undefined
     : reviewGitWriteBlock(snapshot.sessions, snapshot.queue, workspace.targetId);
-  const gitWriteDisabledReason = workspace?.detachedHead === true
-    ? t("workspace.reviewWriteBlockedDetached")
-    : workspace !== undefined && workspace.head === undefined
-      ? t("workspace.reviewWriteBlockedUnborn")
-      : workspace !== undefined && flattenEntries(workspace.entries).some((entry) => entry.status === "conflicted")
-        ? t("workspace.reviewWriteBlockedUnmerged")
-        : workspace?.operationInProgress === true
-          ? t("workspace.reviewWriteBlockedInProgress")
-          : gitWriteBlock === "agent-running"
-            ? t("workspace.reviewWriteBlockedAgent")
-            : gitWriteBlock === "queued-work"
-              ? t("workspace.reviewWriteBlockedQueue")
-              : undefined;
+  const gitWriteDisabledReason = gitWriteBlock === "agent-running" ? t("workspace.reviewWriteBlockedAgent")
+    : gitWriteBlock === "queued-work" ? t("workspace.reviewWriteBlockedQueue") : undefined;
   const canBrowser = snapshot.browsers.length > 0 || snapshot.settings.browsers.length > 0;
   const bridgeRouted = snapshot.settings.visionBridge.enabled && session.model !== undefined
     && snapshot.settings.visionBridge.targetModels.some((target) => target.backendId === session.backendId && target.providerId === session.model?.providerId && target.modelId === session.model.modelId);
@@ -2124,7 +2113,7 @@ interface ReviewImagePreviewState {
   readonly error?: string;
 }
 
-function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, canDiff, canDiffImagePreview, canStageDiff, canUnstageDiff, canRevertDiff, canCommitDiff, canPushDiff, canLocalMerge, canRewind, gitWriteDisabledReason, t, runAction, isCurrentSource }: ChangesPanelProps & { readonly isCurrentSource: () => boolean }): JSX.Element {
+function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, canDiff, canDiffImagePreview, canStageDiff, canUnstageDiff, canRevertDiff, canCommitDiff, canPushDiff, canLocalMerge, canRewind, gitWriteDisabledReason: taskWriteBlock, t, runAction, isCurrentSource }: ChangesPanelProps & { readonly isCurrentSource: () => boolean }): JSX.Element {
   const [diff, setDiff] = useState<WorkspaceDiffView>();
   const [changeSets, setChangeSets] = useState<readonly WorkspaceChangeSetView[]>([]);
   const [preview, setPreview] = useState<WorkspaceRewindPreviewView>();
@@ -2218,17 +2207,43 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     if (selected !== undefined) setSelectedFileKey(reviewFileKey(selected));
   }, [diff, focusRequest?.requestId, focusRequest?.selectedPath, focusRequest?.sessionId, session.id, sourceKind, turnSetId]);
 
+  // Task snapshots deliberately omit repository state. Read it only while Review owns this workspace.
+  const statusRequest = useMemo(() => ({ workspaceId: workspace?.id, sourceKind, sourcesRevision, taskWriteBlock }),
+    [workspace?.id, workspace?.revision, sourceKind, sourcesRevision, taskWriteBlock]);
+  const [gitRead, setGitRead] = useState<{ request: typeof statusRequest; value?: WorkspaceGitStatusView }>();
+  const lastBranch = useRef<string | undefined>(undefined);
   useEffect(() => {
-    setRemote(undefined);
-    setRemoteRef(undefined);
-  }, [workspace?.branch, workspace?.id]);
+    if (!canDiff || !statusRequest.workspaceId) return;
+    const abort = new AbortController();
+    void controllerRef.current.getWorkspaceGitStatus(statusRequest.workspaceId, abort.signal).then(value => {
+      if (abort.signal.aborted) return;
+      if (lastBranch.current !== value.branch) {
+        setRemote(undefined);
+        setRemoteRef(undefined);
+        setForceConfirmation(undefined);
+      }
+      lastBranch.current = value.branch;
+      setGitRead({ request: statusRequest, value });
+    }).catch(() => {
+      if (!abort.signal.aborted) setGitRead({ request: statusRequest });
+    });
+    return () => abort.abort();
+  }, [canDiff, statusRequest]);
+  const git = gitRead?.request === statusRequest ? gitRead.value : undefined;
+  const statusFailed = gitRead?.request === statusRequest && !git;
+  const gitWriteDisabledReason = taskWriteBlock ?? (!git ? t(statusFailed ? "workspace.reviewGitUnavailable" : "common.loading")
+    : !git.repository ? t("workspace.reviewNoRepository")
+    : git.detachedHead ? t("workspace.reviewWriteBlockedDetached")
+    : !git.head ? t("workspace.reviewWriteBlockedUnborn")
+    : git.unmerged ? t("workspace.reviewWriteBlockedUnmerged")
+    : git.operationInProgress ? t("workspace.reviewWriteBlockedInProgress")
+    : undefined);
 
   useEffect(() => {
     if (!canDiff || workspace === undefined || (sourceKind !== "commit" && sourceKind !== "branch")) {
       return;
     }
     const loader = controllerRef.current.getWorkspaceGitReviewSources;
-    if (typeof loader !== "function") return;
     const trimmedBase = branchRef.trim();
     const queryBase = trimmedBase !== "" && isSafeReviewRef(trimmedBase, false) ? trimmedBase : undefined;
     let active = true;
@@ -2236,7 +2251,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       .then((next) => { if (active) setReviewSources(next); })
       .catch(() => { if (active) setReviewSources(undefined); });
     return () => { active = false; };
-  }, [branchRef, canDiff, sourceKind, sourcesRevision, workspace?.branch, workspace?.head, workspace?.id]);
+  }, [branchRef, canDiff, sourceKind, sourcesRevision, workspace?.id]);
 
   useEffect(() => {
     const request = ++diffSequence.current;
@@ -2347,6 +2362,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   const canExecute = preview !== undefined && (dialogueOnly ? preview.dialogueOnlyAvailable : canRestoreRewindFiles(preview));
   const reloadCurrentDiff = async (): Promise<void> => {
     if (!isCurrentReview()) return;
+    setSourcesRevision(current => current + 1);
     const request = ++diffSequence.current;
     const current = () => isCurrentReview() && diffSequence.current === request;
     try {
@@ -2563,7 +2579,11 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
         {operationNotice !== undefined && <p className="review-operation-notice" role="status">{operationNotice}</p>}
         {canDiff && <section className="inspector-section">
           <header><h2>{t("workspace.diff")}</h2><span className="section-count">{diff?.files.length ?? changed.length}</span></header>
-          <div className="git-head"><GitBranch aria-hidden="true" /><div><strong>{workspace.branch ?? t("workspace.detached")}</strong><span>{workspace.head === undefined ? t("workspace.noHead") : workspace.head.slice(0, 10)}</span></div></div>
+          {git?.repository && <div className="git-head"><GitBranch aria-hidden="true" /><div><strong>{git.branch ?? t("workspace.detached")}</strong><span>{git.head?.slice(0, 10) ?? t("workspace.noHead")}</span></div></div>}
+          {gitWriteDisabledReason !== undefined && <div className="review-write-disabled" role="status">
+            <AlertTriangle aria-hidden="true" />{gitWriteDisabledReason}
+            {statusFailed && <Button tone="ghost" onClick={() => setSourcesRevision(current => current + 1)}>{t("common.retry")}</Button>}
+          </div>}
           <div className="review-source-controls">
             <label><span>{t("workspace.reviewSource")}</span><SelectControl aria-label={t("workspace.reviewSource")} value={sourceKind} onChange={(event) => {
               setDiff(undefined);
@@ -2626,13 +2646,12 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
             </div>
           )}
           {sourceKind === "branch" && canLocalMerge && activeReviewSources && workspace.trusted && !workspace.remoteWorkspace &&
-            workspace.branch && <ReviewLocalMerge controller={controller} t={t} workspaceId={workspace.id} sessionId={session.id}
-              sourceBranch={workspace.branch} sources={activeReviewSources}
+            git?.branch && <ReviewLocalMerge controller={controller} t={t} workspaceId={workspace.id} sessionId={session.id}
+              sourceBranch={git.branch} sources={activeReviewSources}
               disabled={gitWriteDisabledReason !== undefined || pendingGitWrite !== undefined || pendingHunkKey !== undefined}
               refresh={async merged => {
                 if (!isCurrentReview()) return;
                 setOperationNotice(t(merged ? "workspace.localMergeComplete" : "workspace.localMergeStale"));
-                setSourcesRevision(current => current + 1);
                 await reloadCurrentDiff();
               }} />}
           {sourceKind === "branch" && activeReviewSources !== undefined && activeReviewSources.branchCommits.length > 0 && (
@@ -2694,7 +2713,6 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           />)}
           {(canCommitDiff || canPushDiff) && sourceCapabilities.canCommit && <section className="review-write-panel" aria-label={t("workspace.reviewWriteActions")}>
             <header><GitCommitHorizontal aria-hidden="true" /><strong>{t("workspace.reviewCommitAndPush")}</strong></header>
-            {gitWriteDisabledReason !== undefined && <p className="review-write-disabled" role="status"><AlertTriangle aria-hidden="true" />{gitWriteDisabledReason}</p>}
             {canCommitDiff && <textarea rows={3} value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder={t("workspace.reviewCommitPlaceholder")} maxLength={65_536} />}
             {canCommitDiff && <label className="review-checkbox"><CheckboxControl checked={includeUnstaged} onChange={(event) => setIncludeUnstaged(event.target.checked)} /><span>{t("workspace.reviewIncludeUnstaged")}</span></label>}
             {canPushDiff && <div className="review-push-target"><label><span>{t("workspace.reviewRemote")}</span><input value={displayedRemote} onChange={(event) => setRemote(event.target.value)} autoComplete="off" /></label><label><span>{t("workspace.reviewRemoteRef")}</span><input value={displayedRemoteRef} onChange={(event) => setRemoteRef(event.target.value)} autoComplete="off" /></label></div>}

@@ -3009,6 +3009,15 @@ export interface WorkspaceGitReviewSourcesQuery {
   readonly commitLimit?: number;
 }
 
+export interface WorkspaceGitStatusView {
+  readonly repository: boolean;
+  readonly branch?: string;
+  readonly head?: string;
+  readonly detachedHead: boolean;
+  readonly unmerged: boolean;
+  readonly operationInProgress: boolean;
+}
+
 export interface WorkspaceGitReviewSourcesView {
   readonly workspaceId: string;
   readonly branchCandidates: readonly WorkspaceGitBranchBaseCandidateView[];
@@ -7644,6 +7653,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   deleteWorkspaceEntry(draft: WorkspaceEntryDeleteDraft): Promise<void>;
   copyWorkspaceEntry(draft: WorkspaceEntryMoveDraft): Promise<void>;
   getWorkspaceDiff(workspaceId: string, query?: WorkspaceDiffQuery): Promise<WorkspaceDiffView>;
+  getWorkspaceGitStatus(workspaceId: string, signal: AbortSignal): Promise<WorkspaceGitStatusView>;
   getWorkspaceGitReviewSources(workspaceId: string, query?: WorkspaceGitReviewSourcesQuery): Promise<WorkspaceGitReviewSourcesView>;
   previewWorkspaceLocalMerge(workspaceId: string, sessionId: string, targetBranch: string): Promise<WorkspaceLocalMergePreviewView>;
   mergeWorkspaceBranch(workspaceId: string, sessionId: string, targetBranch: string, lease: string): Promise<void>;

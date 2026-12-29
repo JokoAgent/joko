@@ -2,7 +2,9 @@ import { create } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
 import {
   GetSnapshotResponseSchema,
+  GetGitStatusResponseSchema,
   GetWorkspaceDiffResponseSchema,
+  GitFileStatus,
   GitDiffSource,
   OperationState,
   PreviewWorkspaceLocalMergeResponseSchema,
@@ -19,6 +21,25 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("exact Git Review gateway", () => {
+  it("reads the current workspace Git status without relying on the lightweight task snapshot", async () => {
+    let present = true;
+    const transport = transportFor(async (method, input) => {
+      expect(method.localName).toBe("getGitStatus");
+      expect(input.workspaceId).toBe("workspace-1");
+      return response(method, create(GetGitStatusResponseSchema, present ? { git: {
+        repository: true, branchName: "feature/local", headCommit: "a".repeat(40), operationInProgress: true,
+        changes: [{ relativePath: "elsewhere.txt", indexStatus: GitFileStatus.CONFLICTED }]
+      } } : {}));
+    });
+    const gateway = await connectedGateway(transport);
+    await expect(gateway.getWorkspaceGitStatus("workspace-1", new AbortController().signal)).resolves.toEqual({
+      repository: true, branch: "feature/local", head: "a".repeat(40), detachedHead: false, operationInProgress: true, unmerged: true
+    });
+    present = false;
+    await expect(gateway.getWorkspaceGitStatus("workspace-1", new AbortController().signal)).rejects.toThrow(/Git status/iu);
+    gateway.disconnect();
+  });
+
   it("sends a local merge only after the typed task and branch preview", async () => {
     const request = { workspaceId: "ws", sessionId: "task", targetBranch: "release" };
     const transport = transportFor(async (method, input) => {

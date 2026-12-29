@@ -23,8 +23,32 @@ const workspace: WorkspaceView = { id: "workspace", targetId: "target", name: "P
   trusted: true, branch: "feature/local", head: diff.headRevision, dirty: false, entries: [] };
 const remoteWorkspace: WorkspaceView = { ...workspace,
   remoteWorkspace: { kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project" } };
+const currentGit = { repository: true, branch: "feature/local", head: "a".repeat(40), detachedHead: false, operationInProgress: false, unmerged: false };
 
 describe("Inspector Git push destinations", () => {
+  it("keeps writes blocked during an unreadable status, a conflicting file or a retired workspace read", async () => {
+    const view = await mount();
+    view.api.getWorkspaceGitStatus.mockRejectedValueOnce(new Error("Cannot read status"));
+    await view.render({ ...workspace, id: "another" });
+    expect(button(view.host, "workspace.reviewPush").disabled).toBe(true);
+    view.api.getWorkspaceGitStatus.mockResolvedValueOnce({ ...currentGit, unmerged: true });
+    await act(async () => button(view.host, "common.retry").click());
+    expect(view.host.textContent).toContain("workspace.reviewWriteBlockedUnmerged");
+    expect(button(view.host, "workspace.reviewPush").disabled).toBe(true);
+    let resolve!: (value: typeof currentGit) => void;
+    view.api.getWorkspaceGitStatus.mockImplementationOnce(() => new Promise<typeof currentGit>(done => { resolve = done; }));
+    await view.render(workspace);
+    expect(button(view.host, "workspace.reviewPush").disabled).toBe(true);
+    const signal = view.api.getWorkspaceGitStatus.mock.calls.at(-1)![1];
+    view.api.getWorkspaceGitStatus.mockResolvedValueOnce({ ...currentGit, detachedHead: true });
+    await view.render({ ...workspace, id: "replacement" });
+    expect(signal.aborted).toBe(true);
+    await act(async () => resolve(currentGit));
+    expect(view.host.textContent).toContain("workspace.reviewWriteBlockedDetached");
+    expect(button(view.host, "workspace.reviewPush").disabled).toBe(true);
+    expect(view.api.pushWorkspaceBranch).not.toHaveBeenCalled();
+  });
+
   it("binds line discard to the selected rows, trust, permissions and confirmed local revision", async () => {
     const view = await mount({ ...diff, files: [{
       path: "a.txt", source: "unstaged", status: "modified", binary: false, text: "", hunks: [
@@ -335,6 +359,10 @@ describe("Inspector Git push destinations", () => {
 async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview = false, changeSets: readonly WorkspaceChangeSetView[] = [], canRewind = false, canRevert = false) {
   const api = {
     state: { effectiveLocale: "en", connectionGeneration: 1 },
+    getWorkspaceGitStatus: vi.fn<AppController["getWorkspaceGitStatus"]>(async () => currentGit),
+    getWorkspaceGitReviewSources: vi.fn<AppController["getWorkspaceGitReviewSources"]>(async workspaceId => ({
+      workspaceId, branchCandidates: [], branchCommits: [], recentCommits: []
+    })),
     getWorkspaceDiff: vi.fn<AppController["getWorkspaceDiff"]>(async () => initial),
     applyWorkspaceDiffHunk: vi.fn<AppController["applyWorkspaceDiffHunk"]>(),
     listWorkspaceChangeSets: vi.fn(async () => changeSets),

@@ -127,6 +127,9 @@ describe("Inspector Git Review commit and branch selectors (D4-4A12)", () => {
     const api = {
       state: { effectiveLocale: "en", connectionGeneration: 1 },
       getWorkspaceDiff,
+      getWorkspaceGitStatus: vi.fn(async () => ({
+        repository: true, branch: "feature/review", head: commit2, detachedHead: false, operationInProgress: false, unmerged: false
+      })),
       getWorkspaceGitReviewSources,
       listWorkspaceChangeSets: vi.fn(async () => []),
       previewWorkspaceRewind: vi.fn(),
@@ -145,8 +148,9 @@ describe("Inspector Git Review commit and branch selectors (D4-4A12)", () => {
         <ChangesPanel
           controller={api as unknown as AppController}
           session={session}
-          workspace={workspace}
+          workspace={{ ...workspace, branch: undefined, head: undefined }}
           canDiff
+          canLocalMerge
           canPushDiff={false}
           canCommitDiff={false}
           canDiffImagePreview={false}
@@ -168,6 +172,8 @@ describe("Inspector Git Review commit and branch selectors (D4-4A12)", () => {
     });
 
     await vi.waitFor(() => expect(getWorkspaceGitReviewSources).toHaveBeenCalled());
+    expect(host.querySelector(".git-head")?.textContent).toContain("feature/review");
+    expect(host.querySelector('[aria-label="workspace.localMergeTarget"]')).not.toBeNull();
     const baseTrigger = host.querySelector<HTMLButtonElement>('[aria-label="workspace.reviewBaseSelect"]');
     expect(baseTrigger).not.toBeNull();
 

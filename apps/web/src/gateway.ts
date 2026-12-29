@@ -1055,6 +1055,7 @@ import type {
   WorkspaceGitBranchBaseCandidateKindView,
   WorkspaceGitReviewSourcesQuery,
   WorkspaceGitReviewSourcesView,
+  WorkspaceGitStatusView,
   WorkspaceLocalMergePreviewView,
   WorkspaceDiffHunkMutationDraft,
   WorkspaceDiffImageView,
@@ -10224,6 +10225,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async mergeWorkspaceBranch(workspaceId: string, sessionId: string, targetBranch: string, lease: string): Promise<void> {
     const operation = await this.submit({ case: "mergeWorkspaceBranch", value: { workspaceId, sessionId, targetBranch, lease } }, true);
     if (operation.result?.payload.case !== "acknowledgement") throw new GatewayError("The local merge was not confirmed.");
+  }
+
+  async getWorkspaceGitStatus(workspaceId: string, signal: AbortSignal): Promise<WorkspaceGitStatusView> {
+    const scope = this.captureActionScope(signal);
+    const { git } = await createClient(WorkspaceService, scope.transport).getGitStatus({ workspaceId }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (!git || git.error) throw new GatewayError("The current workspace Git status is unavailable.");
+    return {
+      repository: git.repository,
+      ...(git.branchName && { branch: git.branchName }),
+      ...(git.headCommit && { head: git.headCommit }),
+      detachedHead: git.detachedHead,
+      operationInProgress: git.operationInProgress,
+      unmerged: git.changes.some(change => change.indexStatus === GitFileStatus.CONFLICTED
+        || change.workingTreeStatus === GitFileStatus.CONFLICTED)
+    };
   }
 
   async getWorkspaceGitReviewSources(

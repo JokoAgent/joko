@@ -6359,6 +6359,7 @@ export function useAppController(): AppController {
     deleteWorkspaceEntry: (draft) => gateway().deleteWorkspaceEntry(draft),
     copyWorkspaceEntry: (draft) => gateway().copyWorkspaceEntry(draft),
     getWorkspaceDiff: (workspaceId, query) => gateway().getWorkspaceDiff(workspaceId, query),
+    getWorkspaceGitStatus: (workspaceId, signal) => gateway().getWorkspaceGitStatus(workspaceId, signal),
     getWorkspaceGitReviewSources: (workspaceId, query) => gateway().getWorkspaceGitReviewSources(workspaceId, query),
     previewWorkspaceLocalMerge: (...args) => gateway().previewWorkspaceLocalMerge(...args),
     mergeWorkspaceBranch: (...args) => gateway().mergeWorkspaceBranch(...args),
