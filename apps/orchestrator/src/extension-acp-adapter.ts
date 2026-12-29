@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { AcpChildRuns } from "./acp-child-runs.js";
+import { prepareAcpResources, type ResolveAcpFile } from "./extension-acp-input.js";
 import { toolTranscript } from "./tool-transcript.js";
 import { AcpSessionMcp, type OpenAcpMcp } from "./acp-session-mcp.js";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
@@ -117,6 +118,7 @@ export interface ExtensionAcpAdapterOptions {
     signal: AbortSignal,
   ) => Promise<AcpContextSnapshot | undefined> | AcpContextSnapshot | undefined;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
+  readonly resolveFile?: ResolveAcpFile;
   readonly catalogChanged: (observed: unknown) => void;
   readonly sessionCatalogChanged: (sessionId: string, binding: NativeSessionBinding, models: readonly ProviderModel[]) => void;
   readonly emitBackground: (sessionId: string, binding: NativeSessionBinding, payload: AcpBackgroundEvent, attemptId?: string) => Promise<void>;
@@ -177,6 +179,7 @@ interface AcpLiveSession {
   readonly canResume: "session/load" | "session/resume" | undefined;
   readonly canUseImages: boolean;
   readonly skillsRoot: string;
+  readonly targetId: string;
   steeringOffered: boolean;
   waitingForInteractionAnswer: number;
   needsSkillBriefing?: boolean;
@@ -276,7 +279,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       })) : [],
       tools: [], diagnostics: [],
       capabilities: new Map(CAPABILITIES.map(key => {
-        const options = key === "permission.modes" ? state.modes : undefined;
+        const options = key === "permission.modes" ? state.modes
+          : key === "input.mention" && !this.options.hosted ? ["workspace_file", "workspace_line_range", "workspace_directory_local"] : undefined;
         const supported = ready && (
           ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "input.mention", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
           || (["interaction.question", "subagents.list", "subagents.detail", "subagents.transcript"].includes(key)
@@ -284,6 +288,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           || ((key === "session.resume" || key === "session.detach") && state.resume)
           || (key === "turn.steer" && state.steering)
           || (key === "input.image" && state.images)
+          || (key === "input.file" && !this.options.hosted && this.options.resolveFile !== undefined)
           || (key === "model.switch" && (state.model || models.size > 0))
           || (key === "model.effort" && state.effort)
           || (key === "provider.engine_accounts" && this.engineAccountPool !== undefined)
@@ -416,7 +421,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await this.sendSteer(session, input, context);
       return;
     }
-    if (session.turn !== undefined || (input.disposition !== "prompt" && input.disposition !== "follow_up") || input.files.length > 0 ||
+    if (session.turn !== undefined || (input.disposition !== "prompt" && input.disposition !== "follow_up") ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
     session.preparingPrompt = true;
@@ -498,7 +503,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (!session.steeringOffered) {
       throw acpError("ACP_STEERING_UNSUPPORTED", "The task engine does not support same-turn steering.");
     }
-    if (input.files.length > 0 || (input.images.length > 0 && !session.canUseImages)) {
+    if (input.images.length > 0 && !session.canUseImages) {
       throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     }
     const turn = session.turn;
@@ -523,7 +528,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     };
     assertSteerable();
     const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
-    const prompt = await this.promptContent(input, context, skills);
+    const { prompt, assertResources } = await this.promptContent(session, input, context, skills);
     if (prompt.length === 0) throw acpError("ACP_INPUT_UNAVAILABLE", "Cannot send an empty message.");
     assertSteerable();
     let rawResult: unknown;
@@ -538,6 +543,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         beforeDispatch: () => {
           assertSteerable();
           this.assertReportedModel(session);
+          assertResources();
         }
       });
     } catch (error) {
@@ -581,7 +587,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       if (this.exactSession(context) !== session) throw acpError("ACP_SESSION_UNAVAILABLE", "The exact task engine session is unavailable.");
     };
     const skills = this.options.hosted?.hostToolsOnly ? [] : await this.discoverSkills(session, context);
-    const prompt = await this.promptContent(input, context, skills);
+    const { prompt, assertResources } = await this.promptContent(session, input, context, skills);
     assertSending();
     if (session.needsSkillBriefing && !this.options.hosted?.hostToolsOnly) {
       const skillBriefing = formatAcpSkillBriefing(skills);
@@ -604,6 +610,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const model = config(session, "model")?.value;
     const assertPromptDispatch = () => {
       assertSending(); this.assertReportedModel(session);
+      assertResources();
       const permission = config(session, "mode");
       if (session.modeUnconfirmed || session.permissionMode === "ask" && session.hasNativeMode
         && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
@@ -987,7 +994,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           ...(resolvedPrompt ? { pendingFallbackSystemPrompt: resolvedPrompt } : {}) } : {}),
         ...(legacyDispatched ? { legacyDispatched } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
-        skillsRoot: context.target.workspaceRoot,
+        skillsRoot: context.target.workspaceRoot, targetId: context.target.id,
         ...(!hostToolsOnly ? { children: new AcpChildRuns({
           root: bindingId, sessionId: id, cwd: canonicalAcpCwd(context.target.workspaceRoot),
           canonical: canonicalAcpCwd, identifier: safeIdentifier, content: displayAcpToolContent, value: displayAcpValue, plan: acpPlanInput,
@@ -1296,18 +1303,35 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private async promptContent(
+    session: AcpLiveSession,
     input: PromptInput,
     context: AdapterContext,
     skills: readonly AcpBriefingSkill[] = []
-  ): Promise<RpcValue[]> {
+  ) {
     const expandedText = input.text && skills.length > 0
       ? (await expandAcpSkillInvocation(input.text, skills)) ?? input.text
       : input.text;
+    const local = !this.options.hosted;
     const mentionContext = formatAcpMentionsContext(input.mentions);
     const combinedText = mentionContext === undefined
       ? expandedText
       : expandedText ? `${mentionContext}\n\n${expandedText}` : mentionContext;
     const result: RpcValue[] = combinedText ? [{ type: "text", text: combinedText }] : [];
+    const guard = () => {
+      context.signal.throwIfAborted();
+      if (!local || !context.target.trusted || context.target.remoteWorkspace || context.hostedExecution
+        || context.runtimePolicy || context.persistentReadOnly !== undefined || context.target.id !== session.targetId
+        || context.target.workspaceRoot !== session.skillsRoot || this.exactSession(context) !== session) {
+        throw acpError("ACP_INPUT_UNAVAILABLE", "The current task cannot access local files.");
+      }
+    };
+    const unavailable = () => {
+      context.signal.throwIfAborted();
+      throw acpError("ACP_INPUT_UNAVAILABLE", "An attachment or workspace reference is unavailable or has changed.");
+    };
+    const resources = local || input.files.length
+      ? await prepareAcpResources(input, context, this.options.resolveFile, guard).catch(unavailable) : undefined;
+    if (resources) result.push(...resources.links);
     let remaining = MAXIMUM_IMAGE_BYTES;
     for (const { blob } of input.images) {
       context.signal.throwIfAborted();
@@ -1319,7 +1343,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       remaining -= data.length;
       result.push({ type: "image", mimeType: blob.mimeType, data: data.toString("base64") });
     }
-    return result;
+    return { prompt: result, assertResources: () => { try { resources?.assertCurrent(); } catch { unavailable(); } } };
   }
 
   private isAllowedHostToolsOnlyCall(update: Readonly<Record<string, unknown>>): boolean {

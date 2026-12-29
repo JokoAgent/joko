@@ -1,6 +1,5 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
+import { isAbsolute, posix, relative, sep, win32 } from "node:path";
+import { captureWorkspaceInputPath } from "./workspace-input-path.js";
 import { validInputMentionRanges, type AdapterContext, type DurableNativeDispatchPreparation, type PromptInput } from "@joko/core";
 import { HostedAgentSourceResources, projectSourceInput } from "./hosted-agent-source-resources.js";
 import type { SourceAttachmentPreparation } from "./hosted-agent-source-attachments.js";
@@ -56,21 +55,8 @@ export async function prepareSourceWorkspaceInput(input: PromptInput, context: A
 }
 
 async function capturePath(reference: string, directory: boolean, context: AdapterContext, shadow: string, guard: () => void): Promise<{ readonly path: string; readonly nativePath: string; readonly assertCurrent: () => void }> {
-    if (!reference || reference.length > 4096 || isAbsolute(reference) || win32.isAbsolute(reference) || /[\x00-\x1f\x7f]/u.test(reference)) throw new Error("The Source file path is invalid.");
-    const native = /^[A-Za-z]:|^\\/u.test(shadow) ? win32 : posix;
-    const root = await realpath(context.target.workspaceRoot); guard();
-    if (!samePath(root, context.target.workspaceRoot)) throw new Error("The Source workspace no longer has its original canonical path.");
-    const candidate = resolve(root, reference);
-    if (!inside(root, candidate)) throw new Error("The Source reference is outside its workspace.");
-    const before = await lstat(candidate, { bigint: true }), actual = await realpath(candidate); guard();
-    if (!inside(root, actual) || before.isSymbolicLink() || !(directory ? before.isDirectory() : before.isFile())
-      || !directory && before.size > 256n * 1024n * 1024n) throw new Error("The Source reference does not identify an allowed file or directory.");
-    const assertCurrent = () => {
-      guard(); const current = lstatSync(candidate, { bigint: true });
-      if (current.isSymbolicLink() || !(directory ? current.isDirectory() : current.isFile()) || current.dev !== before.dev || current.ino !== before.ino
-        || !samePath(realpathSync(context.target.workspaceRoot), root) || !samePath(realpathSync(candidate), actual)) throw new Error("The Source workspace reference changed before dispatch.");
-    };
-    assertCurrent(); return { path: actual, nativePath: native.join(shadow, ...relative(root, actual).split(sep)), assertCurrent };
+  const native = /^[A-Za-z]:|^\\/u.test(shadow) ? win32 : posix;
+  const root = context.target.workspaceRoot;
+  const captured = await captureWorkspaceInputPath(reference, directory, root, guard);
+  return { ...captured, nativePath: native.join(shadow, ...relative(root, captured.path).split(sep)) };
 }
-function samePath(left: string, right: string): boolean { return process.platform === "win32" ? resolve(left).toLowerCase() === resolve(right).toLowerCase() : resolve(left) === resolve(right); }
-function inside(root: string, target: string): boolean { const value = relative(root, target); return value === "" || value !== ".." && !value.startsWith(`..${sep}`) && !isAbsolute(value); }

@@ -23,7 +23,7 @@ import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js"
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
 const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
-  "inline media live", "inline media cold", "inline media superseded", "engine preferences"] as const;
+  "inline media live", "inline media cold", "inline media superseded", "engine preferences", "input resources"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -381,6 +381,33 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (scenario === "input resources") {
+      const workspaceId = (storedTarget.metadata as { workspaceId: string }).workspaceId;
+      const folder = join(fixture.workspaceDirectory, "docs #1");
+      await mkdir(folder);
+      await writeFile(join(folder, "note %.md"), "Workspace bytes");
+      const bytes = Buffer.from("Original attachment");
+      const upload = (await clients.artifact.beginBlobUpload({ fileName: "report.txt", mediaType: "text/plain",
+        byteSize: BigInt(bytes.length), sha256Hex: createHash("sha256").update(bytes).digest("hex"),
+        disposition: BlobDisposition.ATTACHMENT })).upload!;
+      const put = await fetch(new URL(upload.ticket!.relativeEndpoint, fixture.baseUrl), { method: "PUT",
+        headers: { authorization: `Bearer ${authKey}`, "content-type": "application/octet-stream" }, body: bytes });
+      expect(put.status).toBe(201);
+      const { blob } = await clients.artifact.completeBlobUpload({ uploadId: upload.uploadId });
+      const input = sendInputMutation(sessionId, BigInt(binding.generation), "Inspect selected resources");
+      if (input.payload.case !== "sendInput" || !input.payload.value.input || !blob) throw new Error("Missing file input.");
+      input.payload.value.input.parts.push(
+        create(InputPartSchema, { content: { case: "file", value: blob } }),
+        create(InputPartSchema, { content: { case: "workspaceMention", value: { workspaceId, relativePath: "docs #1/note %.md",
+          displayText: "note %.md", lineRange: { startLine: 1, endLine: 1 } } } }),
+        create(InputPartSchema, { content: { case: "workspaceMention", value: { workspaceId, relativePath: "docs #1",
+          displayText: "docs #1", directory: true } } }));
+      const { run } = await terminalRun(queueRunIdFrom(await submit(clients.operation, connectionId, input)));
+      expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+      expect(await readFile(join(folder, "receipt"), "utf8")).toBe("Original attachment\nWorkspace bytes");
+      await fixture.close();
+      return;
+    }
     if (scenario.startsWith("inline media")) {
       expect((await terminalRun(await send("Check both pages"))).run?.state).toBe(RunState.SUCCEEDED);
       const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
@@ -974,6 +1001,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
 const ENGINE_SOURCE = `
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 const input = createInterface({ input: process.stdin });
 let nativeId = "managed-acp-session", model, cwd, installed, retired, reloads = 0;
@@ -1111,6 +1139,15 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (prompt.endsWith("Inspect selected resources")) {
+      const links = params.prompt.filter(part => part.type === "resource_link");
+      const folder = join(cwd, "docs #1");
+      if (links.length !== 3 || links[0].name !== "report.txt" || links[0].mimeType !== "text/plain"
+        || links[1].uri !== pathToFileURL(join(folder, "note %.md")).href || links[2].uri !== pathToFileURL(folder).href
+        || !prompt.includes("docs #1/note %.md (lines 1-1)")) throw new Error("Missing selected resources");
+      appendFileSync(join(folder, "receipt"), links.slice(0, 2).map(link => readFileSync(new URL(link.uri), "utf8")).join("\\n"));
+      return complete(id, "Read both inputs");
+    }
     if (mediaRecovery) {
       const record = value => appendFileSync(join(cwd, "media-requests"), value + "\\n");
       if (prompt === "Check both pages") {

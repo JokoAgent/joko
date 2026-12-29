@@ -9,6 +9,7 @@ import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { StartVerification } from "./antigravity-verification.js";
 import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpAccountSelection, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
+import type { ResolveAcpFile } from "./extension-acp-input.js";
 import { ExtensionEngineAccountPool, taskEngineAccountBinding } from "./extension-engine-accounts.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
 import { engineId, readPluginEnginePreferences } from "./plugin-engine-preferences.js";
@@ -51,6 +52,7 @@ interface ExtensionAcpEngineOptions {
   readonly startVerification?: (context: AdapterContext, ...input: Parameters<StartVerification>) => ReturnType<StartVerification>;
   readonly allowContextSnapshot?: (context: AdapterContext) => boolean;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
+  readonly resolveFile: ResolveAcpFile;
   readonly hosted: HostedAgentRuntime;
   readonly remoteModels: (backendId: string) => readonly ProviderModel[];
 }
@@ -202,6 +204,7 @@ export class ExtensionAcpEngines {
                 resolveManagedSkills: (context, signal) => this.options.resources.approvedSkillBriefings(context.target.id, signal),
                 remoteWorkspace: () => this.remoteWorkspace(slot),
                 open: (context, selection) => this.open(slot, generation, context, selection), readBlob: this.options.readBlob,
+                resolveFile: this.options.resolveFile,
                 emitBackground: (sessionId, binding, payload, attemptId) =>
                   this.options.host.recordAcpBackgroundEvent(id, generation, sessionId, binding, payload, attemptId),
                 sessionCatalogChanged: (sessionId, binding, models) => this.options.host.recordAcpSessionModels(id, sessionId, binding, models),

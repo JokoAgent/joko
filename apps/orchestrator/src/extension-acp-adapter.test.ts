@@ -3,9 +3,11 @@ import { isAssistantStreamBlock } from "@joko/contracts";
 import type { AdapterContext, HostedExecution, TargetDescriptor } from "@joko/core";
 import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { AntigravityTaskReceipts } from "./antigravity-task-receipts.js";
 import { ACP_ENGINE_KIND, canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
@@ -143,7 +145,9 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
 function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] },
   executionKind: "hosted" | "local" = "hosted",
   mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean },
-  selection?: (id?: string, value?: string) => object[] | undefined, engine = "engine") {
+  selection?: (id?: string, value?: string) => object[] | undefined, engine = "engine",
+  inputs?: { root: string; resolveFile?: ExtensionAcpAdapterOptions["resolveFile"];
+    beforeWrite?: () => void; image?: boolean; readBlob?: ExtensionAcpAdapterOptions["readBlob"] }) {
   const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
@@ -154,7 +158,8 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     options: permissions.choices.map(value => ({ value, name: value })) }];
   const methods: string[] = [];
   const lifetime = new AbortController();
-  const root = process.cwd();
+  const root = inputs?.root ?? process.cwd();
+  const prompts: unknown[] = [];
   const execution: HostedExecution = { trust: "guest", guestHome: root, providerId: "engine", modelIds: ["default"],
     workspace: { root, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [] },
     source: { sessionId: "source", targetId: "project", generation: 1 },
@@ -173,19 +178,22 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   const open = async () => ({ transport: new StdioJsonRpcTransport({ channelFactory: () => ({
     get running() { return running; }, async start(handlers) { peer = handlers; running = true; }, close: closeProcess,
     async write(bytes, admission) {
-      if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
       const { id, method, params, result } = JSON.parse(bytes.toString("utf8")) as {
-        id: number; method?: string; params: { configId?: string; value?: string }; result?: unknown
+        id: number; method?: string; params: { configId?: string; value?: string; prompt?: unknown }; result?: unknown
       };
+      if (method === "session/prompt" || method === "_session/steering") inputs?.beforeWrite?.();
+      if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
       if (method === undefined) { replies.push({ id, result }); return; }
       methods.push(method);
       if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentInfo: { name: permissions?.agentName },
+        ...(inputs ? { _meta: { steering: { supported: true } } } : {}),
         ...(mcp ? { _meta: { mcpHotReload: { supported: mcp.reload !== "unsupported" } } } : {}),
-        agentCapabilities: { loadSession: !mcp?.noResume, mcpCapabilities: { http: true } } } });
+        agentCapabilities: { loadSession: !mcp?.noResume, mcpCapabilities: { http: true }, promptCapabilities: { image: inputs?.image } } } });
       else if (method === "_session/set_mcp_servers") receive(mcp?.reload === "failed"
         ? { id, error: { code: -32601, message: "Unsupported" } } : { id, result: {} });
       else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: selection?.() ?? configOptions() } });
-      else if (method === "session/prompt") promptId = id;
+      else if (method === "session/prompt") { promptId = id; prompts.push(params.prompt); }
+      else if (method === "_session/steering") { prompts.push(params.prompt); receive({ id, result: { outcome: "injected" } }); }
       else if (method === "session/set_config_option") {
         if (selection) return receive({ id, result: { configOptions: selection(params.configId, params.value) } });
         mode = params.value;
@@ -199,7 +207,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
     catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
-    readBlob: async () => new Uint8Array() });
+    globalSkillDirs: [], resolveFile: inputs?.resolveFile, readBlob: inputs?.readBlob ?? (async () => new Uint8Array()) });
   const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
   const send = (nativeToolAuthorization?: AdapterContext["nativeToolAuthorization"]) =>
     adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
@@ -211,9 +219,66 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     [before, { id: promptId, ...response }, after].map(record => JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n").join("")
   ));
   return { adapter, context, emit, emitBackground, lifetime, start, send, receive, finish, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
-    receivePromptChunk, requestInteraction, replies,
+    receivePromptChunk, requestInteraction, replies, prompts,
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
+
+it("sends authorized ACP file and workspace resource links on both prompt and steering", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "acp-input-")));
+  const folder = join(root, "docs #1"), path = join(folder, "ab c%.md"), artifact = join(root, "object");
+  mkdirSync(folder);
+  writeFileSync(path, "abc");
+  writeFileSync(artifact, "abc");
+  const blob = { id: "original", sha256: createHash("sha256").update("abc").digest("hex"), byteLength: 3, mimeType: "text/plain" };
+  const f = acpLifecycleFixture(undefined, "local", undefined, undefined, "engine", { root,
+    resolveFile: async () => ({ path: artifact, fileName: "report.txt" }) });
+  const input = { text: "Read", images: [], files: [{ blob }], mentions: [
+    { kind: "workspace_file" as const, label: "ab c%.md", reference: "docs #1/ab c%.md", lineRange: { startLine: 1, endLine: 2 } },
+    { kind: "workspace_directory" as const, label: "docs #1", reference: "docs #1" }
+  ] };
+  try {
+    await f.start();
+    const caps = (await f.adapter.describe()).capabilities;
+    expect(caps.get("input.mention")?.options).toEqual(expect.arrayContaining(["workspace_file", "workspace_line_range", "workspace_directory_local"]));
+    expect(caps.get("input.file")?.supported).toBe(true);
+    for (const disposition of ["prompt", "steer"] as const) await f.adapter.send({ ...input, disposition }, f.context);
+    expect(f.prompts).toHaveLength(2);
+    for (const prompt of f.prompts) expect(prompt).toEqual([
+      { type: "text", text: expect.stringContaining("docs #1/ab c%.md (lines 1-2)") },
+      { type: "resource_link", uri: pathToFileURL(artifact).href, name: "report.txt", mimeType: "text/plain" },
+      { type: "resource_link", uri: pathToFileURL(path).href, name: "ab c%.md" },
+      { type: "resource_link", uri: pathToFileURL(folder).href, name: "docs #1" }
+    ]);
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it.each(["escape", "junction", "kind", "retarget", "changed", "mismatch", "hosted"] as const)(
+  "keeps %s ACP resources out of the native prompt", async scenario => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "acp-guard-")));
+    const root = join(base, "workspace"), path = join(root, "file");
+    mkdirSync(root);
+    writeFileSync(path, "abc");
+    writeFileSync(join(base, "elsewhere"), "abc");
+    if (scenario === "junction") symlinkSync(base, join(root, "outside"), "junction");
+    const resolveFile = vi.fn(async () => ({ path }));
+    const f = acpLifecycleFixture(undefined, scenario === "hosted" ? "hosted" : "local", undefined, undefined, "engine", {
+      root, resolveFile, beforeWrite: () => { if (scenario === "changed") { renameSync(path, path + ".old"); writeFileSync(path, "abc"); } }
+    });
+    try {
+      await f.start();
+      const file = scenario === "hosted" || scenario === "mismatch";
+      const reference = scenario === "escape" ? "../elsewhere" : scenario === "junction" ? "outside/elsewhere" : "file";
+      const context = scenario === "retarget" ? { ...f.context, target: { ...f.context.target, workspaceRoot: base } } : f.context;
+      await expect(f.adapter.send({ text: "Read", images: [], disposition: "prompt",
+        files: file ? [{ blob: { id: "a", sha256: "0".repeat(64), byteLength: 3, mimeType: "text/plain" } }] : [],
+        mentions: file ? [] : [{ kind: scenario === "kind" ? "workspace_directory" : "workspace_file", label: "a",
+          reference: scenario === "retarget" ? "elsewhere" : reference }]
+      }, context)).rejects.toThrow();
+      if (scenario !== "mismatch") expect(resolveFile).not.toHaveBeenCalled();
+      expect(f.prompts).toEqual([]);
+    } finally { await f.adapter.dispose(); rmSync(base, { recursive: true, force: true }); }
+  });
 
 it.each(["switch", "manual", "engine", "sparse", "load"] as const)("keeps only an observed ACP model default across %s", async mode => {
   let model = "alpha", effort = "high";
@@ -1703,7 +1768,9 @@ it("negotiates ACP _session/steering, gates on pending permissions, disables on 
 });
 
 it("injects workspace skill briefings, expands /skill, accepts input.mentions, enforces hostToolsOnly, and allows own-peer ACP model-group delegation while forbidding guest share", async () => {
-  const root = mkdtempSync(join(tmpdir(), "joko-acp-d2d6-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "joko-acp-d2d6-")));
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src", "App.tsx"), "export const App = () => null;");
   mkdirSync(join(root, ".agents", "skills", "verify-ui"), { recursive: true });
   writeFileSync(
     join(root, ".agents", "skills", "verify-ui", "SKILL.md"),
@@ -1776,6 +1843,7 @@ it("injects workspace skill briefings, expands /skill, accepts input.mentions, e
     expect(firstPromptText).toContain("verify-ui");
     expect(firstPromptText).toContain("<referenced_context>");
     expect(firstPromptText).toContain("src/App.tsx");
+    expect(seenPrompts[0]).toContainEqual({ type: "resource_link", uri: pathToFileURL(join(root, "src", "App.tsx")).href, name: "App.tsx" });
     expect(firstPromptText).toContain("Check every button.");
     expect(firstPromptText).toContain("checkout");
     peer.onData(JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } }) + "\n");

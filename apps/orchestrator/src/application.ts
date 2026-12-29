@@ -4400,7 +4400,8 @@ export async function createOrchestratorApplication(
           && !partnerStore.getSessionLink(context.sessionId) && canUsePrivateMemory(context.sessionId)
           && !(typeof kind === "string" && kind.startsWith("partner_"));
       },
-      readBlob: async blob => (await artifacts.readBlob(blob)).data
+      readBlob: async blob => (await artifacts.readBlob(blob)).data,
+      resolveFile: blob => artifacts.resolveBlobFile(blob)
     });
     startupExtensionAcpEngines = extensionAcpEngines;
     await extensionAcpEngines.recoverProcesses();
