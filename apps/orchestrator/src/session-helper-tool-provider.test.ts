@@ -18,6 +18,7 @@ import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import { TaskModelComputers } from "./task-model-computers.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { ExtraDirectoryManager } from "./extra-directory-manager.js";
 import { SshProjectDirectories } from "./ssh-project-directories.js";
@@ -3173,8 +3174,11 @@ describe("SessionHelperToolBridgeProvider", () => {
     const host = { ...hostState, listSelectableTaskModels: () => [model],
       captureOwnerInputConnection: () => ({ connection, assertCurrent: () => { if (!live) throw new Error("Input retired."); } }) };
     const pairedModels = (id: string, device: string) => pairedHelperModels({ store, hostedAgentSources: hosted }, host, routing, id, device);
+    const source = new TaskModelComputers(store, () => routing, pairedModels);
     const peekUsage = vi.fn();
-    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, now: () => NOW,
+    const taskHost = { ...host, taskModelComputers: source, ownsLocalTaskRuntime: (session: SessionDescriptor) =>
+      live && session.backendId === backend.id && session.targetId === "target-b" && session.binding.generation === 7 };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => taskHost as unknown as SessionHost, now: () => NOW,
       localModels: () => ({ choices: [], captureDirect: () => vi.fn() }), pairedModels, pairedLocations: id => pairedHelperLocations(routing, id),
       modelFacts: { peekUsage, defaultModel: () => undefined } });
     const list = (args: Record<string, unknown>) => callNested(provider, "list_available_models", args, owner);
@@ -3202,6 +3206,18 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.getTarget("target-b").descriptor.backendId).toBe("backend-a");
     const guard = (first as { assertServiceScope?: () => void }).assertServiceScope!;
     guard();
+    createSession(store, { ...store.getSession("session-b").descriptor, id: "original-model", fastMode: true,
+      providerId: "another-local-connection", modelId: "selected", effort: "high" });
+    const supply = async (id: string, args: Record<string, unknown> = {}) => callNested(provider, "send_to_session",
+      { message: "Same project", ...args }, { ...owner, ...context(id, "target-b") });
+    const switched = resultData(await supply("original-model", { provider_device_id: "office" })) as { target_session_id: string };
+    expect(switched).toMatchObject({ provider_device_id: "office", model: "selected", provider_id: "provider", fast_mode: true, effort: "high" });
+    expect(hostState.createServiceSession.mock.calls[1]![0]).toMatchObject({ targetId: "target-b",
+      runtimeBackendId: backend.id, explicitModelSourceKey: first.explicitModelSourceKey });
+    const inherited = resultData(await supply(switched.target_session_id));
+    expect(inherited).toMatchObject({ provider_device_id: "office", provider_note: expect.stringContaining("inherited"),
+      model: "selected", provider_id: "provider", fast_mode: true });
+    expect((await supply("original-model", { provider_device_id: "office", model: "unknown" })).isError).toBe(true);
     ++revision;
     expect(guard).toThrow(/no longer available/);
     const check = pairedModels("desktop", "office")!.captureDirect(backend.id, "provider", "selected");
@@ -3211,8 +3227,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(check).toThrow(/no longer available/);
     live = false;
     expect(errorData(await list({ provider_device_id: "office" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await supply(switched.target_session_id))).toMatchObject({ errorCode: "STALE_SCOPE" });
     expect((await send(select)).isError).toBe(true);
-    expect(hostState.createServiceSession).toHaveBeenCalledTimes(1);
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(3);
   });
 
   it("keeps local creation choices bounded, scoped and identical from category, exact name, intent and key", async () => {
@@ -3859,6 +3876,7 @@ function fixture(
   let serviceSequence = 0;
   const enqueueServiceInput = vi.fn((input: EnqueueServiceInput) => enqueueService(store, input));
   const createServiceSession = vi.fn(async (input: {
+    explicitModelSourceKey?: string;
     assertServiceScope?: () => void;
     operationId: string;
     targetId: string;

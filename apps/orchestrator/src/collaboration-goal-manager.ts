@@ -104,7 +104,7 @@ export interface CollaborationGoalManagerOptions {
     "closeIfActive" | "isSessionActive"
   > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
     | "currentQueueDrain" | "requestQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
-    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup" | "workerRuntimeModels">>;
+    | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup" | "taskModelComputers">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
   readonly idFactory?: () => string;
@@ -2316,7 +2316,7 @@ export class CollaborationGoalManager {
 
   workerModelDevice(backendId: string): string {
     if (this.#store.getBackend(backendId).descriptor.adapterKind !== "hosted") return "local";
-    const models = this.#sessionHost.workerRuntimeModels;
+    const models = this.#sessionHost.taskModelComputers;
     if (!models) throw new CollaborationGoalManagerError("ROUTE_UNAVAILABLE", "The model computer is unavailable.");
     return models.location(backendId).device;
   }
@@ -2396,7 +2396,7 @@ export class CollaborationGoalManager {
     const sessionId = worker.sessionId;
     const target = { goalId: goal.id, leadSessionId: goal.leadSessionId, goalRevision: goal.revision,
       workerId: worker.id, workerRevision: worker.revision, sessionId, sessionGeneration: BigInt(worker.sessionGeneration) };
-    const models = this.#sessionHost.workerRuntimeModels;
+    const models = this.#sessionHost.taskModelComputers;
     let owner: ReturnType<NonNullable<typeof input.captureController>> | undefined;
     const controller = () => {
       owner ??= input.captureController?.();

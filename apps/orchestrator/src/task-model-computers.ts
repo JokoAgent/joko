@@ -10,9 +10,9 @@ type RuntimeCatalog = (controller: string, device: string) => HelperModelCatalog
 const unavailable = () => Object.assign(new Error("Refresh the available model computers and select one authorized source for this model."),
   { code: "ROUTE_UNAVAILABLE" });
 
-/** A Worker stays on its own project. Only the model supply moves, and the
- * original device relation or received grant must survive until next_send. */
-export class WorkerRuntimeModels {
+/** Only the model supply moves. The original task, project and owner stay
+ * together, and the device relation or received grant must survive dispatch. */
+export class TaskModelComputers {
   constructor(readonly store: OperationalStore, readonly routing: () => CompanionRouting, readonly catalog: RuntimeCatalog) {}
 
   location(backendId: string) {
@@ -23,13 +23,14 @@ export class WorkerRuntimeModels {
     return { device: helperProviderDevice(entry), engine: entry.catalog.nativeAdapterKind };
   }
 
-  select(controller: string, device: string, patch: SessionRuntimePatch, base?: SessionRuntimeProfile) {
+  select(controller: string, device: string, patch: SessionRuntimePatch, base?: Pick<Route, "backendId"> & Partial<Route>) {
     const backendId = patch.backendId ?? base?.backendId, modelId = patch.modelId ?? base?.modelId;
     if (!backendId || !modelId) throw unavailable();
     const from = this.location(backendId);
     const catalog = this.catalog(controller, device);
     if (!catalog || (catalog.paired?.deviceId ?? "local") !== device) throw unavailable();
-    const providerId = patch.providerId === undefined && from.device === device && !patch.backendId ? base?.providerId : patch.providerId;
+    const providerId = patch.providerId === undefined && from.device === device && !patch.backendId
+      && modelId === base?.modelId ? base?.providerId : patch.providerId;
     const choices = catalog.choices.flatMap(({ select }) => {
       if (!("model" in select) || select.provider_device_id !== device || select.model !== modelId
         || providerId != null && select.provider_id !== providerId

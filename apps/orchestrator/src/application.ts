@@ -279,7 +279,7 @@ import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
 import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
-import { WorkerRuntimeModels } from "./worker-runtime-models.js";
+import { TaskModelComputers } from "./task-model-computers.js";
 import type { HelperDeletionExecutor } from "./session-helper-deletion.js";
 import type { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
@@ -2730,7 +2730,7 @@ export async function createOrchestratorApplication(
     } });
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
     subscriptionCapacity,
-    workerRuntimeModels: new WorkerRuntimeModels(store, () => ({ hosted: hostedAgentSources, peers: devicePeers }),
+    taskModelComputers: new TaskModelComputers(store, () => ({ hosted: hostedAgentSources, peers: devicePeers }),
       (controller, device) => device === "local" ? helperLocalModels() : helperPairedModels(controller, device)),
     sshProjectDirectories: new SshProjectDirectories(store, remoteHosts, remoteExecution),
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),

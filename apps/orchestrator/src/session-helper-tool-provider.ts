@@ -137,7 +137,7 @@ const publicCapabilities = new Set<string>(Object.values(capabilityNames));
 const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
 const MODEL_LOCATION = {
   device: { type: "string", minLength: 1, maxLength: 128, description: "Task computer. Defaults to local." },
-  provider_device_id: { type: "string", minLength: 1, maxLength: 128, description: "Provider location relative to the task computer. Defaults to local." }
+  provider_device_id: { type: "string", minLength: 1, maxLength: 128, description: "Provider location relative to the task computer. Use a listed location or local." }
 } as const;
 type HelperCategory = typeof HELPER_CATEGORIES[number];
 type HistoryRole = typeof HISTORY_ROLES[number];
@@ -958,6 +958,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     "Send to an exact task or create a visible task. For remote creation set device. Omit working_dir for an isolated dialogue or provide the exact trusted project path there. Worktrees require a project. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId, message and optional delivery. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN or STEER_UNCERTAIN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
+      provider_device_id: { ...MODEL_LOCATION.provider_device_id,
+        description: "Local creation inherits the original model computer. Set only this field to keep the engine and model on another authorized source. For remote creation use the task computer's local source." },
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
       target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
@@ -1116,7 +1118,7 @@ type HelperHost = Pick<
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
 > & Partial<Pick<SessionHost, "validateTarget" | "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
-  | "isOwnerInboxToolTask" | "isOwnerModelLead" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
+  | "isOwnerInboxToolTask" | "isOwnerModelLead" | "taskModelComputers" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "captureToolWorkspace" | "ownsLocalTaskRuntime"
   | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "steerTaskMessage" | "steerQueuedTaskMessage"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
@@ -4957,7 +4959,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");
     }
-    const agentKind = optionalAgentKind(input["agent_kind"]);
+    let agentKind = optionalAgentKind(input["agent_kind"]);
     const host = this.#requireHost();
     const location = modelLocation(input);
     const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
@@ -4969,7 +4971,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       throw new SessionHelperError("INVALID_ARGS", "Use the selected project's own working directory.");
     }
     if (projectPath === null && useWorktree) throw new SessionHelperError("INVALID_ARGS", "Choose a project for a worktree.");
-    const providerId = optionalText(input["provider_id"], "provider_id", 256);
+    let providerId = optionalText(input["provider_id"], "provider_id", 256);
     const modelGroup = optionalText(input["model_group"], "model_group", 256);
     if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
       throw new SessionHelperError("INVALID_ARGS", "Choose either a model group or a direct model configuration.");
@@ -5005,10 +5007,6 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           throw new SessionHelperError("PERMISSION_DENIED", "The original task's creation authority changed.");
         }
       }, host, this.#replyTarget(host, caller), signal, task, undefined, this.#taskGroupReplies?.fromGroup(caller.id));
-    }
-    const paired = location && !location.local ? location : undefined;
-    if (paired && (!providerId || !this.#pairedModels)) {
-      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
     }
     if (targetSessionId !== undefined) {
       if (providerId || modelGroup || location) throw new SessionHelperError("INVALID_ARGS", "Creation choices do not change an existing task.");
@@ -5101,7 +5099,33 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       } finally { prepared?.release(); }
     }
 
-    const selectedModel = optionalText(input["model"], "model", 256);
+    let selectedModel = optionalText(input["model"], "model", 256);
+    const inheritAxes = !agentKind && !providerId && !selectedModel && !modelGroup;
+    const inheritedComputer = !modelGroup && input["provider_device_id"] === undefined
+      && this.#store.getBackend(caller.backendId).descriptor.adapterKind === "hosted";
+    const computers = host.taskModelComputers;
+    const unavailable = () => new SessionHelperError("PROVIDER_ROUTE_UNAVAILABLE",
+      "Choose one available source for this model on the selected computer. No task was created.");
+    let computer = location?.provider ?? "local";
+    if (inheritedComputer) {
+      if (!computers || !this.#canSelectModels(caller, context)) throw unavailable();
+      try { computer = computers.location(caller.backendId).device; }
+      catch { throw unavailable(); }
+    }
+    const paired = computer !== "local";
+    if (paired && (!this.#pairedModels || !this.#canSelectModels(caller, context))) throw unavailable();
+    const modelOwner = paired ? this.#taskControlOwner(caller, context, signal) : undefined;
+    if ((paired || input["provider_device_id"] !== undefined) && (!agentKind || !providerId || !selectedModel)) {
+      if (caller.remoteWorkspace) throw new SessionHelperError("INVALID_ARGS", "Choose a provider computer from a local task.");
+      if (!this.#canSelectModels(caller, context) || !computers) throw unavailable();
+      try {
+        const { route } = computers.select(modelOwner?.connection.deviceId ?? "", computer,
+          { backendId: agentKind, providerId, modelId: selectedModel }, caller);
+        agentKind = route.backendId;
+        providerId = route.providerId;
+        selectedModel = route.modelId;
+      } catch { throw unavailable(); }
+    }
     if (providerId && (!agentKind || !selectedModel)) {
       throw new SessionHelperError("INVALID_ARGS", "Select an exact Backend and model when choosing a provider.");
     }
@@ -5122,8 +5146,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const sameBackend = !modelGroup && selectedBackend === caller.backendId;
     const inherit = sameBackend && !providerId;
     const modelId = selectedModel ?? (inherit ? caller.modelId : undefined);
-    const effort = optionalEffort(input["effort"]) ?? (inherit ? caller.effort : undefined);
-    const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (inherit ? caller.fastMode : false);
+    const keepAxes = inherit || inheritAxes && providerId !== undefined;
+    const effort = optionalEffort(input["effort"]) ?? (keepAxes ? caller.effort : undefined);
+    const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (keepAxes ? caller.fastMode : false);
     const sourceRef = baseRef ?? (useWorktree && !workingDir && target.id === caller.targetId && caller.worktree
       ? "refs/heads/" + caller.worktree.branch : undefined);
     const assistant = context.inputQueueItem && this.#captureAssistantHandoff?.(caller.id, context.inputQueueItem.runId);
@@ -5134,16 +5159,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         throw new SessionHelperError("PERMISSION_DENIED", "Select a model only from an authorized local owner task.");
       }
       const ownerRevision = this.#store.getTarget(target.id).revision;
-      const owner = paired && this.#taskControlOwner(caller, context, signal);
-      const catalog = paired && owner ? this.#pairedModels?.(owner.connection.deviceId, paired.provider) : this.#localModels?.();
+      const owner = modelOwner;
+      const catalog = owner ? this.#pairedModels?.(owner.connection.deviceId, computer) : this.#localModels?.();
       const choice = catalog?.choices.find(({ select }) => "model_group" in select
         ? modelGroup === select.model_group
         : providerId === select.provider_id && modelId === select.model && selectedBackend === select.agent_kind
-          && select.provider_device_id === (paired?.provider ?? "local"));
+          && select.provider_device_id === computer);
       if (!choice || !catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the available creation choices and select an enabled source.");
       if (paired) {
         explicitModelSourceKey = catalog.paired?.sources.get(selectedBackend)?.key;
-        if (!explicitModelSourceKey || catalog.paired?.deviceId !== paired.provider) {
+        if (!explicitModelSourceKey || catalog.paired?.deviceId !== computer) {
           throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the original computer's model catalog.");
         }
       }
@@ -5251,7 +5276,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       agent_kind: session.backendId,
       wake_kind: "created",
       ...(silent && { silent: true }),
-      ...(paired ? { provider_device_id: paired.provider } : {}),
+      provider_device_id: computer,
+      ...(paired && { provider_note: inheritedComputer
+        ? "Model usage is charged on the computer inherited from the original task."
+        : "Model usage is charged on the selected computer." }),
       ...(modelGroup ? { model_group: modelGroup } : {}),
       target_title: session.title,
       target_last_user_send_at: null,

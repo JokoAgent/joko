@@ -265,7 +265,7 @@ import {
   type SessionRuntimeProfile
 } from "./session-runtime-control.js";
 import type { PairedWorkerRuntimeHandoffs } from "./paired-worker-runtime.js";
-import type { WorkerRuntimeModels } from "./worker-runtime-models.js";
+import type { TaskModelComputers } from "./task-model-computers.js";
 import {
   ACP_TRANSIENT_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
   isAcpTransientRecoveryError,
@@ -1405,7 +1405,7 @@ export class SessionHost {
   readonly #worktrees: SessionWorktreeCoordinator | undefined;
   readonly #usageOwnerId: string;
   readonly subscriptionCapacity?: SubscriptionCapacity;
-  readonly workerRuntimeModels?: WorkerRuntimeModels;
+  readonly taskModelComputers?: TaskModelComputers;
   readonly #usageMoneyKind: (
     backendId: string,
     providerId: string,
@@ -1614,7 +1614,7 @@ export class SessionHost {
       /** Stable Orchestrator node identity; never accepted from an RPC request. */
       readonly usageOwnerId?: string;
       readonly subscriptionCapacity?: SubscriptionCapacity;
-      readonly workerRuntimeModels?: WorkerRuntimeModels;
+      readonly taskModelComputers?: TaskModelComputers;
       /** Billing provenance for the exact Backend, Provider, and model. */
       readonly usageMoneyKind?: (
         backendId: string,
@@ -1733,7 +1733,7 @@ export class SessionHost {
     this.#worktrees = options.worktrees;
     this.#usageOwnerId = options.usageOwnerId ?? "orchestrator";
     this.subscriptionCapacity = options.subscriptionCapacity;
-    this.workerRuntimeModels = options.workerRuntimeModels;
+    this.taskModelComputers = options.taskModelComputers;
     this.#usageMoneyKind = options.usageMoneyKind ?? (() => "actual-cost");
     this.#sessionRuntimeFallbackEnabled = options.sessionRuntimeFallbackEnabled ?? (() => false);
     this.#partnerSessionRetiring = options.partnerSessionRetiring ?? (() => false);
@@ -3963,7 +3963,7 @@ export class SessionHost {
         if (source.agentKind === "plugin-acp") return false;
         if (source.kind === "local") return true;
         try {
-          return !!this.workerRuntimeModels?.capture(input.leadController(), { backendId: source.backendId,
+          return !!this.taskModelComputers?.capture(input.leadController(), { backendId: source.backendId,
             providerId: source.providerId, modelId: model.modelId });
         } catch { return false; }
       }
@@ -3975,7 +3975,7 @@ export class SessionHost {
     choice.assertCurrent();
     const effort = input.effort ?? choice.profile.effort;
     const remote = input.leadController && this.#store.getBackend(choice.profile.backendId).descriptor.adapterKind === "hosted"
-      ? this.workerRuntimeModels!.capture(input.leadController(), choice.profile) : undefined;
+      ? this.taskModelComputers!.capture(input.leadController(), choice.profile) : undefined;
     return this.setSessionRuntimeControl({
       sessionId: input.sessionId, workerId: input.workerId,
       workerModelSource: remote?.proof,
@@ -8952,8 +8952,8 @@ export class SessionHost {
 
   #assertWorkerModelSource(worker: PendingRuntimeHandoff["worker"], profile: SessionRuntimeProfile): void {
     if (!worker?.modelSource) return;
-    if (!this.workerRuntimeModels) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The original Worker model computer is unavailable.");
-    this.workerRuntimeModels.assertCurrent(worker.modelSource, profile);
+    if (!this.taskModelComputers) throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The original Worker model computer is unavailable.");
+    this.taskModelComputers.assertCurrent(worker.modelSource, profile);
   }
 
   #resolveRuntimeHandoffProfile(stored: StoredSession, patch: SessionRuntimePatch, current: SessionRuntimeProfile, move?: EngineAccountHandoff,

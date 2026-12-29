@@ -16,7 +16,7 @@ import {
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { SessionRuntimeControlError } from "./session-host.js";
 import { assertWorkerRuntimeTarget } from "./worker-runtime-target.js";
-import { WorkerRuntimeModels } from "./worker-runtime-models.js";
+import { TaskModelComputers } from "./task-model-computers.js";
 import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import type { CompanionRouting } from "./partner-network-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
@@ -26,7 +26,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function createFixture(models?: (store: OperationalStore) => WorkerRuntimeModels, adapterKind = "pi") {
+async function createFixture(models?: (store: OperationalStore) => TaskModelComputers, adapterKind = "pi") {
   const dir = mkdtempSync(join(tmpdir(), "joko-set-worker-runtime-"));
   const store = new OperationalStore(join(dir, "store.db"));
 
@@ -244,7 +244,7 @@ async function createFixture(models?: (store: OperationalStore) => WorkerRuntime
   const manager = new CollaborationGoalManager({
     store,
     sessionHost: {
-      workerRuntimeModels: models?.(store),
+      taskModelComputers: models?.(store),
       createServiceSession: createServiceSession as never,
       enqueueServiceInput: vi.fn(),
       resume: vi.fn(),
@@ -373,7 +373,7 @@ describe("set_worker_runtime collaboration tool (D3-A3)", () => {
     const routing: CompanionRouting = { hosted, peers: { captureBinding: () => ({
       identity: { relationId: "private-relation", relationRevision: revision }
     }) } as unknown as CompanionRouting["peers"] };
-    let models!: WorkerRuntimeModels;
+    let models!: TaskModelComputers;
     const f = await createFixture(store => {
       const base = store.getBackend("pi").descriptor;
       for (const { backendId } of entries()) store.upsertBackend({
@@ -381,7 +381,7 @@ describe("set_worker_runtime collaboration tool (D3-A3)", () => {
       });
       const deps = { store, hostedAgentSources: hosted };
       const host = { listSelectableTaskModels: (id: string) => store.getBackend(id).descriptor.models };
-      return models = new WorkerRuntimeModels(store, () => routing, (controller, device) => device === "local"
+      return models = new TaskModelComputers(store, () => routing, (controller, device) => device === "local"
         ? localHelperModels(deps, host) : pairedHelperModels(deps, host, routing, controller, device));
     });
     const connection = f.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test" });

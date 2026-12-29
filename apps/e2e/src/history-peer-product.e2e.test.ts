@@ -957,6 +957,39 @@ it("keeps a local Worker on its project when its Pi Lead changes only the author
   } finally { await remote?.close(); await local.close(); }
 });
 
+it("uses the chosen model computer on the original project for a new Pi task without selecting a different model", { timeout: 150_000 }, async () => {
+  const { local, replies, calls } = await providerToolCaller(false);
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      await authorizeProviderTools(local, owner, writer, peer);
+      const { store } = local.application;
+      const parent = await createTask(owner, "Start a local review");
+      const message = "Check the original project with this source.";
+      const fields = { message, provider_device_id: peer.deviceId };
+      calls.push(tool("send_to_session", { ...fields, model: "unavailable-model" }), tool("send_to_session", fields));
+      await runHistoryPrompt(owner, parent, "Keep this task on my computer and use the authorized model.");
+      expect(replies[0]).toMatchObject({ ok: false, errorCode: "PROVIDER_ROUTE_UNAVAILABLE" });
+      expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { provider_device_id: peer.deviceId,
+        provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID, provider_note: expect.stringContaining("selected") } });
+      const receipt = replies[1]!.data as { target_session_id: string; queued_message_id: string };
+      const created = receipt.target_session_id;
+      expect(store.listSessions({ includeArchived: true }).map(row => row.descriptor.id).sort()).toEqual([parent, created].sort());
+      const child = store.getSession(created).descriptor;
+      expect(child).toMatchObject({ targetId: store.getSession(parent).descriptor.targetId,
+        modelId: REAL_PI_MODEL_ID, providerId: REAL_PI_PROVIDER_ID, permissionMode: "ask" });
+      expect(local.application.hostedAgentSources!.groupCatalog().find(row => row.backendId === child.backendId)?.source.targetDeviceId)
+        .toBe(peer.deviceId);
+      const item = await waitFor(async () => store.getQueueItem(receipt.queued_message_id),
+        row => ["completed", "failed", "dispatch_unknown"].includes(row.state), "the original model on the chosen computer", 45_000);
+      expect(item).toMatchObject({ sessionId: created, state: "completed" });
+      expect(target.providerRequests.filter(request => JSON.stringify(request.body).includes(message))).toHaveLength(1);
+      expect(target.application.store.findSession(created)).toBeUndefined();
+    });
+  } finally { await remote?.close(); await local.close(); }
+});
+
 it("reads provider usage from the authorized Pi computer and discards a late result on revocation", { timeout: 120_000 }, async () => {
   const { local, replies, calls } = await providerToolCaller(false);
   let remote: RealPiSystemFixture | undefined;
