@@ -9,7 +9,8 @@ export interface HostedAgentRunLimits {
 export interface HostedAgentSettingsView {
   readonly revision: bigint;
   readonly remoteControlEnabled: boolean;
-  readonly providers: readonly { readonly backendId: string; readonly providerId: string; readonly enabled: boolean; readonly modelIds?: readonly string[] }[];
+  readonly providers: readonly { readonly backendId: string; readonly providerId: string; readonly enabled: boolean;
+    readonly reservePercent?: number; readonly modelIds?: readonly string[] }[];
   readonly limits: HostedAgentRunLimits;
   readonly supportsOwnerLimits?: boolean;
   readonly limitsOverridden: boolean;
@@ -23,11 +24,13 @@ export interface HostedAgentCatalogView {
     readonly nativeAdapterKind?: string; readonly hasEngineAccounts?: boolean;
     readonly providers: readonly { readonly providerId: string; readonly displayName: string; readonly connected: boolean; readonly modelCount: number;
       readonly accessKind?: string;
+      readonly inheritedReservePercent?: number;
       readonly models?: readonly { readonly id: string; readonly name: string }[] }[] }[];
 }
 export type HostedAgentSettingsUpdate =
   | { readonly kind: "remoteControl"; readonly enabled: boolean }
   | { readonly kind: "provider"; readonly backendId: string; readonly providerId: string; readonly enabled: boolean }
+  | { readonly kind: "providerReserve"; readonly backendId: string; readonly providerId: string; readonly percent: number | undefined }
   | { readonly kind: "modelAccess"; readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[] | undefined }
   | { readonly kind: "limits"; readonly perDevice: number; readonly total: number }
   | { readonly kind: "replaceLimits"; readonly limits: HostedAgentRunLimits }
@@ -45,7 +48,9 @@ export function projectHostedAgentSettings(value: HostedAgentSettings | undefine
   const providers = value.providers.map(provider => {
     identity(provider.backendId); identity(provider.providerId);
     const modelIds = readRemoteModelAccess(provider.modelAccess);
-    return { backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled, ...(modelIds === undefined ? {} : { modelIds }) };
+    return { backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled,
+      ...(provider.reservePercent === undefined ? {} : { reservePercent: reservePercent(provider.reservePercent) }),
+      ...(modelIds === undefined ? {} : { modelIds }) };
   });
   if (new Set(providers.map(provider => JSON.stringify([provider.backendId, provider.providerId]))).size !== providers.length) throw new Error("Invalid hosted Agent Providers.");
   if (value.usage && ![value.usage.total, value.usage.devices, value.usage.maximumDevice].every(number => Number.isSafeInteger(number) && number >= 0)) throw new Error("Invalid hosted Agent usage.");
@@ -86,6 +91,7 @@ export function projectHostedAgentCatalog(value: GetHostedAgentCatalogResponse):
           connected: provider.connected,
           modelCount: provider.models.length,
           ...(provider.accessKind ? { accessKind: provider.accessKind } : {}),
+          ...(provider.inheritedReservePercent === undefined ? {} : { inheritedReservePercent: reservePercent(provider.inheritedReservePercent) }),
           models: available.map(model => ({ id: model.key!.modelId, name: model.displayName || model.key!.modelId }))
         };
       })
@@ -97,6 +103,9 @@ export function hostedAgentSettingsMutation(update: HostedAgentSettingsUpdate): 
     case "remoteControl": return { case: "remoteControl", value: { $typeName: "joko.v1.HostedAgentRemoteControlPermission", enabled: update.enabled } };
     case "provider": identity(update.backendId); identity(update.providerId); return { case: "provider", value: {
       $typeName: "joko.v1.HostedAgentProviderPermission", backendId: update.backendId, providerId: update.providerId, enabled: update.enabled } };
+    case "providerReserve": identity(update.backendId); identity(update.providerId); return { case: "providerReserve", value: {
+      $typeName: "joko.v1.HostedAgentProviderReserve", backendId: update.backendId, providerId: update.providerId,
+      ...(update.percent === undefined ? {} : { percent: reservePercent(update.percent) }) } };
     case "modelAccess": identity(update.backendId); identity(update.providerId); return { case: "modelAccess", value: {
       $typeName: "joko.v1.HostedAgentProviderModelAccess", backendId: update.backendId, providerId: update.providerId, access: toRemoteModelAccess(update.modelIds) } };
     case "limits": if (!validRunLimits(update)) throw new Error("Hosted Agent limits must be integers from 1 to 1000.");
@@ -127,4 +136,8 @@ export function validRunLimits({ perDevice, total, ownerPerDevice, ownerTotal }:
     && (ownerPerDevice === undefined || validLimit(ownerPerDevice) && ownerPerDevice <= (ownerTotal ?? total));
 }
 function validLimit(value: number): boolean { return Number.isSafeInteger(value) && value >= 1 && value <= 1_000; }
+function reservePercent(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 99) throw new Error("Invalid Provider quota reserve.");
+  return value;
+}
 function identity(value: string): void { if (!value || value.length > 512 || /[\0\r\n]/u.test(value)) throw new Error("Invalid hosted Agent identity."); }

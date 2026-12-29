@@ -12,16 +12,17 @@ const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 const t = (key: Parameters<typeof translate>[1], values?: Readonly<Record<string, string | number>>) => translate("zh-CN", key, values);
-function fixture(name = "测试节点") {
+function fixture(name = "测试节点", inheritedReservePercent?: number) {
   let settings: HostedAgentSettingsView = { revision: 1n, remoteControlEnabled: false, providers: [{ backendId: "native-a", providerId: "provider", enabled: true }],
     limits: { perDevice: 16, total: 64 }, providerIdleMinutes: 30, idleReleaseMinutes: 0, limitsOverridden: false, usage: { total: 3, devices: 2, maximumDevice: 2 } };
   const getHostedAgentSettings = vi.fn(async () => settings);
-  const getHostedAgentCatalog = vi.fn(async () => ({ backends: [{ backendId: "native-a", displayName: "真实运行时", providers: [{ providerId: "provider", displayName: "模型账户", connected: true, modelCount: 2 }] }] }));
+  const getHostedAgentCatalog = vi.fn(async () => ({ backends: [{ backendId: "native-a", displayName: "真实运行时", providers: [{ providerId: "provider", displayName: "模型账户", connected: true, modelCount: 2, inheritedReservePercent }] }] }));
   const updateHostedAgentSettings = vi.fn(async (update: HostedAgentSettingsUpdate, expected: bigint, _signal?: AbortSignal) => {
     expect(expected).toBe(settings.revision);
     settings = { ...settings, revision: settings.revision + 1n,
       ...(update.kind === "remoteControl" ? { remoteControlEnabled: update.enabled } : update.kind === "provider" ? { providers: [{ backendId: update.backendId, providerId: update.providerId, enabled: update.enabled }] }
         : update.kind === "guestHomeRetention" ? { guestHomeRetention: { enabled: update.enabled, days: update.days } }
+        : update.kind === "providerReserve" ? { providers: [{ ...settings.providers[0]!, reservePercent: update.percent }] }
         : update.kind === "providerIdle" ? { providerIdleMinutes: update.minutes } : update.kind === "idleRelease" ? { idleReleaseMinutes: update.minutes }
         : update.kind === "replaceLimits" ? { limits: update.limits, limitsOverridden: true }
         : update.kind === "limits" ? { limits: { perDevice: update.perDevice, total: update.total }, limitsOverridden: true }
@@ -40,6 +41,27 @@ async function change(input: HTMLInputElement, value: string) {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
 function button(container: HTMLElement, text: string): HTMLButtonElement { const result = [...container.querySelectorAll("button")].find(value => value.textContent === text); if (!result) throw new Error(`Missing button ${text}.`); return result; }
+
+it("edits only supported host reserves, validates drafts and distinguishes zero from inheritance", async () => {
+  expect((await mount(fixture().controller)).container.textContent).not.toContain("为本机预留额度");
+  const f = fixture("执行机", 20), { container } = await mount(f.controller);
+  const field = () => container.querySelector<HTMLInputElement>('[aria-label="为本机预留额度"]')!;
+  const key = async (value: string) => act(async () => { field().dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })); });
+  expect(field().value).toBe(""); expect(field().placeholder).toBe("20");
+  await change(field(), "100"); await key("Enter");
+  expect(field().getAttribute("aria-invalid")).toBe("true"); expect(f.updateHostedAgentSettings).not.toHaveBeenCalled();
+  await key("Escape"); expect(field().value).toBe("");
+  await change(field(), "029"); await key("Enter");
+  expect(f.updateHostedAgentSettings.mock.calls[0]?.slice(0, 2)).toEqual([
+    { kind: "providerReserve", backendId: "native-a", providerId: "provider", percent: 29 }, 1n]);
+  await act(async () => button(container, "+").click());
+  expect(field().value).toBe("30");
+  await act(async () => button(container, "0%").click());
+  expect(field().value).toBe("0");
+  await act(async () => button(container, "继承 20%").click());
+  expect(field().value).toBe(""); expect(f.value().providers[0]?.enabled).toBe(true);
+  expect(f.updateHostedAgentSettings.mock.calls.map(([update]) => update.kind === "providerReserve" && update.percent)).toEqual([29, 30, 0, undefined]);
+});
 
 it("keeps paused Provider choices, enables the exact native route and lowers limits without changing existing usage", async () => {
   const f = fixture(), { container } = await mount(f.controller);

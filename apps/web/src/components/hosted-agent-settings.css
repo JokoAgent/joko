@@ -6,6 +6,10 @@
 .hosted-agent-settings__toggle > .switch { flex: 0 0 auto; }
 .hosted-agent-settings__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--settings-row-gap); padding-block: var(--settings-card-padding); }
 .hosted-agent-settings__note { padding-block: var(--settings-card-padding); margin: 0; }
+.hosted-agent-settings .setting-row.hosted-agent-settings__reserve { flex-wrap: wrap; }
+.hosted-agent-settings__reserve-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-row-gap); }
+.hosted-agent-settings__reserve-controls input { width: 5ch; min-height: var(--settings-control-height); text-align: center; }
+.hosted-agent-settings__reserve-controls [aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
 .hosted-agent-settings__error { color: var(--red); font-size: var(--text-12); line-height: 1.5; }
 @media (max-width: 760px) {
   .hosted-agent-settings .setting-row > input { width: 100%; }

@@ -9,6 +9,47 @@ import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
 import "./hosted-agent-settings.css";
 
 type Feedback = "loadFailed" | "saveFailed" | "conflict" | "saved";
+function ProviderReserve({ percent, inherited, disabled, save, t }: {
+  readonly percent: number | undefined; readonly inherited: number | undefined; readonly disabled: boolean;
+  readonly save: (percent: number | undefined) => void; readonly t: Translator;
+}): JSX.Element {
+  const [draft, setDraft] = useState(String(percent ?? ""));
+  const value = draft.trim() === "" ? undefined : /^\d+$/u.test(draft.trim()) ? Number(draft) : Number.NaN;
+  const invalid = value !== undefined && (!Number.isInteger(value) || value > 99);
+  const current = !invalid && value !== undefined ? value : percent ?? inherited ?? 0;
+  const commit = (next: number | undefined) => {
+    if (disabled) return;
+    setDraft(String(next ?? ""));
+    if (next !== percent) save(next);
+  };
+  const options = [0, 10, 20, 30, 50];
+  return <div className="setting-row hosted-agent-settings__reserve">
+    <div><strong>{t("settings.hostedAgents.reserve")}</strong><span>{t("settings.hostedAgents.reserveHint")}</span>
+      {invalid && <p role="alert" className="hosted-agent-settings__error">{t("settings.hostedAgents.reserveInvalid")}</p>}
+    </div>
+    <div className="hosted-agent-settings__reserve-controls">
+      {inherited !== undefined && <>
+        <Button type="button" disabled={disabled || current === 0} aria-label={t("settings.hostedAgents.reserveLess")}
+          onMouseDown={event => event.preventDefault()} onClick={() => commit(current - 1)}>−</Button>
+        <input aria-label={t("settings.hostedAgents.reserve")} type="text" inputMode="numeric" value={draft} placeholder={String(inherited)}
+          disabled={disabled} aria-invalid={invalid} onChange={event => setDraft(event.target.value)}
+          onBlur={() => { if (!invalid) commit(value); }}
+          onKeyDown={event => {
+            if (event.key === "Escape") { event.preventDefault(); setDraft(String(percent ?? "")); }
+            if (event.key === "Enter") { event.preventDefault(); if (!invalid) commit(value); }
+          }} />%
+        <Button type="button" disabled={disabled || current === 99} aria-label={t("settings.hostedAgents.reserveMore")}
+          onMouseDown={event => event.preventDefault()} onClick={() => commit(current + 1)}>+</Button>
+        {options.map(option => <Button key={option} type="button" disabled={disabled} aria-pressed={option === percent}
+          onMouseDown={event => event.preventDefault()} onClick={() => commit(option)}>{option}%</Button>)}
+      </>}
+      <Button type="button" disabled={disabled} aria-pressed={percent === undefined}
+        onMouseDown={event => event.preventDefault()} onClick={() => commit(undefined)}>
+        {inherited === undefined ? t("common.remove") : t("settings.hostedAgents.reserveInherit", { percent: inherited })}
+      </Button>
+    </div>
+  </div>;
+}
 interface View { readonly api: HostedAgentSettingsApi; readonly loading: boolean; readonly pending: boolean;
   readonly settings?: HostedAgentSettingsView; readonly catalog?: HostedAgentCatalogView; readonly feedback?: Feedback }
 interface Owner { readonly api: HostedAgentSettingsApi; readonly lifetime: AbortController; readId: number; reading: boolean; writing: boolean; dirty: boolean }
@@ -134,7 +175,12 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
               onChange={event => { void change({ kind: "provider", backendId: backend.backendId, providerId: provider.providerId, enabled: event.target.checked }); }} />
           </div><RemoteModelAccessEditor key={JSON.stringify(permission?.modelIds)} selected={permission?.modelIds} models={provider.models ?? []}
             disabled={busy} language={controller.state.effectiveLocale}
-            onSave={modelIds => change({ kind: "modelAccess", backendId: backend.backendId, providerId: provider.providerId, modelIds })} /></div>;
+            onSave={modelIds => change({ kind: "modelAccess", backendId: backend.backendId, providerId: provider.providerId, modelIds })} />
+            {(provider.inheritedReservePercent !== undefined || permission?.reservePercent !== undefined) &&
+              <ProviderReserve key={String(permission?.reservePercent)} percent={permission?.reservePercent}
+                inherited={provider.inheritedReservePercent} disabled={busy} t={t}
+                save={percent => { void change({ kind: "providerReserve", backendId: backend.backendId, providerId: provider.providerId, percent }); }} />}
+          </div>;
         })}
         {backend.providers.length === 0 && <p className="hosted-agent-settings__note muted">{t("settings.hostedAgents.noProviders")}</p>}
       </div>)}

@@ -41,6 +41,30 @@ it("uses the generated owner service with exact Provider identities, CAS and tru
   } finally { gateway.disconnect(); }
 });
 
+it("projects the host reserve and inherited route without confusing explicit zero with clearing", async () => {
+  const updates: UpdateHostedAgentSettingsRequest[] = [], key = { backendId: "native-a", providerId: "account-a" };
+  const gateway = fixture((method, input) => {
+    if (method === "getHostedAgentCatalog") return { format: 1, backends: [{ backendId: key.backendId,
+      providers: [{ providerId: key.providerId, inheritedReservePercent: 20 }] }] };
+    if (method === "updateHostedAgentSettings") updates.push(input);
+    return { settings: { ...settings, providers: [{ ...key, enabled: true, reservePercent: 0 }] } };
+  });
+  await gateway.connect({ snapshotOnly: true });
+  try {
+    expect((await gateway.getHostedAgentCatalog()).backends[0]?.providers[0]?.inheritedReservePercent).toBe(20);
+    expect((await gateway.getHostedAgentSettings()).providers[0]?.reservePercent).toBe(0);
+    const save = (percent?: number) => gateway.updateHostedAgentSettings({ kind: "providerReserve", ...key, percent }, 4n);
+    for (const percent of [0, 99, undefined]) {
+      await save(percent);
+      expect(updates.at(-1)).toMatchObject({ expectedRevision: 4n, update: { case: "providerReserve", value: key } });
+      const update = updates.at(-1)!.update;
+      expect(update.case === "providerReserve" && update.value.percent).toBe(percent);
+    }
+    for (const invalid of [-1, 100, 1.5, Number.NaN]) await expect(save(invalid)).rejects.toThrow("reserve");
+    expect(updates).toHaveLength(3);
+  } finally { gateway.disconnect(); }
+});
+
 it("explicitly replaces the owner overrides and rejects overreported usage or invalid device limits", async () => {
   const updates: UpdateHostedAgentSettingsRequest[] = [];
   let ownerTotal = 2;
