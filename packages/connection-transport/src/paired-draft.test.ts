@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { createHash } from "node:crypto";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import {
+  ComposerDraftAnnotationStrokeSchema,
   ComposerDraftFileSchema,
   ComposerDraftPartnerReplyQuoteSchema,
   ComposerDraftPartnerTodoQuoteSchema,
@@ -348,12 +349,21 @@ it("binds the image digest to the crop and its original source bytes", () => {
       strokes: [{ kind: "crop", points: [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }] }] } }] });
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const file = draft.files[0]!;
+  expect(() => pairedDraftBytes("s", draft)).toThrow("cannot be transferred in full");
+  file.annotation!.strokes.push(create(ComposerDraftAnnotationStrokeSchema, {
+    kind: "pen", points: [{ x: 0.4, y: 0.5 }, { x: 0.6, y: 0.7 }]
+  }));
   const digest = composerDraftFileDigest(file, hash);
   expect(pairedDraftPatch(draft, hash(pairedDraftBytes("s", draft)), [digest], hash)?.files[0]?.source)
     .toEqual({ case: "previousIndex", value: 0 });
   file.annotation!.strokes[0]!.points[0]!.x = 0.3;
   expect(composerDraftFileDigest(file, hash)).not.toBe(digest);
   file.annotation!.strokes[0]!.points[0]!.x = 0.1;
+  expect(composerDraftFileDigest(file, hash)).toBe(digest);
+  file.annotation!.strokes[1]!.points[0]!.x = 0.5;
+  expect(composerDraftFileDigest(file, hash)).not.toBe(digest);
+  file.annotation!.strokes[1]!.points[0]!.x = 0.4;
+  expect(composerDraftFileDigest(file, hash)).toBe(digest);
   file.annotation!.sourceData[0] = 3;
   expect(composerDraftFileDigest(file, hash)).not.toBe(digest);
 });
