@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerCreateSchema, TaskControlPeerCreatedSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerMessageSchema,
   type TaskControlPeerMessage, type TaskControlPeerNewTask } from "@joko/contracts";
-import type { TaskMessageOrigin } from "@joko/core";
+import type { PromptInput, TaskMessageOrigin } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 
 import { deviceInboundReplyBlockReason } from "./device-peer-owner.js";
@@ -31,7 +31,7 @@ export function consumePeerMessage(source: TaskMessageOrigin, id: string, operat
 }
 
 export async function receivePeerMessage(store: OperationalStore,
-  host: Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive"> & Partial<Pick<SessionHost, "wakeHibernatedWorktree">>,
+  host: MessageHost & Partial<Pick<SessionHost, "wakeHibernatedWorktree">>,
   id: string, input: TaskControlPeerMessage, origin: PeerTaskOrigin, check: () => void,
   creation?: { task: TaskControlPeerNewTask; services: PeerCreationServices }) {
   const { route } = origin;
@@ -41,11 +41,15 @@ export async function receivePeerMessage(store: OperationalStore,
   const binding = () => {
     owner.assertCurrent();
     const current = store.getSession(id).descriptor;
+    const turn = input.steer ? activeTurn(store, id)?.descriptor : undefined;
+    if (input.steer && (creation || input.requestReply || turn?.state !== "running" || store.getQueueControl(id).paused
+      || !host.isSessionActive(id) || !store.getBackend(current.backendId).descriptor.capabilities.get("turn.steer")?.supported)) throw stale();
     return historyScopeDigest([id, String(current.createdAt), current.backendId, String(current.binding.generation),
+      ...(turn ? [turn.id, turn.activeAttemptId ?? ""] : []),
       current.targetId, String(store.getTarget(current.targetId).revision), String(store.getBackend(current.backendId).revision)]);
   };
   const request = historyScopeDigest([owner.id, id, input.senderSessionId, input.messageDigest,
-    String(input.groupReplyUnavailable), String(input.requestReply),
+    String(input.groupReplyUnavailable), String(input.requestReply), String(input.steer),
     ...(creation ? [peerCreationIdentity(input.ownerScope, creation.task).fingerprint] : [])]);
   if (input.action.case === "prepare" && input.action.value) {
     const value = creation
@@ -74,7 +78,7 @@ export async function receivePeerMessage(store: OperationalStore,
   const value = await enqueuePairedMessage(store, host, id, operationId, message, {
     senderSessionId: input.senderSessionId, senderDeviceId: origin.controllerDeviceId, replyUnavailable: !reply,
     ...(input.groupReplyUnavailable && { groupReplyUnavailable: true as const })
-  }, assertCurrent, owner.assertCurrent, reply, owner.id);
+  }, assertCurrent, owner.assertCurrent, reply, owner.id, input.steer);
   if (!creation) return { case: "queuedMessage" as const, value };
   return { case: "created" as const, value: create(TaskControlPeerCreatedSchema, {
     admission: value, providerId: task.providerId ?? "", modelId: task.modelId ?? "",
@@ -84,22 +88,24 @@ export async function receivePeerMessage(store: OperationalStore,
   }) };
 }
 
-type MessageHost = Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive">;
+type MessageHost = Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive"> & Partial<Pick<SessionHost, "pinLocalCodexSteer">>;
 
 async function enqueuePairedMessage(store: OperationalStore, host: MessageHost, id: string, operationId: string,
   message: string, source: TaskMessageOrigin, assertCurrent: () => void, check: () => void,
-  reply?: (result: EnqueueResult) => void, owner?: string) {
+  reply?: (result: EnqueueResult) => void, owner?: string, steer = false) {
   assertCurrent();
   const task = store.getSession(id).descriptor;
-  const queued = !!activeTurn(store, id);
+  const turn = activeTurn(store, id);
+  const queued = !!turn;
   const wasActive = host.isSessionActive(id);
   const last = store.findLatestVisibleUserMessageAt(id);
   const taskMessageOrigin = Object.freeze(source);
+  const prompt: PromptInput = { text: message, images: [], files: [], mentions: [], disposition: steer ? "steer" : "prompt" };
   admissions.set(taskMessageOrigin, { id, operation: operationId, message, check: assertCurrent, ...(owner && { owner }) });
   const admitted = host.enqueueServiceInput({
     operationId, sessionId: id, source: "system", taskMessageOrigin,
     onAdmitted: (_store, result) => { assertCurrent(); reply?.(result); },
-    prompt: { text: message, images: [], files: [], mentions: [], disposition: "prompt" }
+    prompt: steer && host.pinLocalCodexSteer ? host.pinLocalCodexSteer(id, prompt, turn?.descriptor.id, false) : prompt
   });
   try {
     check();
@@ -118,7 +124,7 @@ async function enqueuePairedMessage(store: OperationalStore, host: MessageHost, 
 
 export async function sendPeerMessage(store: OperationalStore, control: CaptureTaskControl, device: string, id: string,
   senderSessionId: string, message: string, connection: ConnectionRecord, check: () => void,
-  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal, task?: TaskControlPeerNewTask) {
+  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal, task?: TaskControlPeerNewTask, steer = false) {
   const ownerScope = historyScopeDigest([connection.id, senderSessionId, device]);
   if (task) id = peerCreationIdentity(ownerScope, task).sessionId;
   const target = device + "::" + id;
@@ -132,14 +138,14 @@ export async function sendPeerMessage(store: OperationalStore, control: CaptureT
     if (!peer || task && (!peer.prepareCreate || !peer.createTask)) throw new TaskControlError("REMOTE_UNSUPPORTED");
     const assertCurrent = () => { check(); peer.assertCurrent(); };
     assertCurrent();
-    if (!groupReplyUnavailable) {
+    if (!groupReplyUnavailable && !steer) {
       try {
         ticket = peer.issueReply?.(id, senderSessionId, assertReplyTarget, (text, operation, guard) =>
           enqueuePairedMessage(store, host, senderSessionId, operation, text,
             { senderSessionId: id, senderDeviceId: device, replyUnavailable: true }, guard, guard));
       } catch { /* Missing inbound authority must not expand the outbound grant. */ }
     }
-    const request = { ownerScope, senderSessionId,
+    const request = { ownerScope, senderSessionId, steer,
       messageDigest: digest(message), groupReplyUnavailable, requestReply: !!ticket };
     const prepare = create(TaskControlPeerMessageSchema, { ...request, action: { case: "prepare", value: true } });
     const { token, replySupported } = task

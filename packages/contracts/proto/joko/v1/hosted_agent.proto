@@ -82,6 +82,7 @@ message TaskControlPeerRequest {
     TaskControlPeerProjectQuery list_projects = 17;
     TaskControlPeerProjectAction project_action = 18;
     TaskControlPeerQueueQuery list_queue = 19;
+    TaskControlPeerQueueAction queue_action = 20;
   }
 }
 
@@ -112,6 +113,7 @@ message TaskControlPeerReceipt {
     TaskControlPeerRegistrationReview registration_review = 21;
     TaskControlPeerRegisteredProject registered_project = 22;
     TaskControlPeerQueuePage queue = 23;
+    TaskControlPeerQueueResult queue_result = 24;
   }
 }
 
@@ -426,6 +428,7 @@ message TaskControlPeerMessage {
     TaskControlPeerMessageBody deliver = 6;
   }
   bool request_reply = 7;
+  bool steer = 8;
 }
 
 message TaskControlPeerMessageBody {
@@ -540,6 +543,42 @@ message TaskControlPeerQueuePage {
   // Only the initial page carries state and the exact idle head it describes.
   TaskControlPeerRuntime runtime = 4;
   optional string stalled_head = 5;
+}
+
+message TaskControlPeerQueueAction {
+  string owner_scope = 1;
+  string sender_session_id = 2;
+  string queue_item_id = 3;
+  oneof action {
+    // Review only a hash until the original sender and input are confirmed.
+    string update_digest = 4;
+    TaskControlPeerQueueUpdate update = 5;
+    bool cancel = 6;
+    uint32 move = 7;
+    bool set_paused = 8;
+    bool stop_turn = 9;
+    string compact = 10;
+    bool retry = 11;
+  }
+}
+
+message TaskControlPeerQueueUpdate {
+  string token = 1;
+  string message = 2;
+}
+
+message TaskControlPeerQueueResult {
+  oneof applied {
+    string update_token = 1;
+    bool updated = 2;
+    bool cancelled = 3;
+    uint32 position = 4;
+    bool paused = 5;
+    // Zero means there was no active turn.
+    uint64 stopped_generation = 6;
+    bool compacted = 7;
+    string retry_queue_item_id = 8;
+  }
 }
 
 enum TaskControlPeerFailure {

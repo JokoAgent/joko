@@ -4,7 +4,7 @@ import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as reso
 
 import { create } from "@bufbuild/protobuf";
 import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, TaskControlPeerModelQuerySchema,
-  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, TaskControlPeerQueueQuerySchema,
+  TaskControlPeerNewTaskSchema, TaskControlPeerProjectQuerySchema, TaskControlPeerQueueQuerySchema, TaskControlPeerQueueUpdateSchema,
   type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
@@ -15,7 +15,6 @@ import {
   RevisionConflictError,
   StoreError,
   type PersistedEvent,
-  type QueueItemRecord,
   type StoredSession,
   type TaskTagRecord
 } from "@joko/store";
@@ -59,6 +58,8 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
+import { historyScopeDigest } from "./history-operation-authority.js";
+import { applyQueueAction, receiveQueueAction, sendQueueAction, type QueueAction } from "./task-control-queue-actions.js";
 import { provisionPeerDialogue, type ManagedDialogues } from "./session-helper-peer-dialogue.js";
 import { project as registeredProject } from "./session-helper-peer-create.js";
 import { baseResult, handoffBase, handoffBaseReceipt, worktreeFailed } from "./session-helper-worktree.js";
@@ -613,9 +614,9 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "update_session_queued_message",
     "control",
-    "Replace an unconsumed message previously sent by this calling task through send_to_session.",
+    "Replace your own pending send_to_session message on this or an authorized computer. Use the original deviceId::sessionId across computers.",
     objectSchema({
-      session_id: ID_SCHEMA,
+      session_id: TASK_BATCH_SCHEMA.items,
       queued_message_id: ID_SCHEMA,
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH }
     }, ["session_id", "queued_message_id", "message"]),
@@ -624,16 +625,32 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "cancel_session_queued_message",
     "control",
-    "Cancel an unconsumed message previously sent by this calling task through send_to_session.",
-    objectSchema({ session_id: ID_SCHEMA, queued_message_id: ID_SCHEMA }, ["session_id", "queued_message_id"]),
+    "Cancel your own pending send_to_session message. Use the original deviceId::sessionId across computers.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA }, ["session_id", "queued_message_id"]),
+    false
+  ),
+  nestedTool(
+    "move_session_queued_message",
+    "control",
+    "Move your pending handoff or a task message in your own queue. Zero is first. Returns the actual position. Use deviceId::sessionId across computers.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA, position: { type: "integer", minimum: 0 } },
+      ["session_id", "queued_message_id", "position"]),
+    false
+  ),
+  nestedTool(
+    "control_session",
+    "control",
+    "Pause or resume the task queue, request a safe retry or use native compaction. Only Pi accepts instructions. Use deviceId::sessionId across computers. Inspect the queue and runtime after a retry or uncertain result.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, action: { type: "string", enum: ["pause", "resume", "retry", "compact"] },
+      instructions: { type: "string", maxLength: 32_768 } }, ["session_id", "action"]),
     false
   ),
   nestedTool(
     "steer_session",
     "control",
-    "Inject a high-priority same-turn steer into another running task when its Backend advertises turn.steer.",
+    "Steer another running task when its Backend advertises turn.steer. Use deviceId::sessionId across computers.",
     objectSchema({
-      session_id: ID_SCHEMA,
+      session_id: TASK_BATCH_SCHEMA.items,
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH }
     }, ["session_id", "message"]),
     false
@@ -641,8 +658,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "stop_session_turn",
     "control",
-    "Request interruption of another task's active turn without closing or deleting the task.",
-    objectSchema({ session_id: ID_SCHEMA }, ["session_id"]),
+    "Request interruption of another task's active turn without closing or deleting the task. Use deviceId::sessionId across computers.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items }, ["session_id"]),
     false
   ),
   nestedTool(
@@ -1048,6 +1065,7 @@ type HelperHost = Pick<
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
+  | "compactWithBinding" | "canRetryFailedQueueInput" | "manualRetryPrompt" | "requestQueueDrain" | "pinLocalCodexSteer"
   | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
@@ -1817,8 +1835,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
       case "pin_sessions": case "unpin_sessions": case "snooze_sessions":
         return this.#organizeTasks(name, input, caller, context, signal);
-      case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
-      case "cancel_session_queued_message": return this.#cancelQueuedMessage(input, caller);
+      case "update_session_queued_message":
+      case "cancel_session_queued_message":
+      case "move_session_queued_message":
+      case "control_session":
+      case "stop_session_turn": return this.#controlQueue(name, input, caller, context, signal);
       case "get_shared_task_state": return this.#manageSharing("state", input, context);
       case "create_shared_task_invitation": return this.#manageSharing("invite", input, context);
       case "request_phone_diagnostic_logs": {
@@ -1827,8 +1848,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         const requestId = this.#requestPhoneDiagnostics(context, requiredText(input, "purpose", 400));
         return { requestId, message: "The paired phone's owner can choose whether to share a redacted diagnostic attachment." };
       }
-      case "steer_session": return this.#steerSession(input, caller);
-      case "stop_session_turn": return this.#stopSessionTurn(input);
+      case "steer_session": return this.#steerSession(input, caller, context, signal);
       case "list_available_models": return this.#listAvailableModels(input, caller, context, signal);
       case "list_projects": return this.#listProjects(input, caller, context, signal);
       case "get_project_info":
@@ -3193,6 +3213,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         this.#assertLocalControlTarget(host, id);
         return { case: "queue", value };
       }
+      if (change.case === "queueAction") {
+        if (!origin?.route || origin.route.aborted || !origin.controllerDeviceId || !origin.serverId) return reject(PeerFailure.PERMISSION_DENIED);
+        const guard = () => {
+          check();
+          this.#assertLocalControlTarget(host, id);
+          this.#requireMutableTarget(id);
+        };
+        const value = await receiveQueueAction(this.#store, host, id, change.value, origin, guard);
+        try { guard(); origin.route.throwIfAborted(); origin.signal.throwIfAborted(); }
+        catch { return reject(PeerFailure.RESULT_UNKNOWN); }
+        return { case: "queueResult", value };
+      }
       if (change.case === "readRuntime" || change.case === "setRuntime") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
         if (change.case === "readRuntime") {
@@ -3287,7 +3319,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           case "FORK_UNSUPPORTED_HISTORY": return reject(PeerFailure.FORK_UNSUPPORTED_HISTORY);
           case "NOT_FOUND": return reject(PeerFailure.NOT_FOUND);
           case "INVALID_ARGS": return reject(PeerFailure.INVALID_ARGS);
+          case "NOT_AUTHORIZED":
           case "PERMISSION_DENIED": return reject(PeerFailure.PERMISSION_DENIED);
+          case "RETRY_NOT_STARTED":
+          case "MESSAGE_CONSUMING":
+          case "UNSUPPORTED_CAPABILITY":
           case "PRECONDITION_FAILED": return reject(PeerFailure.PRECONDITION_FAILED);
           case "HOST_NOT_READY": return reject(PeerFailure.HOST_NOT_READY);
         }
@@ -3658,100 +3694,108 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
-  #updateQueuedMessage(
-    input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
-  ): unknown {
-    assertKeys(input, ["session_id", "queued_message_id", "message"]);
-    const sessionId = requiredId(input, "session_id");
-    const item = this.#ownedAcceptedQueueItem(
-      caller.id,
-      sessionId,
-      requiredId(input, "queued_message_id")
-    );
-    const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
-    const updated = this.#store.editQueueItem({
-      queueItemId: item.id,
-      body: { ...item.body, text: message },
-      expectedRevision: item.revision,
-      traceId: `session-helper:${caller.id}:queue-edit:${item.id}`,
-      at: this.#now()
-    });
-    return { session_id: sessionId, queued_message_id: updated.id, updated: true };
+  async #controlQueue(name: string, input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal) {
+    const { device, ids } = inboxBatchIds([input["session_id"]], true);
+    const id = ids[0]!;
+    const session_id = device === "local" ? id : device + "::" + id;
+    let action: QueueAction;
+    let queued_message_id = "";
+    if (name === "stop_session_turn") {
+      assertKeys(input, ["session_id"]);
+      action = { case: "stopTurn", value: true };
+    } else if (name === "control_session") {
+      assertKeys(input, ["session_id", "action", "instructions"]);
+      if (input["instructions"] !== undefined && input["action"] !== "compact") {
+        throw new SessionHelperError("INVALID_ARGS", "Only compact accepts instructions.");
+      }
+      switch (input["action"]) {
+        case "pause": case "resume": action = { case: "setPaused", value: input["action"] === "pause" }; break;
+        case "retry": action = { case: "retry", value: true }; break;
+        case "compact": action = { case: "compact", value: optionalText(input["instructions"], "instructions", 32_768) ?? "" }; break;
+        default: throw new SessionHelperError("INVALID_ARGS", "Choose pause, resume, retry or compact.");
+      }
+    } else {
+      queued_message_id = requiredId(input, "queued_message_id");
+      if (name === "update_session_queued_message") {
+        assertKeys(input, ["session_id", "queued_message_id", "message"]);
+        action = { case: "update", value: create(TaskControlPeerQueueUpdateSchema, {
+          message: requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH)
+        }) };
+      } else if (name === "move_session_queued_message") {
+        assertKeys(input, ["session_id", "queued_message_id", "position"]);
+        const position = optionalInteger(input["position"], "position", 0, Number.MAX_SAFE_INTEGER);
+        if (position === undefined) throw new SessionHelperError("INVALID_ARGS", "Provide a zero-based position.");
+        action = { case: "move", value: Math.min(position, 0xffff_ffff) };
+      } else {
+        assertKeys(input, ["session_id", "queued_message_id"]);
+        action = { case: "cancel", value: true };
+      }
+    }
+    const host = this.#requireHost();
+    const owner = device !== "local" || name === "control_session" ? this.#taskControlOwner(caller, context, signal) : undefined;
+    const check = () => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      owner?.assertCurrent();
+      if (device === "local") {
+        this.#requireMutableTarget(id);
+        this.#assertLocalControlTarget(host, id);
+      }
+    };
+    check();
+    const peer = device !== "local" && owner ? this.#taskControl?.(owner.connection, device) : undefined;
+    if (device !== "local" && !peer) throw new TaskControlError("REMOTE_UNSUPPORTED");
+    const result = peer && owner
+      ? await sendQueueAction(peer, id, caller.id, historyScopeDigest([owner.connection.id, caller.id, device]),
+          queued_message_id, action, check, signal)
+      : await applyQueueAction(this.#store, host, id, caller.id, queued_message_id, action, check);
+    switch (result.case) {
+      case "stoppedGeneration": return result.value === 0n ? { session_id, status: "no-active-turn" }
+        : { session_id, status: "requested", turn_generation: Number(result.value) };
+      case "paused": return { session_id, action: input["action"], result: { executionPaused: result.value, queuePaused: result.value } };
+      case "compacted": return { session_id, action: "compact", result: { status: "requested", noop: !result.value } };
+      case "retryQueueItemId": return { session_id, action: "retry", result: { status: "requested", queued_message_id: result.value } };
+      case "cancelled": case "updated": case "position": return { session_id, queued_message_id, [result.case]: result.value };
+      default: throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    }
   }
 
-  #cancelQueuedMessage(
-    input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
-  ): unknown {
-    assertKeys(input, ["session_id", "queued_message_id"]);
-    const sessionId = requiredId(input, "session_id");
-    const item = this.#ownedAcceptedQueueItem(
-      caller.id,
-      sessionId,
-      requiredId(input, "queued_message_id")
-    );
-    const cancelled = this.#store.cancelQueueItem({
-      queueItemId: item.id,
-      expectedRevision: item.revision,
-      traceId: `session-helper:${caller.id}:queue-cancel:${item.id}`,
-      at: this.#now()
-    });
-    return { session_id: sessionId, queued_message_id: cancelled.id, cancelled: true };
-  }
-
-  #ownedAcceptedQueueItem(callerSessionId: string, targetSessionId: string, queueItemId: string): QueueItemRecord {
-    this.#requireMutableTarget(targetSessionId);
-    const item = this.#store.getQueueItem(queueItemId);
-    if (item.sessionId !== targetSessionId) {
-      throw new SessionHelperError("QUEUED_MESSAGE_NOT_FOUND", "The queued message does not belong to the target task.");
-    }
-    if (helperQueueOrigin(this.#store, item) !== callerSessionId) {
-      throw new SessionHelperError("NOT_AUTHORIZED", "Only the task that sent this helper message may change it.");
-    }
-    if (item.state !== "accepted") {
-      throw new SessionHelperError("MESSAGE_CONSUMING", "The queued message is already being consumed or is terminal.");
-    }
-    return item;
-  }
-
-  #steerSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): unknown {
+  async #steerSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal) {
     assertKeys(input, ["session_id", "message"]);
-    const sessionId = requiredId(input, "session_id");
+    const { device, ids } = inboxBatchIds([input["session_id"]], true);
+    const sessionId = ids[0]!;
+    const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
+    const host = this.#requireHost();
+    if (device !== "local") {
+      const owner = this.#taskControlOwner(caller, context, signal);
+      if (!this.#taskControl) throw new TaskControlError("REMOTE_UNSUPPORTED");
+      const delivery = await sendPeerMessage(this.#store, this.#taskControl, device, sessionId, caller.id, message, owner.connection,
+        () => {
+          owner.assertCurrent();
+          if (!this.#canSendTaskMessage(caller, undefined)) {
+            throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before steering another computer.");
+          }
+        }, host, this.#replyTarget(host, caller), signal, undefined, true);
+      return { session_id: delivery.target_session_id, queued_message_id: delivery.queued_message_id, steered: true };
+    }
     const target = this.#requireMutableTarget(sessionId);
-    const capability = this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("turn.steer");
-    if (capability?.supported !== true) {
+    this.#assertLocalControlTarget(host, sessionId);
+    if (!this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("turn.steer")?.supported) {
       throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The target Backend does not advertise turn.steer.");
     }
-    if (activeTurn(this.#store, sessionId) === undefined) {
+    const turn = activeTurn(this.#store, sessionId);
+    if (turn?.descriptor.state !== "running" || this.#store.getQueueControl(sessionId).paused) {
       throw new SessionHelperError("NO_ACTIVE_TURN", "The target task has no active turn to steer.");
     }
-    const queued = this.#requireHost().enqueueServiceInput({
-      operationId: randomUUID(),
-      sessionId,
-      source: "system",
-      originSessionId: caller.id,
-      prompt: prompt(requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH), "steer")
+    const request = prompt(message, "steer");
+    const queued = host.enqueueServiceInput({
+      operationId: randomUUID(), sessionId, source: "system", originSessionId: caller.id,
+      taskMessageOrigin: this.#taskMessageOrigin(caller.id),
+      prompt: host.pinLocalCodexSteer?.(sessionId, request, turn.descriptor.id, false) ?? request
     });
     return { session_id: sessionId, queued_message_id: queued.value.queueItemId, steered: true };
-  }
-
-  async #stopSessionTurn(input: Readonly<Record<string, unknown>>): Promise<unknown> {
-    assertKeys(input, ["session_id"]);
-    const sessionId = requiredId(input, "session_id");
-    const target = this.#requireMutableTarget(sessionId);
-    const capability = this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("turn.abort");
-    if (capability?.supported !== true) {
-      throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "The target Backend does not advertise turn.abort.");
-    }
-    const run = activeTurn(this.#store, sessionId);
-    if (run === undefined) return { session_id: sessionId, status: "no-active-turn" };
-    await this.#requireHost().abort(sessionId, run.descriptor.id);
-    return {
-      session_id: sessionId,
-      status: "requested",
-      turn_generation: target.descriptor.binding.generation
-    };
   }
 
   async #remoteRuntime(device: string, id: string, change: RuntimeCommand, caller: SessionDescriptor,
@@ -5386,12 +5430,6 @@ function pathMatches(left: string, right: string): boolean {
   return left === right || left === right + "/" || (right.includes("\\") && left === right + "\\");
 }
 
-function helperQueueOrigin(store: OperationalStore, item: QueueItemRecord): string | undefined {
-  const operation = store.findOperation(item.operationId);
-  if (operation?.kind !== "service_send_input" || !isRecord(operation.body)) return undefined;
-  const origin = operation.body["originSessionId"];
-  return typeof origin === "string" && origin.trim() !== "" ? origin : undefined;
-}
 
 function countConversationMessages(store: OperationalStore, sessionId: string): number {
   let after: bigint | undefined;

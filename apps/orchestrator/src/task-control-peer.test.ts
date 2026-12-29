@@ -3,7 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
-  TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema,
+  TaskControlPeerQueueQuerySchema, TaskControlPeerQueuePageSchema, TaskControlPeerQueueActionSchema,
   TaskControlPeerProjectActionSchema, TaskControlPeerProjectDraftSchema, ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
@@ -98,6 +98,27 @@ it("admits only a complete paired registration preview and refuses another desti
   await expect(remote.invoke(request())).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   respond("/project");
   await expect(remote.invoke(request())).resolves.toMatchObject({ case: "registrationReview", value: { workingDirectory: "/project" } });
+});
+
+it("binds queue writes to the original action and rejects malformed edits before dispatch", async () => {
+  const f = route(), send = f.open().queueAction!;
+  const input = { ownerScope: "a".repeat(64), senderSessionId: "sender", queueItemId: "original" };
+  await expect(send("task", create(TaskControlPeerQueueActionSchema, { ...input, action: { case: "stopTurn", value: true } })))
+    .rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", create(TaskControlPeerQueueActionSchema, { ...input, action: { case: "update",
+    value: { token: "other", message: "private" } } }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  const move = create(TaskControlPeerQueueActionSchema, { ...input, action: { case: "move", value: 4 } });
+  for (const applied of [{ case: "position", value: 5 }, { case: "cancelled", value: true }] as const) {
+    f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "queueResult", value: { applied } }
+    })));
+    await expect(send("task", move)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  f.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "queueResult", value: { applied: { case: "position", value: 0 } } }
+  })));
+  await expect(send("task", move)).resolves.toMatchObject({ applied: { case: "position", value: 0 } });
 });
 
 it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {

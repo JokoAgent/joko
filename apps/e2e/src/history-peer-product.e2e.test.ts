@@ -24,6 +24,7 @@ interface HistoryResult {
   readonly ok: boolean;
   readonly errorCode?: string;
   readonly data?: {
+    readonly queued_message_id?: string;
     readonly partial?: boolean;
     readonly groups?: readonly { readonly deviceId: string; readonly nextCursor?: string }[];
     readonly messages?: readonly { readonly id: string; readonly sessionId: string }[];
@@ -840,7 +841,9 @@ it("reads the original paused queue through the paired Pi service without disclo
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
       if (!replies.length) return tool("send_to_session", { target_session_id: destination, message: "Check my new draft." });
-      if (replies.length < 4) return tool("list_session_queue", { session_id: destination });
+      if (replies.length === 2) return tool("update_session_queued_message", { session_id: destination,
+        queued_message_id: replies[0]?.data?.queued_message_id, message: "Check the revised draft." });
+      if (replies.length < 6) return tool("list_session_queue", { session_id: destination });
       return { kind: "text", text: "The original queue was checked." };
     } });
   let remote: RealPiSystemFixture | undefined;
@@ -859,26 +862,30 @@ it("reads the original paused queue through the paired Pi service without disclo
         const reply = await dispatch(authority, input);
         if (input.capability === "task_control") {
           issued.push(input.requestId!);
-          if (issued.length === 4) await setPeerAccess(owner, create(OperationMutationSchema, {
+          if (issued.length === 7) await setPeerAccess(owner, create(OperationMutationSchema, {
             payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
           }));
         }
         return reply;
       });
-      await runHistoryPrompt(owner, caller, "Send the draft to my other computer and check its pending queue.");
+      await runHistoryPrompt(owner, caller, "Send the draft to my other computer, revise it and check the pending queue.");
       const items = store.listQueueItems({ sessionId: id });
       expect(items).toHaveLength(1);
       expect(items[0]!.state).toBe("accepted");
+      expect(items[0]!.body.text).toBe("Check the revised draft.");
       expect(replies).toMatchObject([
         { ok: true, data: { target_session_id: destination, queued_message_id: items[0]!.id } },
         { ok: true, data: { session_id: destination, queue_paused: true, active: false, queued_count: 1,
           queue: [{ queued_message_id: items[0]!.id, source: "session", content_summary: "Check my new draft.", consuming: false }] } },
+        { ok: true, data: { session_id: destination, queued_message_id: items[0]!.id, updated: true } },
+        { ok: true, data: { session_id: destination, queue_paused: true, active: false, queued_count: 1,
+          queue: [{ queued_message_id: items[0]!.id, source: "session", content_summary: "Check the revised draft.", consuming: false }] } },
         { ok: false, errorCode: "REMOTE_RESULT_UNKNOWN" },
         { ok: false, errorCode: "REMOTE_DISABLED" }
       ]);
-      expect(JSON.stringify(replies.slice(2))).not.toContain("Check my new draft.");
-      expect(issued).toHaveLength(4);
-      expect(new Set(issued).size).toBe(4);
+      expect(JSON.stringify(replies.slice(4))).not.toMatch(/Check (my new|the revised) draft/u);
+      expect(issued).toHaveLength(7);
+      expect(new Set(issued).size).toBe(7);
       expect(local.application.store.listQueueItems({ sessionId: untouched })).toEqual([]);
     });
   } finally { await remote?.close(); await local.close(); }

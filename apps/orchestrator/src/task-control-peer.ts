@@ -9,7 +9,7 @@ import {
   type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt,
   type TaskControlPeerCreate, type TaskControlPeerCreated, type TaskControlPeerModelQuery, type TaskControlPeerModelPage,
   type TaskControlPeerProjectAction, type TaskControlPeerProjectPage, type TaskControlPeerProjectQuery,
-  type TaskControlPeerQueueQuery, type TaskControlPeerQueuePage
+  type TaskControlPeerQueueQuery, type TaskControlPeerQueuePage, type TaskControlPeerQueueAction, type TaskControlPeerQueueResult
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -24,7 +24,7 @@ import { validQueuePage, validQueueQuery } from "./task-control-queue.js";
 
 const required = ["task_control"] as const;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" | "listQueue" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "listProjects" | "projectAction" | "createTask" | "listQueue" | "queueAction" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -46,6 +46,7 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
   projects?(query: TaskControlPeerProjectQuery, signal?: AbortSignal): Promise<TaskControlPeerProjectPage>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   queue?(id: string, query: TaskControlPeerQueueQuery, signal?: AbortSignal): Promise<TaskControlPeerQueuePage>;
+  queueAction?(id: string, change: TaskControlPeerQueueAction, signal?: AbortSignal): Promise<TaskControlPeerQueueResult>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
   message?: {
     assertCurrent(): void;
@@ -138,11 +139,43 @@ function validMessage(input: TaskControlPeerMessage) {
   const { action } = input;
   return !input.$unknown?.length && /^[a-f0-9]{64}$/u.test(input.ownerScope) && /^[a-f0-9]{64}$/u.test(input.messageDigest)
     && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(input.senderSessionId) && localTask(input.senderSessionId)
-    && !(input.requestReply && input.groupReplyUnavailable)
+    && !(input.requestReply && (input.groupReplyUnavailable || input.steer))
     && (action.case === "prepare" && action.value || action.case === "deliver" && !action.value.$unknown?.length
       && uuid.test(action.value.token) && action.value.message.length <= requestLimit
       && (action.value.replyToken === undefined || input.requestReply && uuid.test(action.value.replyToken))
       && !!action.value.message.trim() && !action.value.message.includes("\0"));
+}
+
+function validQueueAction(input: TaskControlPeerQueueAction) {
+  const { action, queueItemId } = input;
+  if (input.$unknown?.length || !/^[a-f0-9]{64}$/u.test(input.ownerScope) || !localTask(input.senderSessionId)) return false;
+  const selected = localTask(queueItemId);
+  switch (action.case) {
+    case "updateDigest": return selected && /^[a-f0-9]{64}$/u.test(action.value);
+    case "update": return selected && !action.value.$unknown?.length && uuid.test(action.value.token)
+      && !!action.value.message.trim() && action.value.message.length <= 262_144 && !action.value.message.includes("\0");
+    case "cancel": return selected && action.value;
+    case "move": return selected;
+    case "setPaused": return !queueItemId;
+    case "retry": case "stopTurn": return !queueItemId && action.value;
+    case "compact": return !queueItemId && action.value.length <= 32_768 && !action.value.includes("\0");
+    default: return false;
+  }
+}
+
+function validQueueResult({ action }: TaskControlPeerQueueAction, { applied, $unknown }: TaskControlPeerQueueResult) {
+  if ($unknown?.length) return false;
+  switch (action.case) {
+    case "updateDigest": return applied.case === "updateToken" && uuid.test(applied.value);
+    case "update": return applied.case === "updated" && applied.value;
+    case "cancel": return applied.case === "cancelled" && applied.value;
+    case "move": return applied.case === "position" && applied.value <= action.value;
+    case "setPaused": return applied.case === "paused" && applied.value === action.value;
+    case "retry": return applied.case === "retryQueueItemId" && localTask(applied.value);
+    case "stopTurn": return applied.case === "stoppedGeneration" && applied.value <= BigInt(Number.MAX_SAFE_INTEGER);
+    case "compact": return applied.case === "compacted";
+    default: return false;
+  }
 }
 
 function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: PeerTaskCommand } {
@@ -154,7 +187,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
   return localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "createTask" && !change.value.$unknown?.length && !!change.value.delivery && validMessage(change.value.delivery)
-        && !!change.value.task && validNewTask(change.value.task)
+        && !change.value.delivery.steer && !!change.value.task && validNewTask(change.value.task)
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
       || change.case === "sendMessage" && validMessage(change.value)
@@ -163,6 +196,7 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
           || change.value.action.case === "confirm" && uuid.test(change.value.action.value))
       || change.case === "readRuntime" && change.value
       || change.case === "listQueue" && validQueueQuery(change.value)
+      || change.case === "queueAction" && validQueueAction(change.value)
       || change.case === "setRuntime" && validRuntimePatch(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
       || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
@@ -174,6 +208,7 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
   if (request.change.case === "projectAction") return validProjectResult(request.change.value, result);
   if (request.change.case === "listProjects") return result.case === "projects" && validProjectPage(request.change.value, result.value);
   if (request.change.case === "listQueue") return result.case === "queue" && validQueuePage(request.sessionId, request.change.value, result.value);
+  if (request.change.case === "queueAction") return result.case === "queueResult" && validQueueResult(request.change.value, result.value);
   if (request.change.case === "createTask") {
     const delivery = request.change.value.delivery!, task = request.change.value.task!;
     if (delivery.action.case === "prepare") return (result.case === "messageToken" || result.case === "messageReplyToken"
@@ -313,6 +348,11 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       async queue(id, value, signal) {
         const result = await send(id, { case: "listQueue", value }, signal);
         if (result.case !== "queue") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
+      },
+      async queueAction(id, value, signal) {
+        const result = await send(id, { case: "queueAction", value }, signal);
+        if (result.case !== "queueResult") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
       },
       async fork(id, value, signal) {

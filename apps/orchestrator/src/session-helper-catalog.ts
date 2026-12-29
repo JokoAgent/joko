@@ -122,6 +122,8 @@ const KEYWORDS: Readonly<Record<string, string>> = {
   list_session_queue: "待发 排队 队列",
   update_session_queued_message: "修改队列 修改排队消息",
   cancel_session_queued_message: "取消队列 取消排队消息",
+  move_session_queued_message: "移动队列 移动排队消息 调整待发顺序 置顶队列",
+  control_session: "暂停任务 继续任务 恢复执行 暂停队列 恢复队列 重试任务 压缩上下文",
   steer_session: "插话 插嘴 引导",
   stop_session_turn: "停止 中止 打断",
   get_shared_task_state: "共享状态",

@@ -58,12 +58,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(74);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(74);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(76);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(76);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(40);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(42);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -76,7 +76,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 40 },
+        { name: "control", tool_count: 42 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -120,6 +120,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       "rewind_session",
       "update_session_queued_message",
       "cancel_session_queued_message",
+      "move_session_queued_message",
+      "control_session",
       "steer_session",
       "stop_session_turn",
       "list_projects",
@@ -1585,6 +1587,88 @@ describe("SessionHelperToolBridgeProvider", () => {
       queued_message_id: queueItemId
     }))).toMatchObject({ cancelled: true });
     expect(store.getQueueItem(queueItemId).state).toBe("cancelled");
+  });
+
+  it("changes a paired queue only for the original controller and sender, on the reviewed route and revision", async () => {
+    const here = fixture(), there = fixture();
+    const connection = here.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    let active = true;
+    const host = { ...here.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: () => {
+      if (!active) throw new Error("owner retired");
+    } }) };
+    const receive = (id: string, value: TaskControlPeerMessage) =>
+      there.provider.executeRemoteTaskChange(id, { case: "sendMessage", value }, vi.fn(), origin);
+    const prepare = async (id: string, value: TaskControlPeerMessage) => {
+      const result = await receive(id, value);
+      if (result.case !== "messageToken") throw new TaskControlError("PRECONDITION_FAILED");
+      return { token: result.value, replySupported: false };
+    };
+    const deliver = async (id: string, value: TaskControlPeerMessage) => {
+      const result = await receive(id, value);
+      if (result.case !== "queuedMessage") throw new TaskControlError("PRECONDITION_FAILED");
+      return result.value;
+    };
+    let review: (() => void) | undefined;
+    const queueAction = vi.fn(async (id: string, value: import("@joko/contracts").TaskControlPeerQueueAction) => {
+      const result = await there.provider.executeRemoteTaskChange(id, { case: "queueAction", value }, vi.fn(), origin);
+      if (result.case !== "queueResult") throw new TaskControlError("PRECONDITION_FAILED");
+      if (value.action.case === "updateDigest") review?.();
+      return result.value;
+    });
+    const taskControl = () => ({ apply: vi.fn(), message: { assertCurrent: vi.fn(), prepare, deliver }, queueAction });
+    const provider = new SessionHelperToolBridgeProvider({ store: here.store, host: () => host as unknown as SessionHost, taskControl });
+    const session_id = "away::session-a";
+    const control = (action: string) => callNested(provider, "control_session", { session_id, action }, input);
+    expect(resultData(await control("pause"))).toMatchObject({ result: { queuePaused: true } });
+    expect(there.store.getQueueControl("session-a").paused).toBe(true);
+    expect(here.store.getQueueControl("session-a").paused).toBe(false);
+    const send = async (message: string) => resultData(await callNested(provider, "send_to_session", {
+      target_session_id: session_id, message
+    }, input)) as Record<string, string>;
+    const first = await send("original"), second = await send("later");
+    const queued_message_id = first["queued_message_id"]!;
+    const read = () => there.store.getQueueItem(queued_message_id);
+    const update = (message: string) => callNested(provider, "update_session_queued_message", { session_id, queued_message_id, message }, input);
+    const cancel = () => callNested(provider, "cancel_session_queued_message", { session_id, queued_message_id }, input);
+    expect(errorData(await callNested(provider, "cancel_session_queued_message", { session_id, queued_message_id })))
+      .toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(errorData(await callNested(there.provider, "cancel_session_queued_message", {
+      session_id: "session-a", queued_message_id
+    }, context("session-b", "target-b")))).toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    origin.controllerDeviceId = "substitute";
+    expect(errorData(await update("confidential"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(JSON.stringify(queueAction.mock.calls)).not.toContain("confidential");
+    origin.controllerDeviceId = "desktop";
+    review = () => { origin.route = new AbortController().signal; };
+    expect(errorData(await update("reconnected"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    review = () => { there.store.editQueueItem({ queueItemId: queued_message_id, body: { ...read().body, text: "newer" }, traceId: "edit" }); };
+    expect(errorData(await update("stale"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(read().body.text).toBe("newer");
+    review = () => { active = false; };
+    expect(errorData(await update("revoked"))).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(JSON.stringify(queueAction.mock.calls)).not.toContain("revoked");
+    active = true;
+    review = undefined;
+    expect(resultData(await update("edited"))).toMatchObject({ session_id, updated: true });
+    expect(read().body.text).toBe("edited");
+    expect(resultData(await callNested(provider, "move_session_queued_message", {
+      session_id, queued_message_id, position: 99
+    }, input))).toMatchObject({ session_id, position: 1 });
+    expect(there.store.listQueueItems({ sessionId: "session-a", states: ["accepted"] })[0]?.id).toBe(second["queued_message_id"]);
+    expect(resultData(await cancel())).toMatchObject({ session_id, cancelled: true });
+    expect(read().state).toBe("cancelled");
+    expect(resultData(await control("resume"))).toMatchObject({ result: { queuePaused: false } });
+    expect(errorData(await control("retry"))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "no-active-turn" });
+    there.store.createRun({ id: "active", sessionId: "session-a", source: "user", state: "running", createdAt: NOW + 100, startedAt: NOW + 100 });
+    const steered = resultData(await callNested(provider, "steer_session", { session_id, message: "here" }, input)) as Record<string, string>;
+    expect(there.store.getQueueItem(steered["queued_message_id"]!).disposition).toBe("steer");
+    expect(resultData(await callNested(provider, "stop_session_turn", { session_id }, input))).toMatchObject({ session_id, status: "requested" });
+    expect(there.hostState.abort).toHaveBeenCalledWith("session-a", "active");
   });
 
   it("reads a paired task queue only through the issuing owner and discards a late page after access changes", async () => {
