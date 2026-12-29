@@ -442,9 +442,13 @@ describe("mounted Partner collaboration product chain", () => {
         await peer.mouse.move(0, 0);
         await actions(peer).waitFor();
         expect(await actions(peer).evaluate(node => getComputedStyle(node).opacity)).toBe("1");
-        const copy = actions(peer).getByRole("button", { name: "Copy", exact: true });
+        await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: node.baseUrl });
+        const copy = actions(peer).getByRole("button", { name: "Copy message", exact: true });
         await copy.focus();
         expect(await copy.evaluate(node => node === document.activeElement)).toBe(true);
+        await peer.keyboard.press("Enter");
+        await actions(peer).getByRole("status").filter({ hasText: /^Copied$/u }).waitFor();
+        expect(await peer.evaluate(() => navigator.clipboard.readText())).toBe(messages[0]);
 
         if (lock === "Web Locks") {
           await copy.evaluate(node => (node as HTMLButtonElement).blur());
