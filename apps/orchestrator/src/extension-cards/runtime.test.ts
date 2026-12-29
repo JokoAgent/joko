@@ -136,19 +136,20 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   const id = "extension_0123456789abcdef0123456789abcdef", alternateId = "extension_1123456789abcdef0123456789abcdef";
   const revision = `sha256:${"a".repeat(64)}`;
   const taskView = { html: "ui/task/index.html", title: "Task evidence" };
+  let usageGranted = true;
   let enabled = true, alternateEnabled = false, residentTaskViewOnly = false, changed: ((ids: readonly string[]) => void) | undefined, connectionIdentity = "original";
   const declaration: ExtensionRuntimeDescriptor = parseExtensionRuntime({ form: true, html: "ui/logic/index.html", tools: ["card", "mail", "inspect", "network", "read_mail", "transfer", "tasks", "targets", "text", "sync", "missing_handler", "usage", "edit_form"].map(name => ({ name, description: `Fixture ${name}`, inputSchema: { type: "object" }, readOnly: ["inspect", "network", "read_mail"].includes(name) })),
     mcpApps: { ui: { resources: [{ uri: "ui://sample/review", file: "ui/review/index.html", assetRoot: "ui/review",
       localOnly: true, browserFeatures: ["worker", "wasm"] }],
       tools: { inspect: { resourceUri: "ui://sample/review", visibility: ["model"] }, usage: { visibility: ["app"] } } } },
-    card: { externalLinks: true, mobilePreview: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
+    card: { externalLinks: true, mobilePreview: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, usage: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
   const residentDeclaration = parseExtensionRuntime({ html: declaration.html, tools: [] }, true);
   const hostUi = parseExtensionHostUi({ contributions: [
     { id: "current", kind: "status", title: "Progress", position: "statusbar", liveStatus: true }
   ] });
   const extension = (extensionId = id) => ({ id: extensionId, revision: 1n, name: extensionId === id ? "Fixture mail" : "Alternate mail", installed: true,
-    permissions: ["runtime-card-preview", "extension-host-ui", "extension-host-ui-live-status"].map(id => ({ id, granted: true })),
+    permissions: ["runtime-card-preview", "extension-host-ui", "extension-host-ui-live-status", "runtime-provider-usage"].map(id => ({ id, granted: id !== "runtime-provider-usage" || usageGranted })),
     hostUi: { ...hostUi, extensionEntry: "extensions/main.js" },
     enabled: extensionId === id ? enabled : alternateEnabled,
     owner: { kind: "resource", resourceId: extensionId === id ? "resource" : "alternate-resource", resourceVersion: 1n, discoveredRevision: revision },
@@ -237,7 +238,15 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
         joko.tools.register('targets', async message => ({ ok: true, result: {
           listed: await joko.targets.list({ callId: message.callId, targetKind: 'task' }), methods: Object.keys(joko.targets)
         } }));
-        joko.tools.register('sync', async () => ({ ok: true, result: { status: await joko.deviceSync.status(), nodeVisible: typeof process !== 'undefined' } }));
+        joko.tools.register('sync', async message => {
+          if (message.arguments.quota) {
+            try {
+              const quota = await joko.usage.getSessionQuota({ sessionId: message.arguments.quota });
+              return { ok: true, result: { quota, methods: Object.keys(joko.usage) } };
+            } catch (error) { return { ok: true, result: { code: error.code } }; }
+          }
+          return { ok: true, result: { status: await joko.deviceSync.status(), nodeVisible: typeof process !== 'undefined' } };
+        });
         joko.tools.register('read_mail', async message => {
           mailReads.push(message.arguments);
           return { ok: true, result: { accountId: 'one', messageId: 'one', from: 'Sender', to: 'Owner', cc: '', bcc: '', date: 'Today', subject: message.arguments.markRead ? 'Opened' : 'Unread', bodyHtml: '<p>Hello</p>', bodyText: mailSource, attachments: [] } };
@@ -325,6 +334,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   });
   const startupErrors: string[] = [];
   const syncRequests: unknown[] = [], syncActive = vi.fn(), syncInvalidated = vi.fn();
+  const usageCalls: unknown[] = [];
   const openSurface = surfaces.open.bind(surfaces);
   const surfaceOpen = vi.spyOn(surfaces, "open").mockImplementation(async input => {
     try { return await openSurface(input); } catch (error) { startupErrors.push(String(error)); throw error; }
@@ -333,6 +343,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   const forms = new ExtensionFormHost();
   runtime = new ExtensionCardRuntime({ store, vault, cards: manager, surfaces, projects, taskViews, forms, executablePath: process.env.JOKO_BROWSER_EXECUTABLE,
     imageModels: () => [{ id: "image-model", providerId: "image-provider" }],
+    providerUsage: { request: async (owner, input) => {
+      owner.assertCurrent(); usageCalls.push({ source: owner.sourceSessionId, backend: owner.backendId, input });
+      if (usageCalls.length === 2) usageGranted = false;
+      return { ok: true, result: { status: "unavailable" as const } };
+    } },
     deviceSync: { setActive: syncActive, invalidatePlugin: syncInvalidated, request: async (extensionId, input, signal, current) => {
       expect(extensionId).toBe(id); current(); signal.throwIfAborted(); syncRequests.push(input);
       return { ok: true, peers: [] };
@@ -427,6 +442,13 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const targetMetadata = await provider.callTool("targets", {}, undefined, context);
     expect(targetMetadata.structuredContent).toEqual({ listed: { targets: [{ kind: "task", id: "task", label: "Task", detail: "" }], nextCursor: null }, methods: ["list", "resolve", "send", "cancel"] });
     expect((await provider.callTool("sync", {}, undefined, context)).structuredContent).toEqual({ status: { ok: true, peers: [] }, nodeVisible: false });
+    const readQuota = async () => (await provider.callTool("sync", { quota: "task" }, undefined, context)).structuredContent;
+    expect(await readQuota()).toEqual({ quota: { status: "unavailable" },
+      methods: ["getSubscriptionUsage", "getProviderUsageHistory", "getProviderGroup", "getSessionQuota"] });
+    expect(usageCalls).toEqual([{ source: "task", backend: "runtime", input: { type: "provider-usage", kind: "getSessionQuota", args: { sessionId: "task" } } }]);
+    expect(await readQuota()).toEqual({ code: "PERMISSION_DENIED" });
+    expect(await readQuota()).toEqual({ code: "PERMISSION_DENIED" });
+    expect(usageCalls).toHaveLength(2); usageGranted = true;
     expect(syncActive).toHaveBeenCalledWith(true);
     expect(await runtime.deliverDeviceSync(id, { type: "device-sync-request", requestId: "encrypted-request", data: { note: "opaque" } }, new AbortController().signal, () => {})).toBe(true);
     await vi.waitFor(() => expect(syncRequests).toContainEqual({ type: "device-sync-request", op: "reply", requestId: "encrypted-request", data: { received: { note: "opaque" } } }));

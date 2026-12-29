@@ -295,6 +295,27 @@ it("keeps script-enabled phone previews separate from ordinary interactive cards
   } finally { store.close(); }
 });
 
+it("keeps plugin Provider usage off until this installation receives its own grant", async () => {
+  const { catalog, store } = await fixture();
+  try {
+    const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html", tools: [], usage: true, deviceSync: true });
+    const installation = resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime }] });
+    let entry = catalog.reconcile([installation], []).entries[0]!;
+    const granted = (id: string) => entry.permissions.find(value => value.id === id)?.granted;
+    for (const grant of [false, true]) {
+      entry = catalog.beginSetup(entry.id, entry.revision);
+      const attemptId = entry.setup.attemptId!;
+      if (grant) entry = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId: "runtime-provider-usage",
+        value: true, expectedRevision: entry.revision });
+      entry = catalog.completeSetup(entry.id, attemptId, entry.revision);
+      expect(granted("runtime-device-sync")).toBe(true);
+      expect(granted("runtime-provider-usage")).toBe(grant);
+    }
+    entry = catalog.reconcile([{ ...installation, enabled: false }], []).entries[0]!;
+    expect(granted("runtime-provider-usage")).toBe(false);
+  } finally { store.close(); }
+});
+
 it("requires a separate current grant for a packaged worker even when HTTPS is already approved", async () => {
   const { catalog, store } = await fixture();
   try {

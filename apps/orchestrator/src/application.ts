@@ -119,6 +119,7 @@ import { InputHandoffNotifications } from "./input-handoff/notifications.js";
 import { InputHandoffTools, INPUT_HANDOFF_TOOL_PROVIDER_ID } from "./input-handoff-tools.js";
 import { createProviderSharingRuntime, type ProviderSharingRuntime } from "./provider-sharing-runtime.js";
 import { ExtensionDeviceSync } from "./extension-device-sync.js";
+import { ExtensionProviderUsage } from "./extension-provider-usage.js";
 import { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
 import { createProviderGroupHostedEndpoint } from "./provider-group-hosted.js";
@@ -3870,6 +3871,14 @@ export async function createOrchestratorApplication(
     subscriptionRun: (...args) => sessionHost.extensionSubscriptionRun(...args),
     taskViews: extensionTaskViews,
     deviceSync: extensionDeviceSync,
+    providerUsage: new ExtensionProviderUsage({ groups: providerGroups, home: providerSharing.home,
+      quotaTask: id => {
+        const row = store.findSession(id);
+        if (!row || !sessionHost.isOwnerInboxToolTask(row) || partnerStore.getSessionLink(id)
+          || partnerStore.findPartnerByCanonicalSession(id)) return;
+        return row.descriptor;
+      },
+      captureOrigin: (id, input) => sessionHost.captureOwnerInputConnection(id, input) }),
     vault: credentialVault, surfaces: extensionMainViews, cards: extensionCards, tasks: extensionTasks, targets: extensionTargets, text: { oneshot: (...args) => extensionText!.oneshot(...args) }, media: extensionCardMedia, oauthCards: extensionOAuthCards, workspaces, extraDirectories: sessionHost.extraDirectories, remoteFiles: (binding, signal) => remoteExecution.files(binding, signal), connections: extensionConnections, oauth: extensionOAuthAccounts,
     registerProvider: provider => mcpRouter.registerBridgeToolProvider(provider), redact: value => credentials.redactText(value),
     locale: () => persistedLocale(store),

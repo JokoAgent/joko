@@ -904,6 +904,7 @@ export class ExtensionCatalogManager {
             || permission.id === EXTENSION_COMPOSER_DRAFT_PERMISSION || permission.id === EXTENSION_HOST_UI_VISIBILITY_PERMISSION
             || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
+            || permission.id === PROVIDER_USAGE_SETUP.id
             || permission.id === CARD_PREVIEW_SETUP.id || permission.id === EXTENSION_REMOTE_STATUS_PERMISSION || permission.id === EXTENSION_LIVE_STATUS_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
@@ -1023,6 +1024,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
     ...(runtime.tasks ? [{ id: "runtime-managed-tasks", label: "Managed tasks", description: "Creates and controls its own ordinary tasks using your selected model and task permissions.", required: true }] : []),
     ...(runtime.targets ? [{ id: "runtime-targets", label: "Deliver to projects, tasks and partners", description: "Lists local target names and sends plugin text or images to a selected target. This does not grant access to its message history.", required: true }] : []),
     ...(runtime.deviceSync ? [{ id: "runtime-device-sync", label: "Encrypted plugin data exchange", description: "Exchanges bounded plugin data with the same approved plugin on authorized Desktop devices. It cannot read their files or task history.", required: true }] : []),
+    ...(runtime.usage ? [PROVIDER_USAGE_SETUP] : []),
     ...(runtime.subscribe?.topics.includes("turn")
       ? [{ id: "runtime-turn-events", label: "Turn activity", description: "Observes when turns start and end in eligible local tasks.", required: true }] : []),
     ...(runtime.subscribe?.topics.includes("session")
@@ -1175,6 +1177,12 @@ const CARD_PREVIEW_SETUP = {
   kind: "confirmation", required: false
 } as const;
 
+const PROVIDER_USAGE_SETUP = {
+  id: "runtime-provider-usage", label: "Provider usage and quota · 供应商用量和额度",
+  description: "Reads plans, usage history, group load and task quotas here and on authorized computers. Member identities, credentials and task messages stay private. · 读取本机和已授权设备的套餐、用量历史、供应组负载及任务额度，不包含成员身份、凭据和任务正文。",
+  kind: "confirmation", required: false
+} as const;
+
 const LIVE_SCREEN_SETUP = {
   id: EXTENSION_LIVE_SCREEN_PERMISSION, label: "Plugin live screens · 插件实时屏幕",
   description: "Lets paired devices view and control virtual screens the plugin associates with its tasks. · 允许配对设备查看并操作此插件与任务关联的虚拟屏幕。",
@@ -1186,6 +1194,7 @@ function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor |
   const pick: readonly SetupRequirement[] = runtime?.pick ? [{ id: "directory-confirmation", label: "Allow directory selection", description: "The plugin can request a native chooser and receive a bounded read deposit only for a directory you explicitly select.", kind: "confirmation", required: true }] : [];
   const capabilities = [
     ...(runtime?.card?.mobilePreview ? [CARD_PREVIEW_SETUP] : []),
+    ...(runtime?.usage ? [PROVIDER_USAGE_SETUP] : []),
     ...(runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : []),
     ...(runtime?.liveScreens ? [LIVE_SCREEN_SETUP] : [])
   ];

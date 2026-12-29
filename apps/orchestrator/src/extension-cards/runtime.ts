@@ -38,6 +38,7 @@ import type { ExtensionTargets } from "../extension-targets.js";
 import type { ExtensionText } from "../extension-text.js";
 import type { ExtensionProjectPolicies } from "../extension-project-policy.js";
 import type { ExtensionDeviceSync } from "../extension-device-sync.js";
+import type { ExtensionProviderUsage } from "../extension-provider-usage.js";
 import type { ExtensionFormHost } from "../extension-form-host.js";
 import { decodeExtensionFormValues, EXTENSION_LIVE_SCREEN_PERMISSION, EXTENSION_HOST_UI_PERMISSION, parseExtensionForm, parsePluginSettingRequest } from "@joko/contracts";
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
@@ -56,6 +57,7 @@ interface Authority extends ExtensionCardAuthority {
   readonly approvedAt: number;
   readonly nodeApproved: boolean;
   readonly liveScreensApproved: boolean;
+  readonly usageApproved: boolean;
   readonly revision: bigint;
 }
 interface SubscriptionQueue {
@@ -142,6 +144,7 @@ interface Options {
   readonly tasks?: Pick<ExtensionTasks, "installation" | "request" | "drain">;
   readonly targets?: Pick<ExtensionTargets, "request" | "drain">;
   readonly deviceSync?: Pick<ExtensionDeviceSync, "request" | "setActive" | "invalidatePlugin">;
+  readonly providerUsage?: Pick<ExtensionProviderUsage, "request">;
   readonly forms?: ExtensionFormHost;
   readonly declaredSettings?: import("../extension-host-settings.js").ExtensionHostSettings;
   readonly nodeWorkers?: ExtensionNodeWorkers;
@@ -399,6 +402,8 @@ export class ExtensionCardRuntime {
       mobilePreviewApproved: runtime.card?.mobilePreview === true
         && extension.permissions.some(item => item.id === "runtime-card-preview" && item.granted),
       revision: extension.revision, liveScreensApproved,
+      usageApproved: !!this.options.providerUsage && runtime.usage === true &&
+        extension.permissions.some(item => item.id === "runtime-provider-usage" && item.granted),
       ...(taskViewInstallation === undefined ? {} : { taskViewInstallation }) };
   }
   #assert(instance: Instance): Authority {
@@ -501,7 +506,7 @@ export class ExtensionCardRuntime {
         try {
           if (provider.tools.length) instance.unregister = this.options.registerProvider(provider);
           if (subscriptions.items.length) void this.#drainSubscriptions(instance);
-          if (authority.runtime.tasks || authority.runtime.text || authority.runtime.deviceSync || authority.runtime.form || authority.runtime.subscribe?.hooks.length
+          if (authority.runtime.tasks || authority.runtime.text || authority.runtime.deviceSync || authority.usageApproved || authority.runtime.form || authority.runtime.subscribe?.hooks.length
             || provider.tools.length === 0 && authority.taskViewInstallation !== undefined) await this.#ensure(instance);
         }
         catch { this.#retire(instance); this.#instances.delete(id); }
@@ -630,6 +635,7 @@ export class ExtensionCardRuntime {
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
       hostUi: extension.hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
       liveStatus: extension.hostUi?.contributions.some(item => item.liveStatus) === true,
+      usage: instance.authority.usageApproved,
       messageDisplays: extension.hostUi?.contributions.filter(item => item.messageAccess && item.messageAccess !== "read").map(item => item.id),
       settings: !!this.options.declaredSettings && !!extension.hostUi?.settings?.length
         && extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted),
@@ -733,6 +739,24 @@ export class ExtensionCardRuntime {
         const model = this.options.imageModels?.()[0];
         if (!model) return { ok: false, errorCode: "NOT_AVAILABLE" };
         return { ok: true, capability: "image.generate", modelId: model.id, providerId: model.providerId };
+      }
+      case "provider-usage": {
+        if (!this.options.providerUsage || !instance.authority.usageApproved) return { ok: false, errorCode: "PERMISSION_DENIED" };
+        try {
+          // A call on a resident page cannot shed its task restrictions by omitting the call ID.
+          const callId = request.callId ?? instance.calls.values().next().value;
+          if (instance.calls.size > 1 || instance.calls.size && !instance.calls.has(String(callId))) throw new Error("Ambiguous plugin origin.");
+          const origin = this.#requestOwner(instance, callId);
+          const assertCurrent = () => {
+            origin.signal.throwIfAborted(); origin.assertCurrent();
+            if (!this.#assert(instance).usageApproved || instance.calls.size > 1 || instance.calls.size && !instance.calls.has(String(callId)))
+              throw new Error("Plugin usage permission changed.");
+          };
+          assertCurrent();
+          const reply = await this.options.providerUsage.request({ ...origin, assertCurrent,
+            backendId: instance.authority.surface.backendId }, request);
+          assertCurrent(); return reply;
+        } catch { return { ok: false, errorCode: "PERMISSION_DENIED" }; }
       }
       case "device-sync-request": {
         if (!instance.authority.runtime.deviceSync || !this.options.deviceSync) return { ok: false, errorCode: "SYNC_NOT_ALLOWED" };

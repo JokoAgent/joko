@@ -105,6 +105,11 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       cancel: payload => workerRequest("download-cancel", payload) }) } : {}),
     ...(capabilities.agent ? { agent: Object.freeze({ run: payload => request({ ...payload, type: "agent-run" }) }) } : {}),
     ...(capabilities.text ? { text: Object.freeze({ oneshot: payload => request({ ...payload, type: "text-oneshot" }) }) } : {}),
+    ...(capabilities.usage ? { usage: Object.freeze(Object.fromEntries(["getSubscriptionUsage", "getProviderUsageHistory", "getProviderGroup", "getSessionQuota"].map(kind => [kind, async (args = {}, callId) => {
+      const response = await request({ type: "provider-usage", kind, args, callId });
+      if (!response.ok) throw Object.assign(new Error("Provider usage unavailable."), { code: response.errorCode });
+      return response.result;
+    }]))) } : {}),
     ...(capabilities.deviceSync ? { deviceSync: Object.freeze({
       status: () => request({ type: "device-sync-request", op: "status" }),
       request: (peer, data) => request({ type: "device-sync-request", op: "request", peer, data }),

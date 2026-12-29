@@ -453,13 +453,13 @@ function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {
   const raw = requirePlainObject(value, "Extension runtime");
-  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "browserExtension", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps", "liveScreens"], ["html", "tools"], "Extension runtime");
+  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "browserExtension", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "usage", "pick", "image", "subscribe", "form", "mcpApps", "liveScreens"], ["html", "tools"], "Extension runtime");
   if (raw.form !== undefined && raw.form !== true) throw new Error("Extension form permission is invalid.");
   if (raw.liveScreens !== undefined && raw.liveScreens !== true) throw new Error("Extension live-screen permission is invalid.");
   const html = requirePortablePath(raw.html, "Extension runtime HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension runtime HTML must be in a self-contained directory.");
   const subscribe = raw.subscribe === undefined ? undefined : parseMessageSubscription(raw.subscribe);
-  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.pick === undefined && raw.image === undefined && subscribe === undefined && !raw.form && !raw.liveScreens) throw new Error("Extension runtime must declare a tool or a supported capability.");
+  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.usage !== true && raw.pick === undefined && raw.image === undefined && subscribe === undefined && !raw.form && !raw.liveScreens) throw new Error("Extension runtime must declare a tool or a supported capability.");
   const tools = raw.tools.map(item => {
     const tool = requirePlainObject(item, "Extension tool");
     requireExactKeys(tool, ["name", "description", "inputSchema", "readOnly"], ["name", "description", "inputSchema"], "Extension tool");
@@ -482,6 +482,7 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   if (raw.mail !== undefined && raw.mail !== true) throw new Error("Extension mail capability must be true when present.");
   if (raw.agent !== undefined && raw.agent !== true) throw new Error("Extension task continuation capability must be true when present.");
   if (raw.deviceSync !== undefined && raw.deviceSync !== true) throw new Error("Extension device sync capability must be true when present.");
+  if (raw.usage !== undefined && raw.usage !== true) throw new Error("Extension usage capability must be true when present.");
   if (raw.pick !== undefined && raw.pick !== true) throw new Error("Extension directory selection capability must be true when present.");
   if (raw.image !== undefined && (!Array.isArray(raw.image) || raw.image.length !== 1 || raw.image[0] !== "generate")) {
     throw new Error("Extension image model access requires the generate declaration.");
@@ -512,6 +513,7 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   const mcpApps = raw.mcpApps === undefined ? undefined : parseExtensionApps(raw.mcpApps, tools, network?.hosts ?? []);
   return { html, tools, ...(mcpApps === undefined ? {} : { mcpApps }), ...(card === undefined ? {} : { card }), ...(raw.mail === true ? { mail: true } : {}), ...(mailReader ? { mailReader } : {}), ...(raw.agent === true ? { agent: true } : {}), ...(network ? { network } : {}),
     ...(node === undefined ? {} : { node }), ...(browserExtension ? { browserExtension } : {}), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
+    ...(raw.usage === true ? { usage: true } : {}),
     ...(raw.pick === true ? { pick: true } : {}),
     ...(raw.form === true ? { form: true } : {}),
     ...(raw.liveScreens === true ? { liveScreens: true as const } : {}),
@@ -1119,6 +1121,7 @@ export interface ExtensionRuntimeDescriptor {
   readonly mailReader?: MailReaderDeclaration;
   readonly agent?: true;
   readonly deviceSync?: true;
+  readonly usage?: true;
   readonly subscribe?: ExtensionMessageSubscription;
   readonly pick?: true;
   readonly image?: readonly ["generate"];

@@ -195,6 +195,12 @@ describe("Extension surface manifest", () => {
     expect(parseExtensionSurfaceManifest(manifest(runtime), entries, files)[0]?.runtime).toEqual(runtime);
     for (const deviceSync of [false, {}, "true"]) expect(() => parseExtensionSurfaceManifest(manifest({ ...runtime, deviceSync }), entries, files)).toThrow();
   });
+  it("declares Provider usage independently from task and device management", () => {
+    const manifest = (runtime: unknown) => ({ joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0], runtime }] } } });
+    const runtime = { html: "ui/review/index.html", tools: [], usage: true };
+    expect(parseExtensionSurfaceManifest(manifest(runtime), entries, files)[0]?.runtime).toEqual(runtime);
+    for (const usage of [false, {}, "true", { settings: true }]) expect(() => parseExtensionSurfaceManifest(manifest({ ...runtime, usage }), entries, files)).toThrow();
+  });
   it("requires an explicit targets declaration together with managed tasks", () => {
     const manifest = (runtime: unknown) => ({ joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0], runtime }] } } });
     const runtime = { html: "ui/review/index.html", tools: [], tasks: {}, targets: true };
