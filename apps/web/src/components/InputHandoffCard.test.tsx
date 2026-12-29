@@ -32,6 +32,30 @@ it("opens only an available private input window held here and drops the action 
     snapshot={snapshot({ revision: 2, liveView: true, holder: { deviceId: "other" } })} viewer={viewer} />));
   expect(mounted.container.textContent).not.toContain("查看这个窗口");
 });
+it("claims one private form on first edit and cannot repeat an accepted step", async () => {
+  const f = api(), viewer = { deviceId: "owner" };
+  const page = (step: InputHandoffSnapshot) => <InputHandoffCard t={t} api={f.value} snapshot={step} viewer={viewer} />;
+  const mounted = await mount(page(snapshot()));
+  await act(async () => button("在此设备填写").click());
+  const password = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+  expect(f.value.decideInputHandoff).not.toHaveBeenCalled();
+  await enter(password, "first"); await enter(password, "second");
+  expect(f.value.decideInputHandoff).toHaveBeenCalledExactlyOnceWith("request-1",
+    { kind: "input_handoff", action: "claim", expectedRevision: 1 }, expect.any(AbortSignal));
+  const held = snapshot({ revision: 2, holder: { deviceId: "owner" } });
+  await act(async () => mounted.root.render(page(held)));
+  expect(password.value).toBe("second");
+  await act(async () => password.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(f.sent).toEqual([{ expectedRevision: 2, values: { password: "second" }, action: { kind: "submit" } }]);
+  await act(async () => mounted.root.render(page({ ...held, revision: 3 })));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(mounted.container.textContent).not.toContain("在此设备填写");
+  await act(async () => mounted.root.render(page({ ...held, revision: 4, failure: "origin_changed",
+    source: { app: "Browser", origin: "https://other.example.test" } })));
+  expect(document.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+  expect(f.sent).toHaveLength(1);
+});
+
 it("uses normal password autofill fields, keeps autocomplete when revealed and clears values after private submission", async () => {
   const f = api(); await mount(<InputHandoffCard t={t} api={f.value} snapshot={snapshot()} viewer={{ deviceId: "owner" }} />);
   expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled(); await act(async () => button("在此设备填写").click());
@@ -56,8 +80,11 @@ it("resets the draft on a changed step and restores keyboard focus when the moda
 it("destroys open drafts when the original owner connection changes", async () => {
   const f = api(), props = { api: f.value, sessionId: "session", viewer: { deviceId: "owner" } };
   const mounted = await mount(<InputHandoffPanel t={t} {...props} ownerKey="connection-a" />);
-  await act(async () => button("在此设备填写").click()); await enter(document.querySelector<HTMLInputElement>('input[type="password"]')!, "old-owner-value");
+  await act(async () => button("在此设备填写").click());
+  const old = document.querySelector<HTMLInputElement>('input[type="password"]')!;
+  await enter(old, "old-owner-value");
   await act(async () => mounted.root.render(<InputHandoffPanel t={t} {...props} ownerKey="connection-b" />));
+  expect(old.value).toBe(""); expect(old.defaultValue).toBe("");
   expect(document.querySelector('[role="dialog"]')).toBeNull(); await act(async () => button("在此设备填写").click()); expect(document.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe("");
 });
 it("loads a QR picture only on explicit owner open and leaves its real app URL usable", async () => {

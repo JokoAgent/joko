@@ -39,28 +39,43 @@ function PanelScope(props: Props) {
     const app = AppState.addEventListener("change", state => { if (state !== "active") { active = false; controller.abort(); setSnapshots([]); } });
     return () => { active = false; controller.abort(); clearInterval(timer); app.remove(); };
   }, [props.api.ownerKey]);
-  return <View style={styles.stack}>{snapshots.map(snapshot => <MobileInputHandoffCard key={inputHandoffStepKey(snapshot)}
+  return <View style={styles.stack}>{snapshots.map(snapshot => <MobileInputHandoffCard key={snapshot.requestId}
     {...props} snapshot={snapshot} />)}{failed && <Text accessibilityLiveRegion="polite"
       style={{ color: props.colors.muted, backgroundColor: props.colors.canvas ? props.colors.surface : undefined }}>{mobileInputHandoffText(props.locale, "unavailable")}</Text>}</View>;
 }
 
 export function MobileInputHandoffCard(props: Props & { readonly snapshot: InputHandoffSnapshot }) {
-  const { snapshot, api, colors, locale } = props, t = (key: Parameters<typeof mobileInputHandoffText>[1]) => mobileInputHandoffText(locale, key);
-  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({});
+  const { snapshot, api } = props;
+  const [wanted, setWanted] = useState(false);
+  const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId });
+  useEffect(() => { if (held || snapshot.terminal) setWanted(false); }, [held, snapshot.terminal]);
+  const key = JSON.stringify([inputHandoffStepKey(snapshot), snapshot.source, snapshot.failure, snapshot.command, held]);
+  return <MobileInputHandoffStep key={key} {...props} wanted={wanted} setWanted={setWanted} />;
+}
+
+function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoffSnapshot; readonly wanted: boolean; readonly setWanted: (value: boolean) => void }) {
+  const { snapshot, api, colors, locale, wanted, setWanted } = props;
+  const t = (key: Parameters<typeof mobileInputHandoffText>[1]) => mobileInputHandoffText(locale, key);
+  const [accepted, setAccepted] = useState<number>(), started = useRef(false);
+  const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
+  const [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({});
   const [picture, setPicture] = useState<InputHandoffPrivatePicture>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
   const live = useRef({ active: true, pending: false, serial: 0, abort: new AbortController(), api, snapshot }); live.current.api = api; live.current.snapshot = snapshot;
   const pictureBounds = useRef({ width: 0, height: 0 });
   const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId }), actionable = !snapshot.terminal && snapshot.phase === "ready";
+  const open = wanted && actionable && !held && !waiting && snapshot.qr !== "scanned";
   const current = () => live.current.active && !live.current.abort.signal.aborted && AppState.currentState === "active" && live.current.api.isCurrent();
   const clear = () => { setDraft({}); setPicture(undefined); setNotice(""); };
-  const close = () => { live.current.serial++; live.current.abort.abort(); live.current.abort = new AbortController(); live.current.pending = false; setBusy(false); setOpen(false); clear(); };
+  const close = () => { live.current.serial++; live.current.abort.abort(); live.current.abort = new AbortController(); live.current.pending = false; setBusy(false); setWanted(false); clear(); };
   useEffect(() => {
     const owner = live.current; owner.active = true; if (owner.abort.signal.aborted) owner.abort = new AbortController();
     const timer = setInterval(() => setNow(Date.now()), 500);
     const app = AppState.addEventListener("change", state => { if (state !== "active") close(); });
     return () => { owner.active = false; owner.serial++; owner.abort.abort(); app.remove(); clearInterval(timer); };
   }, []);
-  useEffect(() => { if (!actionable || held) close(); }, [actionable, held]);
+  useEffect(() => {
+    if (!actionable || held) { started.current = false; clear(); }
+  }, [actionable, held]);
   useEffect(() => {
     if (!open || !snapshot.picture || held || !actionable || !current()) return;
     const owner = live.current; let active = true;
@@ -76,8 +91,23 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
     catch { if (current() && owner.serial === serial) setError(t("unknown")); }
     finally { if (owner.serial === serial) { owner.pending = false; if (owner.active) { setBusy(false); if (erase) setDraft({}); } } }
   };
-  const decide = (action: InputHandoffDecision["action"]) => { void run((latest, signal) => api.decide(latest, action, signal)); };
-  const viewWindow = snapshot.liveView && !snapshot.terminal && !held && props.onOpenWindow
+  const decide = (action: InputHandoffDecision["action"]) => { void run(async (latest, signal) => {
+    const ok = await api.decide(latest, action, signal);
+    if (ok && action === "claim" && !signal.aborted && current()) setWanted(true);
+    return ok;
+  }); };
+  const change = (id: string, value: string) => {
+    if (!current() || !open || busy) return;
+    if (!started.current && !snapshot.holder) {
+      started.current = true;
+      const signal = live.current.abort.signal;
+      void api.decide(snapshot, "claim", signal).then(ok => {
+        if (!ok && current() && !signal.aborted) setError(t("changed"));
+      }, () => { if (current() && !signal.aborted) setError(t("unknown")); });
+    }
+    setDraft(previous => ({ ...previous, [id]: value }));
+  };
+  const viewWindow = snapshot.liveView && !snapshot.terminal && !held && !waiting && props.onOpenWindow
     ? () => { void run(async (latest, signal) => {
       const target = await api.openLiveView(latest, signal);
       if (current() && !signal.aborted && target.isCurrent()) {
@@ -86,11 +116,15 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
       }
     }); } : undefined;
   const submit = (action: InputHandoffAction) => {
-    if (!actionable || held || !current() || snapshot.remoteInput !== true) return;
+    if (!open || !current() || snapshot.remoteInput !== true) return;
     const values: InputHandoffValues = {};
     if (action.kind !== "tap") for (const control of snapshot.controls) if (control.kind === "text" && Object.hasOwn(draft, control.id)
       && !(control.filled && draft[control.id] === "")) values[control.id] = draft[control.id]!;
-    void run(async (latest, signal) => { try { return await api.submit(latest, { expectedRevision: latest.revision, values, action }, signal); }
+    void run(async (latest, signal) => { try {
+        const ok = await api.submit(latest, { expectedRevision: latest.revision, values, action }, signal);
+        if (ok && current() && !signal.aborted) { setAccepted(latest.revision); setPicture(undefined); }
+        return ok;
+      }
       finally { for (const id of Object.keys(values)) delete values[id]; } });
   };
   const copy = (effect: () => Promise<unknown>) => { if (!current() || busy) return; void effect().then(value => { if (current()) setNotice(t(value === false ? "copyFailed" : "copied")); }, () => { if (current()) setNotice(t("copyFailed")); }); };
@@ -99,7 +133,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
   const button = (label: string, onPress: () => void, disabled = busy) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ disabled }} disabled={disabled} onPress={() => { if (current()) onPress(); }}
     style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
-  const phase = snapshot.phase === "finishing" ? t("finishing").replace("{seconds}", String(Math.max(0, Math.ceil(((snapshot.finishingUntil ?? now) - now) / 1000)))) : t(snapshot.phase);
+  const phase = waiting && actionable ? t("working") : snapshot.phase === "finishing" ? t("finishing").replace("{seconds}", String(Math.max(0, Math.ceil(((snapshot.finishingUntil ?? now) - now) / 1000)))) : t(snapshot.phase);
   return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]} accessibilityLabel={t("title")}>
     <View style={styles.heading}><Text style={[styles.title, { color: colors.ink }]}>{t("title")}</Text><Text style={{ color: colors.muted }}>{phase}</Text></View>
     <Text style={{ color: colors.ink }}>{snapshot.accountVerification ? t("verifyAccount") : snapshot.purpose}</Text>
@@ -114,12 +148,12 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
     {held && <Text style={{ color: colors.muted }}>{t("held")}</Text>}
     {snapshot.qr === "scanned" && <Text style={{ color: colors.muted }}>{t("scanned")}</Text>}
     <View style={styles.actions}>
-      {actionable && !held && hasContent && button(t(snapshot.qr === "scan" ? "qrOpen" : "open"), () => setOpen(true))}
+      {actionable && !held && !waiting && hasContent && button(t(snapshot.qr === "scan" ? "qrOpen" : "open"), () => setWanted(true))}
       {viewWindow && button(t("viewWindow"), viewWindow)}
       {actionable && held && button(t("claim"), () => decide("claim"))}
       {snapshot.phase === "finishing" && button(t("stay"), () => decide("stay"))}
-      {!snapshot.terminal && button(t("refresh"), () => decide("refresh"))}
-      {!snapshot.terminal && button(t(snapshot.accountVerification ? "checkAccount" : "done"), () => decide("done"))}
+      {!snapshot.terminal && !waiting && !held && button(t("refresh"), () => decide("refresh"))}
+      {!snapshot.terminal && !waiting && !held && button(t(snapshot.accountVerification ? "checkAccount" : "done"), () => decide("done"))}
       {!snapshot.terminal && button(t("cancel"), () => decide("cancel"))}
     </View>
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
@@ -147,7 +181,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
               {button(t("copyCode"), () => copy(() => Clipboard.setStringAsync(code.code)))}</View>}
             {!qr && !code && <>
               <MobileInputHandoffFields snapshot={snapshot} draft={draft} disabled={busy || snapshot.remoteInput !== true} colors={colors} locale={locale}
-                onChange={(id, value) => { if (current() && !busy) setDraft(previous => ({ ...previous, [id]: value })); }} onSubmit={() => submit({ kind: "submit" })} />
+                onChange={change} onSubmit={() => submit({ kind: "submit" })} />
               <View style={styles.actions}>{snapshot.picture && button(t("fill"), () => submit({ kind: "fill" }), busy || !picture || snapshot.remoteInput !== true)}
                 {button(t(snapshot.picture ? "enter" : "submit"), () => submit({ kind: "submit" }), busy || Boolean(snapshot.picture && !picture) || snapshot.remoteInput !== true)}</View>
             </>}

@@ -101,6 +101,64 @@ describe("native mobile input handoff owner surface", () => {
     expect(account.decide).toHaveBeenCalledOnce();
     expect(account.submit).not.toHaveBeenCalled();
   });
+  it("claims a private form once without sending its values, waits after acceptance and reopens only a fresh step", async () => {
+    vi.useFakeTimers();
+    const owner = api(), list = vi.mocked(owner.list);
+    const refresh = async (value: InputHandoffSnapshot) => {
+      list.mockResolvedValue([value]);
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    };
+    try {
+      await render(owner); await click("Fill on this device");
+      expect(owner.decide).not.toHaveBeenCalled();
+      await type("Account", "first-private"); await type("Password", "second-private");
+      expect(owner.decide).toHaveBeenCalledExactlyOnceWith(step, "claim", expect.any(AbortSignal));
+      expect(JSON.stringify(vi.mocked(owner.decide).mock.calls)).not.toContain("private");
+      const held = { ...step, revision: 2, holder: { deviceId: owner.deviceId } };
+      await refresh(held);
+      expect(host.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe("second-private");
+      await click("Fill and continue");
+      expect(owner.submit).toHaveBeenCalledOnce();
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+      await refresh({ ...held, revision: 3 });
+      expect(host.textContent).not.toContain("Fill on this device");
+      await refresh({ ...held, revision: 4, phase: "working", controls: [] });
+      expect(host.querySelector("input")).toBeNull();
+      await refresh({ ...held, revision: 5, stepNumber: 2, controls: [step.controls[2]!] });
+      expect(host.querySelector<HTMLInputElement>('input[aria-label="Code"]')?.value).toBe("");
+      expect(owner.submit).toHaveBeenCalledOnce();
+      await refresh({ ...step, revision: 6, holder: { deviceId: "other" } });
+      expect(host.querySelector("input")).toBeNull();
+      await click("Take over on this device");
+      await refresh({ ...held, revision: 7 });
+      expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["before", "after"])("reopens a clean private form when an origin change arrives %s the receipt", async order => {
+    vi.useFakeTimers();
+    const owner = api();
+    let finish!: () => void;
+    vi.mocked(owner.submit).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(true); }));
+    const retry = async () => {
+      vi.mocked(owner.list).mockResolvedValue([{ ...step, revision: 3, failure: "origin_changed",
+        source: { app: "Browser", origin: "https://new.example.test" } }]);
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    };
+    try {
+      await render(owner); await click("Fill on this device"); await type("Password", "old-private");
+      await click("Fill and continue");
+      if (order === "before") await retry();
+      await act(async () => finish());
+      if (order === "after") await retry();
+      expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+      expect(host.textContent).toContain("The page changed.");
+      await type("Password", "new-private"); await click("Fill and continue");
+      expect(owner.submit).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(owner.submit).mock.calls[1]?.[1].expectedRevision).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("uses system password and SMS AutoFill fields and clears an uncertain submission without replay", async () => {
     const source = api(), submitted: InputHandoffSubmission[] = [];
     vi.mocked(source.submit).mockImplementation(async (_snapshot, value) => { submitted.push(structuredClone(value)); throw new Error("Synthetic uncertain result"); });
