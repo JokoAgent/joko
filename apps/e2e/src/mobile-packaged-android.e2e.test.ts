@@ -21,6 +21,7 @@ import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mo
 import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
@@ -67,6 +68,7 @@ const evidenceSteps = {
   "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
+  "reopen-revised-workspace-pdf": { action: "resource-navigation", assertions: ["same-path-distinct-bytes", "new-page-text", "old-page-absent", "original-task-no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
   "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "single-use-invitation-copy-and-revocation", "system-back-through-original-room-and-directory", "no-extra-run"] },
   "read-group-html": { action: "group-attachment", assertions: ["original-paired-group-and-blobs", "inert-inline-and-paged-tails",
@@ -107,7 +109,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
-  | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
+  | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
   | "group-html-inline" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
@@ -156,6 +158,7 @@ type AndroidEvidence = {
   };
   website?: { addressEntered: boolean; requestCount: number; requestsWithCredentials: number };
   groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean };
+  workspacePdf?: { name: string; originalSha256: string; revisedSha256: string };
   terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
   steps: EvidenceStep[];
 };
@@ -1471,14 +1474,14 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
   });
   await waitFor(nodes, items => items.some(item => shows(item, taskName))
     && items.some(node => node.enabled && node.clickable && shows(node, "Files")), "original task Files authority", 25_000);
-  await tap("Files");
-  const preview = (item: AndroidUiNode) => item.enabled && item.clickable
-    && item.contentDescription === `Preview file ${protectedPdfName}`
-    && item.bounds.x2 > item.bounds.x1 && item.bounds.y2 > item.bounds.y1;
-  try {
+  const openOriginalPath = async () => {
+    await tap("Files");
+    const preview = (item: AndroidUiNode) => item.enabled && item.clickable
+      && item.contentDescription === `Preview file ${protectedPdfName}`
+      && item.bounds.x2 > item.bounds.x1 && item.bounds.y2 > item.bounds.y1;
     // File metadata and thumbnails can move rows after the first hierarchy.
     // Send a single tap only when the original file has settled in the list.
-    const first = await scrollToNode(preview, "the original protected PDF", "later", undefined, true);
+    const first = await scrollToNode(preview, "the original PDF path", "later", undefined, true);
     let bounds = JSON.stringify(first.bounds);
     const ready = await waitFor(async () => {
       const row = (await nodes()).find(preview);
@@ -1490,7 +1493,10 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
     if (!ready) throw new Error("Missing original PDF row.");
     await interaction("tap", () => tapNode(ready));
     await waitNode(item => item.enabled && item.clickable && shows(item, `Share ${protectedPdfName}`),
-      "the protected PDF viewer for the exact Workspace file");
+      "the PDF viewer for the exact Workspace file");
+  };
+  try {
+    await openOriginalPath();
   } catch (error) {
     await screenshot("protected-pdf-entry-error").catch(() => undefined);
     throw error;
@@ -1530,6 +1536,25 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
   if (!shows(back, "Back to Tasks")) await tap("Back to Task");
   await waitFor(nodes, items => items.some(node => shows(node, taskName)) && items.some(node => shows(node, "Back to Tasks")),
     "the same task after closing the Android share sheet", 20_000);
+  expect(current.application.store.listRuns({ sessionId }).map(run => run.descriptor.id)).toEqual(originalRuns);
+  await completeStep();
+
+  await beginStep("reopen-revised-workspace-pdf");
+  const file = join(current.workspaceDirectory, protectedPdfName);
+  const originalSha256 = await digest(file);
+  expect(originalSha256).toBe(await digest(fileURLToPath(new URL(`../../mobile/fixtures/${protectedPdfName}`, import.meta.url))));
+  const revised = nativeWorkspacePdf("changed");
+  await writeFile(file, revised);
+  const revisedSha256 = await digest(file);
+  expect(revisedSha256).not.toBe(originalSha256);
+  expect(revisedSha256).toBe(createHash("sha256").update(revised).digest("hex"));
+  evidence!.workspacePdf = { name: protectedPdfName, originalSha256, revisedSha256 };
+  await openOriginalPath();
+  await assertAndroidWebViewText("Cobalt", "reopened-workspace-pdf", "Quartz River");
+  await tap("Back to Files");
+  await tap("Back to Task");
+  await waitFor(nodes, items => items.some(node => shows(node, taskName)) && items.some(node => shows(node, "Back to Tasks")),
+    "the original task after reading the revised PDF", 20_000);
   expect(current.application.store.listRuns({ sessionId }).map(run => run.descriptor.id)).toEqual(originalRuns);
   await completeStep();
 }
@@ -2329,20 +2354,26 @@ async function assertGroupHtmlTitle(title: string, name: EvidenceScreenshot): Pr
   }, passed => passed, "legible HTML heading " + title, 25_000);
 }
 
-async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot): Promise<void> {
+async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot, excludedText?: string): Promise<void> {
+  let visible: { found: boolean; excluded: boolean };
   try {
     const deadline = Date.now() + 10_000;
-    await waitFor(async () => (await nodes(deadline)).some(node => node.text === expectedText || node.contentDescription === expectedText),
-      (found) => found, "rendered " + expectedText, 10_000);
+    visible = await waitFor(async () => {
+      const items = await nodes(deadline);
+      return { found: items.some(node => shows(node, expectedText)),
+        excluded: excludedText !== undefined && items.some(node => shows(node, excludedText)) };
+    }, item => item.found, "rendered " + expectedText, 10_000);
   } catch (cause) {
     // This WebView can paint its document while UiAutomation only reports the native toolbar.
     const frame = await screenshot(name);
     const rendered = (await readAndroidScreenshotText(frame.file)).toLowerCase().replace(/\s+/gu, " ");
     if (!rendered.includes(expectedText.toLowerCase())) throw cause;
+    if (excludedText) expect(rendered).not.toContain(excludedText.toLowerCase());
     console.log(JSON.stringify({ phase: activeStep?.name, observation: "screenshot-ocr", screenshot: frame.file, sha256: frame.sha256 }));
     return;
   }
   await screenshot(name);
+  expect(visible.excluded).toBe(false);
 }
 
 async function assertRestoredMarkdown(): Promise<void> {

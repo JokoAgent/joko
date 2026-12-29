@@ -490,7 +490,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
-const protectedPdfRunPhases = ["before", "after"];
+const protectedPdfRunPhases = ["before", "after", "revise", "reopened"];
 const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share", "invitations", "withdrawn", "member-note"];
 
 function startWorkspacePdfFixture() {
@@ -567,7 +567,10 @@ function startWorkspacePdfFixture() {
         ...(message.phase === "prepare" ? { local: message.local, network: message.network, localId: message.localId, networkId: message.networkId }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
-      protectedPdfRunReceipts.set(message.phase, { verified: String(message.verified === true) });
+      const revised = message.phase === "revise";
+      const distinct = /^[0-9a-f]{64}$/u.test(message.digest) && message.digest !== inputs?.pdfSha256;
+      protectedPdfRunReceipts.set(message.phase, { verified: String(message.verified === true && (!revised || distinct)),
+        ...(revised && distinct ? { digest: message.digest } : {}) });
     } else if (message.kind === "computer-receipt" && computerRequests.has(message.phase)) {
       const { phase, verified, origin, publicKey, serverId, original, ledger, title, extension, code, digest } = message;
       if (phase === "pair" && typeof code === "string") pdfPairingFormActive = true;
@@ -744,7 +747,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   };
   stage = "UI-test reopened application identity verification";
   await assertIdentity("pre-ui-build");
-  const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"];
+  const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted",
+    "reopened-workspace-pdf"];
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result", "17-cross-project-original-task-opened"];
   const runtimeHandoffScreenshot = "original-runtime-handoff";
@@ -1022,12 +1026,15 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const terminalCalls = workspacePdf?.terminalObservations();
     const terminal = terminalCalls && { calls: terminalCalls.length,
       passed: terminalCalls.length <= 128 && terminalVerified(terminalCalls, steps) };
+    const protectedPdfRuns = workspacePdf?.protectedPdfRuns();
     const pdfTask = workspacePdf === undefined ? undefined : {
-      pdfSha256: workspacePdf.inputs?.pdfSha256, pairingRequests: workspacePdf.pairingRequests,
+      pdfSha256: workspacePdf.inputs?.pdfSha256, revisedPdfSha256: protectedPdfRuns.revise?.digest,
+      pairingRequests: workspacePdf.pairingRequests,
       pairedIosDevice: workspacePdf.paired,
       pairingWindowOpened: workspacePdf.pairingWindow?.open === true,
       identityTransport: workspacePdf.identityTransport(),
       passed: workspacePdf.pairingWindow?.open === true && workspacePdf.paired && workspacePdf.pairingRequests === 1
+        && protectedPdfRuns.revise?.verified === "true" && protectedPdfRuns.reopened?.verified === "true"
         && pdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported))
     };
     const modelPickerObservations = workspacePdf?.modelPickerObservations();
@@ -1050,7 +1057,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const computers = computerObservations && { ...computerObservations, widgetUsage,
       passed: widgetUsage?.verified === true && computerObservations.verified.length === computerPhases.length && /^[a-f0-9]{64}$/u.test(computerObservations.sha256 ?? "")
         && computerScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
-    const protectedPdfRuns = workspacePdf?.protectedPdfRuns();
     const protectedPdf = protectedPdfRuns === undefined ? undefined : { runs: protectedPdfRuns, share: protectedPdfShare,
       passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };

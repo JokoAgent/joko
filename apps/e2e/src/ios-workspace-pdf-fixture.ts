@@ -15,6 +15,7 @@ import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { assertMobileUsageComparison, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
 import { nativeWallpaperPrompt } from "./native-mobile-wallpaper-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -105,11 +106,12 @@ async function observePdfTask(): Promise<void> {
     const targetId = fixture.targetId(profile.id);
     const workspace = application.store.getTarget(targetId).descriptor.workspaceRoot;
     const docs = join(workspace, "docs");
-    const bytes = pdfPage();
+    const manual = join(docs, "manual.pdf");
+    const bytes = nativeWorkspacePdf("original");
     const protectedName = "protected-reading.pdf";
     const encryptedPdf = await readFile(new URL(`../../mobile/fixtures/${protectedName}`, import.meta.url));
     await mkdir(docs);
-    await writeFile(join(docs, "manual.pdf"), bytes);
+    await writeFile(manual, bytes);
     await writeFile(join(workspace, protectedName), encryptedPdf);
     const manager = await fixture.pair("PDF fixture manager", DeviceKind.WEB);
     checkOriginalUsage = () => assertMobileUsageComparison(manager);
@@ -192,11 +194,29 @@ async function observePdfTask(): Promise<void> {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "protected-pdf-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "before" && phase !== "after") return;
+      if (phase !== "before" && phase !== "after" && phase !== "revise" && phase !== "reopened") return;
       const ids = application.store.listRuns({ sessionId }).map(run => run.descriptor.id).sort();
       if (phase === "before") runsBeforeProtectedPdf ??= ids;
       const verified = !!runsBeforeProtectedPdf?.length && ids.length === runsBeforeProtectedPdf.length
         && ids.every((id, index) => id === runsBeforeProtectedPdf?.[index]);
+      if (verified && phase === "revise") {
+        const revise = async () => {
+          if (!(await readFile(manual)).equals(bytes)) throw new Error("Missing the original task-linked PDF.");
+          const revised = nativeWorkspacePdf("changed");
+          if (bytes.length !== revised.length || bytes.equals(revised)) throw new Error("Expected distinct equal-sized PDFs.");
+          await writeFile(manual, revised);
+          const saved = await readFile(manual);
+          if (!saved.equals(revised)) throw new Error("The new PDF revision did not reach the original workspace path.");
+          return createHash("sha256").update(saved).digest("hex");
+        };
+        void revise().then(digest => {
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified, digest });
+        }, error => {
+          console.error(error);
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified: false });
+        });
+        return;
+      }
       process.send?.({ kind: "protected-pdf-receipt", phase, verified });
     };
 
@@ -361,25 +381,6 @@ async function observePdfTask(): Promise<void> {
     fixture.dropPublicConnections();
     await Promise.all([fixture.close(), computer?.then(value => value.close())]);
   }
-}
-
-function pdfPage(): Buffer {
-  const text = "BT /F1 30 Tf 60 660 Td (Quartz) Tj 0 -52 Td (River) Tj ET\n";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
-    `<< /Length ${text.length} >>\nstream\n${text}endstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
-  ];
-  let body = "%PDF-1.7\n";
-  const offsets: number[] = [];
-  for (const [index, object] of objects.entries()) {
-    offsets.push(body.length);
-    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
-  }
-  const rows = offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
-  return Buffer.from(`${body}xref\n0 6\n0000000000 65535 f \n${rows}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`, "ascii");
 }
 
 await observePdfTask().catch((error: unknown) => {

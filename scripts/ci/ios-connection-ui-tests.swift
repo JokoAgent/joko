@@ -685,12 +685,16 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("11-pdf-task-opened")
         // This reply contains only the Workspace link. Fabric can expose its
         // label on the native paragraph covering the full line.
-        let link = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Reference PDF")).firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 25), "The original task must display its Workspace PDF link.")
-        XCTAssertTrue(link.isHittable)
-        reportCheckpoint("11-pdf-task-link-visible")
-        let leadingEdge = link.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-        leadingEdge.withOffset(CGVector(dx: min(24, link.frame.width / 2), dy: 0)).tap()
+        func openReferencePdf(firstOpen: Bool) {
+            let link = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Reference PDF")).firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 25), "The original task must display its Workspace PDF link.")
+            wait(link, "exists == true AND hittable == true")
+            XCTAssertTrue(link.isHittable)
+            if firstOpen { reportCheckpoint("11-pdf-task-link-visible") }
+            let leadingEdge = link.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            leadingEdge.withOffset(CGVector(dx: min(24, link.frame.width / 2), dy: 0)).tap()
+        }
+        openReferencePdf(firstOpen: true)
         reportCheckpoint("11-pdf-task-link-tapped")
         let word = app.webViews.staticTexts["Quartz"].firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 60), "The actual PDF page must expose the Quartz text span.")
@@ -789,6 +793,22 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("13-pdf-word-pasted")
         try checkPairedDraftRevisions(composer, title: title)
         try checkProtectedWorkspacePdf(returningTo: "Original workspace PDF task")
+        let change = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/revise", method: "POST"))
+        XCTAssertEqual(change["verified"], "true", "The paired node must replace the PDF at the original path.")
+        openReferencePdf(firstOpen: false)
+        let revised = app.webViews.staticTexts["Cobalt"].firstMatch
+        wait(revised, "exists == true AND hittable == true", timeout: 30)
+        // The composer may still contain the pasted word in another WebView.
+        let reader = app.webViews.containing(.staticText, identifier: "Cobalt").firstMatch
+        XCTAssertTrue(reader.staticTexts["Creek"].firstMatch.exists)
+        XCTAssertFalse(reader.staticTexts["Quartz"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["manual.pdf"].firstMatch.exists)
+        screenshot("reopened-workspace-pdf")
+        tapPresentedButton(app.buttons["Back to Files"].firstMatch)
+        tapPresentedButton(app.buttons["Back to Task"].firstMatch)
+        _ = activeTaskTimeline("Original workspace PDF task")
+        let reopened = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/reopened", method: "POST"))
+        XCTAssertEqual(reopened["verified"], "true", "Reading the changed PDF must leave the original Runs intact.")
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
