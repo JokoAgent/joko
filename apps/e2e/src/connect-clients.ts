@@ -27,6 +27,7 @@ import {
   PartnerNetworkService,
   PartnerRoutineService,
   PartnerImportService,
+  PhoneDiagnosticsService,
   PiService,
   PortableSessionService,
   ProviderGroupService,
@@ -68,6 +69,7 @@ export interface E2eClients {
   readonly partnerNetwork: Client<typeof PartnerNetworkService>;
   readonly partnerRoutine: Client<typeof PartnerRoutineService>;
   readonly partnerImport: Client<typeof PartnerImportService>;
+  readonly phoneDiagnostics: Client<typeof PhoneDiagnosticsService>;
   readonly backend: Client<typeof BackendService>;
   readonly target: Client<typeof TargetService>;
   readonly session: Client<typeof SessionService>;
@@ -139,6 +141,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     partnerNetwork: createClient(PartnerNetworkService, transport),
     partnerRoutine: createClient(PartnerRoutineService, transport),
     partnerImport: createClient(PartnerImportService, transport),
+    phoneDiagnostics: createClient(PhoneDiagnosticsService, transport),
     backend: createClient(BackendService, transport),
     target: createClient(TargetService, transport),
     session: createClient(SessionService, transport),

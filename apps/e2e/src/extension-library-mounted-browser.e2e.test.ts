@@ -12,7 +12,7 @@ import {
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
-  PermissionMode, readPluginSettingSnapshot, TaskModelGroupSchema, TaskModelGroupStrategy
+  PermissionMode, PhoneDiagnosticDecision, encodeMobileDiagnosticJournal, readPluginSettingSnapshot, TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 import { RunningPeerAgent, authorizePeer, createPeerTargetMutation, requiredRoute, stopPeerBroker, waitForPeer } from "./device-peer-system-fixture.js";
@@ -30,7 +30,7 @@ import {
 import { closeCompactNavigationDrawer, reconnectSavedMountedNode, waitFor } from "./fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
-import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { exercisePairedPluginTask } from "./extension-paired-task-fixture.js";
 import { verifyLocalAppService } from "./extension-native-app-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
@@ -550,6 +550,49 @@ describe("mounted Extension Library main-view bridge", () => {
     const computer = await provisionMobileComputer("android");
     try { await computer.verifyInitialScreen(); }
     finally { await computer.close(); }
+  }, 120_000);
+
+  screenIt("starts the installed phone screen after one original diagnostic attachment publishes the task shortcut", async () => {
+    const computer = await provisionMobileComputer("android");
+    const abort = new AbortController();
+    try {
+      const { clients, connectionId } = await computer.pairTestPhone();
+      const { sessions } = await clients.session.listSessions({});
+      expect(sessions).toHaveLength(1);
+      const sessionId = sessions[0]!.sessionId, sessionGeneration = sessions[0]!.version!.generation;
+      const watch = clients.taskActivity.watchTaskActivity({ viewedSessionIds: [sessionId] },
+        { signal: abort.signal })[Symbol.asyncIterator]();
+      expect((await watch.next()).done).toBe(false);
+      await computer.arm();
+      const sent = await submit(clients.operation, connectionId, sendInputMutation(sessionId, sessionGeneration, diagnosticsPrompt));
+      expect(sent.state).toBe(OperationState.SUCCEEDED);
+      await computer.verifyPrompt();
+      await computer.verifyRequest();
+      const { request } = await clients.phoneDiagnostics.getPhoneDiagnosticRequest({ sessionId, sessionGeneration });
+      expect(request).toMatchObject({ purpose: diagnosticsPurpose, sessionId, sessionGeneration, revision: 1n });
+      await computer.verifyRecording();
+      const now = Date.now();
+      const diagnosticsJson = encodeMobileDiagnosticJournal({ appVersion: "0.1.0", platform: "android" },
+        [{ at: now - 1, name: "js.stall", fields: { elapsedMs: 1_234 } }], now);
+      const receipt = await clients.phoneDiagnostics.resolvePhoneDiagnosticRequest({
+        sessionId, sessionGeneration, requestId: request!.requestId, expectedRevision: request!.revision,
+        decision: PhoneDiagnosticDecision.SHARE, diagnosticsJson
+      });
+      expect(receipt.queueItemId).toBeTruthy();
+      expect(await computer.verifyShare()).toBe(createHash("sha256").update(diagnosticsJson).digest("hex"));
+      const { screens } = await clients.extension.listExtensionLiveScreens({ sessionId });
+      expect(screens).toHaveLength(1);
+      const screen = screens[0]!;
+      const { lease } = await clients.extension.openExtensionLiveScreen({
+        sessionId, expectedSessionGeneration: sessionGeneration, extensionId: screen.extensionId,
+        expectedRevision: screen.extensionRevision, screenId: screen.screenId, control: false
+      });
+      expect(lease).toMatchObject({ sessionId, control: false });
+      try { await computer.verifyScreen("occupied"); }
+      finally { expect((await clients.extension.closeExtensionLiveScreen({ leaseId: lease!.leaseId })).closed).toBe(true); }
+      await computer.verifyScreen("released");
+      computer.verifyShortcut("ready");
+    } finally { abort.abort(); await computer.close(); }
   }, 120_000);
 
   mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {

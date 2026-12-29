@@ -73,6 +73,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
   let armed = false;
   let requested = false;
   let publishLantern = false;
+  let missingCardTool = false;
   const declarations = new Set<boolean>();
   const callId = "phone-" + randomUUID();
   let requestId: string | undefined;
@@ -86,7 +87,10 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       const name = tools?.find(tool => tool.function?.name?.endsWith("publish_card"))?.function?.name;
       declarations.add(!!name);
       if (publishLantern) {
-        if (!name) throw new Error("Missing the approved card tool on the diagnostic task.");
+        if (!name) {
+          missingCardTool = true;
+          throw new Error("Missing the approved card tool on the diagnostic task.");
+        }
         publishLantern = false;
         return { kind: "tool", name, arguments: {}, callId: "publish-lantern-card" };
       }
@@ -124,9 +128,18 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     const checkScreen = await authorizePhoneScreen(owner, installed.extensionId, task);
     const seed = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(task, original, "Start a usage sample")));
-    const completed = (runId: string) => waitFor(async () => (await owner.clients.run.getRun({ runId })).run?.state,
-      state => state === RunState.SUCCEEDED, "the second computer's completed Pi turn", 45_000);
-    await completed(seed);
+    const completed = (runId: string, phase: string) => waitFor(async () => {
+      const { run } = await owner.clients.run.getRun({ runId });
+      if (run && [RunState.FAILED, RunState.CANCELLED, RunState.ABORTED].includes(run.state)) {
+        // Never include provider messages, prompts or journal data in a CI failure.
+        throw new Error("The second computer's Pi turn ended unsuccessfully. " + JSON.stringify({
+          phase, state: RunState[run.state], attempts: run.attempts.length,
+          cardPending: publishLantern, missingCardTool, diagnosticsRequested: requested, requestConfirmed: !!requestId
+        }));
+      }
+      return run?.state;
+    }, state => state === RunState.SUCCEEDED, "the second computer's completed Pi turn: " + phase, 45_000);
+    await completed(seed, "usage sample");
     // Pin the tool grant acquired on this same task's first post-approval turn.
     const generation = binding();
     if (generation <= original) throw new Error("Pi did not renew the original task's tool grant after approval.");
@@ -156,6 +169,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     let originalShortcut: { cardId: string; revision: string; connectionId: string } | undefined;
     return {
       inputs,
+      pairTestPhone: () => fixture.pair("Diagnostic client", DeviceKind.MOBILE, platform),
       async pairingCode() {
         await waitFor(async () => codes.length, count => count === 1, "one pairing request on the second computer", 25_000);
         return codes[0]!;
@@ -181,7 +195,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         await waitFor(async () => requested, Boolean, "the original Pi diagnostic tool call", 25_000);
         const input = rows().find(row => row.body.text === diagnosticsPrompt);
         if (!input || store.getOperation(input.operationId).connectionId !== phone().id) throw new Error("The requesting phone changed.");
-        await completed(input.runId);
+        await completed(input.runId, "request");
         if (!requestId) throw new Error("The diagnostic tool did not confirm the phone request: " + rejection);
         if (!connections.taskActivity.hasConnectionTaskView(task, phone())) throw new Error("The phone left the task before consent.");
       },
@@ -190,7 +204,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (!requested || !input || store.getOperation(input.operationId).connectionId !== phone().id) {
           throw new Error("The diagnostic tool request did not originate from this phone.");
         }
-        await completed(input.runId);
+        await completed(input.runId, "recording");
         if (rows().length !== 2 || rows().some(row => row.body.files?.length) || store.listRuns({ sessionId: task }).length !== 2) {
           throw new Error("Enabling recording must not attach or dispatch anything.");
         }
@@ -204,7 +218,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         const row = shared[0];
         if (shared.length !== 1 || !row || !requestId || row.operationId !== "phone-diagnostic:" + requestId + ":1" || row.body.files?.length !== 1
           || store.getOperation(row.operationId).connectionId !== phone().id) throw new Error("Unexpected diagnostic attachment owner.");
-        await completed(row.runId);
+        await completed(row.runId, "diagnostic attachment");
         const blob = row.body.files[0]!.blob;
         const { data } = await artifacts.readBlob(blob);
         const digest = createHash("sha256").update(verifyMobileDiagnosticJournal(data, platform)).digest("hex");
@@ -228,7 +242,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         publishLantern = true;
         const published = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
           sendInputMutation(task, generation, "Publish the installed lantern")));
-        await completed(published);
+        await completed(published, "installed lantern");
         const shortcuts = fixture.application.extensionCards?.listTaskShortcuts(task, owner.connectionId) ?? [];
         if (publishLantern || shortcuts.length !== 1 || shortcuts[0]?.actionId !== "lantern"
           || shortcuts[0]?.label !== "Open lantern · Play" || shortcuts[0]?.pending || shortcuts[0]?.icon !== "gamepad"
@@ -250,7 +264,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           declarations.clear();
           const turn = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
             sendInputMutation(task, current, "Check the project plugin")));
-          await completed(turn);
+          await completed(turn, enabled ? "project enable" : "project disable");
           if (binding() <= current || declarations.size !== 1 || !declarations.has(enabled)) {
             throw new Error("The original task did not adopt its project plugin decision. " + JSON.stringify({
               enabled, renewed: binding() > current, declarations: [...declarations],
