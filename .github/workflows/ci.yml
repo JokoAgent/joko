@@ -316,8 +316,8 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses a process-private working context|hot-applies a new threshold|evaluates a lowered threshold immediately|retires a runtime when model-switch acknowledgement is lost'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context only at a safe turn'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context to same UUID Query replacements'
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/managed-provider.real.test.ts -t 'uses fixed-SDK per-model effort and context leases'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/model-compaction-native.e2e.test.ts
+          JOKO_CLAUDE_LOCAL_GATEWAY_PROBE=1 pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/managed-provider.real.test.ts
       - name: Verify foreground plugin forms and original Desktop document ownership
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
