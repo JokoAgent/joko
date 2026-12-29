@@ -123,6 +123,8 @@ const KEYWORDS: Readonly<Record<string, string>> = {
   update_session_queued_message: "修改队列 修改排队消息",
   cancel_session_queued_message: "取消队列 取消排队消息",
   move_session_queued_message: "移动队列 移动排队消息 调整待发顺序 置顶队列",
+  hold_session_queued_message: "暂停单条消息 暂停排队消息 暂缓待发消息",
+  release_session_queue_hold: "恢复排队消息 恢复待发消息 解除单条暂停",
   control_session: "暂停任务 继续任务 恢复执行 暂停队列 恢复队列 重试任务 压缩上下文",
   steer_session: "插话 插嘴 引导",
   stop_session_turn: "停止 中止 打断",

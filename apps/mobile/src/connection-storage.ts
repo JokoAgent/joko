@@ -33,7 +33,7 @@ export interface PendingOperation {
   readonly taskJoinId?: string;
   readonly nativeAttach?: import("./mobile-native-attach").NativeAttachReceipt;
   readonly kind: "native-attach" | "create" | "send" | "logout" | "revoke" | "device-rename" | "rename" | "pin" | "archive" | "delete" | "snooze" | "mark-unread" | "inbox-complete" | "inbox-reopen"
-    | "message-delete" | "queue-cancel" | "queue-edit-lock" | "queue-edit"
+    | "message-delete" | "queue-cancel" | "queue-hold" | "queue-edit-lock" | "queue-edit"
     | "queue-interaction-lock" | "queue-reorder" | "queue-resume" | "queue-retry" | "interaction-resolve" | "interaction-dismiss"
     | "session-model" | "session-permission" | "session-plan" | "session-compact" | "session-branch" | "session-stop"
     | "session-shell" | "session-reset" | "session-review" | "session-clone" | "session-fork" | "session-side-chat" | "session-rewind" | "workspace-rewind"
@@ -62,6 +62,8 @@ export interface PendingOperation {
   readonly workspaceId?: string;
   readonly changeSetId?: string;
   readonly queueItemId?: string;
+  readonly holdRevision?: string;
+  readonly held?: boolean;
   readonly interactionId?: string;
   readonly interactionGeneration?: string;
   readonly interactionRevision?: string;
@@ -756,7 +758,7 @@ function isPending(value: unknown): value is PendingOperation {
   const record = value as Record<string, unknown>;
   if (typeof record.operationId !== "string" || typeof record.connectionId !== "string"
     || !["native-attach", "create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "mark-unread", "inbox-complete", "inbox-reopen", "message-delete",
-      "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
+      "queue-cancel", "queue-hold", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
       "task-tag", "memory-settings", "project-profile", "project-creation", "objective-set", "objective-pause", "objective-resume", "objective-clear",
       "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired",
@@ -784,6 +786,11 @@ function isPending(value: unknown): value is PendingOperation {
   if (record.workspaceId !== undefined && !validReceiptIdentity(record.workspaceId)) return false;
   if (record.changeSetId !== undefined && !validReceiptIdentity(record.changeSetId)) return false;
   if (record.queueItemId !== undefined && typeof record.queueItemId !== "string") return false;
+  if (record.kind === "queue-hold") {
+    if (!validReceiptIdentity(record.sessionId) || !validReceiptIdentity(record.queueItemId) || record.taskJoinId !== undefined
+      || record.sourceGeneration === undefined || typeof record.held !== "boolean" || typeof record.holdRevision !== "string"
+      || !/^[1-9][0-9]{0,19}$/u.test(record.holdRevision) || BigInt(record.holdRevision) > 18_446_744_073_709_551_615n) return false;
+  } else if (record.holdRevision !== undefined || record.held !== undefined) return false;
   if (record.interactionId !== undefined && typeof record.interactionId !== "string") return false;
   if (record.interactionGeneration !== undefined && (typeof record.interactionGeneration !== "string" || !/^[1-9][0-9]*$/u.test(record.interactionGeneration))) return false;
   if (record.interactionRevision !== undefined && (typeof record.interactionRevision !== "string" || !/^[1-9][0-9]*$/u.test(record.interactionRevision))) return false;
@@ -911,7 +918,7 @@ function isPending(value: unknown): value is PendingOperation {
   if (!["native-attach", "session-rewind", "workspace-rewind", "session-fork", "session-side-chat", "objective-set", "objective-pause", "objective-resume", "objective-clear",
     "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired"].includes(String(record.kind))
     && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined
-      || record.sourceGeneration !== undefined && record.kind !== "queue-retry" && record.kind !== "inbox-complete" && record.kind !== "inbox-reopen" && record.kind !== "mark-unread")) return false;
+      || record.sourceGeneration !== undefined && record.kind !== "queue-hold" && record.kind !== "queue-retry" && record.kind !== "inbox-complete" && record.kind !== "inbox-reopen" && record.kind !== "mark-unread")) return false;
   if (String(record.kind).startsWith("objective-") && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (record.kind === "session-rewind" && (record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;
   if (record.kind === "session-side-chat" && (record.workspaceId !== undefined || record.changeSetId !== undefined)) return false;

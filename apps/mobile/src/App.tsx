@@ -6174,7 +6174,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     || runtimeControls.canSetEffort || runtimeControls.canSetFastMode
     || runtimeControls.canSetPermission || runtimeControls.canSetPlanMode);
   const queueMutationPending = state.pending.some((item) => item.sessionId === state.selectedId
-    && ["queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-retry"].includes(item.kind));
+    && ["queue-cancel", "queue-hold", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-retry"].includes(item.kind));
   const conversationShare = useMobileConversationShare({ client, rows: partnerRows ?? rows, locale,
     onNativeActivityChange: (active) => { attachmentNativeActivityRef.current = active; } });
   const memoryApi = useMemo(() => voiceSurfaceActive && !conversationShare.active && state.taskSource?.kind !== "joined"
@@ -9499,7 +9499,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const senderLabel = sender && taskMessageSourceLabel(sender, locale === "zh-CN");
         const letterOwner = partnerIdentity.partner && !editing && !sender?.groupReplyUnavailable ? partnerConversationTransport?.ownerKey : undefined;
         return <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: editing ? colors.accent : colors.border }]}>
-          <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {item.held
+            ? locale === "zh-CN" ? "已暂挂" : "Held" : queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>
           {quotaRetryAt !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queueQuotaWait", {
             time: new Date(quotaRetryAt).toLocaleString(locale)
           })}</Text>}
@@ -9522,7 +9523,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
                   .catch(failure => setLocalError(errorText(failure)));
               }} />)}</View>
           <View style={styles.queueActions}>
-            {queueCapabilities.edit && queueSteerRunId !== undefined && item.sourceKind === QueueSourceKind.UI && item.sharedTaskAuthor === undefined
+            {!workerReadOnly && state.taskSource?.kind !== "joined" && [QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP].includes(item.deliveryMode)
+              && <Action label={item.held ? (locale === "zh-CN" ? "恢复此消息" : "Release message") : (locale === "zh-CN" ? "暂挂此消息" : "Hold message")}
+                colors={colors} compact disabled={disabled || editing || item.editLocked}
+                onPress={() => mutateQueue(() => client.setQueueItemHold(item, !item.held))} />}
+            {queueCapabilities.edit && !item.held && queueSteerRunId !== undefined && item.sourceKind === QueueSourceKind.UI && item.sharedTaskAuthor === undefined
               && <Action label={mobileMessage(locale, "task.steerQueuedInput")} colors={colors} compact
                 disabled={disabled || editing || item.editLocked}
                 onPress={() => mutateQueue(() => client.steerQueueItemNow(item.queueItemId, queueSteerRunId))} />}

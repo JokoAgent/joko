@@ -425,7 +425,7 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
     steerSole: () => {
       const item = ordered[0];
       if (ordered.length !== 1 || item === undefined || !ownerRef.current.active || !steerSupported
-        || item.state !== "accepted" || item.source !== "user" || item.editLocked
+        || item.state !== "accepted" || item.source !== "user" || item.editLocked || item.held
         || !canEditSharedQueueItem(controller.state.sessionAccess, item)
         || editingId !== undefined || editLockRef.current !== undefined || control?.interactionLocked
         || pendingItemIdsRef.current.size > 0 || queueControlPendingRef.current) return false;
@@ -456,6 +456,9 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
         const index = ordered.findIndex((candidate) => candidate.id === item.id);
         const mutable = item.state === "accepted" && canEditSharedQueueItem(controller.state.sessionAccess, item);
         const userEditable = editableQueueInput(item, sessionAccess);
+        const canSteer = userEditable && steerSupported && !item.held;
+        const canHold = mutable && !guest && item.mode !== "steer";
+        const zh = controller.state.effectiveLocale === "zh-CN";
         const sender = !guest && item.source === "backend" && !item.sharedTaskAuthor ? item.taskMessageSource : undefined;
         const senderLabel = sender && taskMessageSourceLabel(sender, controller.state.effectiveLocale === "zh-CN");
         const letter = partnerOwnerKey && senderLabel && !sender?.groupReplyUnavailable && item.state === "accepted" && editingId !== item.id;
@@ -485,12 +488,12 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
             key={item.id}
             data-queue-item-id={item.id}
             className={cx(editingId === item.id && "is-editing", draggingQueueItemId === item.id && "is-dragging", dragTargetQueueItemId === item.id && "is-drag-target")}
-            tabIndex={userEditable && steerSupported && editingId !== item.id && !blocked ? 0 : -1}
-            aria-keyshortcuts={userEditable && steerSupported ? "Meta+Enter Control+Enter" : undefined}
+            tabIndex={canSteer && editingId !== item.id && !blocked ? 0 : -1}
+            aria-keyshortcuts={canSteer ? "Meta+Enter Control+Enter" : undefined}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey
                 || event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
-                || !userEditable || !steerSupported || blocked || editingId === item.id) return;
+                || !canSteer || blocked || editingId === item.id) return;
               event.preventDefault();
               event.stopPropagation();
               steerItem(item);
@@ -582,6 +585,7 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
               {!letter && item.source !== "user" && <Pill tone="neutral">{senderLabel
                 ? <bdi dir="auto">{senderLabel}</bdi>
                 : queueSourceLabel(item.source, t)}</Pill>}
+              {item.held && <Pill tone="warning">{zh ? "已暂挂" : "Held"}</Pill>}
               {editLocked && <Pill tone="warning">{t("queue.editLocked")}</Pill>}
               {letter && senderLabel
                 ? <QueuedTaskLetter key={JSON.stringify([partnerOwnerKey, item.sessionId, item.generation.toString(), item.revision.toString()])}
@@ -602,7 +606,13 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
                 const attempt = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id, true));
                 void attempt?.catch(() => undefined);
               }}><X aria-hidden="true" /></IconButton></div>}
-              {mutable && editingId !== item.id && <div className="queue-strip__actions">{userEditable && <IconButton data-queue-edit label={t("queue.edit")} disabled={blocked || itemDeliveryUnavailable} disabledReason={lockReason ?? (itemDeliveryUnavailable ? t("queue.deliveryUnavailable") : undefined)} onClick={() => beginEdit(item)}><Pencil aria-hidden="true" /></IconButton>}{userEditable && steerSupported && <IconButton label={t("queue.steerNow")} disabled={blocked} disabledReason={lockReason} onClick={() => steerItem(item)}><Zap aria-hidden="true" /></IconButton>}<IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => { const promise = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id)); void promise?.catch(() => undefined); }}><X aria-hidden="true" /></IconButton></div>}
+              {mutable && editingId !== item.id && <div className="queue-strip__actions">
+                {canHold && <IconButton label={item.held ? (zh ? "恢复此消息" : "Release message") : (zh ? "暂挂此消息" : "Hold message")}
+                  disabled={blocked || queueControlPending} disabledReason={lockReason} onClick={() => {
+                    const attempt = trackItemAction(item.id, `hold-queue:${item.id}`, () => controller.setQueueItemHold(item, !item.held));
+                    void attempt?.catch(() => undefined);
+                  }}>{item.held ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}</IconButton>}
+                {userEditable && <IconButton data-queue-edit label={t("queue.edit")} disabled={blocked || itemDeliveryUnavailable} disabledReason={lockReason ?? (itemDeliveryUnavailable ? t("queue.deliveryUnavailable") : undefined)} onClick={() => beginEdit(item)}><Pencil aria-hidden="true" /></IconButton>}{canSteer && <IconButton label={t("queue.steerNow")} disabled={blocked} disabledReason={lockReason} onClick={() => steerItem(item)}><Zap aria-hidden="true" /></IconButton>}<IconButton label={t("queue.cancel")} disabled={blocked} disabledReason={lockReason} onClick={() => { const promise = trackItemAction(item.id, `cancel-queue:${item.id}`, () => controller.cancelQueueItem(item.id)); void promise?.catch(() => undefined); }}><X aria-hidden="true" /></IconButton></div>}
             </div>
             {item.workdirMissing && retryRunId !== undefined && <div role="status" className="queue-strip__workdir">
               {controller.state.effectiveLocale === "zh-CN" ? "找不到工作目录，恢复后重试" : "Working directory missing. Restore it and retry."}

@@ -837,6 +837,8 @@ message QueueItem {
   bool recoverable_failed_input = 21;
   // Owner-only attribution of a task letter, verified against its original operation.
   TaskMessageOrigin task_message_origin = 22;
+  // This pending input keeps its position until its owner releases the hold.
+  bool held = 23;
 }
 
 // Durable dispatch control for the serialized queue owned by one product

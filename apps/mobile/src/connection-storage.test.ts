@@ -554,6 +554,8 @@ describe("current-v1 mobile connection storage", () => {
         sessionId: "session-one", eventId: "event-one", state: "unknown" as const },
       { operationId: "queue-cancel", connectionId: first.connectionId, kind: "queue-cancel" as const,
         sessionId: "session-one", queueItemId: "queue-one", state: "accepted" as const },
+      { operationId: "queue-hold", connectionId: first.connectionId, kind: "queue-hold" as const,
+        sessionId: "session-one", queueItemId: "queue-one", state: "unknown" as const, sourceGeneration: "4", holdRevision: "17", held: false },
       { operationId: "queue-edit-lock", connectionId: first.connectionId, kind: "queue-edit-lock" as const,
         sessionId: "session-one", queueItemId: "queue-one", state: "unknown" as const },
       { operationId: "queue-edit", connectionId: first.connectionId, kind: "queue-edit" as const,
@@ -573,6 +575,8 @@ describe("current-v1 mobile connection storage", () => {
         sessionId: "session-one", state: "unknown" },
       { operationId: "queue-without-item", connectionId: first.connectionId, kind: "queue-edit",
         sessionId: "session-one", state: "unknown" },
+      { operationId: "missing-action", connectionId: first.connectionId, kind: "queue-hold", sessionId: "session-one",
+        queueItemId: "queue-one", sourceGeneration: "4", holdRevision: "17", state: "unknown" },
       { operationId: "control-without-session", connectionId: first.connectionId, kind: "queue-interaction-lock",
         state: "unknown" }
     ]));

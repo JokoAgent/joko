@@ -1430,6 +1430,7 @@ export interface QueueItemRecord extends QueueItemDescriptor {
   readonly updatedAt: UnixMillis;
   readonly completedAt?: UnixMillis;
   readonly error?: PublicError & { readonly retryAt?: UnixMillis; readonly workspaceKey?: string };
+  readonly held?: true;
   readonly editLocked: boolean;
   readonly revision: bigint;
 }

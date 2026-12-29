@@ -9376,6 +9376,31 @@ describe("SessionHost", () => {
     expect(adapter.sendCalls).toBe(1);
   });
 
+  it("skips an individually held queue head until the original owner releases it", async () => {
+    const adapter = new SessionReferenceCaptureFakeAdapter();
+    const { host, store, connection } = await createFixture(adapter);
+    const sessionId = (await host.createSession({ operationId: "create-held", connection,
+      targetId: "target-one", title: "Individual hold", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause" });
+    const queue = (text: string) => host.enqueueInput({ operationId: "hold-" + text, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = queue("first"), later = queue("later");
+    const item = store.getQueueItem(first.queueItemId);
+    const held = store.setQueueItemHold({ queueItemId: item.id, expectedRevision: item.revision, held: true, traceId: "hold" });
+    const task = store.getSession(sessionId).descriptor;
+    expect(toProtoQueueItem(held, { backendId: task.backendId, targetId: task.targetId, source: "user",
+      generation: task.binding.generation })).toMatchObject({ queueItemId: item.id, held: true });
+    store.setQueuePaused({ sessionId, paused: false, traceId: "resume" });
+    host.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(later.queueItemId).state === "completed");
+    expect(adapter.inputs.map(input => input.text)).toEqual(["later"]);
+    expect(store.getQueueItem(item.id)).toMatchObject({ state: "accepted", held: true });
+    store.setQueueItemHold({ queueItemId: item.id, expectedRevision: held.revision, held: false, traceId: "release" });
+    host.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(item.id).state === "completed");
+    expect(adapter.inputs.map(input => input.text)).toEqual(["later", "first"]);
+  });
+
   it("wakes the original queued item when its persisted edit lock expires after a cold reopen", async () => {
     const fixture = await createFixture(new SendCountingFakeAdapter());
     const sessionId = (await fixture.host.createSession({ operationId: "cold-lock-create", connection: fixture.connection,
@@ -10864,6 +10889,30 @@ describe("SessionHost", () => {
     expect(fixture.store.getQueueItem(ordinary.value.queueItemId).disposition).toBe("prompt");
     expect(adapter.sentDispositions).toEqual(["prompt", "prompt"]);
     await adapter.settle(sessionId);
+  });
+
+  it("skips an individually held queue command even when Pi can run it during compaction", async () => {
+    const adapter = new CompactionQueueFakeAdapter();
+    const { host, store, connection } = await createFixture(adapter);
+    const sessionId = (await host.createSession({ operationId: "create-compaction-with-hold", connection,
+      targetId: "target-one", title: "Individual hold", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    await adapter.beginNativeCompaction(sessionId);
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause" });
+    const enqueue = (operationId: string) => host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text: "/extension", images: [], files: [], mentions: [], disposition: "follow_up" } }).value;
+    const first = enqueue("held-extension"), later = enqueue("later-extension");
+    const item = store.getQueueItem(first.queueItemId);
+    const held = store.setQueueItemHold({ queueItemId: item.id, expectedRevision: item.revision, held: true, traceId: "hold" });
+    store.setQueuePaused({ sessionId, paused: false, traceId: "resume" });
+    host.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(later.queueItemId).state === "completed");
+    expect(store.getQueueItem(item.id)).toMatchObject({ state: "accepted", held: true, disposition: "follow_up", revision: held.revision });
+    expect(adapter.sentDispositions).toEqual(["prompt"]);
+    store.setQueueItemHold({ queueItemId: item.id, expectedRevision: held.revision, held: false, traceId: "release" });
+    host.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(item.id).state === "completed");
+    expect(adapter.sentDispositions).toEqual(["prompt", "prompt"]);
+    await adapter.finishNativeCompaction(sessionId, false);
   });
 
   it("does not transfer a cancelled extension command's compaction bypass to the next item", async () => {

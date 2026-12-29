@@ -14936,6 +14936,43 @@ describe("native current-task message and Queue actions", () => {
     expect([...offline.values.values()].join("\n")).not.toContain(deletedText);
   });
 
+  it("reconciles an individual queue hold against the original input without replaying it", async () => {
+    const network = projectedNetwork(queueSnapshot);
+    const saved = memoryStorage(credential);
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("Lost hold response."));
+    const app = client(network, saved.storage, undefined, undefined, ids());
+    await app.start();
+    const source = app.taskQueueItems()[0]!;
+    await expect(app.setQueueItemHold({ ...source, version: queueTwo.version }, true)).rejects.toThrow(/changed/iu);
+    expect(network.submit).not.toHaveBeenCalled();
+    await expect(app.setQueueItemHold(source, true)).resolves.toBe(false);
+    const [, operationId, mutation] = vi.mocked(network.submit).mock.calls[0]!;
+    expect(mutation).toMatchObject({ preconditions: [{ entity: { kind: EntityKind.QUEUE_ITEM, id: source.queueItemId },
+      expectedRevision: source.version!.revision, expectedGeneration: 1n }],
+      payload: { case: "setQueueItemHold", value: { queueItemId: source.queueItemId, held: true } } });
+    expect(saved.pending()).toMatchObject([{ operationId, kind: "queue-hold", queueItemId: source.queueItemId,
+      sourceGeneration: "1", holdRevision: "11", held: true, state: "unknown" }]);
+    await expect(app.cancelQueueItem(source.queueItemId)).rejects.toThrow(/previous change/iu);
+    const held = create(QueueItemSchema, { ...source, held: true, version: queueTwo.version });
+    const receipt = (item: typeof held) => create(OperationSchema, { operationId, connectionId: credential.connectionId,
+      state: OperationState.SUCCEEDED, mutation, result: { payload: { case: "queueItem", value: item } } });
+    vi.mocked(network.getOperation).mockResolvedValueOnce(receipt({ ...held, queueItemId: queueTwo.queueItemId }));
+    await app.reconcile();
+    expect(saved.pending()).toHaveLength(1);
+    vi.mocked(network.getOperation).mockResolvedValueOnce(receipt({ ...held, held: false }));
+    await app.reconcile();
+    expect(saved.pending()).toHaveLength(1);
+    const after = create(SnapshotSchema, { ...queueSnapshot, queueItems: [held, queueTwo] });
+    vi.mocked(network.readSession).mockResolvedValue(after);
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: after });
+    vi.mocked(network.getOperation).mockResolvedValueOnce(receipt(held));
+    await app.reconcile();
+    expect(saved.pending()).toEqual([]);
+    expect(app.taskQueueItems().map(item => item.held)).toEqual([true, false]);
+    expect(network.submit).toHaveBeenCalledOnce();
+    await app.dispose();
+  });
+
   it("cancels the exact accepted Queue item at its projected revision", async () => {
     const network = projectedNetwork(queueSnapshot);
     const app = client(network, memoryStorage(credential).storage, undefined, undefined, ids());

@@ -58,12 +58,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(76);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(76);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(78);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(78);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(42);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(44);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -76,7 +76,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 42 },
+        { name: "control", tool_count: 44 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -121,6 +121,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       "update_session_queued_message",
       "cancel_session_queued_message",
       "move_session_queued_message",
+      "hold_session_queued_message",
+      "release_session_queue_hold",
       "control_session",
       "steer_session",
       "stop_session_turn",
@@ -1655,6 +1657,22 @@ describe("SessionHelperToolBridgeProvider", () => {
     review = undefined;
     expect(resultData(await update("edited"))).toMatchObject({ session_id, updated: true });
     expect(read().body.text).toBe("edited");
+    const hold = (selected: string) => callNested(provider, "hold_session_queued_message", { session_id, queued_message_id: selected }, input);
+    expect(resultData(await hold(queued_message_id))).toMatchObject({ session_id, held: true });
+    expect(resultData(await hold(second["queued_message_id"]!))).toMatchObject({ session_id, held: true });
+    expect(read().held).toBe(true);
+    expect(errorData(await callNested(provider, "release_session_queue_hold", { session_id, queued_message_id }, input)))
+      .toMatchObject({ errorCode: "NOT_AUTHORIZED" });
+    expect(resultData(await callNested(there.provider, "list_session_queue", { session_id: "session-a" }))).toMatchObject({
+      queue: [{ position: 0, held: true }, { position: 1, held: true }]
+    });
+    expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a", queued_message_id })))
+      .toMatchObject({ released: true });
+    expect(read().held).toBeFalsy();
+    expect(there.store.getQueueItem(second["queued_message_id"]!).held).toBe(true);
+    expect(resultData(await callNested(there.provider, "release_session_queue_hold", { session_id: "session-a" })))
+      .toMatchObject({ released: true });
+    expect(there.store.getQueueItem(second["queued_message_id"]!).held).toBeFalsy();
     expect(resultData(await callNested(provider, "move_session_queued_message", {
       session_id, queued_message_id, position: 99
     }, input))).toMatchObject({ session_id, position: 1 });
@@ -1729,7 +1747,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     now++;
     expect(await read()).toMatchObject({ queue_stall: { queued_message_id: first.id, reason: "dispatch_blocked", next_action: "resume" } });
     const selected = await read({ queued_message_id: next.id });
-    expect(selected).toMatchObject({ queued_count: 2, queue: [{ queued_message_id: next.id, position: 2 }] });
+    expect(selected).toMatchObject({ queued_count: 2, queue: [{ queued_message_id: next.id, position: 1 }] });
     expect(selected).not.toHaveProperty("queue_stall");
     store.setQueuePaused({ sessionId: "session-b", paused: true, traceId: "pause", at: now });
     expect(await read()).not.toHaveProperty("queue_stall");
@@ -1776,7 +1794,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     };
     expect(listed.queued_count).toBe(1_001);
     expect(listed.queue).toHaveLength(1_001);
-    expect(listed.queue.at(-1)).toMatchObject({ position: 1_001 });
+    expect(listed.queue[0]).toMatchObject({ position: 0 });
+    expect(listed.queue.at(-1)).toMatchObject({ position: 1_000 });
     expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ offset: 1_000, limit: 1_000 }));
 
     listSpy.mockRestore();

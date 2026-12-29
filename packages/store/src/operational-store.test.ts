@@ -4372,6 +4372,50 @@ describe("OperationalStore", () => {
     expect(restored.claimNextQueueItem({ sessionId: "session-1", backendInstanceGeneration: 0 })?.id).toBe("pending-input");
   });
 
+  it("keeps individual queue holds across restart and skips held inputs without losing order or edit locks", () => {
+    const fixture = createFixture();
+    let store = fixture.store;
+    const sessionId = "session-1";
+    for (const id of ["first", "second", "third"]) {
+      const runId = "hold-run-" + id, attemptId = "hold-attempt-" + id, operationId = "hold-send-" + id;
+      store.createRun({ id: runId, sessionId, source: "user", state: "queued", createdAt: Date.now() });
+      store.createAttempt({ id: attemptId, runId, ordinal: 1, generation: 0, startedAt: Date.now() });
+      store.runOperation({ id: operationId, kind: "prompt", body: { id } }, tx => {
+        tx.enqueueQueueItem({ id, sessionId, runId, attemptId, operationId, disposition: "prompt", body: fixture.prompt });
+        return { accepted: true };
+      });
+    }
+    const set = (queueItemId: string, held: boolean, expectedRevision = store.getQueueItem(queueItemId).revision) =>
+      store.setQueueItemHold({ queueItemId, held, expectedRevision, traceId: "hold:" + queueItemId });
+    const original = store.getQueueItem("first");
+    expect(set("first", true)).toMatchObject({ held: true, position: original.position });
+    expect(() => set("first", false, original.revision)).toThrow(/revision/u);
+    set("second", true);
+    store.editQueueItem({ queueItemId: "first", body: { ...fixture.prompt, text: "edited" }, traceId: "edit-held" });
+    expect(() => store.editQueueItem({ queueItemId: "first", body: { ...fixture.prompt, disposition: "steer" }, traceId: "steer" })).toThrow(/Release/u);
+    const file = store.filePath;
+    store.close();
+    store = new OperationalStore(file);
+    fixture.replaceStore(store);
+    store.recoverStartup();
+    expect(store.getQueueItem("first")).toMatchObject({ held: true, position: original.position, body: { text: "edited" } });
+    expect(store.listQueueItems({ sessionId, states: ["accepted"], held: true }).map(row => row.id)).toEqual(["first", "second"]);
+    const claim = () => store.claimNextQueueItem({ sessionId, backendInstanceGeneration: 0 });
+    expect(claim()?.id).toBe("third");
+    expect(() => set("third", true)).toThrow(/transition/u);
+    expect(claim()).toBeUndefined();
+    const connection = store.createConnection({ id: "editor", name: "Editor", authKeyDigest: "editor-grant" });
+    const lock = { queueItemId: "first", connectionId: connection.id, lockToken: "original-held-editor" };
+    store.setQueueItemEditLock({ ...lock, locked: true });
+    expect(() => set("first", false)).toThrow(/interaction/u);
+    store.setQueueItemEditLock({ ...lock, locked: false });
+    set("first", false);
+    expect(claim()?.id).toBe("first");
+    expect(store.getQueueItem("second").held).toBe(true);
+    set("second", false);
+    expect(claim()?.id).toBe("second");
+  });
+
   it("persists queue edits, ordering, cancellation, and dispatch pause controls", () => {
     const fixture = createFixture();
     const enqueue = (ordinal: number) => {

@@ -417,6 +417,7 @@ type QueueItemListOptions = {
   readonly sessionId?: string;
   readonly targetId?: string;
   readonly states?: readonly QueueState[];
+  readonly held?: boolean;
   readonly publicTaskOnly?: boolean;
   readonly includeCleared?: boolean;
   readonly limit?: number;
@@ -721,6 +722,7 @@ function queueItemSqlFilter(options: QueueItemListOptions): SqlFilter {
     params.push(...options.states);
   }
   if (options.publicTaskOnly) clauses.push(`NOT ${PRIVATE_TASK_QUEUE_ITEM}`);
+  if (options.held !== undefined) clauses.push(options.held ? "item.held = 1" : "item.held = 0");
   return { where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, params };
 }
 
@@ -12555,7 +12557,7 @@ export class OperationalStore {
     this.assertOpen();
     const row = this.database.prepare(`
       SELECT * FROM queue_items
-      WHERE session_id = ? AND state = 'accepted' AND disposition = 'steer'
+      WHERE session_id = ? AND state = 'accepted' AND held = 0 AND disposition = 'steer'
         AND json_type(body_json, '$.nativeSteerTarget') = 'object'
         AND (? = 0 OR json_extract(body_json, '$.nativeSteerTarget.allowManualPause') = 1)
       ORDER BY position, created_at, id LIMIT 1
@@ -12857,6 +12859,28 @@ export class OperationalStore {
     });
   }
 
+  setQueueItemHold(input: { readonly queueItemId: string; readonly held: boolean; readonly expectedRevision: bigint;
+    readonly traceId: string }): QueueItemRecord {
+    return this.write(() => {
+      const current = this.getQueueItem(input.queueItemId);
+      if (current.revision !== input.expectedRevision) {
+        throw new RevisionConflictError("Queue item", current.id, input.expectedRevision, current.revision);
+      }
+      if (current.state !== "accepted" || current.disposition === "steer" || current.body.nativeSteerTarget) {
+        throw new InvalidStateTransitionError("queue item hold", current.state, "accepted");
+      }
+      const at = this.now();
+      this.assertQueueInteractionAuthority(current.sessionId, undefined, undefined, at);
+      this.assertQueueItemEditAuthority(current.id, undefined, undefined, at);
+      if (!!current.held === input.held) return current;
+      this.database.prepare("UPDATE queue_items SET held = ?, updated_at = ?, revision = ? WHERE id = ?")
+        .run(boolInt(input.held), at, asSqlInteger(this.requireActiveRevision()), current.id);
+      const updated = this.getQueueItem(current.id);
+      this.appendQueueEvent(updated, this.getSession(updated.sessionId), input.traceId);
+      return updated;
+    });
+  }
+
   editQueueItem(input: {
     readonly queueItemId: string;
     readonly body: PromptInput;
@@ -12874,6 +12898,9 @@ export class OperationalStore {
       }
       if (current.state !== "accepted") {
         throw new InvalidStateTransitionError("queue item edit", current.state, "accepted");
+      }
+      if (current.held && (input.body.disposition === "steer" || input.body.nativeSteerTarget)) {
+        throw new StoreError("Release the queued input before steering it.");
       }
       const at = input.at ?? this.now();
       this.assertQueueInteractionAuthority(current.sessionId, undefined, undefined, at);
@@ -13187,7 +13214,7 @@ export class OperationalStore {
         JOIN product_sessions session ON session.id = q.session_id
         JOIN backends backend ON backend.id = session.backend_id
         JOIN attempts attempt ON attempt.id = q.attempt_id AND attempt.run_id = q.run_id
-        WHERE q.state = 'accepted'
+        WHERE q.state = 'accepted' AND q.held = 0
           AND (q.backend_instance_generation IS NULL OR q.backend_instance_generation = backend.instance_generation)
           AND attempt.backend_instance_generation IS q.backend_instance_generation
           AND q.session_id = ? AND (? IS NULL OR q.id = ?)
@@ -13197,7 +13224,7 @@ export class OperationalStore {
           AND (? IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM queue_items preceding
             WHERE preceding.session_id = q.session_id
-              AND preceding.state = 'accepted'
+              AND preceding.state = 'accepted' AND preceding.held = 0
               AND (
                 preceding.position < q.position
                 OR (
@@ -13258,7 +13285,7 @@ export class OperationalStore {
         UPDATE queue_items
         SET state = 'dispatching', backend_instance_generation = ?,
             dispatched_at = ?, updated_at = ?, revision = ?
-        WHERE id = ? AND state = 'accepted'
+        WHERE id = ? AND state = 'accepted' AND held = 0
           AND (backend_instance_generation IS NULL OR backend_instance_generation = ?)
           AND EXISTS (
             SELECT 1
@@ -25881,6 +25908,7 @@ function queueItemFromRow(row: Row, at: number): QueueItemRecord {
     ...optionalNumber("backendAcceptedAt", row["backend_accepted_at"]),
     ...optionalNumber("completedAt", row["completed_at"]),
     ...optionalJson<NonNullable<QueueItemRecord["error"]>, "error">("error", row["error_json"]),
+    ...(row["state"] === "accepted" && row["held"] === 1 && { held: true as const }),
     editLocked: editLockExpiresAt !== undefined && editLockExpiresAt > at,
     revision: toBigInt(row["revision"])
   };

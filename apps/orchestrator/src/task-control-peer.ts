@@ -154,7 +154,7 @@ function validQueueAction(input: TaskControlPeerQueueAction) {
     case "updateDigest": return selected && /^[a-f0-9]{64}$/u.test(action.value);
     case "update": return selected && !action.value.$unknown?.length && uuid.test(action.value.token)
       && !!action.value.message.trim() && action.value.message.length <= 262_144 && !action.value.message.includes("\0");
-    case "cancel": return selected && action.value;
+    case "cancel": case "hold": return selected && action.value;
     case "move": return selected;
     case "setPaused": return !queueItemId;
     case "retry": case "stopTurn": return !queueItemId && action.value;
@@ -169,6 +169,7 @@ function validQueueResult({ action }: TaskControlPeerQueueAction, { applied, $un
     case "updateDigest": return applied.case === "updateToken" && uuid.test(applied.value);
     case "update": return applied.case === "updated" && applied.value;
     case "cancel": return applied.case === "cancelled" && applied.value;
+    case "hold": return applied.case === "held" && applied.value;
     case "move": return applied.case === "position" && applied.value <= action.value;
     case "setPaused": return applied.case === "paused" && applied.value === action.value;
     case "retry": return applied.case === "retryQueueItemId" && localTask(applied.value);

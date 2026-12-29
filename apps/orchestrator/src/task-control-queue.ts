@@ -29,6 +29,7 @@ export function validQueuePage(id: string, query: TaskControlPeerQueueQuery, pag
     || new Set(entries.map(entry => entry.queueItemId)).size !== entries.length
     || !entries.every(item => !item.$unknown?.length && identifier.test(item.queueItemId)
       && ["user", "scheduler", "session"].includes(item.source)
+      && !(item.held && item.consuming)
       && (item.sourceLabel === undefined || item.source === "session" && Array.from(item.sourceLabel).length <= 160)
       && item.enqueuedAtMs > 0n && item.enqueuedAtMs <= 8_640_000_000_000_000n
       && Array.from(item.contentSummary).length <= (item.truncated ? 501 : 500))) return false;
@@ -36,8 +37,8 @@ export function validQueuePage(id: string, query: TaskControlPeerQueueQuery, pag
   if (!runtime || !validRuntimeReceipt(id, { case: "readRuntime", value: true }, runtime)
     || runtime.result.case !== "state") return false;
   const state = runtime.result.value;
-  if (state.queueBlock && state.queueBlock.queueItemId !== entries[0]?.queueItemId) return false;
-  return stalledHead === undefined || stalledHead === entries[0]?.queueItemId && !entries[0].consuming
+  if (state.queueBlock && (state.queueBlock.queueItemId !== entries[0]?.queueItemId || entries[0].held)) return false;
+  return stalledHead === undefined || stalledHead === entries[0]?.queueItemId && !entries[0].consuming && !entries[0].held
     && !state.queuePaused && !state.queueBlock && !state.activeState && state.phase === "queued";
 }
 
@@ -58,7 +59,7 @@ function entry(store: OperationalStore, item: QueueItemRecord) {
     queueItemId: item.id,
     source: source ? "session" : store.getRun(item.runId).descriptor.source === "schedule" ? "scheduler" : "user",
     ...(label && { sourceLabel: Array.from(label).slice(0, 160).join("") }),
-    enqueuedAtMs: BigInt(item.createdAt), consuming: item.state !== "accepted",
+    enqueuedAtMs: BigInt(item.createdAt), consuming: item.state !== "accepted", held: !!item.held,
     contentSummary: text.length > 500 ? text.slice(0, 500).join("") + "…" : text.join(""), truncated: text.length > 500
   });
 }
@@ -69,7 +70,7 @@ export function readTaskQueue(store: OperationalStore, sessionId: string, runtim
   const control = store.getQueueControl(sessionId);
   const head = items[0];
   const state = runtime.result.case === "state" ? runtime.result.value : undefined;
-  const stalled = head?.state === "accepted" && !head.editLocked && !head.error && state?.phase === "queued"
+  const stalled = head?.state === "accepted" && !head.held && !head.editLocked && !head.error && state?.phase === "queued"
     && !state.queueBlock && !control.paused && !control.interactionLocked
     && now - Math.max(store.queueHeadChangedAt(head), Number(state.lastActivityAtMs), control.updatedAt) >= IDLE_HEAD_MS
     && !store.listInteractions({ sessionId, status: "open", limit: 1 }).length
@@ -101,7 +102,7 @@ export function queuePayload(id: string, first: TaskControlPeerQueuePage, entrie
       queue_stall: { queued_message_id: stalled, reason: "dispatch_blocked", next_action: "resume" }
     }),
     queued_count: first.total, queue: entries.flatMap((item, index) => selected && selected !== item.queueItemId ? [] : [{
-      queued_message_id: item.queueItemId, position: index + 1, source: item.source,
+      queued_message_id: item.queueItemId, position: index, source: item.source, held: item.held,
       ...(item.sourceLabel && { source_label: item.sourceLabel }), enqueued_at: new Date(Number(item.enqueuedAtMs)).toISOString(),
       content_summary: item.contentSummary, truncated: item.truncated, consuming: item.consuming
     }])

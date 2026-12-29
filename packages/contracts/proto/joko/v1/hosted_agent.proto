@@ -534,6 +534,7 @@ message TaskControlPeerQueueEntry {
   string content_summary = 5;
   bool truncated = 6;
   bool consuming = 7;
+  bool held = 8;
 }
 
 message TaskControlPeerQueuePage {
@@ -559,6 +560,7 @@ message TaskControlPeerQueueAction {
     bool stop_turn = 9;
     string compact = 10;
     bool retry = 11;
+    bool hold = 12;
   }
 }
 
@@ -578,6 +580,7 @@ message TaskControlPeerQueueResult {
     uint64 stopped_generation = 6;
     bool compacted = 7;
     string retry_queue_item_id = 8;
+    bool held = 9;
   }
 }
 

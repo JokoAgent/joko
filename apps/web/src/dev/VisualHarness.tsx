@@ -2174,6 +2174,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
       },
       retry: async (runId: string): Promise<void> => { record(`retry:${runId}`); },
       cancelQueueItem: async (queueItemId: string): Promise<void> => { record(`queue-cancel:${queueItemId}`); },
+      setQueueItemHold: async (item, held): Promise<void> => { record(`queue-hold:${item.id}:${held}`); },
       setQueueItemEditLock: async (queueItemId: string, _lockToken: string, locked: boolean): Promise<void> => { record(`queue-edit-lock:${queueItemId}:${String(locked)}`); },
       setQueueInteractionLock: async (sessionId: string, _lockToken: string, locked: boolean): Promise<void> => { record(`queue-interaction-lock:${sessionId}:${String(locked)}`); },
       editQueueItem: async (queueItemId, edit, mode): Promise<void> => {

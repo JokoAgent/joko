@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
 import {
   GetSnapshotResponseSchema,
+  EntityKind,
   InputContentSchema,
   ListManagedModelRuntimesResponseSchema,
   OperationState,
@@ -18,6 +19,46 @@ import { queueItemEditProjection, remapQueueItemTextEdit } from "./queue-item-ed
 import { SELECTION_QUOTE_BLOCK_MARKER_LINE } from "./selection-quote.js";
 
 describe("queued structured input gateway", () => {
+  it("binds an individual queue hold to the displayed revision and never steers a held input", async () => {
+    let snapshot: AppSnapshot | undefined;
+    const submissions: unknown[] = [];
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "getSnapshot") return response(method, create(GetSnapshotResponseSchema, {
+          snapshot: { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n }, queueItems: [{
+            queueItemId: "held", sessionId: "task", sourceKind: QueueSourceKind.UI, state: QueueItemState.ACCEPTED,
+            deliveryMode: QueueDeliveryMode.FOLLOW_UP, version: { generation: 5n, revision: { value: 7n } }, held: true,
+            input: { parts: [{ content: { case: "text", value: "Only this input" } }] }
+          }] }
+        }));
+        if (method.localName === "listManagedModelRuntimes") return response(method, create(ListManagedModelRuntimesResponseSchema));
+        if (method.localName === "submitOperation") {
+          submissions.push(input.mutation);
+          return response(method, create(SubmitOperationResponseSchema, { operation: {
+            operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+            result: { payload: { case: "queueItem", value: { queueItemId: "held", sessionId: "task",
+              held: false, version: { generation: 5n, revision: { value: 8n } } } } }
+          } }));
+        }
+        throw new Error("Unexpected RPC " + method.localName);
+      }),
+      stream: vi.fn(async (method: any) => response(method, idleStream(), true))
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway(
+      { id: "original", deviceId: "device", name: "Browser", origin: "https://node.invalid", serverId: "server" },
+      "secret", { onSnapshot: value => { snapshot = value; } }, () => transport);
+    try {
+      await gateway.connect();
+      const source = snapshot!.queue[0]!;
+      expect(source.held).toBe(true);
+      await expect(gateway.steerQueueItemNow(source.id, "token")).rejects.toThrow(/held/i);
+      await expect(gateway.setQueueItemHold({ ...source, revision: 6n }, false)).rejects.toThrow(/changed/i);
+      await gateway.setQueueItemHold(source, false);
+      expect(submissions).toMatchObject([{ preconditions: [{ entity: { kind: EntityKind.QUEUE_ITEM, id: "held" },
+        expectedGeneration: 5n, expectedRevision: { value: 7n } }], payload: { case: "setQueueItemHold", value: { queueItemId: "held", held: false } } }]);
+    } finally { gateway.disconnect(); }
+  });
+
   it.each([
     {
       label: "an unspecified delivery mode",

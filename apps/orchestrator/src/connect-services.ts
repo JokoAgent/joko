@@ -23127,6 +23127,32 @@ async function dispatchMutation(
       if (payload.value.recoverFailedInput && !execution.replayed && execution.value.accepted) host.requestQueueDrain(current.sessionId);
       return presented(execution);
     }
+    case "setQueueItemHold": {
+      const { queueItemId, held } = payload.value;
+      requireEntityVersionPrecondition(mutation, contract.EntityKind.QUEUE_ITEM, queueItemId, "set_queue_item_hold");
+      if (!mutation.preconditions.some(item => item.entity?.kind === contract.EntityKind.QUEUE_ITEM
+        && item.entity.id === queueItemId && item.expectedGeneration > 0n)) {
+        throw invalidArgument("Holding or releasing a queued input requires its original generation.");
+      }
+      const queue = dependencies.store.getQueueItem(queueItemId);
+      const execution = await host.mutate({
+        operationId, connection, kind: payload.case, body: mutation,
+        commit: store => {
+          const current = store.getQueueItem(queueItemId);
+          const run = store.getRun(current.runId).descriptor;
+          if (current.state !== "accepted" || run.state !== "queued" || current.disposition === "steer"
+            || current.body.backgroundCommandContinuation || current.body.nativeSteerTarget || isInternalContinuation(current.body)
+            || store.getSession(current.sessionId).descriptor.deletedAt !== undefined
+            || store.findSessionRuntimePolicy(current.sessionId)?.policy === "review_read_only") {
+            return rejectOperationState("Only a pending task input can be held or released.");
+          }
+          store.setQueueItemHold({ queueItemId, held, expectedRevision: current.revision, traceId: "operation:" + operationId });
+          return { accepted: true, resultCase: "queueItem", entityId: queueItemId } satisfies OperationOutcome;
+        }
+      });
+      if (!execution.replayed && execution.value.accepted) host.requestQueueDrain(queue.sessionId);
+      return presented(execution);
+    }
     case "reorderQueueItem": {
       const queue = dependencies.store.getQueueItem(payload.value.queueItemId);
       requireEntityVersionPrecondition(

@@ -1270,6 +1270,7 @@ export function toProtoQueueItem(
       ? undefined
       : unsignedBigInt(item.backendInstanceGeneration, "queue_item.backend_instance_generation"),
     editLocked: item.editLocked || item.body.backgroundCommandContinuation === true,
+    held: item.held === true,
     retryBeforeDispatch: routing.retryBeforeDispatch ?? false,
     dispatchOutcome,
     recoverableFailedInput: routing.recoverableFailedInput ?? false,

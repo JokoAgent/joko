@@ -270,6 +270,7 @@ message OperationMutation {
     CreateReviewedProjectMutation create_reviewed_project = 248;
     UpdateExtensionHostSettingsMutation update_extension_host_settings = 249;
     MergeWorkspaceBranchMutation merge_workspace_branch = 250;
+    SetQueueItemHoldMutation set_queue_item_hold = 251;
   }
 }
 
@@ -1185,6 +1186,12 @@ message AbortRetryMutation {
 message CancelQueueItemMutation {
   string queue_item_id = 1;
   bool discard_failed_input = 2;
+}
+
+// Keep this pending input in place while later inputs continue to dispatch.
+message SetQueueItemHoldMutation {
+  string queue_item_id = 1;
+  bool held = 2;
 }
 
 // Editing is valid only before backend dispatch. The service must reject a

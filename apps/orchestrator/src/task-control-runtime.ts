@@ -18,7 +18,7 @@ const blockCodes = ["PROVIDER_GROUP_UNAVAILABLE", "NOT_FOUND", "STARTUP_FAILED",
 
 /** Recovery refers to the current durable head, never to a previous failed run. */
 export function queueHeadBlock(store: OperationalStore, head: QueueItemRecord | undefined) {
-  if (!head || !isSharedQueueItemVisible(store, head)) return;
+  if (!head || head.held || !isSharedQueueItemVisible(store, head)) return;
   const code = head.state === "dispatch_unknown" ? "DISPATCH_UNKNOWN" : head.state === "accepted" ? head.error?.code : undefined;
   if (!code || !blockCodes.includes(code) || code === "PROVIDER_GROUP_UNAVAILABLE" && head.error?.retryAt === undefined) return;
   return create(TaskControlPeerQueueBlockSchema, { queueItemId: head.id, code });

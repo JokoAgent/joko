@@ -5986,6 +5986,21 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     );
   }
 
+  async setQueueItemHold(source: QueueItemView, held: boolean): Promise<void> {
+    const item = this.#rawSnapshot?.queueItems.find(candidate => candidate.queueItemId === source.id);
+    if (this.#taskSharing || !item || item.sessionId !== source.sessionId || item.state !== QueueItemState.ACCEPTED
+      || item.editLocked || item.deliveryMode === QueueDeliveryMode.STEER || item.held === held
+      || item.version?.revision?.value !== source.revision || item.version.generation !== source.generation) {
+      throw new GatewayError("The original queued input changed or is unavailable to this controller.");
+    }
+    const operation = await this.submit({ case: "setQueueItemHold", value: { queueItemId: item.queueItemId, held } },
+      true, [queueItemPrecondition(item)]);
+    const receipt = operation.result?.payload;
+    if (receipt?.case !== "queueItem" || receipt.value.queueItemId !== item.queueItemId
+      || receipt.value.sessionId !== item.sessionId || receipt.value.version?.generation !== source.generation
+      || receipt.value.held !== held) throw new GatewayError("The queue hold receipt does not match the selected input.");
+  }
+
   async setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean, recoverFailedInput?: true): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (locked && existing === undefined) throw new GatewayError("This queued input is no longer available.");
@@ -6014,6 +6029,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (existing === undefined) throw new GatewayError("This queued input is no longer available.");
     const originalInput = requiredQueueInput(existing);
     const original = mapQueueItem(existing);
+    if (existing.held && mode === "steer") throw new GatewayError("Release the held message before steering.");
     if (recoverFailedInput ? this.#taskSharing !== undefined || original.state !== "failed" || !original.recoverableFailedInput : original.state === "failed") {
       throw new GatewayError("The original queued input changed while it was being edited.");
     }
@@ -6100,6 +6116,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async steerQueueItemNow(queueItemId: string, lockToken: string, expectedSteerRunId?: string | null): Promise<void> {
     const existing = this.#rawSnapshot?.queueItems.find((item) => item.queueItemId === queueItemId);
     if (existing === undefined) throw new GatewayError("This queued input is no longer available.");
+    if (existing.held) throw new GatewayError("Release the held message before steering.");
     const steerRunId = expectedSteerRunId === undefined ? this.captureNativeSteerRunId(existing.sessionId) : expectedSteerRunId;
     if (steerRunId === null) throw new GatewayError("The original turn selected for steering is no longer active.");
     const preconditions: MutationPrecondition[] = [queueItemPrecondition(existing)];
@@ -19578,6 +19595,7 @@ function mapQueueItem(item: QueueItem): QueueItemView {
     ...(mentionRanges.length === 0 ? {} : { mentionRanges }),
     ...(attachments.length === 0 ? {} : { attachments }),
     state: queueState(item.state),
+    ...(item.held && { held: true }),
     ...(queueWorkdirMissing(item) && { workdirMissing: true as const }),
     ...(quotaRetryAt === undefined ? {} : { quotaRetryAt }),
     ...(item.retryBeforeDispatch && item.state === QueueItemState.FAILED && item.runId ? { retryRunId: item.runId } : {}),

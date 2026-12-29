@@ -3662,6 +3662,7 @@ export function useAppController(): AppController {
     const original = () => { if (artifactGateway === undefined) throw new Error("Connect to Joko before changing queued input."); return artifactGateway; };
     return {
       cancelQueueItem: (...args: Parameters<AppController["cancelQueueItem"]>) => original().cancelQueueItem(...args),
+      setQueueItemHold: (...args: Parameters<AppController["setQueueItemHold"]>) => original().setQueueItemHold(...args),
       setQueueItemEditLock: (...args: Parameters<AppController["setQueueItemEditLock"]>) => original().setQueueItemEditLock(...args),
       setQueueInteractionLock: (...args: Parameters<AppController["setQueueInteractionLock"]>) => original().setQueueInteractionLock(...args),
       editQueueItem: (...args: Parameters<AppController["editQueueItem"]>) => original().editQueueItem(...args),

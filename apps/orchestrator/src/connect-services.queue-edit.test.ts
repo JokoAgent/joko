@@ -43,7 +43,7 @@ function completedRecord(id: string, kind: string, body: unknown, response: unkn
   };
 }
 
-it("carries Host-owned Session fences through a public Queue edit and fences steer reordering", async () => {
+function queuedInputFixture(editLocked: boolean) {
   const sessionReferenceSnapshot = {
     mentionIndex: 0,
     sessionId: "source-session",
@@ -71,7 +71,7 @@ it("carries Host-owned Session fences through a public Queue edit and fences ste
       disposition: "follow_up"
     },
     position: 0,
-    editLocked: true,
+    editLocked,
     createdAt: 1,
     updatedAt: 1,
     revision: 4n
@@ -108,8 +108,15 @@ it("carries Host-owned Session fences through a public Queue edit and fences ste
     return durable;
   });
   const reorderQueueItem = vi.fn(() => durable);
+  const setQueueItemHold = vi.fn(({ held }: { held: boolean }) => {
+    const { held: _before, ...item } = durable;
+    durable = { ...item, revision: item.revision + 1n, ...(held && { held: true as const }) };
+    return durable;
+  });
   const store = {
     findOperation: () => undefined,
+    findSessionRuntimePolicy: () => undefined,
+    setQueueItemHold,
     getQueueItem: () => durable,
     getSession: () => session,
     getRun: () => run,
@@ -134,6 +141,7 @@ it("carries Host-owned Session fences through a public Queue edit and fences ste
     _allowManualPause: boolean
   ) => prompt);
   const sessionHost = {
+    requestQueueDrain: vi.fn(),
     getSessionRuntimeControl: () => ({ effective: undefined }),
     recordUserSessionRuntimeSelection: () => 0,
     canonicalQueueItemEdit,
@@ -174,6 +182,37 @@ it("carries Host-owned Session fences through a public Queue edit and fences ste
     close: async () => undefined
   } as unknown as OrchestratorApplication;
   const services = createConnectServices(application);
+  return { services, durable, canonicalQueueItemEdit, pinLocalCodexSteer, assertInputCapabilities, editQueueItem, reorderQueueItem,
+    sessionReferenceSnapshot, setQueueItemHold, requestQueueDrain: sessionHost.requestQueueDrain };
+}
+
+it("publishes a held queue item only after matching the original version and wakes the next pending item", async () => {
+  const { services, durable, setQueueItemHold, requestQueueDrain } = queuedInputFixture(false);
+  const submit = (held: boolean, value: bigint, expectedGeneration: bigint) =>
+    invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, {
+      operationId: "queue-hold-" + held + "-" + value + "-" + expectedGeneration,
+      connectionId: connection.id,
+      mutation: create(contract.OperationMutationSchema, {
+        preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_ITEM, id: durable.id }, expectedRevision: { value }, expectedGeneration }],
+        payload: { case: "setQueueItemHold", value: { queueItemId: durable.id, held } }
+      })
+    });
+  await expect(submit(true, 4n, 0n)).rejects.toThrow(/generation/u);
+  await expect(submit(true, 4n, 3n)).rejects.toThrow(/generation/iu);
+  expect(setQueueItemHold).not.toHaveBeenCalled();
+  const held = await submit(true, 4n, 2n);
+  expect(held.operation?.result?.payload).toMatchObject({ case: "queueItem", value: { queueItemId: durable.id, held: true } });
+  await expect(submit(false, 4n, 2n)).rejects.toThrow(/revision/iu);
+  expect(setQueueItemHold).toHaveBeenCalledTimes(1);
+  const released = await submit(false, 5n, 2n);
+  expect(released.operation?.result?.payload).toMatchObject({ case: "queueItem", value: { queueItemId: durable.id, held: false } });
+  expect(requestQueueDrain).toHaveBeenCalledTimes(2);
+  expect(requestQueueDrain).toHaveBeenCalledWith(durable.sessionId);
+});
+
+it("carries Host-owned Session fences through a public Queue edit and fences steer reordering", async () => {
+  const { services, durable, canonicalQueueItemEdit, pinLocalCodexSteer, assertInputCapabilities, editQueueItem,
+    reorderQueueItem, sessionReferenceSnapshot } = queuedInputFixture(true);
   const mutation = create(contract.OperationMutationSchema, {
     preconditions: [{
       entity: { kind: contract.EntityKind.QUEUE_ITEM, id: durable.id },

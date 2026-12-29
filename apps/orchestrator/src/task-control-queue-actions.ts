@@ -110,7 +110,7 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
   const sent = origin?.senderSessionId === sender && (owner
     ? origin.senderDeviceId === owner.device && !!body && typeof body === "object" && "pairedQueueOwner" in body && body.pairedQueueOwner === owner.id
     : !origin.senderDeviceId);
-  const incoming = !owner && sender === id && action.case === "move" && !!origin && !origin.senderPartnerId;
+  const incoming = !owner && sender === id && (action.case === "move" || action.case === "hold") && !!origin && !origin.senderPartnerId;
   if (!sent && !incoming) throw new SessionHelperError("NOT_AUTHORIZED", "Only an authorized task may change this queued message.");
   if (item.state !== "accepted") throw new SessionHelperError("MESSAGE_CONSUMING", "The message is being consumed or has already left the queue.");
   if (item.editLocked || store.getQueueControl(id).interactionLocked || item.body.nativeSteerTarget) throw stale();
@@ -128,6 +128,12 @@ export async function applyQueueAction(store: OperationalStore, host: QueueHost,
     return { case: "updated", value: true };
   }
   check();
+  if (action.case === "hold") {
+    if (item.disposition === "steer") throw stale();
+    store.setQueueItemHold({ ...change, held: true });
+    host.requestQueueDrain?.(id);
+    return { case: "held", value: true };
+  }
   if (action.case === "cancel") {
     store.cancelQueueItem(change);
     host.requestQueueDrain?.(id);

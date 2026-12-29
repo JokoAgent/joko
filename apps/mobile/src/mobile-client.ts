@@ -74,7 +74,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   PartnerResumeEditor, PartnerImportEditor, PartnerImportReceipts, PartnerMemoryEditor, PartnerConnectionsEditor, PartnerSkillsEditor, PartnerNightlyLearningEditor,
   PartnerGroupAttachmentSchema, PartnerGroupAttachmentCategory,
-  AcknowledgeSessionAttentionMutationSchema, ArchiveSessionMutationSchema, BlobDisposition, BlobRefSchema, CancelQueueItemMutationSchema, CapabilitySupport, CompactSessionMutationSchema, CompactSessionOutcome,
+  AcknowledgeSessionAttentionMutationSchema, ArchiveSessionMutationSchema, BlobDisposition, BlobRefSchema, CancelQueueItemMutationSchema, SetQueueItemHoldMutationSchema, CapabilitySupport, CompactSessionMutationSchema, CompactSessionOutcome,
   ConnectionState, CreateScheduleMutationSchema, CreateSessionMutationSchema, CloneSessionMutationSchema, ForkSessionMutationSchema, OpenSideChatMutationSchema, SessionDerivationKind,
   CreateTargetMutationSchema, TargetWorkspaceInputSchema,
   CreateTaskTagMutationSchema, UpdateTaskTagMutationSchema, ReorderTaskTagsMutationSchema, SetSessionTaskTagsMutationSchema, DeleteTaskTagMutationSchema,
@@ -18261,6 +18261,25 @@ export class MobileClient {
     } finally { this.#releaseMutation(action); }
   }
 
+  async setQueueItemHold(source: QueueItem, held: boolean): Promise<boolean> {
+    const { session, item } = this.#queueItemContext(source.queueItemId);
+    if (this.#joinedTask || item.sessionId !== source.sessionId || item.backendId !== source.backendId || item.targetId !== source.targetId
+      || item.editLocked || item.deliveryMode === QueueDeliveryMode.STEER || item.held === held
+      || !item.version?.revision || item.version.generation !== source.version?.generation
+      || item.version.revision.value !== source.version.revision?.value || this.#queueControl(session.sessionId)?.interactionLocked) {
+      throw new Error("The queued input changed or is no longer available to hold.");
+    }
+    this.#assertNoPendingQueueMutation(session.sessionId, item.queueItemId);
+    const action = this.#claimMutation();
+    try {
+      return await this.#submit(create(OperationMutationSchema, {
+        preconditions: [this.#queueItemPrecondition(item)],
+        payload: { case: "setQueueItemHold", value: create(SetQueueItemHoldMutationSchema, { queueItemId: item.queueItemId, held }) }
+      }), { kind: "queue-hold", sessionId: session.sessionId, queueItemId: item.queueItemId, held,
+        holdRevision: item.version.revision.value.toString(), sourceGeneration: item.version.generation.toString() });
+    } finally { this.#releaseMutation(action); }
+  }
+
   async retryQueueItem(source: QueueItem): Promise<boolean> {
     const before = this.#state.detail;
     const original = this.taskRetryableQueueItems().find(item => item.queueItemId === source.queueItemId
@@ -18365,6 +18384,7 @@ export class MobileClient {
     this.#assertQueueEditLease(lease);
     const { item, capabilities } = this.#queueItemContext(lease.queueItemId);
     if (!capabilities.edit) throw new Error("This Backend no longer supports editing queued input.");
+    if (item.held && deliveryMode === QueueDeliveryMode.STEER) throw new Error("Release the held message before steering.");
     if (directories.length > 0) {
       const controls = this.taskWorkspaceMentionControls();
       if (controls?.policy.queueDirectories !== true || directories.some(directory => !directory.directory
@@ -18386,11 +18406,12 @@ export class MobileClient {
 
   async steerQueueItemNow(queueItemId: string, expectedRunId: string): Promise<boolean> {
     if (this.taskQueueSteerRunId() !== expectedRunId) throw new Error("The original turn is no longer available for steering.");
+    if (this.#queueItem(queueItemId)?.held) throw new Error("Release the held message before steering.");
     const lease = await this.beginQueueEdit(queueItemId);
     try {
       this.#assertQueueEditLease(lease);
       const { item } = this.#queueItemContext(queueItemId);
-      if (!item.input || item.sourceKind !== QueueSourceKind.UI || item.sharedTaskAuthor !== undefined
+      if (!item.input || item.held || item.sourceKind !== QueueSourceKind.UI || item.sharedTaskAuthor !== undefined
         || this.taskQueueSteerRunId() !== expectedRunId) throw new Error("The original turn or queued input is no longer available.");
       return await this.#submitQueueEdit(lease, item, create(EditQueueItemMutationSchema, {
         queueItemId, input: item.input, deliveryMode: QueueDeliveryMode.STEER, lockToken: lease.lockToken
@@ -19811,7 +19832,7 @@ export class MobileClient {
   #assertNoPendingQueueMutation(sessionId: string, queueItemId: string): void {
     if (this.#state.pending.some((item) => item.sessionId === sessionId
       && (item.queueItemId === queueItemId || item.kind === "queue-interaction-lock")
-      && ["queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-retry"].includes(item.kind))) {
+      && ["queue-cancel", "queue-hold", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-retry"].includes(item.kind))) {
       throw new Error("A previous change to this queued input is still pending. Check its operation before retrying.");
     }
   }
@@ -21578,7 +21599,7 @@ export class MobileClient {
         }
       }
       if (!this.#joinedTask && (pending.kind === "interaction-resolve" || pending.kind === "interaction-dismiss"
-        || pending.kind === "session-stop" || pending.kind === "queue-retry")
+        || pending.kind === "session-stop" || pending.kind === "queue-retry" || pending.kind === "queue-hold")
         && pending.sessionId === this.#state.selectedId
         && error instanceof ConnectError && (error.code === Code.Aborted || error.code === Code.FailedPrecondition)
         && this.#current(epoch) && requestCurrent()) {
@@ -21803,6 +21824,19 @@ export class MobileClient {
       return mutation?.case === "abortRun" && mutation.value.runId === pending.runId
         && (operation.state !== OperationState.SUCCEEDED || result?.case === "acknowledgement" && result.value.accepted);
     }
+    if (pending.kind === "queue-hold") {
+      const mutation = operation.mutation;
+      const result = operation.result?.payload;
+      return mutation?.payload.case === "setQueueItemHold" && mutation.payload.value.queueItemId === pending.queueItemId
+        && mutation.payload.value.held === pending.held
+        && mutation.preconditions.some(condition => condition.entity?.kind === EntityKind.QUEUE_ITEM
+          && condition.entity.id === pending.queueItemId && condition.expectedRevision?.value.toString() === pending.holdRevision
+          && condition.expectedGeneration.toString() === pending.sourceGeneration)
+        && (operation.state !== OperationState.SUCCEEDED || result?.case === "queueItem"
+          && result.value.sessionId === pending.sessionId && result.value.queueItemId === pending.queueItemId
+          && result.value.held === pending.held
+          && result.value.version?.generation.toString() === pending.sourceGeneration);
+    }
     if (pending.kind === "queue-retry") {
       const mutation = operation.mutation;
       const result = operation.result?.payload;
@@ -21967,11 +22001,11 @@ export class MobileClient {
           }
           if (operation.state === OperationState.SUCCEEDED
             && ["device-rename", "rename", "pin", "archive", "delete", "mark-unread", "inbox-complete", "inbox-reopen", "message-delete", "queue-cancel", "queue-edit-lock",
-              "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry", "interaction-resolve", "interaction-dismiss",
+              "queue-edit", "queue-hold", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry", "interaction-resolve", "interaction-dismiss",
               "session-model", "session-permission", "session-plan", "session-compact", "session-branch", "session-stop",
               "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite", "project-profile", "project-creation"].includes(pending.kind)
             && this.#current(epoch) && (pending.kind !== "mark-unread" && pending.kind !== "message-delete" && pending.kind !== "session-stop"
-              && pending.kind !== "queue-retry" && pending.kind !== "project-profile" && pending.kind !== "project-creation" || this.#operationReceiptMatches(operation, pending))) {
+              && pending.kind !== "queue-hold" && pending.kind !== "queue-retry" && pending.kind !== "project-profile" && pending.kind !== "project-creation" || this.#operationReceiptMatches(operation, pending))) {
             await this.refresh();
             if ((pending.kind === "message-delete" || pending.kind === "session-rewind") && this.#foreground && this.#credential === credential
               && this.#state.selectedId === pending.sessionId) this.#clearHistory();

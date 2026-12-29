@@ -27,6 +27,7 @@ const api = () => ({
   editQueueItem: vi.fn< AppController["editQueueItem"]>().mockResolvedValue(undefined),
   reorderQueueItem: vi.fn< AppController["reorderQueueItem"]>().mockResolvedValue(undefined),
   cancelQueueItem: vi.fn< AppController["cancelQueueItem"]>().mockResolvedValue(undefined),
+  setQueueItemHold: vi.fn<AppController["setQueueItemHold"]>().mockResolvedValue(undefined),
   retry: vi.fn<AppController["retry"]>().mockResolvedValue(undefined),
   steerQueueItemNow: vi.fn< AppController["steerQueueItemNow"]>().mockResolvedValue(undefined),
   pauseQueue: vi.fn< AppController["pauseQueue"]>().mockResolvedValue(undefined),
@@ -134,6 +135,31 @@ it("leaves a missing work directory retry with its owner and the exact failed ru
   await f.render([failed], guest);
   expect(f.row().textContent).not.toContain("Working directory missing");
   expect(f.button("common.retry")).toBeUndefined();
+});
+it("keeps an individual queue hold independent of the global pause and both steer shortcuts", async () => {
+  const f = await fixture();
+  await act(async () => f.button("Hold message").click());
+  expect(f.controller.setQueueItemHold).toHaveBeenCalledExactlyOnceWith(initial[0], true);
+  expect(f.controller.pauseQueue).not.toHaveBeenCalled();
+  const held = { ...initial[0]!, held: true, revision: 2n };
+  await f.render([held, initial[1]!]);
+  expect(f.row().textContent).toContain("Held");
+  expect(f.button("queue.steerNow")).toBeUndefined();
+  expect(f.button("queue.steerNow", "second")).toBeDefined();
+  expect(f.button("queue.edit").disabled).toBe(false);
+  await f.render([held]);
+  expect(f.actions.current?.steerSole()).toBe(false);
+  await act(async () => { f.row().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })); });
+  expect(f.controller.steerQueueItemNow).not.toHaveBeenCalled();
+  await act(async () => f.button("Release message").click());
+  expect(f.controller.setQueueItemHold).toHaveBeenLastCalledWith(held, false);
+  expect(f.controller.resumeQueue).not.toHaveBeenCalled();
+  const guest = { ...f.controller, state: { sessionAccess: {
+    role: "guest", memberId: "other", editableQueueItemIds: new Set<string>([held.id])
+  } } } as typeof f.controller;
+  await f.render([held, initial[1]!], guest);
+  expect(f.button("Release message")).toBeUndefined();
+  expect(f.button("Hold message", "second")).toBeUndefined();
 });
 it("reopens an accepted prompt for editing while immediate steer is unavailable", async () => {
   const f = await fixture();
@@ -484,7 +510,8 @@ it("hides system backgroundCommandContinuation wakeup items from visible queue r
   await act(async () => root!.render(<MixedHost />));
   expect([...f.host.querySelectorAll<HTMLElement>("[data-queue-item-id]")].map((node) => node.dataset.queueItemId)).toEqual(["user-next"]);
   expect(f.host.querySelector(".queue-strip__title")?.textContent).toContain('composer.queueCount:{"count":1}');
-  expect(f.actions.current?.steerSole()).toBe(true);
-  await act(async () => Promise.resolve());
+  await act(async () => {
+    expect(f.actions.current?.steerSole()).toBe(true);
+  });
   expect(f.controller.steerQueueItemNow).toHaveBeenCalledWith("user-next", expect.any(String));
 });

@@ -638,6 +638,20 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "hold_session_queued_message",
+    "control",
+    "Pause your pending handoff or a task message in your own queue. Other messages keep moving. Use deviceId::sessionId across computers.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA }, ["session_id", "queued_message_id"]),
+    false
+  ),
+  nestedTool(
+    "release_session_queue_hold",
+    "control",
+    "Resume one held message in your own queue in its current place, or omit queued_message_id to resume all held messages.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items, queued_message_id: ID_SCHEMA }, ["session_id"]),
+    false
+  ),
+  nestedTool(
     "control_session",
     "control",
     "Pause or resume the task queue, request a safe retry or use native compaction. Only Pi accepts instructions. Use deviceId::sessionId across computers. Inspect the queue and runtime after a retry or uncertain result.",
@@ -1838,6 +1852,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "update_session_queued_message":
       case "cancel_session_queued_message":
       case "move_session_queued_message":
+      case "hold_session_queued_message":
+      case "release_session_queue_hold":
       case "control_session":
       case "stop_session_turn": return this.#controlQueue(name, input, caller, context, signal);
       case "get_shared_task_state": return this.#manageSharing("state", input, context);
@@ -3701,7 +3717,30 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const session_id = device === "local" ? id : device + "::" + id;
     let action: QueueAction;
     let queued_message_id = "";
-    if (name === "stop_session_turn") {
+    if (name === "release_session_queue_hold") {
+      assertKeys(input, ["session_id", "queued_message_id"]);
+      if (device !== "local" || id !== caller.id) throw new SessionHelperError("NOT_AUTHORIZED", "Only the task owning this queue may resume held messages.");
+      const selected = optionalId(input["queued_message_id"], "queued_message_id");
+      const host = this.#requireHost();
+      this.#store.transaction(store => {
+        signal?.throwIfAborted();
+        context.assertCurrent?.();
+        this.#requireMutableTarget(id);
+        this.#assertLocalControlTarget(host, id);
+        const release = (item: ReturnType<OperationalStore["getQueueItem"]>) => {
+          if (item.sessionId !== id || item.state !== "accepted") throw new SessionHelperError("QUEUED_MESSAGE_NOT_FOUND", "Choose a pending message in your own queue.");
+          if (item.held) store.setQueueItemHold({ queueItemId: item.id, expectedRevision: item.revision, held: false, traceId: "session-helper:release:" + item.id });
+        };
+        if (selected) release(store.getQueueItem(selected));
+        else for (;;) {
+          const held = store.listQueueItems({ sessionId: id, states: ["accepted"], held: true, publicTaskOnly: true, limit: 500 });
+          held.forEach(release);
+          if (held.length < 500) break;
+        }
+      });
+      host.requestQueueDrain?.(id);
+      return { session_id, ...(selected && { queued_message_id: selected }), released: true };
+    } else if (name === "stop_session_turn") {
       assertKeys(input, ["session_id"]);
       action = { case: "stopTurn", value: true };
     } else if (name === "control_session") {
@@ -3729,7 +3768,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         action = { case: "move", value: Math.min(position, 0xffff_ffff) };
       } else {
         assertKeys(input, ["session_id", "queued_message_id"]);
-        action = { case: "cancel", value: true };
+        action = name === "hold_session_queued_message" ? { case: "hold", value: true } : { case: "cancel", value: true };
       }
     }
     const host = this.#requireHost();
@@ -3756,7 +3795,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "paused": return { session_id, action: input["action"], result: { executionPaused: result.value, queuePaused: result.value } };
       case "compacted": return { session_id, action: "compact", result: { status: "requested", noop: !result.value } };
       case "retryQueueItemId": return { session_id, action: "retry", result: { status: "requested", queued_message_id: result.value } };
-      case "cancelled": case "updated": case "position": return { session_id, queued_message_id, [result.case]: result.value };
+      case "cancelled": case "updated": case "position": case "held": return { session_id, queued_message_id, [result.case]: result.value };
       default: throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
     }
   }

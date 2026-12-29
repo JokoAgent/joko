@@ -127,6 +127,7 @@ let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
 let outboxOwnerCurrent = true;
 let sharedQueue: readonly import("@joko/contracts").QueueItem[] = [];
 const retryQueueItem = vi.fn(async (_item: import("@joko/contracts").QueueItem) => true);
+const setQueueItemHold = vi.fn(async (_item: import("@joko/contracts").QueueItem, _held: boolean) => true);
 let retainedDraftEditable = false;
 const returnToLatest = vi.fn(() => {
   renderedState = { ...renderedState, window: undefined, windowHasNewer: false, before: undefined, historyEnd: false };
@@ -162,7 +163,7 @@ const client = new Proxy({
   resolveTaskRuntimeCommandResource: resolveResource,
   taskQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.ACCEPTED),
   taskRetryableQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.FAILED),
-  retryQueueItem,
+  retryQueueItem, setQueueItemHold,
   taskQueueImagePages: () => empty, taskQueueCapabilities: () => ({}),
   taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox, cancelTaskOutbox: cancelOutbox,
   taskOutboxOwnerCurrent: () => outboxOwnerCurrent,
@@ -583,6 +584,20 @@ it("distinguishes a missing work directory from an unavailable attachment and re
   sharedQueue = [{ ...original, error: { ...original.error!, code: "PI_WORKSPACE_DIRECTORY_UNAVAILABLE", message: "WORKDIR_MISSING" } }];
   await render(false);
   expect(host.textContent).not.toContain("Working directory missing");
+});
+it("toggles an individual queue hold only for the selected message in the original task", async () => {
+  const first = create(QueueItemSchema, { queueItemId: "first", sessionId: session.sessionId, sourceKind: QueueSourceKind.UI,
+    state: QueueItemState.ACCEPTED, deliveryMode: QueueDeliveryMode.FOLLOW_UP, version: { generation: 1n, revision: { value: 1n } } });
+  const second = { ...first, queueItemId: "second", held: true };
+  sharedQueue = [first, second];
+  await render(false);
+  const button = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+  expect(host.textContent).toContain("Held");
+  await act(async () => button("Hold message").click());
+  expect(setQueueItemHold).toHaveBeenCalledExactlyOnceWith(first, true);
+  await act(async () => button("Release message").click());
+  expect(setQueueItemHold).toHaveBeenLastCalledWith(second, false);
+  expect(send).not.toHaveBeenCalled();
 });
 it("renders the Host participant on pending and retryable inputs without exposing private identifiers", async () => {
   const author = { sessionId: session.sessionId, memberId: "private-member", shareId: "private-share",

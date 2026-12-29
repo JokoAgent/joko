@@ -9689,7 +9689,7 @@ export class SessionHost {
         || this.#store.findPendingSessionLifecycleCleanup(record.sessionId) || this.#store.findPendingScheduleDeletionCleanupForSession(record.sessionId)) return false;
       if (record.kind === "queue-head" && (queue.state !== "accepted"
         || this.#store.getRun(record.runId).descriptor.state !== "queued"
-        || this.#store.listQueueItems({ sessionId: record.sessionId, states: ["accepted"], limit: 1 })[0]?.id !== queue.id)) return false;
+        || this.#store.listQueueItems({ sessionId: record.sessionId, states: ["accepted"], held: false, limit: 1 })[0]?.id !== queue.id)) return false;
       if (session.backendId === record.backendId && session.binding.generation === record.generation && privatePromptDigest(session.binding.opaqueRef) === record.nativeFingerprint
         && providerGroupRuntimeProfileFingerprint(profile) === record.profileFingerprint) return true;
       const native = this.#runtimeHandoffs.read(record.sessionId), handoff = record.handoff ?? record.guestHandoff;
@@ -19258,7 +19258,7 @@ export class SessionHost {
     this.#compactionQueueWindows.delete(sessionId);
     this.#store.transaction((store) => {
       if (!window.willRetry) {
-        const firstHeld = listAllQueueItems(store, { sessionId, states: ["accepted"] })
+        const firstHeld = listAllQueueItems(store, { sessionId, states: ["accepted"], held: false })
           .find((item) =>
             window.heldQueueItemIds.has(item.id) || (
               !window.baselineQueueItemIds.has(item.id) && item.createdAt >= window.startedAt
@@ -19299,7 +19299,7 @@ export class SessionHost {
       return;
     }
     this.#store.transaction((store) => {
-      const accepted = listAllQueueItems(store, { sessionId, states: ["accepted"] });
+      const accepted = listAllQueueItems(store, { sessionId, states: ["accepted"], held: false });
       const baseline = new Set(durable.baselineQueueItemIds);
       const held = new Set(durable.heldQueueItemIds);
       // The prior native process cannot continue its compaction/retry
@@ -19358,7 +19358,7 @@ export class SessionHost {
 
     const session = this.#store.getSession(sessionId);
     const window = this.ensureCompactionQueueWindow(sessionId, session.descriptor.binding.generation);
-    const accepted = listAllQueueItems(this.#store, { sessionId, states: ["accepted"] });
+    const accepted = listAllQueueItems(this.#store, { sessionId, states: ["accepted"], held: false });
     if (active?.adapter.dispatchDuringCompaction === undefined) {
       this.markCompactionQueueHeld(sessionId, window, accepted.map((item) => item.id));
       return { kind: "blocked" };
@@ -19384,7 +19384,7 @@ export class SessionHost {
         continue;
       }
       const current = this.#store.getQueueItem(candidate.id);
-      if (current.state !== "accepted") continue;
+      if (current.state !== "accepted" || current.held || current.revision !== candidate.revision) continue;
       let immediate = current;
       if (current.disposition !== disposition) {
         immediate = this.#store.editQueueItem({
@@ -19803,7 +19803,7 @@ export class SessionHost {
           replayScheduled: claim.replaySafe && this.hasContextOverflowReplay(claim),
           traceId: `context-rebuild:${claim.latestDeletionOperationId}`
         });
-        const accepted = store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0];
+        const accepted = store.listQueueItems({ sessionId, states: ["accepted"], held: false, limit: 1 })[0];
         if (accepted !== undefined) {
           store.renewQueueAttemptGeneration({
             queueItemId: accepted.id,
@@ -20037,7 +20037,7 @@ export class SessionHost {
     const blocked = this.#store.findMissingWorkspaceHead(sessionId);
     if (blocked && this.canRetryFailedQueueInput(blocked)) return;
     return this.#store.findAcceptedNativeSteer(sessionId, control.paused)
-      ?? (control.paused ? undefined : this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0]);
+      ?? (control.paused ? undefined : this.#store.listQueueItems({ sessionId, states: ["accepted"], held: false, limit: 1 })[0]);
   }
 
   #originalCodexRoute(item: QueueItemRecord): PairedCodexRoute | undefined {
@@ -20267,7 +20267,7 @@ export class SessionHost {
           const queueIsCurrent = () => {
             const control = this.#store.getQueueControl(sessionId);
             if (control.paused || control.interactionLocked) return false;
-            const head = this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0];
+            const head = this.#store.listQueueItems({ sessionId, states: ["accepted"], held: false, limit: 1 })[0];
             return head?.id === candidate.id && head.runId === candidate.runId && head.operationId === candidate.operationId && !head.editLocked;
           };
           if (!queueIsCurrent()) { this.scheduleQueueLockWakeup(sessionId); return; }
@@ -20334,7 +20334,7 @@ export class SessionHost {
         // queue item is never moved to dispatching or dropped.
         if (!await this.rebuildPendingContextBeforeDispatch(sessionId, pending)) return;
         if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
-        pending = this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0];
+        pending = this.nextQueueItemForDispatch(sessionId);
         if (pending === undefined) return;
         // Rebuild can advance the product generation before durable queue
         // claim. Renew while still accepted so claim's queue_update event is

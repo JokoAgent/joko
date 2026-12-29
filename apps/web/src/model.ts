@@ -2344,6 +2344,7 @@ export interface QueueItemView {
   readonly retryRunId?: string;
   readonly failedDispatch?: { readonly runId: string; readonly operationId: string; readonly outcome: "notDispatched" | "backendAccepted" };
   readonly recoverableFailedInput?: boolean;
+  readonly held?: boolean;
   readonly workdirMissing?: true;
   readonly quotaRetryAt?: number;
   readonly editLocked: boolean;
@@ -7406,6 +7407,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     signal?: AbortSignal): Promise<import("@joko/contracts").ListScheduleDeliveryTargetsResponse>;
   getSchedulerRuntime(signal?: AbortSignal): Promise<SchedulerRuntimeView>;
   cancelQueueItem(queueItemId: string, discardFailedInput?: true): Promise<void>;
+  setQueueItemHold(item: QueueItemView, held: boolean): Promise<void>;
   setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean, recoverFailedInput?: true): Promise<void>;
   setQueueInteractionLock(sessionId: string, lockToken: string, locked: boolean): Promise<void>;
   editQueueItem(queueItemId: string, edit: QueueItemTextEditView, mode: DeliveryMode, lockToken: string, attachments?: QueueItemAttachmentEditView,
