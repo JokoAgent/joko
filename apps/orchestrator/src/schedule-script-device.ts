@@ -7,6 +7,7 @@ import type { ProviderGroupDirectorySource } from "./provider-group-directory.js
 import { safeMemberId, type ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { safeUsageId, type ProviderReadContext, type ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { providerShareChangeView } from "./provider-share-management.js";
+import type { SettingsEndpoint } from "./provider-settings-management.js";
 
 const required = ["native_agents", "provider_script_read"] as const;
 const maxRequest = 32 * 1024;
@@ -169,7 +170,7 @@ function resultView(request: contract.ProviderScriptReadRequest, response: contr
 }
 
 type Sources = Pick<HostedAgentSources, "groupCatalog" | "captureProviderScriptReader"> &
-  Partial<Pick<HostedAgentSources, "captureProviderShareManager">>;
+  Partial<Pick<HostedAgentSources, "captureProviderShareManager" | "captureProviderSettings">>;
 
 export class ScheduleScriptDevices {
   constructor(private readonly sources: Sources) {}
@@ -189,6 +190,21 @@ export class ScheduleScriptDevices {
       try { this.sources.captureProviderScriptReader(entry.backendId); return [id]; }
       catch { return []; }
     });
+  }
+
+  captureSettings(deviceId: string, providerId: string, context: ProviderReadContext): SettingsEndpoint {
+    if (!context.controllerDeviceId || !this.sources.captureProviderSettings) unavailable();
+    const { entry } = this.#select(deviceId, providerId, context);
+    const send = this.sources.captureProviderSettings(entry.backendId);
+    const { nodeId, backendId, instanceGeneration } = entry.catalog;
+    return async (action, operationId, reviewId = "") => {
+      context.signal.throwIfAborted(); context.assertCurrent();
+      const request = create(contract.ProviderSettingsRequestSchema, { nodeId, backendId, instanceGeneration, providerId,
+        action, operationId, reviewId });
+      const response = await send(request, context.signal);
+      context.signal.throwIfAborted(); context.assertCurrent();
+      return response;
+    };
   }
 
   #select(deviceId: string, providerId: string | undefined, context: ProviderReadContext) {

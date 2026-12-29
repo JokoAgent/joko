@@ -10,6 +10,7 @@ import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./pro
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { ownerUsageHistorySources } from "./provider-usage-history.js";
 import { serveProviderShareChange } from "./provider-share-management.js";
+import { ProviderSettingsManager } from "./provider-settings-management.js";
 import type { ProviderSharingHost } from "./provider-sharing-host.js";
 import { ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
 import type { ScheduleScriptSettings } from "./schedule-script-settings.js";
@@ -59,6 +60,7 @@ export interface ProviderGroupTaskMember {
   readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly quotaReadable: boolean;
 }
 export class ProviderGroupRuntime {
+  readonly providerSettings: ProviderSettingsManager;
   readonly scriptUsage: ScheduleScriptUsage;
   readonly scriptDevices: ScheduleScriptDevices;
   readonly store: ProviderGroupStore; readonly usage: ProviderGroupUsage; readonly service: ProviderGroupService;
@@ -182,6 +184,11 @@ export class ProviderGroupRuntime {
         ? !!member.received && options.sharing?.providerRestarting?.(member.received) === true
         : member.kind === "device" && options.sources.providerRestarting?.(member) === true,
       ...(options.ownedRecipients ? { ownedRecipients: options.ownedRecipients } : {}), ...(options.log ? { log: options.log } : {}) });
+    this.providerSettings = new ProviderSettingsManager({
+      nodeId: options.nodeId, service: this.service, store: options.store, sources: () => this.sources(),
+      ownerGeneration: () => options.ownerGeneration(), assertRemoteAllowed: options.assertRemoteAllowed,
+      ...(options.sharingHost && { sharing: options.sharingHost })
+    });
     this.reporter = new ProviderGroupReporter({ groups: this.store, remote: this.remote, leases: this.leases, usage: this.usage, now });
   }
   sources(): readonly ProviderGroupDirectorySource[] {
@@ -252,6 +259,7 @@ export class ProviderGroupRuntime {
   }
   connectOptions(authenticate: ProviderGroupConnectOptions["authenticate"]): ProviderGroupConnectOptions {
     return { service: this.service, usage: this.usage, taskModels: this.taskModels, localOpenAiPools: this.localOpenAiPools, authenticate, assertRemoteAllowed: this.#options.assertRemoteAllowed,
+      manageProviderSettings: (bytes, apply, signal, check) => this.providerSettings.serve(bytes, apply, signal, check),
       readScriptProviders: (bytes, signal, check) => serveProviderScriptRead({
         usage: this.scriptUsage, settings: this.#options.scriptSettings, sources: () => this.sources(),
         assertRemoteAllowed: this.#options.assertRemoteAllowed

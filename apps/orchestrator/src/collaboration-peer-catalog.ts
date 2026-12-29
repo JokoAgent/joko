@@ -24,6 +24,7 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
     supportsExtensionSync: base.supportsExtensionSync, supportsCollaborationWorkers: true, supportsHistoryRead: base.supportsHistoryRead,
     supportsProviderScriptRead: base.supportsProviderScriptRead,
     supportsProviderShareManage: base.supportsProviderShareManage,
+    supportsProviderSettingsManage: base.supportsProviderSettingsManage,
     async invoke(method, request, signal, principal) {
       if (method === contract.HostedAgentPeerMethod.WORKER_COMMAND || method === contract.HostedAgentPeerMethod.WORKER_SETTLEMENT) {
         if (!execution || request.byteLength > 192_000) throw new Error("Paired Worker commands are unavailable.");

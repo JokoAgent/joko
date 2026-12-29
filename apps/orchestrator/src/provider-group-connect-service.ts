@@ -23,6 +23,7 @@ export interface ProviderGroupConnectOptions {
   /** DevicePeer only. Never exposed as an owner management or guest RPC. */
   readonly readScriptProviders?: (request: Uint8Array, signal: AbortSignal, check: () => void) => Promise<Uint8Array>;
   readonly manageProviderShare?: (request: Uint8Array, signal: AbortSignal, check: () => void) => Uint8Array;
+  readonly manageProviderSettings?: (request: Uint8Array, apply: boolean, signal: AbortSignal, check: () => void) => Promise<Uint8Array>;
   readonly service: ProviderGroupService; readonly usage: ProviderGroupUsage;
   readonly taskModels?: TaskModelGroups;
   readonly localOpenAiPools?: LocalOpenAiPools;
@@ -133,7 +134,8 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
     updateProviderGroup: (request, context) => invoke(context, true, async principal => {
       if (request.update.case !== "config" && request.update.case !== "delete") throw new ConnectError("A Provider group update is required.", Code.InvalidArgument);
       const group = key(request.key, principal);
-      const value = await service.update(group, request.update.case === "delete" ? undefined : fromGroupConfig(request.update.value, service.snapshot(group).config), request.expectedRevision, context.signal);
+      const value = await service.update(group, request.update.case === "delete" ? undefined : fromGroupConfig(request.update.value, service.snapshot(group).config),
+        request.expectedRevision, context.signal, () => principal.assertCurrent());
       return create(contract.UpdateProviderGroupResponseSchema, { group: toGroupSnapshot(value, service.supportsFastPolicy(value)) });
     }),
     getProviderGroupUsage: (request, context) => invoke(context, false, async principal => create(contract.GetProviderGroupUsageResponseSchema, { rows: options.usage.usage.rows({ group: key(request.key, principal),

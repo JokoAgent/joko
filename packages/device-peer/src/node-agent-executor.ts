@@ -319,6 +319,7 @@ export class NodeDevicePeerAgentExecutor {
       ...(this.#nativeAgents?.supportsCollaborationWorkers === true ? [DevicePeerCapabilityKind.COLLABORATION_WORKERS] : []),
       ...(this.#nativeAgents?.supportsProviderScriptRead === true ? [DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ] : []),
       ...(this.#nativeAgents?.supportsProviderShareManage === true ? [DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE] : []),
+      ...(this.#nativeAgents?.supportsProviderSettingsManage === true ? [DevicePeerCapabilityKind.PROVIDER_SETTINGS_MANAGE] : []),
       ...(this.#nativeAgents?.supportsTaskControl === true ? [DevicePeerCapabilityKind.TASK_CONTROL] : []),
       ...(this.#nativeAgents?.supportsHistoryRead === true ? [DevicePeerCapabilityKind.HISTORY_READ] : [])
     ]);
@@ -469,7 +470,9 @@ export class NodeDevicePeerAgentExecutor {
             && command.action.value.workerSource && { workerSource: command.action.value.workerSource }) });
         if (!(bytes instanceof Uint8Array) || bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES
           || command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && bytes.byteLength > 96 * 1024
-          || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE && bytes.byteLength > 256 * 1024
+          || (command.action.value.method === HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE
+            || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SETTINGS_REVIEW
+            || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SETTINGS_APPLY) && bytes.byteLength > 256 * 1024
           || (command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ || command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY)
             && bytes.byteLength > 256 * 1024
           || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL
@@ -2158,7 +2161,9 @@ function validateCommandInput(command: DevicePeerCommand): void {
     case "invokeHostedAgent":
       remoteDesktopControllerId(command.controllerDeviceId);
       if (command.action.value.method === HostedAgentPeerMethod.EXTENSION_SYNC && command.action.value.requestBytes.byteLength > 96 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
-      if (command.action.value.method === HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE && command.action.value.requestBytes.byteLength > 256 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if ((command.action.value.method === HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE
+            || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SETTINGS_REVIEW
+            || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SETTINGS_APPLY) && command.action.value.requestBytes.byteLength > 256 * 1024) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if ((command.action.value.method === HostedAgentPeerMethod.HISTORY_QUERY || command.action.value.method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ)
         && command.action.value.requestBytes.byteLength > 32 * 1024
         || command.action.value.method === HostedAgentPeerMethod.TASK_CONTROL && !withinTaskControlEnvelope(command.action.value.requestBytes)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);

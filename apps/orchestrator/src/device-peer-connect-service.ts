@@ -1370,6 +1370,7 @@ function toProtoCapability(value: DevicePeerCapability): contract.DevicePeerCapa
     case "desktop_setup_settings": return contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS;
     case "provider_script_read": return contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ;
     case "provider_share_manage": return contract.DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE;
+    case "provider_settings_manage": return contract.DevicePeerCapabilityKind.PROVIDER_SETTINGS_MANAGE;
     case "history_read": return contract.DevicePeerCapabilityKind.HISTORY_READ;
     case "task_control": return contract.DevicePeerCapabilityKind.TASK_CONTROL;
   }
@@ -1388,6 +1389,7 @@ function fromProtoCapability(value: contract.DevicePeerCapabilityKind): DevicePe
     case contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS: return "desktop_setup_settings";
     case contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ: return "provider_script_read";
     case contract.DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE: return "provider_share_manage";
+    case contract.DevicePeerCapabilityKind.PROVIDER_SETTINGS_MANAGE: return "provider_settings_manage";
     case contract.DevicePeerCapabilityKind.HISTORY_READ: return "history_read";
     case contract.DevicePeerCapabilityKind.TASK_CONTROL: return "task_control";
     default: throw new ConnectError("The Device peer capability is invalid.", Code.InvalidArgument);

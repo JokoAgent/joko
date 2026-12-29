@@ -7,6 +7,9 @@ import type { OperationalStore } from "@joko/store";
 type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
 type ReadStore = Pick<OperationalStore, "findSetting">;
 const key = "settings.provider_fast_policy";
+export function providerFastPolicyRevision(store: ReadStore) {
+  return store.findSetting("service", "orchestrator", key)?.revision ?? 0n;
+}
 const limit = 4096;
 const identity = (item: Pick<Choice, "providerId" | "backendId">) => JSON.stringify([item.backendId, item.providerId]);
 

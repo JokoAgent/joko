@@ -58,6 +58,61 @@ enum HostedAgentPeerMethod {
   HOSTED_AGENT_PEER_METHOD_PROVIDER_SCRIPT_READ = 29;
   HOSTED_AGENT_PEER_METHOD_TASK_CONTROL = 30;
   HOSTED_AGENT_PEER_METHOD_PROVIDER_SHARE_MANAGE = 31;
+  HOSTED_AGENT_PEER_METHOD_PROVIDER_SETTINGS_REVIEW = 32;
+  HOSTED_AGENT_PEER_METHOD_PROVIDER_SETTINGS_APPLY = 33;
+}
+
+// Only the owning node resolves member keys to live routes. A preview
+// cannot commit. Applying requires the same proposal and reviewed state.
+message ProviderGroupMemberChange {
+  string key = 1;
+  optional bool paused = 2;
+  oneof capacity { uint32 limit = 3; bool unlimited = 4; }
+  optional uint32 weight = 5;
+}
+message ProviderGroupChange {
+  optional ProviderGroupStrategy strategy = 1;
+  optional bool auto_switch = 2;
+  optional bool allow_fast = 3;
+  repeated string add = 4;
+  repeated string remove = 5;
+  repeated ProviderGroupMemberChange update = 6;
+  repeated string order = 7;
+}
+message ProviderVisibilityChange { optional bool quota = 1; optional bool usage = 2; }
+message ProviderSettingsRequest {
+  string node_id = 1;
+  string backend_id = 2;
+  string provider_id = 3;
+  uint64 instance_generation = 4;
+  oneof action {
+    bool get_group = 5;
+    bool candidates = 6;
+    bool get_policy = 7;
+    ProviderGroupChange save_group = 8;
+    bool delete_group = 9;
+    bool allow_fast = 10;
+    ProviderVisibilityChange visibility = 11;
+  }
+  string operation_id = 12;
+  string review_id = 13;
+}
+message ProviderSettingsPolicy {
+  optional bool allow_fast = 1;
+  optional ProviderVisibilityChange visibility = 2;
+}
+message ProviderSettingsResponse {
+  string node_id = 1;
+  string backend_id = 2;
+  string provider_id = 3;
+  uint64 instance_generation = 4;
+  string operation_id = 5;
+  string review_id = 6;
+  oneof view {
+    ProviderGroupSnapshot group = 7;
+    ListProviderGroupCandidatesResponse candidates = 8;
+    ProviderSettingsPolicy policy = 9;
+  }
 }
 
 // A Device command carries exactly one local task mutation. The authenticated

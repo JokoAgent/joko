@@ -90,6 +90,7 @@ export function withHistoryReadPeerPort(
     supportsHistoryRead: true,
     supportsProviderScriptRead: base.supportsProviderScriptRead,
     supportsProviderShareManage: base.supportsProviderShareManage,
+    supportsProviderSettingsManage: base.supportsProviderSettingsManage,
     async invoke(method, request, signal, principal) {
       if (method !== contract.HostedAgentPeerMethod.HISTORY_QUERY) {
         return base.invoke(method, request, signal, principal);

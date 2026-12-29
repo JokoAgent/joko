@@ -73,6 +73,8 @@ enum DevicePeerCapabilityKind {
   DEVICE_PEER_CAPABILITY_KIND_TASK_CONTROL = 12;
   // Neither Provider script reads nor ordinary model use can grant changes.
   DEVICE_PEER_CAPABILITY_KIND_PROVIDER_SHARE_MANAGE = 13;
+  // Provider routing and global policy are independent of member access.
+  DEVICE_PEER_CAPABILITY_KIND_PROVIDER_SETTINGS_MANAGE = 14;
 }
 
 // Exact authority snapshot selected by a controller. All unary peer requests

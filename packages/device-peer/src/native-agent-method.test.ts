@@ -10,6 +10,37 @@ const command = (method: HostedAgentPeerMethod, effect: DevicePeerEffectKind) =>
   capability: DevicePeerCapabilityKind.NATIVE_AGENTS, effect, controllerDeviceId: "authenticated-controller",
   action: { case: "invokeHostedAgent", value: { method, requestBytes: new Uint8Array() } }
 });
+it.each([
+  [HostedAgentPeerMethod.PROVIDER_SETTINGS_REVIEW, DevicePeerEffectKind.READ_ONLY],
+  [HostedAgentPeerMethod.PROVIDER_SETTINGS_APPLY, DevicePeerEffectKind.SIDE_EFFECT]
+] as const)("isolates Provider settings method %i from member access and ordinary calls", async (method, effect) => {
+  const root = await mkdtemp(join(tmpdir(), "joko-settings-route-")), invoke = vi.fn(async () => new Uint8Array());
+  const make = (supportsProviderSettingsManage: boolean) => new NodeDevicePeerAgentExecutor({
+    recentDirectoriesPath: join(root, String(supportsProviderSettingsManage)),
+    nativeAgents: { invoke, retire: async () => {}, supportsProviderScriptRead: true, supportsProviderShareManage: true, supportsProviderSettingsManage }
+  });
+  const members = make(false), settings = make(true);
+  try {
+    const request = command(method, effect), signal = new AbortController().signal, emit = vi.fn();
+    for (const capability of [DevicePeerCapabilityKind.NATIVE_AGENTS, DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ,
+      DevicePeerCapabilityKind.PROVIDER_SHARE_MANAGE]) {
+      request.capability = capability;
+      await expect(settings.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    }
+    request.capability = DevicePeerCapabilityKind.PROVIDER_SETTINGS_MANAGE;
+    await expect(members.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.CAPABILITY_UNAVAILABLE });
+    const wrong = effect === DevicePeerEffectKind.READ_ONLY ? DevicePeerEffectKind.SIDE_EFFECT : DevicePeerEffectKind.READ_ONLY;
+    await expect(settings.execute({ ...request, effect: wrong }, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    const oversized = clone(DevicePeerCommandSchema, request);
+    if (oversized.action.case !== "invokeHostedAgent") throw new Error("Missing agent.");
+    oversized.action.value.requestBytes = new Uint8Array(256 * 1024 + 1);
+    await expect(settings.execute(oversized, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    expect(invoke).not.toHaveBeenCalled();
+    await settings.execute(request, signal, emit);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(method, new Uint8Array(), expect.any(AbortSignal),
+      { controllerDeviceId: "authenticated-controller" });
+  } finally { await members.retire(); await settings.retire(); await rm(root, { recursive: true, force: true }); }
+});
 it("requires a distinct owner side effect for share changes, including on a Provider script reader", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-provider-change-")), invoke = vi.fn(async () => new Uint8Array());
   const make = (supportsProviderShareManage: boolean) => new NodeDevicePeerAgentExecutor({

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { create as message } from "@bufbuild/protobuf";
+import { create as message, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { ProviderSettingsManager } from "./provider-settings-management.js";
+import { subscriptionFastAllowed } from "./provider-fast-policy.js";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,6 +74,101 @@ async function fixture(taskModels: boolean | "enforceModelAccess" = false, openA
   return { root, store, host, groups, registry, first, second, key, members, create, send, connection };
 }
 const prompt = (text: string): PromptInput => ({ text, images: [], files: [], mentions: [], disposition: "prompt" });
+
+it("reviews helper Provider settings against the exact accounts, revision and peer method", async () => {
+  const f = await fixture(false);
+  const { groups, key } = f, [owner, sibling] = f.members;
+  const signal = new AbortController().signal;
+  const endpoint = groups.providerSettings.capture(key.backendId, key.providerId, signal, () => {});
+  const operation = (key: string) => "helper-settings-" + key.repeat(64);
+  const candidates = await endpoint({ case: "candidates", value: true }, "");
+  expect(candidates.view).toMatchObject({ case: "candidates", value: { candidates: [
+    { member: { key: owner!.key, displayName: "" } }, { member: { key: sibling!.key, displayName: "" } }
+  ] } });
+  const save = { case: "saveGroup" as const, value: message(contract.ProviderGroupChangeSchema, { add: [sibling!.key],
+    strategy: contract.ProviderGroupStrategy.ORDERED, autoSwitch: false, order: [sibling!.key, owner!.key],
+    update: [{ key: sibling!.key, paused: true, capacity: { case: "limit", value: 3 } }] }) };
+  const proposed = await endpoint(save, operation("1"));
+  expect(groups.service.snapshot(key).config).toBeUndefined();
+  const request = message(contract.ProviderSettingsRequestSchema, { ...key, instanceGeneration: candidates.instanceGeneration,
+    nodeId: candidates.nodeId, operationId: operation("1"), action: save, reviewId: proposed.reviewId });
+  const serve = (req: contract.ProviderSettingsRequest, apply: boolean) => groups.providerSettings.serve(
+    toBinary(contract.ProviderSettingsRequestSchema, req), apply, signal, () => {});
+  await expect(serve(request, false)).rejects.toThrow();
+  await expect(serve({ ...request, instanceGeneration: request.instanceGeneration + 1n }, true)).rejects.toThrow();
+  await expect(serve({ ...request, action: { ...save, value: { ...save.value, autoSwitch: true } } }, true)).rejects.toThrow();
+  expect(groups.service.snapshot(key).revision).toBe(0n);
+  const applied = fromBinary(contract.ProviderSettingsResponseSchema, await serve(request, true));
+  expect(applied.view).toMatchObject({ case: "group", value: { revision: 1n, config: { autoSwitch: false, members: [
+    { key: sibling!.key, paused: true, capacity: 3 }, { key: owner!.key, paused: false }
+  ] } } });
+  await expect(serve(request, true)).rejects.toThrow();
+  for (const patch of [{ add: ["unlisted"] }, { remove: [owner!.key] }, { order: [owner!.key, owner!.key] },
+    { update: [{ key: sibling!.key, weight: 5 }] }, { allowFast: false }]) {
+    await expect(endpoint({ case: "saveGroup", value: message(contract.ProviderGroupChangeSchema, patch) }, operation("2"))).rejects.toThrow();
+  }
+  const change = { case: "saveGroup" as const, value: message(contract.ProviderGroupChangeSchema, {
+    update: [{ key: sibling!.key, paused: false, capacity: { case: "unlimited", value: true } }]
+  }) };
+  const review = await endpoint(change, operation("3"));
+  const remove = { case: "deleteGroup" as const, value: true };
+  const stale = await endpoint(remove, operation("4"));
+  await endpoint(change, operation("3"), review.reviewId);
+  expect(groups.service.snapshot(key).config!.members[0]).toMatchObject({ paused: false, unlimitedCapacity: true });
+  await expect(endpoint(remove, operation("4"), stale.reviewId)).rejects.toThrow();
+  const latest = await endpoint(remove, operation("5"));
+  await endpoint(remove, operation("5"), latest.reviewId);
+  expect(groups.service.snapshot(key)).toMatchObject({ revision: 3n });
+  expect(groups.service.snapshot(key).config).toBeUndefined();
+});
+
+it("reviews helper Provider settings without overwriting visibility, a changed account or a retired owner", async () => {
+  const f = await fixture(true), { store, groups, key } = f;
+  const original = store.getBackend(key.backendId).descriptor;
+  store.upsertBackend({ ...original, providers: [{ providerId: key.providerId, displayName: "Original", accessKind: "subscription", accessProduct: "ChatGPT",
+    api: "openai-responses", authenticationState: "authenticated", loginMethods: [], supportsLogin: false, supportsLogout: false,
+    supportsRefresh: false, supportsModelRefresh: false }] });
+  const share = message(contract.ProviderSharingOwnedSchema, { ...key, shareId: "private-share", revision: 4n, visibility: { quota: false, usage: true } });
+  const setVisibility = vi.fn((request: contract.SetProviderShareVisibilityRequest) => {
+    expect(request).toMatchObject({ shareId: share.shareId, expectedRevision: share.revision });
+    share.visibility = request.visibility;
+    share.revision++;
+    return share;
+  });
+  let generation = "original", subscription = "original", authorized = true;
+  const manager = new ProviderSettingsManager({ service: groups.service, store, nodeId: "group-node", ownerGeneration: () => generation,
+    sources: () => groups.sources().map(row => ({ ...row, subscriptionSourceKey: subscription })),
+    sharing: { list: () => [share], setVisibility }, assertRemoteAllowed: () => { if (!authorized) throw new Error("revoked"); } });
+  const signal = new AbortController().signal;
+  const endpoint = manager.capture(key.backendId, key.providerId, signal, () => {});
+  const get = { case: "getPolicy" as const, value: true }, id = "helper-settings-" + "a".repeat(64);
+  const policy = await endpoint(get, "");
+  expect(policy.view).toMatchObject({ case: "policy", value: { allowFast: true, visibility: { quota: false, usage: true } } });
+  const update = { case: "visibility" as const, value: message(contract.ProviderVisibilityChangeSchema, { quota: true }) };
+  const preview = await endpoint(update, id);
+  subscription = "another";
+  await expect(endpoint(update, id, preview.reviewId)).rejects.toThrow();
+  subscription = "original"; generation = "retired";
+  await expect(endpoint(update, id, preview.reviewId)).rejects.toThrow();
+  generation = "original"; share.revision++;
+  await expect(endpoint(update, id, preview.reviewId)).rejects.toThrow();
+  expect(setVisibility).not.toHaveBeenCalled();
+  const fresh = await endpoint(update, id);
+  const request = message(contract.ProviderSettingsRequestSchema, { ...key, instanceGeneration: policy.instanceGeneration,
+    nodeId: policy.nodeId, operationId: id, action: update, reviewId: fresh.reviewId });
+  authorized = false;
+  await expect(manager.serve(toBinary(contract.ProviderSettingsRequestSchema, request), true, signal, () => {})).rejects.toThrow("revoked");
+  expect(setVisibility).not.toHaveBeenCalled();
+  await endpoint(update, id, fresh.reviewId);
+  expect(share.visibility).toMatchObject({ quota: true, usage: true });
+  const fast = { case: "allowFast" as const, value: false }, fastId = "helper-settings-" + "b".repeat(64);
+  const reviewed = await endpoint(fast, fastId);
+  await endpoint(fast, fastId, reviewed.reviewId);
+  expect(subscriptionFastAllowed(store, store.getBackend(key.backendId).descriptor, key.providerId)).toBe(false);
+  expect((await endpoint(get, "")).view).toMatchObject({ value: { allowFast: false, visibility: { quota: true, usage: true } } });
+  await expect(endpoint(fast, fastId, reviewed.reviewId)).rejects.toThrow();
+  expect(setVisibility).toHaveBeenCalledOnce();
+});
 
 it("refreshes the authenticated controller's cold model sources on its first group list or preview and fences a revoked read", async () => {
   const f = await fixture(true), group = taskModelGroup(f, contract.TaskModelGroupStrategy.ROUND_ROBIN);

@@ -121,7 +121,9 @@ export class ProviderGroupService {
   async candidates(group: ProviderGroupKey, signal: AbortSignal): Promise<ReturnType<ProviderGroupRouter["directory"]["candidates"]>> {
     await this.router.directory.refresh(signal); return this.router.directory.candidates(group);
   }
-  async update(group: ProviderGroupKey, config: ProviderGroupConfig | undefined, expectedRevision: bigint, signal: AbortSignal): Promise<ProviderGroupSnapshot> {
+  async update(group: ProviderGroupKey, config: ProviderGroupConfig | undefined, expectedRevision: bigint, signal: AbortSignal,
+    assertCurrent?: () => void): Promise<ProviderGroupSnapshot> {
+    assertCurrent?.();
     if (config !== undefined) assertProviderGroupConfig(config);
     const previous = this.snapshot(group);
     if (config?.members.length) {
@@ -137,6 +139,7 @@ export class ProviderGroupService {
     if (config?.allowFast !== undefined && !this.supportsFastPolicy(group)) {
       throw new Error("The original Provider group does not support a subscription Fast preference.");
     }
+    assertCurrent?.();
     const snapshot = this.router.store.update(group, config, expectedRevision);
     // Configuration and release markers are already durable. Failures in the
     // original issuer's reshare bookkeeping must not resurrect removed members.

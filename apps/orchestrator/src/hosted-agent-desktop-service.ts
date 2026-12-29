@@ -134,6 +134,7 @@ export class HostedAgentDesktopDelegates {
           supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true,
           supportsProviderScriptRead: entry.port.supportsProviderScriptRead === true,
           supportsProviderShareManage: !!this.options.taskControl && entry.port.supportsProviderShareManage === true,
+          supportsProviderSettingsManage: !!this.options.taskControl && entry.port.supportsProviderSettingsManage === true,
           supportsHistoryRead: entry.port.supportsHistoryRead === true,
           supportsTaskControl: entry.port.supportsTaskControl === true });
       }),
@@ -144,20 +145,23 @@ export class HostedAgentDesktopDelegates {
         if (devicePeerNativeAgentMethodEffect(request.method) === undefined || request.requestBytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) {
           throw new ConnectError("The native request is invalid.", Code.InvalidArgument);
         }
-        const providerRoute = request.method === contract.HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE
-          ? this.options.taskControl?.peers.captureBinding(request.controllerDeviceId, authority.connection.deviceId,
-            ["native_agents", "provider_script_read", "provider_share_manage"]) : undefined;
-        const verifyShareRoute = () => {
-          if (request.method !== contract.HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE) return;
+        const required = request.method === contract.HostedAgentPeerMethod.PROVIDER_SHARE_MANAGE
+          ? ["native_agents", "provider_script_read", "provider_share_manage"] as const
+          : request.method === contract.HostedAgentPeerMethod.PROVIDER_SETTINGS_REVIEW || request.method === contract.HostedAgentPeerMethod.PROVIDER_SETTINGS_APPLY
+            ? ["native_agents", "provider_settings_manage"] as const : undefined;
+        const providerRoute = required
+          ? this.options.taskControl?.peers.captureBinding(request.controllerDeviceId, authority.connection.deviceId, required) : undefined;
+        const verifyProviderRoute = () => {
+          if (!required) return;
           if (!providerRoute || this.options.taskControl?.peers.localDesktopRouteConnectionId(providerRoute.identity) !== authority.connection.id) {
-            throw new ConnectError("The Provider share controller changed.", Code.PermissionDenied);
+            throw new ConnectError("The Provider controller changed.", Code.PermissionDenied);
           }
-          providerRoute.assertCurrent(["native_agents", "provider_script_read", "provider_share_manage"]);
+          providerRoute.assertCurrent(required);
         };
-        verifyShareRoute();
+        verifyProviderRoute();
         const bytes = await entry.port.invoke(request.method, request.requestBytes, context.signal, { controllerDeviceId: request.controllerDeviceId,
           ...(request.method === contract.HostedAgentPeerMethod.WORKER_COMMAND && request.workerSource && { workerSource: request.workerSource }) });
-        verifyShareRoute();
+        verifyProviderRoute();
         this.#assertAuthority(entry.authority);
         if (bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES) throw new ConnectError("The native response is too large.", Code.ResourceExhausted);
         return create(contract.InvokeDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, responseBytes: bytes });

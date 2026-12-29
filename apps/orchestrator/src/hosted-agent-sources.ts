@@ -51,6 +51,7 @@ import { sharedModelSource } from "./provider-sharing-budget.js";
 import { createProviderGroupPeerTransport } from "./provider-group-peer.js";
 import { pairedProviderReader } from "./schedule-script-device.js";
 import { pairedProviderShareManager } from "./provider-share-management.js";
+import { pairedProviderSettings } from "./provider-settings-management.js";
 import { fromGroupAccountUsage } from "./provider-group-wire.js";
 import { createHostedAgentGuestPeerCapture } from "./hosted-agent-guest-peer-capture.js";
 import type { ProviderGroupGuestSwitch } from "./provider-group-guest-switch.js";
@@ -242,22 +243,27 @@ export class HostedAgentSources {
   }
   /** Script reads require their own capability on the original owned route. */
   captureProviderScriptReader(backendId: string) {
-    const { authority, check } = this.#providerAccess(backendId, false);
+    const { authority, check } = this.#providerAccess(backendId, "read");
     return pairedProviderReader(this.#options.peers, authority, check);
   }
   captureProviderShareManager(backendId: string) {
-    const { authority, check } = this.#providerAccess(backendId, true);
+    const { authority, check } = this.#providerAccess(backendId, "members");
     return { read: pairedProviderReader(this.#options.peers, authority, check),
       change: pairedProviderShareManager(this.#options.peers, authority, check) };
   }
-  #providerAccess(backendId: string, write: boolean) {
+  captureProviderSettings(backendId: string) {
+    const { authority, check } = this.#providerAccess(backendId, "settings");
+    return pairedProviderSettings(this.#options.peers, authority, check);
+  }
+  #providerAccess(backendId: string, mode: "read" | "members" | "settings") {
     const entry = this.#entries.get(backendId);
     if (!entry || entry.record.received || !entry.available || !entry.record.remoteControlEnabled || !entry.catalog.nodeId) {
       throw new Error("The paired Provider source is unavailable.");
     }
     const { source } = entry.record, catalog = entry.catalog;
     const authority = this.#options.peers.captureBinding(source.controllerDeviceId, source.targetDeviceId,
-      write ? ["native_agents", "provider_script_read", "provider_share_manage"] : ["native_agents", "provider_script_read"]);
+      mode === "settings" ? ["native_agents", "provider_settings_manage"]
+        : mode === "members" ? ["native_agents", "provider_script_read", "provider_share_manage"] : ["native_agents", "provider_script_read"]);
     return { authority, check: () => {
       if (this.#closed || this.#entries.get(backendId) !== entry || entry.catalog !== catalog || entry.record.received ||
         !entry.available || !entry.record.remoteControlEnabled || entry.record.source.targetDeviceId !== source.targetDeviceId ||

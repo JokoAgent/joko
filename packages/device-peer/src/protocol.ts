@@ -2,7 +2,7 @@ export const DEVICE_PEER_PROTOCOL_VERSION = 1 as const;
 /** Public route RPCs accept only this host-owned authorization purpose. */
 export const DEVICE_PEER_AGENT_AUTHORIZATION_HEADER = "x-joko-device-peer-agent-authorization";
 
-export const DEVICE_PEER_CAPABILITIES = ["files", "process", "terminal", "forwarding", "remote_desktop", "native_agents", "extension_sync", "collaboration_workers", "desktop_setup_settings", "history_read", "provider_script_read", "task_control", "provider_share_manage"] as const;
+export const DEVICE_PEER_CAPABILITIES = ["files", "process", "terminal", "forwarding", "remote_desktop", "native_agents", "extension_sync", "collaboration_workers", "desktop_setup_settings", "history_read", "provider_script_read", "task_control", "provider_share_manage", "provider_settings_manage"] as const;
 export type DevicePeerCapability = (typeof DEVICE_PEER_CAPABILITIES)[number];
 export type DevicePeerEffectKind = "read_only" | "side_effect";
 
@@ -308,7 +308,7 @@ function isCapability(value: unknown): value is DevicePeerCapability {
   return value === "files" || value === "process" || value === "terminal" || value === "forwarding"
     || value === "remote_desktop"
     || value === "native_agents" || value === "extension_sync" || value === "collaboration_workers" || value === "desktop_setup_settings"
-    || value === "history_read" || value === "provider_script_read" || value === "task_control" || value === "provider_share_manage";
+    || value === "history_read" || value === "provider_script_read" || value === "task_control" || value === "provider_share_manage" || value === "provider_settings_manage";
 }
 
 function assertIdentifier(value: unknown, name: string, maximumLength = 256): asserts value is string {
