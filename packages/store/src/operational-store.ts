@@ -9279,7 +9279,7 @@ export class OperationalStore {
 
   /** Owner list facts come from the service creation, never a later message
    * to an existing task. The first accepted input can identify the sender. */
-  taskListCreation(sessionId: string): { readonly groupAssistant: boolean; readonly parent?: string; readonly partnerId?: string } | undefined {
+  taskListCreation(sessionId: string): { readonly groupAssistant: boolean; readonly parent?: string; readonly partnerId?: string; readonly pairedParent?: true } | undefined {
     this.assertOpen();
     const id = nonBlank(sessionId, "Session ID");
     const created = this.database.prepare(`SELECT kind FROM operations
@@ -9289,12 +9289,22 @@ export class OperationalStore {
     if (created["kind"] === "create_group_assistant_session") return { groupAssistant: true };
     const source = this.database.prepare(`
       SELECT json_extract(op.body_json, '$.originSessionId') AS parent,
+             json_extract(op.body_json, '$.taskMessageOrigin.senderDeviceId') AS sender_device,
              json_extract(op.body_json, '$.taskMessageOrigin.senderPartnerId') AS partner_id
       FROM queue_items item JOIN operations op ON op.id = item.operation_id
       WHERE item.session_id = ? AND item.rowid = (SELECT MIN(rowid) FROM queue_items WHERE session_id = ?)
         AND op.kind = 'service_send_input' AND op.status = 'completed' AND op.connection_id IS NULL
-        AND json_extract(op.body_json, '$.taskMessageOrigin.senderSessionId') = json_extract(op.body_json, '$.originSessionId')
+        AND (json_extract(op.body_json, '$.taskMessageOrigin.senderSessionId') = json_extract(op.body_json, '$.originSessionId')
+          OR (op.id GLOB 'peer-message-*' AND length(op.id) = 77 AND substr(op.id, 14) NOT GLOB '*[^0-9a-f]*'
+            AND json_extract(op.body_json, '$.originSessionId') IS NULL
+            AND json_extract(op.body_json, '$.sessionId') = item.session_id
+            AND json_extract(op.body_json, '$.source') = 'system'
+            AND json_type(op.body_json, '$.taskMessageOrigin.senderSessionId') = 'text'
+            AND json_type(op.body_json, '$.taskMessageOrigin.senderDeviceId') = 'text'))
     `).get(id, id) as Row | undefined;
+    // A paired handoff adds one level. Never follow a foreign session ID in
+    // the local owner's namespace, even when a local ID has identical text.
+    if (source?.["sender_device"]) return { groupAssistant: false, pairedParent: true };
     const parent = source?.["parent"], partnerId = source?.["partner_id"];
     return typeof parent === "string" && parent && parent !== id
       ? { groupAssistant: false, parent, ...(typeof partnerId === "string" && partnerId ? { partnerId } : {}) }

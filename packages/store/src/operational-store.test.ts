@@ -96,6 +96,25 @@ describe("OperationalStore", () => {
       expect(fixture.store.taskListCreation("session-1")).toEqual(expected);
     });
 
+  it.each(["peer-message-" + "7".repeat(64), "unrelated", "peer-message-untrusted"])(
+    "reads the task list origin of a paired child without following the sender's local namesake (%s)", (operationId) => {
+      const fixture = createFixture(), { store } = fixture;
+      store.runOperation({ id: "created", kind: "create_session_handoff", body: { serviceKind: "session_handoff" } },
+        () => ({ sessionId: "session-1" }));
+      store.createAttempt({ id: "initial-attempt", runId: "run-1", ordinal: 1, generation: 0, startedAt: 3 });
+      store.runOperation({ id: operationId, kind: "service_send_input", body: { sessionId: "session-1", source: "system",
+        taskMessageOrigin: { senderSessionId: "session-1", senderDeviceId: "original" } } }, owner => {
+        owner.enqueueQueueItem({ id: "first", sessionId: "session-1", runId: "run-1", attemptId: "initial-attempt",
+          operationId, disposition: "prompt", body: fixture.prompt });
+        return {};
+      });
+      const file = store.filePath;
+      store.close();
+      fixture.replaceStore(new OperationalStore(file));
+      expect(fixture.store.taskListCreation("session-1")).toEqual(operationId.endsWith("7")
+        ? { groupAssistant: false, pairedParent: true } : { groupAssistant: false });
+    });
+
   it("reopens the current memory repository, task draft and new-composer draft together", () => {
     const f = createFixture(), file = f.store.filePath;
     const repositoryKey = "sha256:" + "1".repeat(64);
