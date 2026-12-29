@@ -20670,8 +20670,9 @@ async function dispatchMutation(
         || input.displayName.length > 120) {
         throw invalidArgument("A Backend, project name and exact Device are required.");
       }
-      if (input.workspacePath.length < 1 || input.workspacePath !== input.workspacePath.trim()
-        || input.workspacePath.length > 32_768 || /[\u0000-\u001f\u007f]/u.test(input.workspacePath)) {
+      const peerDirectory = (path: string) => path.length >= 1 && path.length <= 32_768 && !/[\u0000-\u001f\u007f]/u.test(path)
+        && (path.startsWith("/") && !path.startsWith("//") || path === path.trim());
+      if (!peerDirectory(input.workspacePath)) {
         throw invalidArgument("A canonical Device project directory is required.");
       }
       const id = stableId("target", operationId);
@@ -20730,8 +20731,7 @@ async function dispatchMutation(
               canonical = await files.realpath(input.workspacePath, signal);
             }
             authority.assertCurrent(["files", "process"]);
-            if (canonical.length < 1 || canonical !== canonical.trim()
-              || canonical.length > 32_768 || /[\u0000-\u001f\u007f]/u.test(canonical)) {
+            if (!peerDirectory(canonical) || input.workspacePath !== input.workspacePath.trimEnd() && canonical !== input.workspacePath) {
               throw new ConnectError("The Device returned an invalid canonical project directory.", Code.FailedPrecondition);
             }
             const fallbackExisted = await pathExists(fallbackRoot);

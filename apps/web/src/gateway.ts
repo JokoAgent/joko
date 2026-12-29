@@ -13468,7 +13468,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     scope.signal.throwIfAborted();
     if (!sameDevicePeerRoute(response.peer, peer) || !absoluteDevicePeerPath(response.path)
       || !absoluteDevicePeerPath(response.parentPath) || response.directories.length > 200
-      || response.directories.some((entry) => entry.name.trim() === "" || !absoluteDevicePeerPath(entry.path))) {
+      || response.directories.some((entry) => !entry.name || entry.name.length > 1024 || /[\p{Cc}]/u.test(entry.name)
+        || entry.name === "." || entry.name === ".." || entry.name.includes("/")
+        || (!response.path.startsWith("/") || response.path.startsWith("//")) && entry.name !== entry.name.trim()
+        || !absoluteDevicePeerPath(entry.path))) {
       throw new GatewayError("Orchestrator returned a directory listing for another Device peer route or path.");
     }
     return {

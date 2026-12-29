@@ -36,7 +36,8 @@ describe("Device peer project gateway", () => {
       "auth-key", {}, () => peerTransport((method, input) => {
         if (method === "listDevicePeerDirectories" || method === "inspectDevicePeerDirectory") paths.push(input.path);
         const dir = { peer: routeMessage(), path: "/home/user/\\name" };
-        if (method === "listDevicePeerDirectories") return create(ListDevicePeerDirectoriesResponseSchema, { ...dir, parentPath: "/home/user" });
+        if (method === "listDevicePeerDirectories") return create(ListDevicePeerDirectoriesResponseSchema, { ...dir, parentPath: "/home/user",
+          directories: ["repo", "repo ", " "].map(name => ({ name, path: dir.path + "/" + name })) });
         if (method === "inspectDevicePeerDirectory") return create(InspectDevicePeerDirectoryResponseSchema, {
           ...dir, kind: DevicePeerDirectoryKind.DIRECTORY
         });
@@ -45,7 +46,8 @@ describe("Device peer project gateway", () => {
     );
     await gateway.connect();
     try {
-      await expect(gateway.listDevicePeerDirectories(ROUTE, "~\\\\name")).resolves.toMatchObject({ path: "/home/user/\\name" });
+      await expect(gateway.listDevicePeerDirectories(ROUTE, "~\\\\name")).resolves.toMatchObject({ path: "/home/user/\\name",
+        directories: ["repo", "repo ", " "].map(name => ({ name, path: "/home/user/\\name/" + name })) });
       await expect(gateway.inspectDevicePeerDirectory(ROUTE, "~/\\name")).resolves.toMatchObject({ path: "/home/user/\\name" });
       await expect(gateway.inspectDevicePeerDirectory(ROUTE, "~\\/outside")).rejects.toThrow("host-native absolute project directory");
       expect(paths).toEqual(["~\\\\name", "~/\\name"]);

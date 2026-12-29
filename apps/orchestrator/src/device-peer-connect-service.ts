@@ -1450,7 +1450,11 @@ function validateDirectoryResult(value: contract.DevicePeerDirectoriesResult): v
     throw protocolViolation("The Device peer returned too many directory entries.");
   }
   for (const entry of value.directories) {
-    validateDisplayText(entry.name, "directory name");
+    // A POSIX leaf is a literal filesystem name, not a trimmed display label.
+    if (value.path.startsWith("/") && !value.path.startsWith("//")) {
+      if (!entry.name || entry.name.length > 1024 || entry.name === "." || entry.name === ".."
+        || entry.name.includes("/") || hasControl(entry.name)) throw protocolViolation("The Device peer directory name is invalid.");
+    } else validateDisplayText(entry.name, "directory name");
     validatePath(entry.path, false);
   }
 }

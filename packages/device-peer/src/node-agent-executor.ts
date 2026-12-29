@@ -1685,7 +1685,8 @@ export class NodeDevicePeerRecentDirectoryStore {
   record(path: string, name?: string): Promise<void> {
     const mutation = this.#mutations.then(async () => {
       const canonical = await canonicalDirectory(path);
-      const displayName = recentDirectoryName(name ?? (basename(canonical) || canonical));
+      const leaf = basename(canonical) || canonical;
+      const displayName = recentDirectoryName(name ?? (leaf.trim() === leaf ? leaf : JSON.stringify(leaf)));
       const state = await this.#read();
       const next = [{ path: canonical, name: displayName, lastUsedAt: Date.now() },
         ...state.directories.filter((entry) => !samePath(entry.path, canonical))]
@@ -3046,7 +3047,8 @@ async function inspectProjectDirectory(path: string, signal: AbortSignal): Promi
 }
 
 function projectDirectoryPath(path: string): string {
-  if (path.trim() !== path || Buffer.byteLength(path) > MAXIMUM_PATH_BYTES) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+  if (process.platform === "win32" && path.trim() !== path || Buffer.byteLength(path) > MAXIMUM_PATH_BYTES)
+    throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
   const suffix = nodeProjectHomeDirectorySuffix(path, process.platform === "win32");
   return localPath(suffix === undefined ? path : resolve(homedir(), suffix));
 }
@@ -3218,7 +3220,7 @@ async function canonicalDirectory(value: string): Promise<string> {
 function localPath(value: string, pathStyle: "posix" | "win32" = process.platform === "win32" ? "win32" : "posix"): string {
   const parts = pathStyle === "win32" ? value.split(/[\\/]/u) : value.split("/");
   if (typeof value !== "string" || value.length < 1 || Buffer.byteLength(value) > MAXIMUM_PATH_BYTES
-    || !isAbsolute(value) || resolve(value) !== value || value.trim() !== value
+    || !isAbsolute(value) || resolve(value) !== value || pathStyle === "win32" && value.trim() !== value
     || /[\u0000-\u001f\u007f]/u.test(value)
     || parts.filter(Boolean).length > MAXIMUM_PATH_COMPONENTS) {
     throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);

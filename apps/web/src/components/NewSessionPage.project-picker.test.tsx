@@ -162,6 +162,39 @@ it("asks a POSIX Device to resolve the home marker without rewriting literal bac
   expect(document.querySelector(".modal-layer .modal")?.textContent).toContain("remoteProject.missingDeviceBody");
 });
 
+it.each(["selected", "recent", "typed"] as const)("preserves POSIX peer path identity for a %s project", async mode => {
+  const view = await mount();
+  const route = { targetDeviceId: "studio-device", relationId: "relation-one", targetDeviceRevision: 7n,
+    relationRevision: 9n, routeGeneration: 11n };
+  const padded = "/home/user/repo ", path = mode === "typed" ? padded.trim() : padded;
+  view.listDevicePeers.mockResolvedValue([{ route, name: "Linux peer", kind: "desktop", platform: "linux", capabilities: ["files", "process"] }]);
+  view.listDevicePeerRecentDirectories.mockResolvedValue([{ name: "Project", path: padded, availability: "exists", lastUsedAt: 12 }]);
+  view.listDevicePeerDirectories.mockResolvedValue({ peer: route, path: "/home/user", parentPath: "/home",
+    directories: [{ name: "repo", path: padded.trim() }, { name: "repo ", path: padded }], truncated: false });
+  view.inspectDevicePeerDirectory.mockResolvedValue({ peer: route, path, kind: "directory" });
+  view.createDevicePeerTarget.mockResolvedValue("peer-created");
+  await view.render(request(1));
+  await act(async () => option("newTask.addRemoteProject").click());
+  const button = (text: string) => required([...document.querySelectorAll<HTMLButtonElement>(".modal-layer button")]
+    .find(node => node.textContent === text));
+  await vi.waitFor(() => expect(button('Project · "/home/user/repo "')).toBeTruthy());
+  if (mode === "recent") {
+    await act(async () => { button('Project · "/home/user/repo "').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  } else {
+    await act(async () => button("remoteProject.browse").click());
+    await vi.waitFor(() => expect(button('"repo "')).not.toBe(button("repo")));
+    await act(async () => button('"repo "').click());
+    const input = required(document.querySelector<HTMLInputElement>("#remote-project-path"));
+    expect(input.value).toBe(padded);
+    if (mode === "typed") await change(input, "  " + padded);
+    await act(async () => required(document.querySelector<HTMLFormElement>(".modal-layer form")).requestSubmit());
+  }
+  await vi.waitFor(() => expect(view.inspectDevicePeerDirectory).toHaveBeenCalledWith(route, path, expect.any(AbortSignal)));
+  expect(view.createDevicePeerTarget).toHaveBeenCalledWith(expect.objectContaining({
+    workspacePath: path, name: mode === "typed" ? "repo" : '"repo "', createIfMissing: false, peer: route
+  }));
+});
+
 it("keeps an exact Device peer route, requires missing-directory confirmation, and preserves target and draft after failure", async () => {
   const view = await mount();
   const peer = {

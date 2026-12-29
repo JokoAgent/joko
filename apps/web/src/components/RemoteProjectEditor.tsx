@@ -347,7 +347,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
   const addProject = (explicitPath?: string): void => {
     if (owner === undefined || selected === undefined || !currentSource(selected) || busy
       || !backends.some((backend) => backend.id === backendId)) return;
-    const workspacePath = explicitPath === undefined ? candidatePath : selected.kind === "ssh" ? explicitPath : explicitPath.trim();
+    const workspacePath = explicitPath ?? candidatePath;
     if (!validPathForSource(selected, workspacePath)) return;
     const existing = findExisting(workspacePath);
     if (existing !== undefined) { chooseExisting(existing); return; }
@@ -384,7 +384,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
             workspacePath: inspection.path, createIfMissing: missingDirectory
           }
         : {
-            backendId, name: projectName(inspection.path), peer: { ...source.peer.route },
+            backendId, name: sshLabel(projectName(inspection.path)), peer: { ...source.peer.route },
             workspacePath: inspection.path, createIfMissing: missingDirectory
           };
       if (missingDirectory) setMissing({ owner, sourceKey, draftVersion, draft });
@@ -395,10 +395,10 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       if (isCurrent(abort, owner, sourceKey)) setInspecting(false);
     });
   };
-  // An SSH listing may contain two distinct siblings named "repo" and "repo ".
+  // SSH and paired POSIX hosts may have distinct siblings called "repo" and "repo ".
   // Only strip padding from a manually entered path.
-  const candidatePath = selected?.kind === "ssh" && !typed ? path : path.trim();
-  const label = (value: string) => selected?.kind === "ssh" ? sshLabel(value) : value;
+  const candidatePath = typed ? path.trim() : path;
+  const label = sshLabel;
   const handlePathKey = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();

@@ -149,6 +149,25 @@ it("runs a durable two-Device project through public Connect and the shared Node
     });
     expect(missing.kind).toBe(DevicePeerDirectoryKind.MISSING);
 
+    if (process.platform !== "win32") {
+      const parent = await realpath(join(existingProject, "known-child"));
+      const names = ["repo", "repo ", "\\literal ", " "];
+      await Promise.all(names.map(name => mkdir(join(parent, name))));
+      const listing = await controller.clients.devicePeer.listDevicePeerDirectories({ peer: firstRoute, path: parent });
+      for (const name of names) {
+        expect(listing.directories).toContainEqual(expect.objectContaining({ name, path: join(parent, name) }));
+        await expect(controller.clients.devicePeer.inspectDevicePeerDirectory({ peer: firstRoute, path: join(parent, name) }))
+          .resolves.toMatchObject({ peer: firstRoute, path: join(parent, name), kind: DevicePeerDirectoryKind.DIRECTORY });
+      }
+      const selected = join(parent, "repo ");
+      const inspected = await submit(controller.clients.operation, controller.connectionId,
+        createPeerTargetMutation("pi", '"repo "', firstRoute, selected, false));
+      expect(inspected.state).toBe(OperationState.SUCCEEDED);
+      if (inspected.result?.payload.case !== "target") throw new Error("Missing the selected peer project.");
+      expect(inspected.result.payload.value.location?.kind).toMatchObject({ case: "devicePeer",
+        value: { targetDeviceId: target.deviceId, workspaceRootDisplay: selected } });
+    }
+
     const targetsBefore = (await controller.clients.target.listTargets({})).targets.length;
     const workspacesBefore = product.application.workspaces.listRegistrations().length;
     const refused = await submit(
