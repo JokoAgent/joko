@@ -8874,8 +8874,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const taskSource = state.taskSource?.kind !== "joined" && !item.collaboration && !item.partnerPrivateOrigin
           && !item.automationOrigin && !item.internalInput ? item.taskMessageOrigin : undefined;
         const pairedSource = taskSource?.senderDeviceId ? readTaskMessageSource(taskSource) : undefined;
+        const receipt = taskSource?.dispatchReceipt ? readTaskMessageSource(taskSource) : undefined;
         const sourceName = taskSource?.senderPartnerName?.trim() || taskSource?.senderSessionTitle?.trim();
-        const sourceLabel = taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
+        const sourceLabel = receipt ? taskMessageSourceLabel(receipt, locale === "zh-CN")
+          : taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
           ? "task.messageSourcePartner" : "task.messageSourceNamed", { name: sourceName }) : mobileMessage(locale, "task.messageSource"));
         const delegatedOnly = delegatedCards.length > 0 && item.tool === undefined;
         const hasInlineCard = delegatedOnly || !!item.collaboration;

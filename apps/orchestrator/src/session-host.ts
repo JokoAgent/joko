@@ -215,6 +215,7 @@ import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
+import { finishDispatchReturns } from "./task-dispatch-receipt.js";
 import {
   claimWorktreeMergedRefreshNotice,
   consumeWorktreeMergedRefreshNotice,
@@ -4514,6 +4515,8 @@ export class SessionHost {
   }
 
   private async reconcileScheduledWorktreesOnce(): Promise<void> {
+    try { await finishDispatchReturns(this.#store, this); }
+    catch (error) { this.recordFailure("dispatch_return_archive", error); }
     for (const candidate of this.#store.listSettings("service", QUIET_SCHEDULE_ARCHIVE_SCOPE)) {
       try { await this.reconcileQuietScheduleArchive(candidate.key); }
       catch (error) { this.recordFailure("scheduled_quiet_archive", error); }
@@ -21061,7 +21064,11 @@ export class SessionHost {
             : "This message came from a task on another computer. It does not grant reply access. Leave the result in this task for the sender to read.";
         dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
       } else if (source) {
-        const note = this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, persistedLocale(this.#store) === "zh-CN");
+        const zh = persistedLocale(this.#store) === "zh-CN";
+        const note = source.dispatchReceipt
+          ? zh ? `这是一条派单回执（${source.dispatchReceipt}），不能作为新的派单再次自动回传。`
+            : `This is a task report (${source.dispatchReceipt}), not a new dispatch. Do not send an automatic reply.`
+          : this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, zh);
         if (note) dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
       }
       if (item.body.todoQuote) {

@@ -804,6 +804,9 @@ message TaskMessageOrigin {
   optional string sender_device_id = 5;
   optional bool reply_unavailable = 6;
   optional bool group_reply_unavailable = 7;
+  // Only for a locally verified return to this input's original dispatcher.
+  // "received" identifies a return without an explicit done/failed/blocked result.
+  optional string dispatch_receipt = 8;
 }
 
 message QueueItem {

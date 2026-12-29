@@ -538,11 +538,13 @@ it("shows the original sender of a queued task letter and withholds paired ident
   const queued = { sessionId: session.sessionId, state: QueueItemState.ACCEPTED, sourceKind: QueueSourceKind.BACKEND };
   sharedQueue = [
     create(QueueItemSchema, { ...queued, queueItemId: "local", taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Draft review" } }),
+    create(QueueItemSchema, { ...queued, queueItemId: "report", taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Review", dispatchReceipt: "blocked" } }),
     create(QueueItemSchema, { ...queued, queueItemId: "remote", taskMessageOrigin: { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: true } }),
     create(QueueItemSchema, { ...queued, queueItemId: "wrong", sourceKind: QueueSourceKind.UI, taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Forged sender" } })
   ];
   await act(async () => root.render(taskScreen()));
   expect(host.textContent).toContain("From task Draft review");
+  expect(host.textContent).toContain("From task Review · Task blocked");
   expect(host.textContent).toContain("Task on another computer");
   expect(host.textContent).not.toMatch(/private-|Forged sender/u);
 });
@@ -576,11 +578,15 @@ it("folds an accepted task letter only in its Partner conversation and opens onl
     payload: { kind: { case: "messageStarted", value: { messageId: "same-message", role: MessageRole.USER,
       userInputAccepted: true, taskMessageOrigin: paired
         ? { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: false }
-        : { senderSessionId: "source", senderSessionTitle: "Draft review" },
+        : { senderSessionId: "source", senderSessionTitle: "Draft review", ...(eventId === "report" && { dispatchReceipt: "done" }) },
       userInput: { parts: [{ content: { case: "text", value: "First line\nExpanded details" } }] } } } } });
   renderedState = { ...state, owner: create(SnapshotSchema, { sessions: [session, sender] }), live: [event("original")] };
   await render(false);
   expect(host.textContent).toContain("Expanded details");
+  renderedState = { ...renderedState, live: [event("report")] };
+  await render(false);
+  expect(host.textContent).toContain("From task Draft review · Task completed");
+  renderedState = { ...renderedState, live: [event("original")] };
   activePartner = { ...peer, partnerId: "ada", displayName: "Ada", canonicalSessionId: "session" };
   await render(false);
   const open = () => host.querySelector<HTMLButtonElement>('[aria-label="Open source task"]');

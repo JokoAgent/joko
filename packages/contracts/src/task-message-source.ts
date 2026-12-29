@@ -8,6 +8,7 @@ export interface TaskMessageSource {
   readonly senderDeviceId?: string;
   readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
+  readonly dispatchReceipt?: "received" | "done" | "failed" | "blocked";
 }
 
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value);
@@ -16,20 +17,21 @@ const label = (value: unknown): value is string => typeof value === "string" && 
 export function readTaskMessageSource(input: unknown): TaskMessageSource | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const { senderSessionId, senderSessionTitle, senderPartnerId, senderPartnerName, senderDeviceId, replyUnavailable,
-    groupReplyUnavailable, $typeName, $unknown, ...extra } = input as Record<string, unknown>;
+    groupReplyUnavailable, dispatchReceipt, $typeName, $unknown, ...extra } = input as Record<string, unknown>;
   if (!id(senderSessionId) || Object.keys(extra).length || $typeName !== undefined && $typeName !== "joko.v1.TaskMessageOrigin"
     || $unknown !== undefined && (!Array.isArray($unknown) || $unknown.length)) return;
   if (senderDeviceId !== undefined || replyUnavailable !== undefined || groupReplyUnavailable !== undefined) {
     if (!id(senderDeviceId) || senderDeviceId === "local" || senderDeviceId.includes("::") || senderSessionId.includes("::")
-      || senderPartnerId !== undefined || senderPartnerName !== undefined || senderSessionTitle !== undefined
+      || senderPartnerId !== undefined || senderPartnerName !== undefined || senderSessionTitle !== undefined || dispatchReceipt !== undefined
       || typeof replyUnavailable !== "boolean" || groupReplyUnavailable !== undefined && (!replyUnavailable || groupReplyUnavailable !== true)) return;
     return { senderSessionId, senderDeviceId, replyUnavailable,
       ...(groupReplyUnavailable === true && { groupReplyUnavailable: true as const }) };
   }
   if (senderSessionTitle !== undefined && !label(senderSessionTitle)
+    || dispatchReceipt !== undefined && dispatchReceipt !== "received" && dispatchReceipt !== "done" && dispatchReceipt !== "failed" && dispatchReceipt !== "blocked"
     || senderPartnerId !== undefined && !id(senderPartnerId) || senderPartnerName !== undefined && !label(senderPartnerName)
     || (senderPartnerId === undefined) !== (senderPartnerName === undefined)) return;
-  return { senderSessionId, ...(senderSessionTitle !== undefined && { senderSessionTitle }),
+  return { senderSessionId, ...(dispatchReceipt && { dispatchReceipt }), ...(senderSessionTitle !== undefined && { senderSessionTitle }),
     ...(senderPartnerId !== undefined && senderPartnerName !== undefined && { senderPartnerId, senderPartnerName }) };
 }
 
@@ -44,8 +46,11 @@ export function taskMessageSourceLabel(source: TaskMessageSource, zh: boolean): 
   const paired = pairedTaskMessageLabel(source, zh);
   if (paired) return paired;
   const partner = source.senderPartnerName?.trim();
-  if (partner) return zh ? `来自 Partner ${partner}` : `From Partner ${partner}`;
   const title = source.senderSessionTitle?.trim();
-  if (title) return zh ? `来自任务${title}` : `From task ${title}`;
-  return zh ? "来自其他任务" : "From another task";
+  const sender = partner ? zh ? `来自 Partner ${partner}` : `From Partner ${partner}`
+    : title ? zh ? `来自任务${title}` : `From task ${title}` : zh ? "来自其他任务" : "From another task";
+  if (!source.dispatchReceipt) return sender;
+  const result = zh ? { received: "派单回执", done: "派单已完成", failed: "派单失败", blocked: "派单受阻" }
+    : { received: "Task report", done: "Task completed", failed: "Task failed", blocked: "Task blocked" };
+  return `${sender} · ${result[source.dispatchReceipt]}`;
 }

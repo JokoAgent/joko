@@ -164,6 +164,7 @@ export interface TaskMessageOrigin {
   readonly senderDeviceId?: string;
   readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
+  readonly dispatchReceipt?: "received" | "done" | "failed" | "blocked";
 }
 
 export interface RuntimeHandoffMetrics {

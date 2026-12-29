@@ -43,6 +43,8 @@ import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
 import type { HelperDeletionServices } from "./session-helper-deletion.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
+import { finishDispatchReturns } from "./task-dispatch-receipt.js";
+import { isSilentTaskRun } from "./session-task-activity.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
 const openStores: OperationalStore[] = [];
@@ -1544,6 +1546,41 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.createServiceSession).not.toHaveBeenCalled();
     expect(resultData(await send("local::session-b"))).toMatchObject({ target_session_id: "session-b" });
     expect(hostState.enqueueServiceInput).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("returns a result only to the original local dispatcher and preserves newer activity (%s)", async changed => {
+    const { store, provider, hostState } = fixture();
+    resultData(await callNested(provider, "send_to_session", { target_session_id: "session-b", message: "Review this" }));
+    const item = store.claimNextQueueItem({ sessionId: "session-b", backendInstanceGeneration: 0 })!;
+    const incoming = { ...context("session-b", "target-b"), assertCurrent() {}, assertNativeRoot() {},
+      inputQueueItem: { id: item.id, attemptId: item.attemptId!, runId: item.runId } };
+    const args = { target_session_id: "session-a", receipt_status: "done", message: "Reviewed." };
+    for (const change of [{ receipt_status: "bogus" }, { target_session_id: "session-c" }, { title: "create" }]) {
+      expect(errorData(await callNested(provider, "send_to_session", { ...args, ...change }, incoming)))
+        .toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await callNested(provider, "send_to_session", args, { ...incoming,
+      inputQueueItem: { ...incoming.inputQueueItem, attemptId: "stale" } }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(hostState.enqueueServiceInput).toHaveBeenCalledOnce();
+    store.updateSession("session-a", { archived: true }, store.getSession("session-a").revision, NOW + 8_000);
+    const sent = resultData(await callNested(provider, "send_to_session", args, incoming)) as Record<string, unknown>;
+    expect(sent).toMatchObject({ receipt_status: "done", silent: true, restored_from_archive: true });
+    const queued = store.getQueueItem(String(sent["queued_message_id"]));
+    expect(store.findOperation(queued.operationId)?.body).toMatchObject({
+      taskMessageOrigin: { senderSessionId: "session-b", dispatchReceipt: "done" } });
+    expect(isSilentTaskRun(store, "session-a", queued.runId)).toBe(true);
+    const report = store.claimNextQueueItem({ sessionId: "session-a", backendInstanceGeneration: 0 })!;
+    expect(errorData(await callNested(provider, "send_to_session", { ...args, target_session_id: "session-b" }, {
+      ...context(), assertCurrent() {}, inputQueueItem: { id: report.id, attemptId: report.attemptId!, runId: report.runId }
+    }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    store.updateRunState({ runId: queued.runId, state: "running", activeAttemptId: report.attemptId!, traceId: "reporting" });
+    store.updateRunState({ runId: queued.runId, state: "completed", endedAt: NOW + 9_000, traceId: "reported" });
+    if (changed) resultData(await callNested(provider, "send_to_session",
+      { target_session_id: "session-a", message: "new work" }, context("session-b", "target-b")));
+    const archive = vi.fn(() => 1n);
+    await finishDispatchReturns(store, { prepareHelperTaskArchive: async (_task, check) => { check(); return archive; } });
+    expect(archive).toHaveBeenCalledTimes(changed ? 0 : 1);
+    expect(store.listSettings("service", "dispatch.quiet-archive")).toHaveLength(0);
   });
 
   it("persists handoff messages before return and enforces per-caller queue edit and cancel ownership", async () => {
