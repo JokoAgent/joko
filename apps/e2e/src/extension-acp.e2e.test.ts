@@ -23,7 +23,8 @@ import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js"
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
 const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
-  "inline media live", "inline media cold", "inline media superseded", "unreadable media", "engine preferences", "input resources"] as const;
+  "inline media live", "inline media cold", "inline media superseded", "unreadable media", "engine preferences", "input resources",
+  "overflow once", "overflow twice", "overflow after tool", "overflow after write"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -125,8 +126,9 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const acceptsImages = scenario !== "input resources";
     const unreadable = scenario === "unreadable media";
     const mediaRecovery = scenario.startsWith("inline media") || unreadable;
+    const overflow = scenario.startsWith("overflow") ? scenario : "";
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const acceptsImages = ${acceptsImages};\n`
+      : `const acceptsImages = ${acceptsImages}, overflow = ${JSON.stringify(overflow)};\n`
         + `const mediaRecovery = ${mediaRecovery}, unreadable = ${unreadable}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults" || scenario === "engine preferences"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
@@ -385,6 +387,42 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (overflow) {
+      expect((await terminalRun(await send("Check the first page"))).run?.state).toBe(RunState.SUCCEEDED);
+      const runId = await send("Finish the next page");
+      expect((await terminalRun(runId)).run).toMatchObject({ state: RunState.FAILED, error: {
+        code: "CONTEXT_OVERFLOW", retryable: false
+      } });
+      const readings = store.listEvents({ sessionId, runId, limit: 200 })
+        .flatMap(event => event.payload.type === "usage" ? [event.payload.usage] : []);
+      expect(readings.at(-1)).toMatchObject({ contextTokens: 1110505, contextWindow: 1048576, totalTokens: 0 });
+      const wire = () => readFile(join(fixture.rootDirectory, "overflow-requests"), "utf8");
+      if (overflow === "overflow after tool" || overflow === "overflow after write") {
+        await waitFor(async () => store.listEvents({ sessionId, runId, limit: 200 }).some(event => overflow === "overflow after tool"
+          ? event.payload.type === "tool_result" : event.payload.type === "workspace_diff"
+            && event.payload.changeSet.changes.some(change => change.relativePath === "partial.txt")), Boolean, "the original side effect");
+        expect((await terminalRun(await send("A separate request"))).run?.state).toBe(RunState.SUCCEEDED);
+        expect(store.findRunByParentId(runId)).toBeUndefined();
+        expect(await wire()).toBe("original\nrejected\nseparate\n");
+        expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      } else {
+        const replay = await waitFor(async () => store.findRunByParentId(runId)?.descriptor, Boolean, "the owner replay");
+        expect(replay?.source).toBe("system");
+        const retried = (await terminalRun(replay!.id)).run;
+        if (overflow === "overflow twice") expect(retried).toMatchObject({ state: RunState.FAILED, error: { code: "CONTEXT_OVERFLOW" } });
+        else expect(retried?.state, retried?.error?.message).toBe(RunState.SUCCEEDED);
+        expect((await terminalRun(await send("A separate request"))).run?.state).toBe(RunState.SUCCEEDED);
+        expect(store.findRunByParentId(replay!.id)).toBeUndefined();
+        expect(store.getSession(sessionId).descriptor).toMatchObject({ backendId, modelId: "alpha",
+          binding: { nativeSessionId: "second-acp-session", generation: binding.generation + 1 } });
+        expect(await readFile(launches, "utf8")).toBe("new\nnew\n");
+        expect(await wire()).toBe("original\nrejected\nreplay\nseparate\n");
+      }
+      expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+      expect(JSON.stringify(await timeline(), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("INVALID_ARGUMENT");
+      await fixture.close();
+      return;
+    }
     if (scenario === "input resources") {
       const workspaceId = (storedTarget.metadata as { workspaceId: string }).workspaceId;
       const folder = join(fixture.workspaceDirectory, "docs #1");
@@ -1033,7 +1071,7 @@ function options() {
   const choice = value => ({ value, name: value, ...(engineRates ? { _meta: { joko: { referencePrice: {
     currency: "USD", inputPerMtok: 3, outputPerMtok: 7, cacheReadPerMtok: 0, cacheWritePerMtok: 4
   } } } } : {}) });
-  const choices = nativeId === "managed-acp-session" || mediaRecovery || reportEffort
+  const choices = nativeId === "managed-acp-session" || mediaRecovery || overflow || reportEffort
     ? [{ group: "general", name: "General", options: [choice("alpha")] }, { group: "special", name: "Special", options: [choice("beta"), choice("alpha")] }]
     : [choice("gamma"), choice("delta")];
   return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices },
@@ -1116,7 +1154,7 @@ input.on("line", line => {
     if (mode === "new" && existsSync(launches)) nativeId = "second-acp-session";
     if (mode === "new" && identity === "Backup identity") nativeId = "backup-acp-session-" + known.length;
     if (mode === "new" && savedSessions) appendFileSync(savedSessions, nativeId + "\\n");
-    model = nativeId === "managed-acp-session" || mediaRecovery || reportEffort ? "alpha" : "gamma";
+    model = nativeId === "managed-acp-session" || mediaRecovery || overflow || reportEffort ? "alpha" : "gamma";
     appendFileSync(launches, mode + "\\n");
     const snapshot = params._meta?.joko?.contextSnapshot;
     if (negotiateSnapshot) {
@@ -1148,6 +1186,35 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (overflow) {
+      // Transport observations must not themselves modify the task workspace.
+      const record = value => appendFileSync(join(cwd, "..", "overflow-requests"), value + "\\n");
+      if (prompt === "Check the first page") {
+        record("original");
+        return complete(id, "Page one is complete");
+      }
+      if (prompt === "A separate request") {
+        record("separate");
+        return complete(id, "Independent result");
+      }
+      if (nativeId === "managed-acp-session" && prompt === "Finish the next page") {
+        record("rejected");
+        if (overflow === "overflow after write") appendFileSync(join(cwd, "partial.txt"), "already written");
+        if (overflow === "overflow after tool") {
+          update({ sessionUpdate: "tool_call", toolCallId: "written", title: "Write note", status: "in_progress" });
+          update({ sessionUpdate: "tool_call_update", toolCallId: "written", status: "completed" });
+        }
+      } else {
+        if (nativeId !== "second-acp-session" || model !== "alpha" || !prompt.includes("Page one is complete")
+          || !prompt.endsWith("Finish the next page") || prompt.split("Finish the next page").length !== 2
+          || /INVALID_ARGUMENT|context window/i.test(prompt)) throw new Error("Incorrect recovery");
+        record("replay");
+        if (overflow === "overflow once") return complete(id, "Page two is complete");
+      }
+      update({ sessionUpdate: "usage_update", used: 910000, size: 1048576 });
+      return send({ id, error: { code: -32603, message:
+        "INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505." } });
+    }
     if (prompt.endsWith("Inspect selected resources")) {
       const links = params.prompt.filter(part => part.type === "resource_link");
       const folder = join(cwd, "docs #1");

@@ -1030,6 +1030,30 @@ it.each(["result", "error"] as const)("keeps only the ACP plan preceding the pro
   } finally { await f.adapter.dispose(); }
 });
 
+it.each([1110505, undefined])("reports the rejected ACP input over a stale reading without charging tokens or replaying (%s)", async count => {
+  const f = acpLifecycleFixture();
+  try {
+    const binding = await f.start();
+    await f.send();
+    const reading = (sessionId: string) => ({ method: "session/update", params: { sessionId,
+      update: { sessionUpdate: "usage_update", used: 910000, size: 1048576 } } });
+    const reason = "INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576)";
+    f.receivePromptChunk(reading("native"), { error: { code: -32603, message:
+      reason + (count ? "; input token count: " + count : "") + "." } }, reading("foreign"));
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+    expect(f.prompts).toHaveLength(1);
+    const events = f.emit.mock.calls.map(([event]) => event);
+    expect(events.filter(event => event.type === "error")).toMatchObject([
+      { terminal: true, error: { code: "CONTEXT_OVERFLOW", retryable: false } }
+    ]);
+    const usage = { contextTokens: count ?? 1048576, contextWindow: 1048576, totalTokens: 0, cost: 0,
+      nativeAccounting: { sourceId: binding.opaqueRef, tokensComplete: false, costComplete: false } };
+    expect(events.filter(event => event.type === "usage")).toMatchObject([{ usage: { contextTokens: 910000 } }, { usage }]);
+    expect((await f.adapter.inspectSession(binding, f.context)).usage).toMatchObject(usage);
+    expect(JSON.stringify(events)).not.toContain("INVALID_ARGUMENT");
+  } finally { await f.adapter.dispose(); }
+});
+
 it("classifies unreadable ACP media once without retrying the original prompt or exposing its diagnostic", async () => {
   const f = acpLifecycleFixture();
   try {

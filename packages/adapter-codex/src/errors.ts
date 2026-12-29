@@ -255,7 +255,8 @@ export class RpcRemoteFault extends Error {
 
   constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
     acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind,
-    readonly acpMediaFailure?: "inline_limit" | "unreadable") {
+    readonly acpMediaFailure?: "inline_limit" | "unreadable",
+    readonly acpInputOverflow?: { readonly contextTokens: number; readonly contextWindow: number }) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -342,7 +343,17 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
     : /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/iu.test(message)
       ? "unreadable" : undefined;
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    accountFailure, refused, transientFault, mediaFailure);
+    accountFailure, refused, transientFault, mediaFailure, promptFailure && !mediaFailure ? acpInputOverflow(message) : undefined);
+}
+
+function acpInputOverflow(message: string): RpcRemoteFault["acpInputOverflow"] {
+  const match = /^(?:agent executor error: )?(?:generating and executing: )?(?:upstream: )?(?:INVALID_ARGUMENT \(code 400\): )?(?:The )?input token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?:;\s*input token count:\s*([1-9]\d*))?\.?$/iu.exec(message.trim());
+  if (!match) return;
+  const contextWindow = Number(match[1]);
+  const contextTokens = match[2] === undefined ? contextWindow : Number(match[2]);
+  if (!Number.isSafeInteger(contextWindow) || !Number.isSafeInteger(contextTokens)
+    || match[2] !== undefined && contextTokens <= contextWindow) return;
+  return { contextWindow, contextTokens };
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

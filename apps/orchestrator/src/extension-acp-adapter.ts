@@ -457,10 +457,21 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return { signal, assertCurrent, release: () => { session.waitingForInteractionAnswer -= 1; } };
   }
 
-  private async refreshMcp(session: AcpLiveSession, context: AdapterContext): Promise<AcpLiveSession> {
-    const busy = () => !!(session.turn || session.waitingForInteractionAnswer || session.tools.size
+  private busy(session: AcpLiveSession): boolean {
+    return !!(session.turn || session.waitingForInteractionAnswer || session.tools.size
       || session.backgroundReply || session.children?.hasRunningChild
       || (session.lastBackgroundAt && Date.now() - session.lastBackgroundAt <= 30_000));
+  }
+
+  canReplaceIdleSession(sessionId: string, binding: NativeSessionBinding): boolean {
+    const session = this.sessions.get(sessionId);
+    return !!session && !session.closing && session.binding.opaqueRef === binding.opaqueRef
+      && session.binding.nativeSessionId === binding.nativeSessionId && session.binding.generation === binding.generation
+      && !this.busy(session);
+  }
+
+  private async refreshMcp(session: AcpLiveSession, context: AdapterContext): Promise<AcpLiveSession> {
+    const busy = () => this.busy(session);
     await session.drainNotifications();
     const guard = () => {
       context.signal.throwIfAborted();
@@ -756,6 +767,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
               ? "The task engine could not read an empty or damaged attachment."
               : "This task exceeded the engine’s inline media limit.",
               undefined, usage, unreadable ? "ACP_UNREADABLE_MEDIA" : "ACP_INLINE_MEDIA_LIMIT", true);
+          }
+          if (failure.acpInputOverflow && !turn.cancelled && !session.closing && session.turn === turn) {
+            // A rejected input is an authoritative window reading, not a billed
+            // request or evidence that the engine compacted its own history.
+            const { contextTokens, contextWindow } = failure.acpInputOverflow;
+            session.usage = contextReading(session.binding, contextTokens, contextWindow);
+            return this.finishTurn(session, turn, "failed", "The input exceeded the task engine’s context window.",
+              undefined, usage ? { ...usage, contextTokens, contextWindow } : session.usage, "CONTEXT_OVERFLOW");
           }
           if (failure.acpTransientFault !== undefined && !turn.cancelled
             && (isAntigravityProviderId(this.options.id) || isAntigravityProviderId(this.options.name))) {
@@ -1473,11 +1492,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const used = update["used"], size = update["size"];
       if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
         typeof size !== "number" || !Number.isSafeInteger(size) || size < 1) return;
-      session.usage = {
-        inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0,
-        contextTokens: used, contextWindow: size,
-        nativeAccounting: { sourceId: session.binding.opaqueRef, tokensComplete: false, costComplete: false, costEstimated: false }
-      };
+      session.usage = contextReading(session.binding, used, size);
       const meta = record(update["_meta"]);
       const explicitCompacted = meta?.["compacted"] === true || record(meta?.["joko"])?.["compacted"] === true;
       if (explicitCompacted) {
@@ -1951,6 +1966,13 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
 function verificationWarning(turn: AcpTurn): boolean {
   const text = (turn.blocks.map(block => block.kind === "text" ? block.text : "").join("") + (turn.receipts?.pending ?? "")).trim();
   return text ? /^⚠\uFE0F?\s+Verification Required$/u.test(text) : turn.lastVerificationWarning === true;
+}
+
+function contextReading(binding: NativeSessionBinding, contextTokens: number, contextWindow: number): UsageSnapshot {
+  return {
+    inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, contextTokens, contextWindow,
+    nativeAccounting: { sourceId: binding.opaqueRef, tokensComplete: false, costComplete: false, costEstimated: false }
+  };
 }
 
 function promptUsage(value: unknown, attemptId: string, context: UsageSnapshot | undefined,

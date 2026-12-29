@@ -4960,7 +4960,7 @@ export class SessionHost {
   manualRetryPrompt(run: RunDescriptor, source: QueueItemRecord): PromptInput {
     const stored = this.#store.getSession(run.sessionId);
     if (isAcpMediaFailure(run.error?.code)) {
-      this.#assertMediaContinuationSource(stored, run, source);
+      this.#assertAcpContinuationSource(stored, run, source);
       return { text: CONTINUE_WITHOUT_MEDIA, images: [], files: [], mentions: [], disposition: "prompt" };
     }
     if (run.source !== "user" || source.disposition !== "prompt" || source.body.messagingOrigin !== undefined
@@ -8724,12 +8724,12 @@ export class SessionHost {
   }
 
   #resolveRuntimeHandoffProfile(stored: StoredSession, patch: SessionRuntimePatch, current: SessionRuntimeProfile, move?: EngineAccountHandoff,
-    pairedAccount = false, mediaContinuation = false): SessionRuntimeProfile {
+    pairedAccount = false, acpRecovery = false): SessionRuntimeProfile {
     const backendId = patch.backendId ?? current.backendId;
-    if (move || pairedAccount || mediaContinuation) {
+    if (move || pairedAccount || acpRecovery) {
       const owner = this.requireAdapter(backendId);
       const route = move?.route ?? stored.descriptor.providerId;
-      if (!route || (move || mediaContinuation ? !(owner instanceof ExtensionAcpAdapter) : !(owner instanceof HostedAgentSourceAdapter) || !owner.readEngineAccount)
+      if (!route || (move || acpRecovery ? !(owner instanceof ExtensionAcpAdapter) : !(owner instanceof HostedAgentSourceAdapter) || !owner.readEngineAccount)
         || current.providerId !== route || patch.providerId !== route || stored.descriptor.backendId !== backendId) {
         throw new StoreError("The engine account handoff changed the task's Provider.");
       }
@@ -8789,18 +8789,18 @@ export class SessionHost {
     readonly nativeProvider?: boolean;
     readonly engineAccount?: EngineAccountHandoff;
     readonly pairedAccountQueueItemId?: string;
-    readonly mediaContinuationQueueItemId?: string;
+    readonly acpContinuation?: PendingRuntimeHandoff["acpContinuation"];
     readonly ownerOperationId?: string;
     readonly onStaged?: () => void;
   }, stored: StoredSession, snapshot: SessionRuntimeControlSnapshot): SessionRuntimeMutationResult {
     this.#assertRuntimeHandoffSession(stored, input.worker);
-    if ((input.worker || input.engineAccount || input.pairedAccountQueueItemId || input.mediaContinuationQueueItemId || input.windowSwitch)
+    if ((input.worker || input.engineAccount || input.pairedAccountQueueItemId || input.acpContinuation || input.windowSwitch)
       && !this.#sessionRuntimeControl.generationMatches(input.sessionId, input.expectedGeneration)) {
       throw new StoreError("The task runtime selection changed while choosing an account.");
     }
     const current = snapshot.pending?.profile ?? snapshot.effective!;
     const profile = this.#resolveRuntimeHandoffProfile(stored, input.patch, current, input.engineAccount, input.pairedAccountQueueItemId !== undefined,
-      input.mediaContinuationQueueItemId !== undefined);
+      input.acpContinuation !== undefined);
     const source = input.source ?? "agent";
     const routeActor = input.routeActor ?? (input.ownerOperationId ? "user" : source);
     this.#store.transaction(() => {
@@ -8808,7 +8808,7 @@ export class SessionHost {
       this.#pairedWorkerRuntimeHandoffs?.stage(stored, snapshot.generation + 1, profile, input.ownerOperationId);
       this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, {
         worker: input.worker, fresh: input.fresh, nativeProvider: input.nativeProvider, windowSwitch: input.windowSwitch,
-        pairedAccountQueueItemId: input.pairedAccountQueueItemId, routeActor, mediaContinuationQueueItemId: input.mediaContinuationQueueItemId
+        pairedAccountQueueItemId: input.pairedAccountQueueItemId, routeActor, acpContinuation: input.acpContinuation
       });
       if (input.engineAccount) stageEngineAccountHandoff(this.#store, input.sessionId, input.engineAccount);
     });
@@ -8855,13 +8855,18 @@ export class SessionHost {
       const accountOwner = engineMove ? this.requireAdapter(engineMove.backendId) : undefined;
       const accountPool = accountOwner instanceof ExtensionAcpAdapter ? accountOwner.engineAccountPool : undefined;
       const pairedAccount = pending.pairedAccountQueueItemId;
-      const mediaQueue = pending.mediaContinuationQueueItemId;
+      const continuation = pending.acpContinuation;
+      const continuationQueue = continuation?.queueItemId;
+      const overflow = continuation?.kind === "context_overflow" ? continuation : undefined;
       const assertAccountMove = () => {
-        if (mediaQueue) {
+        if (continuationQueue) {
           if (engineMove || pairedAccount || !pending!.fresh || pending!.nativeProvider) {
-            throw new StoreError("A text continuation cannot change task engine accounts.");
+            throw new StoreError("An engine continuation cannot change task engine accounts.");
           }
-          this.#assertMediaContinuationQueue(this.#store.getSession(sessionId), this.#store.getQueueItem(mediaQueue), pending!.profile);
+          const current = this.#assertAcpContinuationQueue(this.#store.getSession(sessionId), this.#store.getQueueItem(continuationQueue), pending!.profile);
+          if (current.kind !== continuation?.kind || current.kind === "context_overflow" && current.targetWindow !== overflow?.targetWindow) {
+            throw new StoreError("The engine recovery receipt changed.");
+          }
         }
         if (pairedAccount) {
           const route = this.#store.getSession(sessionId).descriptor, adapter = this.#adapters.get(route.backendId);
@@ -8881,7 +8886,7 @@ export class SessionHost {
         accountPool.assertHandoff(sessionId, engineMove);
       };
       assertAccountMove();
-      const profile = this.#resolveRuntimeHandoffProfile(stored, { ...pending.profile }, pending.profile, engineMove, pairedAccount !== undefined, !!mediaQueue);
+      const profile = this.#resolveRuntimeHandoffProfile(stored, { ...pending.profile }, pending.profile, engineMove, pairedAccount !== undefined, !!continuationQueue);
       const adapter = this.requireAdapter(profile.backendId), targetBackendGeneration = this.requireAdapterGeneration(profile.backendId, adapter);
       releaseTargetAdmission = this.beginBackendAdmissionEffect(profile.backendId);
       const update = (next: PendingRuntimeHandoff): void => {
@@ -8946,7 +8951,7 @@ export class SessionHost {
         const current = this.#store.getSession(sessionId);
         this.#assertRuntimeHandoffSession(current, pending!.worker);
         if (nativeProvider && !pending!.worker && !this.#taskModelGroupSwitchAllowed(current)) throw new StoreError("The Provider handoff lost its local owner authority.");
-        this.#resolveRuntimeHandoffProfile(current, { ...profile }, profile, engineMove, pairedAccount !== undefined, !!mediaQueue);
+        this.#resolveRuntimeHandoffProfile(current, { ...profile }, profile, engineMove, pairedAccount !== undefined, !!continuationQueue);
         this.assertCurrentAdapterGeneration(profile.backendId, adapter, targetBackendGeneration);
       };
       const assertCurrent = async (): Promise<void> => {
@@ -8959,15 +8964,16 @@ export class SessionHost {
       if (pending.phase === "closed") {
         const parkedCandidate = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
           ?? (origin.backendId === profile.backendId ? origin : undefined);
-        const events = this.#store.readSessionRuntimeHandoffHistory(sessionId);
+        const rejectedRun = overflow && this.#store.getRun(this.#store.getQueueItem(overflow.queueItemId).runId).descriptor.parentRunId;
+        const events = this.#store.readSessionRuntimeHandoffHistory(sessionId).filter(event => !rejectedRun || event.runId !== rejectedRun);
         const projection = {
-          withoutMedia: !!mediaQueue,
+          withoutMedia: continuation?.kind === "without_media",
           findInteraction: (id: string) => this.#store.findInteraction(id),
           isGuest: (event: PersistedEvent) => taskShareEventAuthor(this.#store, event) !== undefined
         };
         const all = sessionHandoffMessages(events, projection);
         const generation = origin.binding.generation + 1;
-        const liveResourceEpoch = mediaQueue || this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId)
+        const liveResourceEpoch = continuationQueue || this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId)
           ? this.#resourceCatalogEpoch : undefined;
         const target = { ...this.targetForSession(stored), backendId: profile.backendId };
         const cachedPrompt = this.#serviceRuntimePrompts.get(sessionId);
@@ -8978,7 +8984,7 @@ export class SessionHost {
         const provisional = this.provisionalContext(sessionId, target, generation, undefined,
           this.decorateRuntimePrompt(targetPrompt), targetBackendGeneration, stored.descriptor.worktree);
         const context = { ...provisional, emit: async () => undefined };
-        const targetContextWindow = verifiedRebuildWindow() ?? this.#runtimeHandoffWindow(context, profile);
+        const targetContextWindow = overflow?.targetWindow ?? verifiedRebuildWindow() ?? this.#runtimeHandoffWindow(context, profile);
         // Replacement verifies active sessions only. It cannot grant a new instance access to a parked native identity.
         const parked = parkedCandidate !== undefined && parkedCandidate.backendInstanceGeneration === targetBackendGeneration &&
           (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
@@ -8995,7 +9001,7 @@ export class SessionHost {
           modelId: profile.modelId, ...(profile.effort === undefined ? {} : { effort: profile.effort }), fastMode: profile.fastMode,
           permissionMode: stored.descriptor.permissionMode,
           ...(context.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: context.appendSystemPrompt }),
-          ...(pending.worker || windowSwitch || nativeProvider || engineMove || pairedAccount || mediaQueue ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
+          ...(pending.worker || windowSwitch || nativeProvider || engineMove || pairedAccount || continuationQueue ? { assertNativeCreationCurrent: assertSource } : {}), nativeStart: { kind: "new" } };
         const create = async (): Promise<NativeSessionBinding> => {
           update({ ...pending!, phase: "effect", effect: "create", backendInstanceGeneration: targetBackendGeneration });
           const binding = engineMove && adapter instanceof ExtensionAcpAdapter ? await adapter.createSession(createInput, context, engineMove)
@@ -9004,7 +9010,7 @@ export class SessionHost {
             || binding.nativeSessionId !== undefined && binding.nativeSessionId === origin.binding.nativeSessionId)) {
             throw new StoreError("A model window rebuild must own a new native history.");
           }
-          if ((engineMove || pairedAccount || mediaQueue) && binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()) {
+          if ((engineMove || pairedAccount || continuationQueue) && binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()) {
             throw new StoreError("The plugin did not start a distinct native session.");
           }
           if (parkedCandidate !== undefined && parked === undefined) {
@@ -9056,8 +9062,8 @@ export class SessionHost {
         await assertCurrent();
         const state = await adapter.inspectSession(binding, selected); await assertCurrent();
         if (state.binding.opaqueRef !== binding.opaqueRef || state.binding.nativeSessionId !== binding.nativeSessionId
-          || state.providerId !== profile.providerId || state.modelId !== profile.modelId && !((engineMove || pairedAccount || mediaQueue) && profile.modelId === "default" && state.modelId)
-          || profile.effort !== undefined && state.effort !== profile.effort && !((engineMove || pairedAccount || mediaQueue) && profile.effort === "off" && state.effort === undefined)
+          || state.providerId !== profile.providerId || state.modelId !== profile.modelId && !((engineMove || pairedAccount || continuationQueue) && profile.modelId === "default" && state.modelId)
+          || profile.effort !== undefined && state.effort !== profile.effort && !((engineMove || pairedAccount || continuationQueue) && profile.effort === "off" && state.effort === undefined)
           || state.fastMode !== profile.fastMode || state.permissionMode !== stored.descriptor.permissionMode
           || stored.descriptor.planMode && state.planMode !== true) throw new StoreError("The prepared runtime did not report the selected route and modes.");
         if (engineMove) {
@@ -19376,6 +19382,9 @@ export class SessionHost {
   ): ContextRecoveryTrigger | undefined {
     const reason = terminalContextRecoveryReason(error);
     if (reason === undefined) return undefined;
+    // An ACP engine may have neither native rebuild nor session/load. A safe
+    // replay must own a live session/new and a single first-prompt handoff.
+    if (reason === "context_overflow" && store.getBackend(store.getSession(sessionId).descriptor.backendId).descriptor.adapterKind === ACP_ENGINE_KIND) return;
     const queueItem = store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
     if (queueItem === undefined || ![
       "accepted",
@@ -19480,7 +19489,7 @@ export class SessionHost {
     return source;
   }
 
-  #assertMediaContinuationSource(stored: StoredSession, run: RunDescriptor, source: QueueItemRecord, next?: QueueItemRecord): void {
+  #assertAcpContinuationSource(stored: StoredSession, run: RunDescriptor, source: QueueItemRecord, next?: QueueItemRecord): number | undefined {
     const store = this.#store, { id, binding, backendId, targetId } = stored.descriptor;
     this.#assertRuntimeHandoffSession(stored);
     const owns = (item: QueueItemRecord) => {
@@ -19496,66 +19505,93 @@ export class SessionHost {
     const original = user && store.findEvent(user.eventId);
     const active = store.listQueueItems({ sessionId: id, states: ["accepted", "dispatching", "dispatch_unknown", "backend_accepted"], limit: 2 });
     const handoff = this.#runtimeHandoffs.read(id);
-    if (run.sessionId !== id || run.state !== "failed" || !isAcpMediaFailure(run.error?.code)
+    const overflow = run.error?.code === "CONTEXT_OVERFLOW";
+    const evidence = contextRecoveryEvidence(store, id, run.id, overflow ? run.activeAttemptId : undefined);
+    const adapter = this.#adapters.get(backendId);
+    if (run.sessionId !== id || run.state !== "failed" || !overflow && !isAcpMediaFailure(run.error?.code)
       || run.source !== "user" || !run.activeAttemptId || source.runId !== run.id || source.state !== "failed"
       || source.attemptId !== run.activeAttemptId || source.backendAcceptedAt === undefined || !owns(source)
       || original?.runId !== run.id || original.operationId !== source.operationId || original.generation !== binding.generation
       || !tail || tail.payload.type !== "error" || !tail.payload.terminal || tail.payload.error.code !== run.error.code
       || tail.backendId !== backendId || tail.targetId !== targetId || tail.runId !== run.id
       || tail.generation !== binding.generation || tail.attemptId !== run.activeAttemptId
-      || !this.isOrdinaryLocalSession(stored) || !(this.#adapters.get(backendId) instanceof ExtensionAcpAdapter)
+      || !this.isOrdinaryLocalSession(stored) || !(adapter instanceof ExtensionAcpAdapter)
+      || overflow && (run.parentRunId !== undefined || !evidence.overflowWindow || !evidence.hasRecoverableSessionContext
+        || evidence.hasAssistantOrToolEffects || /^\s*(?:\/|\[UI_ACTION_TRIGGER\])/u.test(source.body.text)
+        || (!handoff?.pending || handoff.pending.phase === "pending") && !adapter.canReplaceIdleSession(id, binding))
       || isTargetDeleted(store.getTarget(targetId)) || this.#taskModelGroupApplies(source) || this.#providerGroupApplies(source)
       || store.findObjective(id) || store.findPendingContextRebuild(id) || store.findPendingSessionLifecycleCleanup(id)
       || store.findPendingScheduleDeletionCleanupForSession(id) || store.hasActiveSessionBackgroundTasks(id)
       || this.#backgroundTasks.get(id)?.size || this.#nativeCompactions.has(id) || store.listToolLeases({ sessionId: id, activeOnly: true }).length
       || this.#providerGroupRecoveries.has(id) || this.#hasHeldProviderGroupRecovery(id) || this.hasLocalAgentVisibleRuntime(id)
       || isExtensionTaskControlled(store, id) || new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active")
-      || contextRecoveryEvidence(store, id, run.id).hasExternalDispatchOwner || handoff?.injection
+      || evidence.hasExternalDispatchOwner || handoff?.injection
       || store.findLatestRunForSessionGeneration(id, binding.generation)?.descriptor.id !== (next?.runId ?? run.id)
-      || (next ? !owns(next) || !this.#idleQueueHead(id, next.id) || active.length !== 1
+      || (next ? (overflow ? this.readAutomaticRunContinuation(id, run.id).child?.id !== next.id : !owns(next))
+        || !this.#idleQueueHead(id, next.id) || active.length !== 1
         || store.findRunByParentId(run.id)?.descriptor.id !== next.runId
-        || handoff?.pending && handoff.pending.mediaContinuationQueueItemId !== next.id
+        || handoff?.pending && handoff.pending.acpContinuation?.queueItemId !== next.id
         : active.length || store.findRunByParentId(run.id) || this.getSessionRuntimeControl(id).pending
           || this.#dispatchPreparations.has(id) || this.#activating.has(id) || this.#reaping.has(id)
           || (this.#activeEffects.get(id) ?? 0) > 0 || store.listRuns({ sessionId: id, activeOnly: true, limit: 1 }).length)) {
-      throw new StoreError("The original media failure is no longer the latest idle owner turn on this local engine.");
+      throw new StoreError("The original failure is no longer the latest idle owner turn on this local engine.");
     }
+    return overflow ? evidence.overflowWindow : undefined;
   }
 
-  #assertMediaContinuationQueue(stored: StoredSession, item: QueueItemRecord, profile: SessionRuntimeProfile): void {
+  #assertAcpContinuationQueue(stored: StoredSession, item: QueueItemRecord, profile: SessionRuntimeProfile): NonNullable<PendingRuntimeHandoff["acpContinuation"]> {
     const session = stored.descriptor, run = this.#store.getRun(item.runId).descriptor;
     const source = run.parentRunId && this.#store.findQueueItemByRunId(session.id, run.parentRunId);
-    if (!source || item.state !== "accepted" || run.source !== "user" || run.state !== "queued"
-      || item.body.text !== CONTINUE_WITHOUT_MEDIA || item.body.images.length || item.body.files.length || item.body.mentions.length
+    if (!source || item.state !== "accepted" || run.state !== "queued"
       || profile.backendId !== session.backendId || profile.modelId !== session.modelId || profile.providerId !== session.providerId
       || profile.fastMode !== session.fastMode || profile.effort !== session.effort) {
-      throw new StoreError("The text continuation lost its original engine, input or model.");
+      throw new StoreError("The continuation lost its original engine, input or model.");
     }
-    this.#assertMediaContinuationSource(stored, this.#store.getRun(source.runId).descriptor, source, item);
+    const targetWindow = this.#assertAcpContinuationSource(stored, this.#store.getRun(source.runId).descriptor, source, item);
+    if (targetWindow !== undefined) {
+      const { body } = this.#store.getOperation(item.operationId);
+      if (run.source !== "system" || item.disposition !== "prompt" || hasTurnRouteOverrides(item.executionOverrides)
+        || !isRecord(body) || body["acpRoute"] !== this.#acpReplayRoute(session)
+        || operationBodyHash(item.body) !== operationBodyHash(source.body)) throw new StoreError("The original overflow input changed.");
+      return { kind: "context_overflow", queueItemId: item.id, targetWindow };
+    }
+    if (run.source !== "user" || item.body.text !== CONTINUE_WITHOUT_MEDIA || item.body.images.length || item.body.files.length || item.body.mentions.length) {
+      throw new StoreError("Only the accepted text continuation can recover a media rejection.");
+    }
+    return { kind: "without_media", queueItemId: item.id };
   }
 
-  async #prepareMediaContinuation(item: QueueItemRecord): Promise<boolean> {
+  #acpReplayRoute(session: SessionDescriptor): string {
+    return operationBodyHash({ targetId: session.targetId, targetRevision: this.#store.getTarget(session.targetId).revision.toString(),
+      backendId: session.backendId, providerId: session.providerId, modelId: session.modelId, effort: session.effort ?? null,
+      fastMode: session.fastMode, permissionMode: session.permissionMode, planMode: session.planMode });
+  }
+
+  async #prepareAcpContinuation(item: QueueItemRecord, replayRoute?: string): Promise<boolean> {
     const sessionId = item.sessionId;
     const stored = this.#store.getSession(sessionId), record = this.#runtimeHandoffs.read(sessionId);
-    // Adoption and injection are separate durable boundaries. A restart
-    // between them must reuse the prepared binding, never create another.
-    if (record?.injection?.queueItemId === item.id && sameNativeBinding(record.injection.binding, stored.descriptor.binding)) return true;
     try {
+      if (replayRoute !== undefined && this.#acpReplayRoute(stored.descriptor) !== replayRoute) {
+        throw new StoreError("The original overflow route changed before dispatch.");
+      }
+      // Adoption and injection are separate durable boundaries. A restart
+      // between them must reuse the prepared binding, never create another.
+      if (record?.injection?.queueItemId === item.id && sameNativeBinding(record.injection.binding, stored.descriptor.binding)) return true;
       const control = this.getSessionRuntimeControl(sessionId), profile = control.effective;
-      if (!profile || control.pending && record?.pending?.mediaContinuationQueueItemId !== item.id) {
+      if (!profile || control.pending && record?.pending?.acpContinuation?.queueItemId !== item.id) {
         throw new StoreError("The original engine selection changed before continuing.");
       }
-      this.#assertMediaContinuationQueue(stored, item, profile);
+      const acpContinuation = this.#assertAcpContinuationQueue(stored, item, profile);
       if (!record?.pending) {
         this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: control.generation, patch: profile,
-          source: "fallback", routeActor: "user", fresh: true, mediaContinuationQueueItemId: item.id }, stored, control);
+          source: "fallback", routeActor: acpContinuation.kind === "without_media" ? "user" : "fallback", fresh: true, acpContinuation }, stored, control);
       }
       return await this.#performSessionRuntimeHandoff(sessionId);
     } catch (error) {
-      this.recordFailure("acp_media_continuation", error);
-      if (this.#runtimeHandoffs.read(sessionId)?.pending?.mediaContinuationQueueItemId === item.id) return false;
-      this.#failExpiredApplicationInput(item, { code: "ACP_MEDIA_CONTINUATION_UNAVAILABLE", phase: "dispatch",
-        message: "The original media failure or its local task changed.", retryable: false, stateMayHaveChanged: false,
+      this.recordFailure("acp_continuation", error);
+      if (this.#runtimeHandoffs.read(sessionId)?.pending?.acpContinuation?.queueItemId === item.id) return false;
+      this.#failExpiredApplicationInput(item, { code: "ACP_CONTINUATION_UNAVAILABLE", phase: "dispatch",
+        message: "The original engine failure or its local task changed.", retryable: false, stateMayHaveChanged: false,
         recovery: "Inspect the current task before sending a new message." });
       return false;
     }
@@ -19744,6 +19780,26 @@ export class SessionHost {
       pending.sourceRunId === undefined
     ) return true;
     const source = this.#store.getQueueItem(pending.sourceQueueItemId);
+    return this.#enqueueContextOverflowReplay(source, store => {
+      const current = store.findPendingContextRebuild(sessionId);
+      if (current?.reason !== "context_overflow" || !current.replaySafe
+        || current.sourceQueueItemId !== source.id || current.sourceRunId !== pending.sourceRunId
+        || source.runId !== pending.sourceRunId) throw new StoreError("The context-overflow replay fence changed before queue admission.");
+    });
+  }
+
+  #admitAcpOverflow(sessionId: string, runId: string): void {
+    const store = this.#store, stored = store.getSession(sessionId);
+    if (!(this.#adapters.get(stored.descriptor.backendId) instanceof ExtensionAcpAdapter)) return;
+    const source = store.findQueueItemByRunId(sessionId, runId);
+    if (!source) return;
+    const assertSource = () => this.#assertAcpContinuationSource(store.getSession(sessionId), store.getRun(runId).descriptor, source);
+    try { assertSource(); } catch { return; }
+    this.#enqueueContextOverflowReplay(source, assertSource, this.#acpReplayRoute(stored.descriptor));
+  }
+
+  #enqueueContextOverflowReplay(source: QueueItemRecord, assertSource: (store: OperationalStore) => void, acpRoute?: string): boolean {
+    const { sessionId } = source;
     let replayBody: PromptInput;
     try {
       replayBody = this.canonicalQueuedPrompt(sessionId, source.body, {
@@ -19766,22 +19822,16 @@ export class SessionHost {
         {
           id: operationId,
           kind: "context_overflow_replay",
-          body: { sessionId, sourceRunId: pending.sourceRunId, sourceQueueItemId: source.id }
+          body: { sessionId, sourceRunId: source.runId, sourceQueueItemId: source.id, ...(acpRoute && { acpRoute }) }
         },
         (store) => {
-          const current = store.findPendingContextRebuild(sessionId);
-          if (
-            current?.reason !== "context_overflow" ||
-            !current.replaySafe ||
-            current.sourceQueueItemId !== source.id ||
-            current.sourceRunId !== pending.sourceRunId
-          ) throw new StoreError("The context-overflow replay fence changed before queue admission.");
+          assertSource(store);
           store.createRun({
             id: runId,
             sessionId,
             source: "system",
             state: "queued",
-            parentRunId: pending.sourceRunId,
+            parentRunId: source.runId,
             createdAt: now
           });
           store.createAttempt({
@@ -19812,14 +19862,14 @@ export class SessionHost {
           return { queueItemId };
         }
       );
-      return this.hasContextOverflowReplay(pending);
+      return this.hasContextOverflowReplay({ sessionId, sourceQueueItemId: source.id });
     } catch (error) {
       this.recordFailure("context_overflow_replay", error);
       return false;
     }
   }
 
-  private hasContextOverflowReplay(pending: PendingContextRebuild): boolean {
+  private hasContextOverflowReplay(pending: Pick<PendingContextRebuild, "sessionId" | "sourceQueueItemId">): boolean {
     if (pending.sourceQueueItemId === undefined) return false;
     const operationId = stableId("context-replay", `${pending.sessionId}:${pending.sourceQueueItemId}`);
     const queueItemId = stableId("queue", operationId);
@@ -20112,8 +20162,12 @@ export class SessionHost {
           continue;
         }
         const parent = this.#store.getRun(pending.runId).descriptor.parentRunId;
-        if (parent && isAcpMediaFailure(this.#store.findRun(parent)?.descriptor.error?.code)) {
-          if (!await this.#prepareMediaContinuation(pending)) {
+        const parentError = parent ? this.#store.findRun(parent)?.descriptor.error?.code : undefined;
+        const replay = parent ? this.#store.findOperation(pending.operationId) : undefined;
+        const acpRoute = replay?.kind === "context_overflow_replay" && isRecord(replay.body)
+          && typeof replay.body["acpRoute"] === "string" ? replay.body["acpRoute"] : undefined;
+        if (isAcpMediaFailure(parentError) || acpRoute !== undefined) {
+          if (!await this.#prepareAcpContinuation(pending, acpRoute)) {
             if (this.#store.getQueueItem(pending.id).state === "failed") continue;
             return;
           }
@@ -23491,6 +23545,7 @@ export class SessionHost {
     }
     for (const failure of runtimeRecoveryFailures) {
       if (this.#providerGroupMayHandleRun(sessionId, failure.runId, failure.error)) void this.#recoverProviderGroup(sessionId, failure.runId, failure.error);
+      else if (failure.error.code === "CONTEXT_OVERFLOW") this.#admitAcpOverflow(sessionId, failure.runId);
       else this.#scheduleSessionRuntimeRecovery(sessionId, failure.runId, failure.error);
     }
     for (const runId of messageSettlements) await this.notifyServiceRunSettled(sessionId, runId, outcome);
@@ -25790,18 +25845,33 @@ function piRequestLimitTail(store: OperationalStore, session: SessionDescriptor)
 function contextRecoveryEvidence(
   store: OperationalStore,
   sessionId: string,
-  runId: string
+  runId: string,
+  overflowAttemptId?: string
 ): {
   readonly hasAssistantOrToolEffects: boolean;
   readonly hasRecoverableSessionContext: boolean;
   readonly hasExternalDispatchOwner: boolean;
+  readonly overflowWindow?: number;
 } {
   let hasAssistantOrToolEffects = false;
   let hasRecoverableSessionContext = false;
   let hasExternalDispatchOwner = false;
+  let overflowWindow: number | undefined;
   for (const event of listAllVisibleSessionEvents(store, sessionId)) {
+    // Capture runs before an ACP replay can be admitted. A complete, empty
+    // scan is neither progress to hand off nor evidence of a write.
+    if (overflowAttemptId && event.payload.type === "workspace_diff") {
+      const { changeSet, diff } = event.payload;
+      if (changeSet.runId === event.runId && changeSet.sessionId === sessionId && changeSet.completeBaseline
+        && !changeSet.gaps.length && !changeSet.changes.length && !diff.files.length && !diff.truncated) continue;
+    }
     if (isContextRecoverySideEffect(event)) hasRecoverableSessionContext = true;
     if (event.runId !== runId) continue;
+    if (overflowAttemptId && event.attemptId === overflowAttemptId && event.payload.type === "usage") {
+      const { contextWindow, contextTokens } = event.payload.usage;
+      overflowWindow = contextWindow && Number.isSafeInteger(contextWindow) && contextWindow > 0
+        && contextTokens !== undefined && contextTokens >= contextWindow ? contextWindow : undefined;
+    }
     if (
       event.payload.type === "message_complete" &&
       event.payload.role === "user" &&
@@ -25811,7 +25881,7 @@ function contextRecoveryEvidence(
     }
     if (isContextRecoverySideEffect(event)) hasAssistantOrToolEffects = true;
   }
-  return { hasAssistantOrToolEffects, hasRecoverableSessionContext, hasExternalDispatchOwner };
+  return { hasAssistantOrToolEffects, hasRecoverableSessionContext, hasExternalDispatchOwner, overflowWindow };
 }
 
 function isContextRecoverySideEffect(event: PersistedEvent): boolean {

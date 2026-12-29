@@ -1,6 +1,27 @@
 import { expect, it } from "vitest";
 import { remoteRpcFault } from "./errors.js";
 
+it("takes only safe ACP prompt input overflow numbers and gives media, account and refusal failures precedence", () => {
+  const reason = "The input token count exceeds the maximum number of tokens allowed (1048576)";
+  const full = "INVALID_ARGUMENT (code 400): " + reason + "; input token count: 1110505.";
+  const fault = (message: string, data?: unknown, method = "session/prompt", code = -32603) =>
+    remoteRpcFault(code, message, data, undefined, method);
+  expect(fault(full).acpInputOverflow).toEqual({ contextWindow: 1048576, contextTokens: 1110505 });
+  expect(fault(reason + ".").acpInputOverflow).toEqual({ contextWindow: 1048576, contextTokens: 1048576 });
+  expect(fault("upstream: input token count exceeds the maximum number of tokens allowed (1024).").acpInputOverflow)
+    .toEqual({ contextWindow: 1024, contextTokens: 1024 });
+  expect(JSON.stringify(fault(full))).not.toContain("INVALID_ARGUMENT");
+  for (const other of [fault("User quoted: " + full), fault(full + " was quoted"), fault(full.replace("input", "output")),
+    fault(full.replace("400", "429")), fault(reason + " per minute."), fault(full.replace("1048576", "0")),
+    fault(full.replace("1048576", "9007199254740992")), fault("request inline media budget exceeded: " + full),
+    fault(full, undefined, "session/load"), fault(full, undefined, "session/prompt", -32602),
+    fault("rejected", { message: full }), fault(full, { diagnosticOnly: true }), fault(full, { status: 429 }),
+    fault(full, { error: { code: "content_policy_violation" } }), fault(full, { _meta: { joko: { kind: "usage-limit" } } }),
+    ...["1048576", "1024", "0", "-1", "1110505.3", "9007199254740992"].map(n => fault(full.replace("1110505", n)))]) {
+    expect(other.acpInputOverflow).toBeUndefined();
+  }
+});
+
 it("isolates an unreadable ACP media rejection from quoted text, quota, transient failures and unrelated methods", () => {
   const reason = "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.";
   const fault = (message: string, data?: unknown, method = "session/prompt") => remoteRpcFault(-32603, message, data, undefined, method);
