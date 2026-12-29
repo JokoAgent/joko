@@ -7,7 +7,15 @@ import { DeviceKind } from "@joko/contracts";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
 import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit";
 import { createE2eClients, type PairedClient } from "./connect-clients.js";
-import { RealPiSystemFixture, type RealPiProviderResponder } from "./real-pi-fixture.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, type RealPiProviderResponder } from "./real-pi-fixture.js";
+
+export async function allowWorkerModel(operator: PairedClient) {
+  const settings = operator.clients.hostedAgent, model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+  let revision = (await settings.getHostedAgentSettings({})).settings!.revision;
+  revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
+  revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
+  await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
+}
 
 type Role = "execution" | "model";
 type Credential = Omit<PairedClient, "clients">;
@@ -77,9 +85,12 @@ export async function startPairedWorkerService(role: Role) {
 
 const respondOnModel: RealPiProviderResponder = ({ request }) => {
   const messages = request.body["messages"] as Array<{ role: string; content: unknown }>;
+  const latest = JSON.stringify(messages.findLast(message => message.role === "user")?.content ?? "");
+  if (latest.includes("Review SDK evidence") && latest.includes("Original SDK task context")
+      && latest.includes("Review room") && latest.includes("board-42")) return { kind: "text", text: "SDK task finished" };
   const workerId = /Worker \((worker-[a-f0-9]{64})\)/u.exec(JSON.stringify(messages))?.[1];
   if (!workerId) return { kind: "text", text: "No paired Worker assignment." };
-  if (JSON.stringify(messages.findLast(message => message.role === "user")?.content ?? "").includes("Confirm the orderly restart.")) {
+  if (latest.includes("Confirm the orderly restart.")) {
     return { kind: "text", text: "Confirmed the original native Worker after orderly restart." };
   }
   const turn = messages.slice(messages.map(message => message.role).lastIndexOf("user") + 1).filter(message => message.role === "tool");

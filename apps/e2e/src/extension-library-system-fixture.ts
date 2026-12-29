@@ -299,7 +299,7 @@ export function requireInstalledLibraryExtension(catalog: {
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
   "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean;
-    readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
+    readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string; reviewedDeviceId?: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
@@ -543,8 +543,13 @@ joko.tools.register("run_plugin_tasks", async ({ callId, invocationId, sessionId
     const grouped = models.items.find(item => item.route.modelGroup === "sdk-review");
     if (!cap.modelGroups || !grouped || grouped.route.providerId !== route.providerId || grouped.route.modelId !== route.modelId)
       throw new Error("Missing authorized plugin group");
-    const task = await joko.tasks.create({ callId, requestKey: "create-" + callId, autoTitle: true, route: grouped.route });
+    if (route.reviewedDeviceId && grouped.route.agentDeviceId !== route.reviewedDeviceId)
+      throw new Error("Missing authorized execution computer");
+    const task = await joko.tasks.create({ callId, requestKey: "create-" + callId, autoTitle: true,
+      ...(!route.reviewedDeviceId && { route: grouped.route }) });
     if (task.resolvedConfig.modelGroup !== grouped.route.modelGroup) throw new Error("Missing plugin group binding");
+    if (route.reviewedDeviceId && task.resolvedConfig.agentDeviceId !== route.reviewedDeviceId)
+      throw new Error("Wrong execution computer");
     step = "send";
     const input = { callId, invocationId, taskId: task.taskId, requestKey: "review", expectedRevision: task.revision,
       text: "Review SDK evidence", context: "Original SDK task context", followUps: true,

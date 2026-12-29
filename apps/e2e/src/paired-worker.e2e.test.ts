@@ -15,7 +15,7 @@ import type { PairedClient } from "./connect-clients.js";
 import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resolvePermissionMutation, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture } from "./real-pi-fixture.js";
-import { startPairedWorkerService } from "./paired-worker-service-process.js";
+import { allowWorkerModel, startPairedWorkerService } from "./paired-worker-service-process.js";
 import { createDispatchPhone, pairWorkerPhone } from "./paired-worker-mobile.js";
 import { readerLaunch, withAnnouncement } from "./screen-reader.js";
 
@@ -38,14 +38,6 @@ async function allowPeer(owner: PairedClient, peer: PairedClient) {
   await mutate(owner, { case: "setDeviceControlTargetEnabled", value: { targetDeviceId: peer.deviceId, enabled: true } });
   await mutate(peer, { case: "setDeviceRemoteControlEnabled", value: { enabled: true } });
   await mutate(peer, { case: "setDeviceControllerAllowed", value: { controllerDeviceId: owner.deviceId, allowed: true } });
-}
-
-async function allowWorkerModel(operator: PairedClient) {
-  const settings = operator.clients.hostedAgent;
-  let revision = (await settings.getHostedAgentSettings({})).settings!.revision;
-  revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
-  revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
-  await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
 }
 
 async function startDispatchPeer(lead: RealPiSystemFixture, execution: RealPiSystemFixture, peer: PairedClient) {
