@@ -22,8 +22,11 @@ it("lists paired groups without switching nodes, then opens and creates on the o
   const { mobileNetwork } = await import(new URL("../../mobile/src/network.ts", import.meta.url).href);
   const { MobileClient } = await import(new URL("../../mobile/src/mobile-client.ts", import.meta.url).href);
   const { profileFromCredential } = await import(new URL("../../mobile/src/connection-storage.ts", import.meta.url).href);
-  const first = await RealPiSystemFixture.start(); fixtures.push(first);
-  const second = await RealPiSystemFixture.start(); fixtures.push(second);
+  const starts = await Promise.allSettled([RealPiSystemFixture.start(), RealPiSystemFixture.start()]);
+  for (const result of starts) if (result.status === "fulfilled") fixtures.push(result.value);
+  if (starts[0].status === "rejected") throw starts[0].reason;
+  if (starts[1].status === "rejected") throw starts[1].reason;
+  const [first, second] = [starts[0].value, starts[1].value];
   expect(first.application.store).not.toBe(second.application.store);
   expect(first.application.partnerGroups).toBeDefined();
   expect(second.application.partnerGroups).toBeDefined();
@@ -49,8 +52,9 @@ it("lists paired groups without switching nodes, then opens and creates on the o
     }
     return members;
   };
-  const firstMembers = await createMembers(firstManager, "first");
-  const secondMembers = await createMembers(secondManager, "second");
+  const [firstMembers, secondMembers] = await Promise.all([
+    createMembers(firstManager, "first"), createMembers(secondManager, "second")
+  ]);
   const createGroup = async (manager: typeof firstManager, memberIds: string[], requestId: string) => {
     const directory = await manager.clients.partnerGroup.listPartnerGroups({});
     return (await manager.clients.partnerGroup.createPartnerGroup({ requestId, name: "Shared group name",
@@ -138,9 +142,9 @@ it("lists paired groups without switching nodes, then opens and creates on the o
   expect(client.state.selectedId).toBe(ordinaryId);
 
   const signal = new AbortController().signal;
-  const sourceA = await client.partnerGroupRosterSourceTransport(a.profileId, signal);
-  const sourceB = await client.partnerGroupRosterSourceTransport(b.profileId, signal);
-  const catalogA = await sourceA.list(signal), catalogB = await sourceB.list(signal);
+  const [sourceA, sourceB] = await Promise.all([client.partnerGroupRosterSourceTransport(a.profileId, signal),
+    client.partnerGroupRosterSourceTransport(b.profileId, signal)]);
+  const [catalogA, catalogB] = await Promise.all([sourceA.list(signal), sourceB.list(signal)]);
   expect(sourceA.sourceKey).not.toBe(sourceB.sourceKey);
   expect(sourceA.receiptScope).not.toBe(sourceB.receiptScope);
   expect(catalogA.groups).toEqual([expect.objectContaining({ id: firstGroup.id, name: "Shared group name",
@@ -149,7 +153,19 @@ it("lists paired groups without switching nodes, then opens and creates on the o
     members: secondMembers.map(partnerId => expect.objectContaining({ partnerId })) })]);
   expect(client.state.activeProfileId).toBe(a.profileId);
 
-  const opened = await client.openPartnerGroupRosterSource(b.profileId, secondGroup.id, signal);
+  const originalOwner = client.partnerGroupApi().connectionSignal;
+  const sameNode = await client.openPartnerGroupRosterSource(a.profileId, firstGroup.id, signal, sourceA.sourceKey);
+  expect(sameNode).toMatchObject({ sourceKey: sourceA.sourceKey, profileId: a.profileId, groupId: firstGroup.id });
+  expect(client.partnerGroupSourceClaimCurrent(sameNode)).toBe(true);
+  expect(client.partnerGroupApi().connectionSignal).toBe(originalOwner);
+  expect(originalOwner.aborted).toBe(false);
+  expect(client.state.selectedId).toBe(ordinaryId);
+  expect(client.state.window).toBe(originalWindow);
+  expect(client.state.before).toEqual(originalBefore);
+
+  const opened = await client.openPartnerGroupRosterSource(b.profileId, secondGroup.id, signal, sourceB.sourceKey);
+  expect(originalOwner.aborted).toBe(true);
+  expect(client.partnerGroupSourceClaimCurrent(sameNode)).toBe(false);
   expect(opened).toMatchObject({ sourceKey: sourceB.sourceKey, receiptScope: sourceB.receiptScope,
     profileId: b.profileId, groupId: secondGroup.id });
   expect(client.state.activeProfileId).toBe(b.profileId);

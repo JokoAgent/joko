@@ -617,6 +617,7 @@ jobs:
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts src/partner-network-plans.test.ts src/partner-network-store.test.ts src/partner-network-talk.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-sharing.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/file-delivery.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/partner-group-sources.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)|persists limits, routed workers'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/components/CollaborationGoalPanel.runtime.test.tsx src/gateway.model-sources.test.ts src/gateway.collaboration.test.ts src/components/RuntimeGovernanceSettings.test.tsx src/gateway.runtime-governance.test.ts src/components/NewSessionPage.permission.test.tsx src/new-task-team.test.ts src/use-new-session-submission.test.tsx
