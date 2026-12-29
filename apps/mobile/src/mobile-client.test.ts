@@ -19402,6 +19402,65 @@ describe("native current-task Files ownership", () => {
     expect(network.readWorkspaceFile).not.toHaveBeenCalled(); expect(network.submit).not.toHaveBeenCalled();
   });
 
+  it.each(["./docs/proof.pdf", "/repo/docs/proof.pdf"])("reopens the current task PDF revision on each explicit path tap (%s)", async path => {
+    const text = "[Proof](" + path + ")", key = JSON.stringify(["link", path]);
+    const event = create(EventSchema, { eventId: messageEvent.eventId, identity: messageEvent.identity, cursor: messageEvent.cursor,
+      payload: { kind: { case: "messageCompleted", value: { messageId: "pdf-link", role: MessageRole.ASSISTANT,
+        blocks: [{ content: { case: "text", value: text } }] } } } });
+    const network = fakeNetwork();
+    configureFiles(network, create(SnapshotSchema, { ...filesSnapshot, timeline: [event], resumeCursor: event.cursor,
+      workspaces: [create(WorkspaceDescriptorSchema, { ...filesSnapshot.workspaces[0]!, serverPathDisplay: "/repo" })] }));
+    vi.mocked(network.readAround).mockResolvedValue([event]);
+    const versions = [7, 6, 5].map(version => {
+      const bytes = previewPdfBytes();
+      bytes[7] = 48 + version;
+      const sha = sha256Hex(bytes);
+      const entry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/proof.pdf", displayName: "proof.pdf",
+        kind: FileKind.REGULAR, mediaType: "application/pdf", revision: {
+          opaqueRevision: "revision-" + version, byteSize: BigInt(bytes.length), sha256Hex: sha } });
+      const blob = create(BlobRefSchema, { blobId: "pdf-" + version, fileName: "proof.pdf", mediaType: "application/pdf",
+        byteSize: BigInt(bytes.length), sha256Hex: sha, disposition: BlobDisposition.INLINE });
+      return { bytes, sha, entry, blob };
+    });
+    let active = versions[0]!, changeDuringDownload = false;
+    vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, parent) => ({
+      entries: parent === "docs" ? [active.entry] : [], revision: "dir-" + active.sha
+    }));
+    vi.mocked(network.readWorkspaceFile).mockImplementation(async () => create(FilePreviewSchema, {
+      entry: active.entry, content: { case: "blob", value: active.blob }
+    }));
+    vi.mocked(network.downloadBlob).mockImplementation(async () => {
+      const bytes = active.bytes;
+      if (changeDuringDownload) active = versions[2]!;
+      return { bytes, mediaType: "application/pdf" };
+    });
+    let id = 0;
+    const pdf = pdfPreviewFixture();
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => "task-pdf-" + ++id,
+      undefined, undefined, undefined, undefined, new MobilePdfPreviewFiles(pdf.driver, async bytes => sha256Hex(bytes)));
+    await app.start();
+    const signal = new AbortController().signal;
+    const prepared = await app.prepareMarkdownResources("pdf-link", text, signal);
+    const open = () => app.openMarkdownPath(prepared.leaseId, key, signal);
+    for (const version of versions.slice(0, 2)) {
+      active = version;
+      await expect(open()).resolves.toMatchObject({ kind: "workspace-entry", entry: version.entry });
+      expect(app.state.files.preview).toMatchObject({ kind: "pdf", sha256Hex: version.sha });
+      expect(network.readWorkspaceFile).toHaveBeenLastCalledWith(credential, "workspace", "docs/proof.pdf", version.entry.revision, expect.any(AbortSignal));
+      expect(network.downloadBlob).toHaveBeenLastCalledWith(credential, version.blob, expect.any(AbortSignal));
+      app.closeFiles();
+    }
+    expect(network.downloadBlob).toHaveBeenCalledTimes(2);
+    changeDuringDownload = true;
+    await expect(open()).rejects.toThrow(/path changed/u);
+    expect(app.state.files.open).toBe(false);
+    await vi.waitFor(() => expect(pdf.stored.size).toBe(0));
+    active = { ...active, entry: { ...active.entry, mediaType: "text/plain" } };
+    await expect(open()).rejects.toThrow(/path changed/u);
+    expect(network.downloadBlob).toHaveBeenCalledTimes(3);
+    app.releaseMarkdownResources(prepared.leaseId);
+  });
+
   it("opens the same explicit Markdown path at line seven after one directory read fails", async () => {
     const text = "[指南](./docs/guide.md:7)";
     const key = JSON.stringify(["link", "./docs/guide.md:7"]);

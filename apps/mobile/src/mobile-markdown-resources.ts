@@ -214,7 +214,19 @@ export class MobileMarkdownResourceReader {
   imagePages(id: string): readonly MobileImageGalleryPage[] { const lease = this.#lease(id); this.#assert(lease); return [...lease.pages.values()]; }
   imagePage(id: string, key: string): MobileImageGalleryPage | undefined { const lease = this.#lease(id); this.#assert(lease); return lease.pages.get(key); }
 
-  async revalidate(id: string, key: string, signal: AbortSignal): Promise<{
+  // A task path identifies the current PDF, not an immutable attachment.
+  // Pin the revision seen at this tap for every subsequent handoff check.
+  // Do not advance the shared message lease or another in-flight reader.
+  async beginPathOpen(id: string, key: string, signal: AbortSignal) {
+    const { candidate, entry } = await this.#checkEntry(id, key, signal, "opening");
+    return { candidate, entry, revalidate: () => this.#checkEntry(id, key, signal, entry) };
+  }
+
+  revalidate(id: string, key: string, signal: AbortSignal) {
+    return this.#checkEntry(id, key, signal);
+  }
+
+  async #checkEntry(id: string, key: string, signal: AbortSignal, pathOpen?: "opening" | WorkspaceEntry): Promise<{
     readonly candidate: MobileMarkdownResourceCandidate; readonly entry: WorkspaceEntry;
   }> {
     const lease = this.#lease(id); this.#assert(lease, signal);
@@ -223,12 +235,19 @@ export class MobileMarkdownResourceReader {
     await this.#read(lease, (current) => lease.context.revalidateSource(current), signal);
     const entries = await this.#directory(lease, workspaceParentPath(candidate.relativePath), signal);
     const entry = entries.find((item) => pathKey(item.relativePath, lease.context.workdir) === pathKey(candidate.relativePath, lease.context.workdir));
-    const previous = lease.entries.get(key);
-    if (!entry || entry.kind !== FileKind.REGULAR && entry.kind !== FileKind.DIRECTORY
-      || entry.kind === FileKind.REGULAR && !entry.revision || previous && (entry.kind !== previous.kind
-        || entry.relativePath !== previous.relativePath || entry.kind === FileKind.REGULAR
-          && workspaceEntryRevisionKey(entry.revision!) !== workspaceEntryRevisionKey(previous.revision!))) {
+    const previous = pathOpen && pathOpen !== "opening" ? pathOpen : lease.entries.get(key);
+    if (!entry || !previous || entry.kind !== previous.kind || entry.relativePath !== previous.relativePath
+      || entry.kind !== FileKind.REGULAR && entry.kind !== FileKind.DIRECTORY) {
       throw new Error("The message path changed. Reload the message before opening it.");
+    }
+    if (entry.kind === FileKind.REGULAR) {
+      const currentPdf = normalizeMediaType(entry.mediaType) === "application/pdf";
+      const previousPdf = normalizeMediaType(previous.mediaType) === "application/pdf";
+      const latest = pathOpen === "opening" && candidate.kind === "path" && previousPdf && currentPdf;
+      if (!entry.revision || !previous.revision || previousPdf !== currentPdf
+        || workspaceEntryRevisionKey(entry.revision) !== workspaceEntryRevisionKey(previous.revision) && !latest) {
+        throw new Error("The message path changed. Reload the message before opening it.");
+      }
     }
     this.#assert(lease, signal);
     return { candidate, entry };

@@ -11119,19 +11119,19 @@ export class MobileClient {
       try { this.#markdownResources.assertCurrent(leaseId); } catch { abort(); }
     });
     try {
-      const { candidate, entry } = await this.#markdownResources.revalidate(leaseId, key, current);
+      const { candidate, entry, revalidate } = await this.#markdownResources.beginPathOpen(leaseId, key, current);
       const directory = entry.kind === FileKind.DIRECTORY ? entry.relativePath : workspaceParentPath(entry.relativePath);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         this.#markdownResources.assertCurrent(leaseId); current.throwIfAborted();
         authorityKey = this.filesAuthorityKey();
         const opening = this.#openFilesAt(directory); filesEpoch = this.#filesEpoch;
         await awaitMobileMarkdownResourceRead(opening, current);
-        await this.#markdownResources.revalidate(leaseId, key, current);
+        await revalidate();
         if (this.filesAuthorityKey() !== authorityKey) continue;
         if (this.#state.files.status !== "ready") throw new Error("The Workspace directory could not be opened.");
         if (entry.kind === FileKind.DIRECTORY) return undefined;
         await awaitMobileMarkdownResourceRead(this.previewWorkspaceEntry(entry), current);
-        await this.#markdownResources.revalidate(leaseId, key, current);
+        await revalidate();
         if (this.filesAuthorityKey() !== authorityKey) continue;
         const files = this.#state.files;
         const listedEntry = files.entries.find((item) => sameFilesWorkspaceEntry(item, entry));
