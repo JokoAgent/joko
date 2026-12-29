@@ -1,6 +1,33 @@
 import { expect, it } from "vitest";
 import { remoteRpcFault } from "./errors.js";
 
+it("recognizes only provider quota prefixes on an ACP prompt and preserves the stated HTTP status", () => {
+  const prompt = (message: string, data?: unknown, code = -32603) =>
+    remoteRpcFault(code, message, data, undefined, "session/prompt");
+  for (const [code, message] of [
+    [-32003, "Quota exceeded: 429 个人额度已耗尽"],
+    [-32003, "Quota exceeded: 429"],
+    [-32603, "Internal error: provider.quota HTTP 429 — private details"],
+    [-32603, "provider.quota HTTP 429"]
+  ] as const) {
+    const fault = prompt(message, undefined, code);
+    expect(fault.acpAccountFailure).toEqual({ kind: "usage-limit", errorStatus: 429 });
+    expect(fault.acpTransientFault).toBeUndefined();
+    expect(JSON.stringify(fault)).not.toContain("private");
+    for (const method of ["session/new", "session/load", "session/resume", "thread/start"]) {
+      expect(remoteRpcFault(code, message, undefined, undefined, method).acpAccountFailure).toBeUndefined();
+    }
+  }
+  const message = "provider.quota HTTP 429";
+  expect(prompt(message, { _meta: { joko: { kind: "usage-limit", resetsAt: 1234 } } }).acpAccountFailure)
+    .toEqual({ kind: "usage-limit", resetsAt: 1234, errorStatus: 429 });
+  expect(prompt(message, { _meta: { joko: { kind: "auth-required" } } }).acpAccountFailure).toEqual({ kind: "auth-required" });
+  expect(prompt(message, { error: { code: "content_policy_violation" } }).acpAccountFailure).toBeUndefined();
+  for (const value of ["Quota exceeded: 4290", "Internal error: out of credits", "HTTP 429", "User quoted: " + message]) {
+    expect(prompt(value, { detail: message }).acpAccountFailure).toBeUndefined();
+  }
+});
+
 it("takes only safe ACP prompt input overflow numbers and gives media, account and refusal failures precedence", () => {
   const reason = "The input token count exceeds the maximum number of tokens allowed (1048576)";
   const full = "INVALID_ARGUMENT (code 400): " + reason + "; input token count: 1110505.";
@@ -61,7 +88,12 @@ it("keeps only an account refusal's class and reset time on the four ACP session
   for (const method of ["session/new", "session/load", "session/resume", "session/prompt"]) {
     const fault = remoteRpcFault(-32603, "private-native-text", data, undefined, method);
     expect(fault.acpAccountFailure).toEqual({ kind: "usage-limit", resetsAt: 123_456 });
+    expect(fault.acpLimitedModel).toBe("private-model");
     expect(JSON.stringify(fault)).not.toContain("private");
+  }
+  for (const model of ["", " ", "x".repeat(257), "line\nbreak", 42]) {
+    expect(remoteRpcFault(-32603, "quota", { _meta: { joko: { kind: "usage-limit", model } } },
+      undefined, "session/load").acpLimitedModel).toBeUndefined();
   }
   expect(remoteRpcFault(-32000, "", undefined, undefined, "session/new").acpAccountFailure).toEqual({ kind: "auth-required" });
   expect(remoteRpcFault(-32000, "", data, undefined, "thread/start").acpAccountFailure).toBeUndefined();

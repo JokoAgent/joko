@@ -199,6 +199,7 @@ const PUBLISHED_ERROR_CODES = {
   inlineMedia: ["ACP_INLINE_MEDIA_LIMIT"],
   unreadableMedia: ["ACP_UNREADABLE_MEDIA"],
   capacity: [
+    "ACP_ACCOUNT_OVERLOADED",
     "RATE_LIMITED",
     "UPSTREAM_OVERLOADED",
     "TOO_MANY_REQUESTS",
@@ -217,6 +218,7 @@ const PUBLISHED_ERROR_CODES = {
     "UPSTREAM_STREAM_INTERRUPTED"
   ],
   authentication: [
+    "ACP_ACCOUNT_LOGIN_REQUIRED",
     "AUTH_REQUIRED",
     "BACKEND_AUTHENTICATION_REQUIRED",
     "CLAUDE_CODE_AUTHENTICATION_FAILED",
@@ -229,6 +231,9 @@ const PUBLISHED_ERROR_CODES = {
     "PI_NATIVE_AUTH_LOAD_REQUIRED"
   ],
   usage: [
+    "ACP_ACCOUNT_LIMITED",
+    "ACP_MODEL_LIMITED",
+    "ACP_OTHER_MODEL_LIMITED",
     "QUOTA_EXCEEDED",
     "REQUEST_BUDGET_EXCEEDED",
     "CLAUDE_CODE_BUDGET_LIMIT",
@@ -483,6 +488,16 @@ const KIND_BY_CODE = new Map<string, Exclude<TimelineErrorKind, "unknown">>(
 );
 
 export function timelineErrorCopy(code: string): TimelineErrorCopy {
+  if (code === "ACP_MODEL_LIMITED" || code === "ACP_OTHER_MODEL_LIMITED") {
+    const other = code === "ACP_OTHER_MODEL_LIMITED";
+    return {
+      ...COPY_BY_KIND.usage,
+      messageKey: other ? "timeline.errorOtherModelLimit" : "timeline.errorModelLimit",
+      messageFallback: other ? "A different model in this session reached its usage limit." : "The selected model reached its usage limit.",
+      recoveryKey: "timeline.errorModelLimitRecovery",
+      recoveryFallback: "Choose an available model or wait for the limit to reset."
+    };
+  }
   if (code === "REQUEST_BUDGET_EXCEEDED") return {
     ...COPY_BY_KIND.usage,
     titleKey: "timeline.errorRequestBudgetTitle",

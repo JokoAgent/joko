@@ -1,4 +1,4 @@
-import { isProviderModelAccessDenied, isProviderRefusalError, JokoError, type PublicError } from "@joko/core";
+import { containsRecognizedCredential, isProviderModelAccessDenied, isProviderRefusalError, JokoError, type PublicError } from "@joko/core";
 
 export type CodexFailurePhase = "probe" | "provision" | "dispatch" | "stream" | "interaction" | "shutdown";
 
@@ -252,11 +252,14 @@ export class RpcRemoteFault extends Error {
   readonly accountTokenExpired: boolean;
   readonly acpAccountFailure?: AcpAccountFailure;
   readonly acpTransientFault?: AcpTransientFaultKind;
+  readonly #acpLimitedModel?: string;
+  /** Private routing scope. A resumed native session may still use the old model. */
+  get acpLimitedModel(): string | undefined { return this.#acpLimitedModel; }
 
   constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
     acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind,
     readonly acpMediaFailure?: "inline_limit" | "unreadable",
-    readonly acpInputOverflow?: { readonly contextTokens: number; readonly contextWindow: number }) {
+    readonly acpInputOverflow?: { readonly contextTokens: number; readonly contextWindow: number }, acpLimitedModel?: string) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -264,6 +267,7 @@ export class RpcRemoteFault extends Error {
     this.accountTokenExpired = accountTokenExpired;
     if (requestMethod !== undefined) this.requestMethod = requestMethod;
     if (acpAccountFailure !== undefined) this.acpAccountFailure = acpAccountFailure;
+    if (acpLimitedModel !== undefined) this.#acpLimitedModel = acpLimitedModel;
     if (acpTransientFault !== undefined) this.acpTransientFault = acpTransientFault;
   }
 }
@@ -271,17 +275,29 @@ export class RpcRemoteFault extends Error {
 export interface AcpAccountFailure {
   readonly kind: "usage-limit" | "auth-required" | "overloaded";
   readonly resetsAt?: number;
+  readonly errorStatus?: 429;
 }
 
-/** Approved ACP engines use this transport too. Keep only the declared account
- * signal and its timestamp; the native message and other error data are private. */
-function acpAccountFailure(method: string | undefined, code: number, data: unknown): AcpAccountFailure | undefined {
+/** Only explicit provider quota prefixes on prompt errors count as HTTP 429.
+ * The native message and any other data stay at the transport boundary. */
+function acpAccountFailure(method: string | undefined, code: number, message: unknown, data: unknown):
+  { failure: AcpAccountFailure; model?: string } | undefined {
   if (!method || !["session/new", "session/load", "session/resume", "session/prompt"].includes(method)) return;
-  const field = (item: unknown, key: string): unknown => item && typeof item === "object" && !Array.isArray(item) ? Reflect.get(item, key) : undefined;
-  const detail = field(field(data, "_meta"), "joko"), kind = field(detail, "kind"), resetsAt = field(detail, "resetsAt");
-  if (kind === "usage-limit") return { kind, ...(typeof resetsAt === "number" && Number.isSafeInteger(resetsAt) && resetsAt > 0 ? { resetsAt } : {}) };
-  if (kind === "overloaded" || kind === "auth-required") return { kind };
-  if (code === -32000) return { kind: "auth-required" };
+  const detail = objectRecord(objectRecord(objectRecord(data)?.["_meta"])?.["joko"]);
+  const kind = detail?.["kind"];
+  if (kind === "overloaded" || kind === "auth-required") return { failure: { kind } };
+  if (code === -32000 && kind !== "usage-limit") return { failure: { kind: "auth-required" } };
+  const quota = method === "session/prompt" && typeof message === "string"
+    && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\b|provider\.quota\s+HTTP 429\b)/iu.test(message);
+  if (kind !== "usage-limit" && !quota) return;
+  const resetsAt = kind === "usage-limit" ? detail?.["resetsAt"] : undefined;
+  const model = kind === "usage-limit" ? detail?.["model"] : undefined;
+  return {
+    failure: { kind: "usage-limit", ...(quota && { errorStatus: 429 }),
+      ...(typeof resetsAt === "number" && Number.isSafeInteger(resetsAt) && resetsAt > 0 && resetsAt <= 253402300799999 ? { resetsAt } : {}) },
+    ...(typeof model === "string" && model.length > 0 && model.length <= 256 && model.trim() === model
+      && !/[\u0000-\u001f\u007f]/u.test(model) && !containsRecognizedCredential(model) ? { model } : {})
+  };
   return;
 }
 
@@ -328,7 +344,7 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
   const expired = requestMethod === "account/rateLimits/read" && typeof message === "string" && message.length <= 16_384
     && /\b401\b/u.test(message) && /\btoken_expired\b/u.test(message) && !/token_revoked|token_invalidated|refresh_token_reused/u.test(message);
   const refused = requestMethod === "session/prompt" && (isProviderRefusalError(message) || isProviderRefusalError(data));
-  const accountFailure = refused ? undefined : acpAccountFailure(requestMethod, code, data);
+  const accountFailure = refused ? undefined : acpAccountFailure(requestMethod, code, message, data);
   const transientFault = refused || accountFailure || code === -32602 ? undefined : acpTransientPromptFault(requestMethod, message, data);
   // Match the native method, code and diagnostic at the transport boundary.
   // A quoted payload in error.data alone must never retire a healthy task.
@@ -343,7 +359,8 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
     : /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/iu.test(message)
       ? "unreadable" : undefined;
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    accountFailure, refused, transientFault, mediaFailure, promptFailure && !mediaFailure ? acpInputOverflow(message) : undefined);
+    accountFailure?.failure, refused, transientFault, mediaFailure, promptFailure && !mediaFailure ? acpInputOverflow(message) : undefined,
+    accountFailure?.model);
 }
 
 function acpInputOverflow(message: string): RpcRemoteFault["acpInputOverflow"] {

@@ -162,6 +162,9 @@ export async function exerciseEngineAccounts(fixture: RealPiSystemFixture, owner
   expect((await terminal(clients, activeRun)).run?.state).toBe(RunState.ABORTED);
   const limited = await terminal(clients, await prompt(clients, "fixture-account-limit"));
   expect(limited.run?.state).toBe(RunState.FAILED);
+  expect(limited.run?.error).toMatchObject({ code: "ACP_MODEL_LIMITED", retryable: false });
+  expect(limited.run?.error?.usageResetAt?.seconds).toBeGreaterThan(BigInt(Math.floor(Date.now() / 1000)));
+  expect(limited.run?.error?.providerHttpStatus).toBeUndefined();
   expect(limited.run?.error?.message).not.toContain("private-native-text");
   await fixture.close({ removeRoot: false });
   let reopened = await RealPiSystemFixture.start({ rootDirectory: fixture.rootDirectory });

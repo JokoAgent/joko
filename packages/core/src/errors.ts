@@ -23,8 +23,11 @@ export function toPublicError(error: unknown, fallback: Omit<PublicError, "messa
 }
 
 export function sanitizePublicError(error: PublicError): PublicError {
+  const { errorStatus, usageResetAt, ...fields } = error;
   return {
-    ...error,
+    ...fields,
+    ...(errorStatus !== undefined && Number.isInteger(errorStatus) && errorStatus >= 400 && errorStatus <= 599 && { errorStatus }),
+    ...(usageResetAt !== undefined && Number.isSafeInteger(usageResetAt) && usageResetAt > 0 && usageResetAt <= 253402300799999 && { usageResetAt }),
     code: sanitizePublicErrorToken(error.code, "internal_error"),
     phase: sanitizePublicErrorToken(error.phase, "internal"),
     message: sanitizePublicErrorText(error.message, 2_048),

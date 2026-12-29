@@ -309,6 +309,10 @@ message ErrorInfo {
   StateImpact native_session_impact = 8;
   repeated RecoveryAction recovery_actions = 9;
   string diagnostic_id = 10;
+  // Only an explicit provider response can supply these signals. A quota
+  // scoped to another model never exposes that model's private identifier.
+  optional uint32 provider_http_status = 11;
+  google.protobuf.Timestamp usage_reset_at = 12;
 }
 
 message TextRange {

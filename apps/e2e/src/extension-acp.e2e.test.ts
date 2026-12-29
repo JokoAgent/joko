@@ -814,11 +814,21 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(inOrder).toEqual(["Inspecting.", "toolCallStarted/plan", "thinking", "toolCallStarted/inspect",
         "toolCallCompleted/inspect", "Writing.", "toolCallUpdated/plan", "toolCallCompleted/plan", "Finished."]);
       expect(stored.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
-      for (const input of ["invalid-result", "rpc-error"]) {
+      for (const input of ["invalid-result", "rpc-error", "quoted-quota"]) {
         const { run } = await terminalRun(await send(input));
         expect(run?.state).toBe(RunState.FAILED);
         expect((await timeline()).filter(event => event.identity?.runId === run?.runId && event.payload?.kind.case === "terminalError"))
           .toMatchObject([{ payload: { kind: { value: { error: { code: "ACP_PROMPT_INTERRUPTED" } } } } }]);
+      }
+      for (const [input, code] of [["plain-quota", "ACP_MODEL_LIMITED"], ["old-quota", "ACP_OTHER_MODEL_LIMITED"]] as const) {
+        const { run } = await terminalRun(await send(input));
+        expect(run).toMatchObject({ state: RunState.FAILED, error: { code, providerHttpStatus: 429, retryable: false } });
+        const events = (await timeline()).filter(event => event.identity?.runId === run!.runId);
+        expect(events.filter(event => event.payload?.kind.case === "terminalError")).toMatchObject([{
+          payload: { kind: { value: { error: { code, providerHttpStatus: 429 } } } }
+        }]);
+        expect(events.filter(event => event.payload?.kind.case === "runDone")).toHaveLength(1);
+        expect(JSON.stringify(events, (_, v) => typeof v === "bigint" ? v.toString() : v)).not.toMatch(/hidden-old-model|private-native-text/u);
       }
       const next = await terminalRun(await send("after-engine-error"));
       expect(next.run?.state, next.run?.error?.message).toBe(RunState.SUCCEEDED);
@@ -1298,6 +1308,10 @@ input.on("line", line => {
     }
     if (prompt === "invalid-result") return respond(id, null);
     if (prompt === "rpc-error") return send({ id, error: { code: -32603, message: "Fixture rejected the prompt." } });
+    if (prompt === "quoted-quota") return send({ id, error: { code: -32603, message: "User quoted: provider.quota HTTP 429" } });
+    if (prompt === "plain-quota") return send({ id, error: { code: -32003, message: "Quota exceeded: 429 private-native-text" } });
+    if (prompt === "old-quota") return send({ id, error: { code: -32603, message: "Internal error: provider.quota HTTP 429 private-native-text",
+      data: { _meta: { joko: { kind: "usage-limit", model: "hidden-old-model" } } } } });
     if (prompt === "fixture-account-limit") return send({ id, error: { code: -32603, message: "private-native-text",
       data: { _meta: { joko: { kind: "usage-limit", resetsAt: Date.now() + 120000 } }, token: "never-public" } } });
     if (prompt === "ACP plan and tool boundaries") {

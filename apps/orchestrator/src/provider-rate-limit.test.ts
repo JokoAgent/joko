@@ -10,12 +10,24 @@ import {
   providerCredentialHoldSettingKey,
   providerRateLimitFromError,
   providerRateLimitSettingKey,
+  recordProviderRateLimit,
   recordProviderCredentialHold
 } from "./provider-rate-limit.js";
 
 const NOW = 1_788_000_000_000;
 
 describe("Provider rate-limit observations", () => {
+  it("uses the ACP reset on the affected turn without blocking other models or the replacement", () => {
+    const error = { ...failure("Model usage limit reached."), code: "ACP_MODEL_LIMITED", errorStatus: 429, usageResetAt: NOW + 1000 };
+    const saved: unknown[] = [];
+    const store = { setSetting: (...args: unknown[]) => saved.push(args) } as unknown as OperationalStore;
+    expect(providerRateLimitFromError(error, NOW)).toEqual({ limited: true, resetsAt: NOW + 1000, observedAt: NOW });
+    expect(providerRateLimitFromError({ ...error, code: "ACP_OTHER_MODEL_LIMITED" }, NOW)).toBeUndefined();
+    recordProviderRateLimit(store, "engine", "provider", error, NOW);
+    expect(saved).toEqual([]);
+    recordProviderRateLimit(store, "engine", "provider", { ...error, code: "ACP_ACCOUNT_LIMITED" }, NOW);
+    expect(saved).toHaveLength(1);
+  });
   it("keeps dotted Backend and Provider identities collision-free", () => {
     expect(providerRateLimitSettingKey("runtime.a", "provider"))
       .not.toBe(providerRateLimitSettingKey("runtime", "a.provider"));

@@ -26,6 +26,18 @@ describe("classified timeline failure UX", () => {
     expect(container.querySelector(".timeline-error__recovery")?.textContent).toContain(translate(locale, "timeline.errorRequestBudgetRecovery"));
   });
 
+  it.each(["en", "zh-CN"] as const)("identifies the affected ACP model without blaming a whole account (%s)", async locale => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    for (const [code, key] of [["ACP_MODEL_LIMITED", "timeline.errorModelLimit"], ["ACP_OTHER_MODEL_LIMITED", "timeline.errorOtherModelLimit"]] as const) {
+      await act(async () => root.render(<ErrorBlock item={errorItem(code, "diagnostic")} locale={locale}
+        t={(message, values) => translate(locale, message, values)} />));
+      expect(container.querySelector(".timeline-error__message")?.textContent).toContain(translate(locale, key));
+      expect(container.querySelector(".timeline-error__recovery")?.textContent).toContain(translate(locale, "timeline.errorModelLimitRecovery"));
+    }
+  });
+
   it.each(["en", "zh-CN"] as const)("distinguishes model access from a missing sign-in (%s)", async locale => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);

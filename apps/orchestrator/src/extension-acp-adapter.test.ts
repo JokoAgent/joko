@@ -152,6 +152,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
   let promptId: number;
+  let loadError: object | undefined;
   let mode = permissions?.choices[0];
   let reportMode = true;
   const configOptions = () => permissions === undefined ? [] : [{ id: "mode", category: "mode", type: "select", currentValue: mode,
@@ -173,7 +174,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     emit, requestInteraction, artifactCapacityBytes: 1024,
     storeArtifact: async () => { throw new Error("Unexpected artifact"); } };
   const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
-  const idle = vi.fn(), releaseProcess = vi.fn(async () => {}), releaseHosted = vi.fn(async () => {});
+  const idle = vi.fn(), cool = vi.fn(), releaseProcess = vi.fn(async () => {}), releaseHosted = vi.fn(async () => {});
   const closeProcess = vi.fn(async () => { running = false; });
   const open = async () => ({ transport: new StdioJsonRpcTransport({ channelFactory: () => ({
     get running() { return running; }, async start(handlers) { peer = handlers; running = true; }, close: closeProcess,
@@ -191,6 +192,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
         agentCapabilities: { loadSession: !mcp?.noResume, mcpCapabilities: { http: true }, promptCapabilities: { image: inputs?.image } } } });
       else if (method === "_session/set_mcp_servers") receive(mcp?.reload === "failed"
         ? { id, error: { code: -32601, message: "Unsupported" } } : { id, result: {} });
+      else if (method === "session/load" && loadError) receive({ id, error: loadError });
       else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: selection?.() ?? configOptions() } });
       else if (method === "session/prompt") { promptId = id; prompts.push(params.prompt); }
       else if (method === "_session/steering") { prompts.push(params.prompt); receive({ id, result: { outcome: "injected" } }); }
@@ -202,7 +204,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     }
   }) }), assertCurrent() {}, release: releaseProcess,
     account: { id: "default", providerId: engine, startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
-      idle, release() {}, cool() {}, clearRefusedStart: () => false } });
+      idle, release() {}, cool, clearRefusedStart: () => false } });
   const adapter = new ExtensionAcpAdapter({ id: engine, name: "Engine", generation: 1, approved: () => true,
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
@@ -219,7 +221,8 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     [before, { id: promptId, ...response }, after].map(record => JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n").join("")
   ));
   return { adapter, context, emit, emitBackground, lifetime, start, send, receive, finish, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
-    receivePromptChunk, requestInteraction, replies, prompts,
+    receivePromptChunk, requestInteraction, replies, prompts, cool,
+    rejectLoad(error: object) { loadError = error; },
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
 
@@ -1027,6 +1030,60 @@ it.each(["result", "error"] as const)("keeps only the ACP plan preceding the pro
       expect.objectContaining({ type: "tool_result", name: "update_plan", isError: kind === "error" })
     ]);
     expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+it("keeps the previous ACP model on a rejected native load without cooling all alternatives", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  try {
+    const binding = await f.start();
+    await f.adapter.closeSession(binding, f.context);
+    const resetsAt = 1_900_000_000_123;
+    f.rejectLoad({ code: -32603, message: "private-message", data: {
+      _meta: { joko: { kind: "usage-limit", model: "previous-model", resetsAt } }
+    } });
+    await expect(f.adapter.resumeSession(binding, f.context)).rejects.toMatchObject({ publicError: {
+      code: "ACP_OTHER_MODEL_LIMITED", usageResetAt: resetsAt, stateMayHaveChanged: false
+    } });
+    expect(f.cool).toHaveBeenCalledExactlyOnceWith({ kind: "usage-limit", resetsAt }, "previous-model");
+    expect(f.methods.filter(name => name === "session/new" || name === "session/load")).toEqual(["session/new", "session/load"]);
+    expect(f.releaseProcess).toHaveBeenCalledTimes(2);
+  } finally { await f.adapter.dispose(); }
+});
+
+it("discards a late quota rejection after the ACP prompt is cancelled", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  try {
+    await f.start();
+    await f.send();
+    await f.adapter.abort(f.context);
+    const foreign = { method: "session/update", params: { sessionId: "foreign", update: {} } };
+    f.receivePromptChunk(foreign, { error: { code: -32003, message: "Quota exceeded: 429" } }, foreign);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "aborted" }));
+    expect(f.cool).not.toHaveBeenCalled();
+    expect(f.emit.mock.calls.some(([event]) => event.type === "error")).toBe(false);
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each([undefined, "active", "earlier"])("scopes a prompt quota to the failing model without replaying or disclosing it (%s)", async model => {
+  const f = acpLifecycleFixture(undefined, "local", undefined, () => [
+    { id: "model", category: "model", type: "select", currentValue: "active", options: [{ value: "active", name: "Active" }] }
+  ]);
+  try {
+    await f.start();
+    await f.send();
+    const resetsAt = 1_900_000_000_123;
+    const foreign = { method: "session/update", params: { sessionId: "foreign", update: { sessionUpdate: "usage_update", used: 1, size: 2 } } };
+    f.receivePromptChunk(foreign, { error: { code: -32603, message: "Internal error: provider.quota HTTP 429 private-message",
+      ...(model && { data: { _meta: { joko: { kind: "usage-limit", model, resetsAt, key: "private-key" } } } }) } }, foreign);
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+    expect(f.prompts).toHaveLength(1);
+    expect(f.cool).toHaveBeenCalledExactlyOnceWith({ kind: "usage-limit", errorStatus: 429, ...(model && { resetsAt }) }, model ?? "active");
+    const events = f.emit.mock.calls.map(([event]) => event);
+    expect(events.filter(event => event.type === "error")).toMatchObject([{ terminal: true,
+      error: { code: model === "earlier" ? "ACP_OTHER_MODEL_LIMITED" : "ACP_MODEL_LIMITED",
+        errorStatus: 429, ...(model && { usageResetAt: resetsAt }), retryable: false } }]);
+    expect(JSON.stringify(events)).not.toMatch(/earlier|private-|provider\.quota/u);
   } finally { await f.adapter.dispose(); }
 });
 

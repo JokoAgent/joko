@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
-import { ModelOutputModality, QueueInputDispatchOutcome } from "@joko/contracts";
+import { ErrorInfoSchema, ModelOutputModality, QueueInputDispatchOutcome } from "@joko/contracts";
 import { CapabilitySupport, PermissionDecisionKind, PermissionMode, ProviderApiCompatibility, ProviderConfigurationField, WorkspaceLocationSchema, capabilityNames } from "@joko/contracts";
 import { AuthenticationState, BackgroundTaskState, CompactionState, ContextRebuildReason, EventSchema, InlineTextRangeSchema, InputContentSchema, InputMentionRangeSchema, InstallationState, InteractionState, MessageInputDelivery, ModelPriceSource, QueueSourceKind, ResourceUsageActivity, ReviewFreshnessState, RetryState, RunState, ScheduleExecutionMode, ScheduleFireSource, ScheduleRunPhase, ScheduleSessionMode, ToolCallOutputMode } from "@joko/contracts";
 import type { EventPayload, PiEventMetadata, PromptInput, ProviderModel, RunUsageSummary, SubagentRunDetail, SubagentTranscriptEntry } from "@joko/core";
@@ -13,6 +13,7 @@ import {
   decodeCursorToken,
   fromProtoAttempt,
   fromProtoCapability,
+  fromProtoErrorInfo,
   fromProtoEvent,
   fromProtoInputContent,
   fromProtoInteraction,
@@ -27,6 +28,7 @@ import {
   fromProtoWorkspaceLocation,
   mapErrorToPublic,
   toProtoEvent,
+  toProtoErrorInfo,
   toProtoBackend,
   toProtoCapability,
   toProtoAttempt,
@@ -47,6 +49,15 @@ import {
 } from "./proto-mapper.js";
 
 describe("proto mapper", () => {
+  it("carries explicit provider quota timing and HTTP status through the binary error receipt", () => {
+    const error = { code: "ACP_MODEL_LIMITED", phase: "runtime", retryable: false, stateMayHaveChanged: true,
+      message: "Model usage limit reached.", recovery: "Choose another model." };
+    for (const original of [error, { ...error, errorStatus: 429, usageResetAt: 1_900_000_000_123 }]) {
+      const binary = toBinary(ErrorInfoSchema, toProtoErrorInfo(original));
+      expect(fromProtoErrorInfo(fromBinary(ErrorInfoSchema, binary))).toStrictEqual(original);
+    }
+  });
+
   it("reports the original failed queue dispatch outcome independently of retry permission", () => {
     const routing = { backendId: "backend", targetId: "target", source: "user" as const, generation: 1 };
     const original: QueueItemRecord = {

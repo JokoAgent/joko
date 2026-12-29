@@ -37,6 +37,7 @@ const STAY = new Map([
 ]);
 const CODEX_STAY = new Map([["contextWindowExceeded", "context"], ["badRequest", "invalid-request"], ["cyberPolicy", "policy"], ["sandboxError", "local"]]);
 const PUBLIC_STAY = new Map([["INVALID_REQUEST", "invalid-request"], ["INVALID_ARGUMENT", "invalid-request"],
+  ["ACP_OTHER_MODEL_LIMITED", "other-model"],
   ["SILENT_STOP_EXHAUSTED", "local"], ["CLAUDE_CODE_EMPTY_RESPONSE", "local"],
   ["CLAUDE_CODE_CONTEXT_LIMIT", "context"], ["CLAUDE_CODE_TURN_LIMIT", "context"],
   ["SANDBOX_ERROR", "local"], ["TOOL_USE_LOOP_DETECTED", "tool-loop"]]);
@@ -61,14 +62,14 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (/\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/iu.test(message)
     || ["USER_CANCELLED", "PERMISSION_DENIED_BY_USER", "CANCELED", "CANCELLED"].includes(code ?? "")) return stay("user");
   if (/\btool (?:execution|call) failed\b|\bworking directory is missing\b/iu.test(message)) return stay("local");
-  if (code === "UPSTREAM_OVERLOADED" || code === "SERVER_OVERLOADED" || reason === "upstream-overload"
+  if (code === "UPSTREAM_OVERLOADED" || code === "SERVER_OVERLOADED" || code === "ACP_ACCOUNT_OVERLOADED" || reason === "upstream-overload"
     || signals.codexErrorInfo === "serverOverloaded" || signals.codexErrorInfo === "server_overloaded" || signals.sdkError === "server_overloaded"
     || signals.errorStatus === 529
     || /\bat capacity\b|\bcurrently overloaded\b|\bserver[ _](?:is[ _])?overloaded\b|\boverloaded_error\b/iu.test(message)) return change("overload");
-  if (["RATE_LIMITED", "QUOTA_EXCEEDED", "REQUEST_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
+  if (["RATE_LIMITED", "QUOTA_EXCEEDED", "REQUEST_BUDGET_EXCEEDED", "BILLING_ERROR", "ACP_ACCOUNT_LIMITED", "ACP_MODEL_LIMITED"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
     || signals.sdkError === "billing_error" || signals.codexErrorInfo === "usageLimitExceeded" || signals.errorStatus === 402
     || signals.errorStatus === 429 || /rate.?limit|usage.?limit|quota|too\s*many\s*requests|insufficient[_ ](?:credit|balance)|billing.{0,20}(?:exhaust|deplet)/iu.test(message)) return change("usage-limit");
-  if (code === "AUTH_REQUIRED" || signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401
+  if (code === "AUTH_REQUIRED" || code === "ACP_ACCOUNT_LOGIN_REQUIRED" || signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401
     || /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/iu.test(message)) return change("auth");
   const transientAcp = isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals);
   if (transientAcp) return change("failed");
@@ -88,6 +89,7 @@ export function providerGroupFailureSignals(error: unknown): ProviderGroupFailur
   for (const key of ["message", "code", "reason", "sdkError", "codexErrorInfo"]) if (typeof value[key] === "string") result[key] = value[key];
   for (const key of ["errorStatus", "usageResetAt"]) if (typeof value[key] === "number" && Number.isFinite(value[key])) result[key] = value[key];
   for (const key of ["usageLimit", "toolLoop", "stateMayHaveChanged", "modelScoped"]) if (typeof value[key] === "boolean") result[key] = value[key];
+  if (result["code"] === "ACP_MODEL_LIMITED") result["modelScoped"] = true;
   return result as ProviderGroupFailureSignals;
 }
 export function describeProviderGroupFailure(signals: ProviderGroupFailureSignals, decision: ProviderGroupFailureDecision): Readonly<Record<string, string | number | boolean | null>> {

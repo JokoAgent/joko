@@ -59,12 +59,23 @@ const COMPLETED_STOP_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 class RefusedAccountStart extends Error {
-  constructor(readonly accountId: string, readonly reason: AcpAccountFailure["kind"]) { super("The engine account refused to start a new task."); }
-  publicFailure() {
-    return this.reason === "auth-required" ? acpError("ACP_ACCOUNT_LOGIN_REQUIRED", "The engine account requires sign-in.")
-      : this.reason === "usage-limit" ? acpError("ACP_ACCOUNT_LIMITED", "The engine account has reached its usage limit.")
-        : acpError("ACP_ACCOUNT_OVERLOADED", "The engine account is temporarily overloaded.");
-  }
+  constructor(readonly accountId: string, readonly failure: JokoError) { super("The engine account refused to start a new task."); }
+}
+
+function acpAccountError(failure: AcpAccountFailure, selected: string | undefined, reported: string | undefined, dispatched: boolean) {
+  if (failure.kind === "auth-required") return acpError("ACP_ACCOUNT_LOGIN_REQUIRED", "The engine account requires sign-in.", dispatched);
+  if (failure.kind === "overloaded") return acpError("ACP_ACCOUNT_OVERLOADED", "The engine account is temporarily overloaded.", dispatched);
+  const active = selected === DEFAULT_MODEL ? undefined : selected;
+  const other = reported !== undefined && reported !== active;
+  return new JokoError({
+    code: other ? "ACP_OTHER_MODEL_LIMITED" : active ? "ACP_MODEL_LIMITED" : "ACP_ACCOUNT_LIMITED",
+    message: other ? "A different model in this session reached its usage limit."
+      : active ? "The selected model reached its usage limit." : "The engine account reached its usage limit.",
+    phase: "runtime", retryable: false, stateMayHaveChanged: dispatched,
+    recovery: "Wait for the limit to reset or choose an available model.",
+    ...(failure.errorStatus !== undefined && { errorStatus: failure.errorStatus }),
+    ...(failure.resetsAt !== undefined && { usageResetAt: failure.resetsAt })
+  });
 }
 
 export interface ExtensionAcpProcess {
@@ -755,8 +766,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           return;
         }
         if (failure instanceof RpcRemoteFault && failure.requestMethod === "session/prompt") {
-          if (failure.acpAccountFailure && !turn.cancelled) session.owner.account?.cool(failure.acpAccountFailure, model);
           await session.drainNotifications();
+          if (failure.acpAccountFailure && !turn.cancelled && !session.closing && session.turn === turn) {
+            session.owner.account?.cool(failure.acpAccountFailure, failure.acpLimitedModel ?? model);
+            return this.finishTurn(session, turn, "failed",
+              acpAccountError(failure.acpAccountFailure, model, failure.acpLimitedModel, true), undefined, usage);
+          }
           if (failure.acpPromptRefused && !turn.cancelled) {
             return this.finishTurn(session, turn, "failed", "The model provider blocked this response under its safety policy.",
               "refusal", usage, "CONTENT_POLICY");
@@ -856,7 +871,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       for (;;) {
         try { return await this.launch(launchContext, nativeId, permissionMode, assertCreation, { resuming: nativeId !== undefined, modelId, providerId, excluded, handoff }); }
         catch (error) {
-          if (error instanceof EngineAccountUnavailable) throw refusal?.publicFailure() ?? acpError("ACP_ACCOUNT_UNAVAILABLE", error.message);
+          if (error instanceof EngineAccountUnavailable) throw refusal?.failure ?? acpError("ACP_ACCOUNT_UNAVAILABLE", error.message);
           if (!(error instanceof RefusedAccountStart) || excluded.has(error.accountId)) throw error;
           launchContext.signal.throwIfAborted(); assertCreation?.();
           excluded.add(error.accountId); refusal = error;
@@ -1056,7 +1071,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const account = owner?.account;
       const refusedStart = refusal !== undefined && error instanceof RpcRemoteFault && error.requestMethod === "session/new";
       const beforeSession = !nativeRequestSent && !(error instanceof TransportFault && error.stateMayHaveChanged);
-      if (refusal) account?.cool(refusal, selection.modelId);
+      const reported = error instanceof RpcRemoteFault ? error.acpLimitedModel : undefined;
+      if (refusal) account?.cool(refusal, reported ?? selection.modelId);
       let cleared = false;
       if (account && nativeId === undefined && (beforeSession || refusedStart)) {
         try { cleared = account.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
@@ -1072,8 +1088,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           cleanupFailure = { cause };
         }
       }
-      if (refusal && refusedStart && account && cleared) {
-        throw new RefusedAccountStart(account.id, refusal.kind);
+      if (refusal && nativeRejection) {
+        const failure = acpAccountError(refusal, selection.modelId, reported, false);
+        if (refusedStart && account && cleared) throw new RefusedAccountStart(account.id, failure);
+        throw failure;
       }
       if (error instanceof EngineAccountUnavailable) throw error;
       if (outcomeUnknown) {
@@ -1919,7 +1937,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     session: AcpLiveSession,
     turn: AcpTurn,
     outcome: "completed" | "aborted" | "failed",
-    error?: string,
+    error?: string | JokoError,
     stopReason?: string,
     usage?: UsageSnapshot,
     errorCode = "ACP_PROMPT_INTERRUPTED",
@@ -1952,7 +1970,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(usage === undefined ? {} : { usage }), nativeHistory: {} });
     }
     if (outcome === "failed" && error !== undefined) await turn.context.emit({
-      type: "error", terminal: true, error: acpError(errorCode, error, !retryable || isAcpMediaFailure(errorCode), undefined, retryable).publicError
+      type: "error", terminal: true,
+      error: (error instanceof JokoError ? error : acpError(errorCode, error, !retryable || isAcpMediaFailure(errorCode), undefined, retryable)).publicError
     });
     await turn.context.emit({ type: "done", outcome });
     this.armOpenToolTimer(session);

@@ -2962,17 +2962,22 @@ export function toProtoErrorInfo(error: PublicError): ErrorInfo {
     workspaceImpact: stateImpact,
     nativeSessionImpact: stateImpact,
     recoveryActions: actions,
+    providerHttpStatus: sanitized.errorStatus,
+    usageResetAt: sanitized.usageResetAt === undefined ? undefined : toProtoTimestamp(sanitized.usageResetAt),
     diagnosticId: ""
   });
 }
 
 export function fromProtoErrorInfo(error: ErrorInfo): PublicError {
+  const usageResetAt = fromProtoTimestamp(error.usageResetAt, "error.usage_reset_at");
   const mayHaveChanged = [error.queueImpact, error.workspaceImpact, error.nativeSessionImpact]
     .some((impact) => impact === StateImpact.CHANGED || impact === StateImpact.MAY_HAVE_CHANGED || impact === StateImpact.UNKNOWN);
   return sanitizePublicError({
     code: error.code || "unknown",
     message: error.message,
     phase: error.phase || "unknown",
+    ...(error.providerHttpStatus !== undefined && { errorStatus: error.providerHttpStatus }),
+    ...(usageResetAt !== undefined && { usageResetAt }),
     retryable: error.retryable,
     stateMayHaveChanged: mayHaveChanged,
     recovery: error.recoveryActions.map((action) => action.label).filter(Boolean).join("; ") ||

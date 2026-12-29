@@ -153,10 +153,13 @@ export function providerRateLimitFromError(
   error: PublicError,
   observedAt = Date.now()
 ): StoredProviderRateLimit | undefined {
+  if (error.code === "ACP_OTHER_MODEL_LIMITED") return undefined;
   const text = `${error.code}\n${error.message}\n${error.recovery}`;
-  const limitCode = error.code === "QUOTA_EXCEEDED" || error.code === "RATE_LIMITED";
+  const limitCode = error.code === "QUOTA_EXCEEDED" || error.code === "RATE_LIMITED"
+    || error.code === "ACP_MODEL_LIMITED" || error.code === "ACP_ACCOUNT_LIMITED";
   if (EXCLUDED_FAILURE.test(text) || !limitCode && !LIMIT_FAILURE.test(text)) return undefined;
-  const resetsAt = resetAtFromText(text, observedAt);
+  const resetsAt = error.usageResetAt !== undefined && error.usageResetAt > observedAt
+    ? error.usageResetAt : resetAtFromText(text, observedAt);
   return {
     limited: true,
     ...(resetsAt === undefined ? {} : { resetsAt }),
@@ -171,6 +174,9 @@ export function recordProviderRateLimit(
   error: PublicError,
   observedAt = Date.now()
 ): StoredProviderRateLimit | undefined {
+  // The engine pool owns per-model limits. Only this turn's objective
+  // observes the model reset, never the provider-wide admission gate.
+  if (error.code === "ACP_MODEL_LIMITED") return undefined;
   if (backendId === undefined || backendId.trim() === ""
       || providerId === undefined || providerId.trim() === "") return undefined;
   const observation = providerRateLimitFromError(error, observedAt);

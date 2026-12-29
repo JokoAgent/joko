@@ -1191,6 +1191,8 @@ export interface PublicError {
   readonly code: string;
   readonly message: string;
   readonly phase: string;
+  readonly errorStatus?: number;
+  readonly usageResetAt?: UnixMillis;
   readonly retryable: boolean;
   readonly stateMayHaveChanged: boolean;
   readonly recovery: string;
