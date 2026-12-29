@@ -1,4 +1,4 @@
-param([string]$VerifyImage, [ValidateSet('none','plain','password','mask')][string]$Editor = 'none')
+param([string]$VerifyImage, [ValidateSet('none','plain','password','mask','virtual','virtual-password')][string]$Editor = 'none')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:JOKO_CI_RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:JOKO_CI_WINDOW_DRIVER) {
     throw 'This window is available only in the hosted Windows Computer test.'
@@ -30,11 +30,48 @@ using System.Runtime.InteropServices;
 public static class JokoFixtureWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 }
 '@
+if ($Editor -in @('virtual','virtual-password')) {
+    Add-Type -AssemblyName PresentationCore,PresentationFramework,WindowsBase
+    $frame = [System.Windows.Window]::new()
+    $frame.Title = 'Joko Computer virtual focus'
+    $frame.Width = 380
+    $frame.Height = 160
+    $frame.Topmost = $true
+    if ($Editor -eq 'virtual') {
+        $inputField = [System.Windows.Controls.TextBox]::new()
+        $inputField.Add_TextChanged({ [Environment]::Exit(2) })
+    } else {
+        $inputField = [System.Windows.Controls.PasswordBox]::new()
+        $inputField.Add_PasswordChanged({ [Environment]::Exit(2) })
+    }
+    $frame.Content = $inputField
+    $frame.Add_Loaded({
+        [void][JokoFixtureWindow]::ShowWindow([System.Windows.Interop.WindowInteropHelper]::new($frame).Handle, 5)
+    })
+    $frame.Add_ContentRendered({
+        $handle = [System.Windows.Interop.WindowInteropHelper]::new($frame).Handle
+        [void]$frame.Activate()
+        [void]$inputField.Focus()
+        if (!$inputField.IsKeyboardFocused -or
+            [JokoFixtureWindow]::GetFocus() -ne $handle -or [JokoFixtureWindow]::GetForegroundWindow() -ne $handle) {
+            [Console]::Error.WriteLine('Could not establish virtual focus in the foreground test window.')
+            [Environment]::Exit(3)
+        }
+        $retired = [System.Windows.Forms.Form]::new()
+        try { $previous = $retired.Handle } finally { $retired.Dispose() }
+        if ([JokoFixtureWindow]::IsWindow($previous)) { throw 'The retired handle is still valid.' }
+        [Console]::WriteLine(('{0} {1} {2}' -f $handle.ToInt64(), $previous.ToInt64(), $PID))
+        [Console]::Out.Flush()
+    })
+    [void]$frame.ShowDialog()
+    exit 0
+}
 $form = [System.Windows.Forms.Form]::new()
 $form.Text = 'Joko Computer path test'
 $form.ClientSize = [System.Drawing.Size]::new(480, 240)

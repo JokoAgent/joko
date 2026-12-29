@@ -34,6 +34,7 @@ public static class JokoEditor {
     [DllImport("user32")] static extern bool EnumChildWindows(IntPtr hwnd, Callback visit, IntPtr context);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
+    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint threadId, ref GuiState state);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int capacity);
     [DllImport("user32")] static extern int GetWindowLongW(IntPtr hwnd, int index);
@@ -89,6 +90,30 @@ if ($mask -eq 'unknown') { exit 11 }
 # Loading the automation provider can be slow or fail. Never let it obscure
 # a native password verdict or delay rejection of an unrelated window.
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$uia = [System.Windows.Automation.AutomationElement]
+function Read-Metadata($element, $property) {
+    $value = $element.GetCurrentPropertyValue($property, $true)
+    if ([object]::ReferenceEquals($value, $uia::NotSupported)) { exit 11 }
+    return $value
+}
+function Read-Editor($element) {
+    $parent = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element)
+    if (!$parent -or ![System.Windows.Automation.Automation]::Compare($parent, $node)) { exit 16 }
+    $password = Read-Metadata $element ($uia::IsPasswordProperty)
+    if ($password -is [bool] -and $password) { [Console]::WriteLine('password'); exit 0 }
+    return @{
+        root = Read-Metadata $parent ($uia::NativeWindowHandleProperty)
+        rootPid = Read-Metadata $parent ($uia::ProcessIdProperty)
+        handle = Read-Metadata $element ($uia::NativeWindowHandleProperty)
+        pid = Read-Metadata $element ($uia::ProcessIdProperty)
+        editor = (Read-Metadata $element ($uia::ControlTypeProperty)) -eq [System.Windows.Automation.ControlType]::Edit
+        password = $password
+        focused = Read-Metadata $element ($uia::HasKeyboardFocusProperty)
+        enabled = Read-Metadata $element ($uia::IsEnabledProperty)
+        readOnly = Read-Metadata $element ([System.Windows.Automation.ValuePattern]::IsReadOnlyProperty)
+        runtimeId = $element.GetRuntimeId()
+    }
+}
 $node = [System.Windows.Automation.AutomationElement]::FromHandle($editor)
 $current = $node.Current
 if ($current.ProcessId -ne $owner -or $current.NativeWindowHandle -ne $editor.ToInt64()) { exit 12 }
@@ -96,6 +121,20 @@ $secure = $node.GetCurrentPropertyValue([System.Windows.Automation.AutomationEle
 if ($secure -is [bool] -and $secure) { 'password'; exit 0 }
 if ($mask -eq 'uia') {
     if ($secure -isnot [bool]) { exit 13 }
+    # A virtual editor owns no HWND. Only inspect the global UIA focus for
+    # a confirmed foreground root and its direct, stable child.
+    if ($editor -eq $root -and $current.ControlType -eq [System.Windows.Automation.ControlType]::Window) {
+        if ([JokoEditor]::GetForegroundWindow() -ne $root) { exit 16 }
+        $first = $uia::FocusedElement
+        $before = Read-Editor $first
+        $second = $uia::FocusedElement
+        if (![System.Windows.Automation.Automation]::Compare($first, $second)) { exit 16 }
+        $after = Read-Editor $second
+        if ([JokoEditor]::Focus($owner, $root) -ne $root -or [JokoEditor]::GetForegroundWindow() -ne $root) { exit 16 }
+        if (![System.Windows.Automation.Automation]::Compare($second, $uia::FocusedElement)) { exit 16 }
+        ConvertTo-Json -InputObject @($before, $after) -Depth 4 -Compress
+        exit 0
+    }
     if (!$current.HasKeyboardFocus) { exit 16 }
     $editors = @([System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit)
     if ($current.ControlType -notin $editors) { exit 14 }
@@ -103,6 +142,17 @@ if ($mask -eq 'uia') {
 if ([JokoEditor]::Focus($owner, $root) -ne $editor -or [JokoEditor]::Mask($editor) -ne $mask) { exit 15 }
 'ordinary'
 `;
+
+function virtualEditorVerdict(value: unknown, pid: number, windowId: number): WindowsFocusKind {
+  if (!Array.isArray(value) || value.length !== 2) return "unavailable";
+  if (value.some(sample => sample?.password === true)) return "password";
+  const valid = value.every(sample => sample?.root === windowId && sample.rootPid === pid
+    && sample.pid === pid && sample.handle === 0 && sample.editor === true
+    && sample.enabled === true && sample.focused === true && sample.readOnly === false && sample.password === false
+    && Array.isArray(sample.runtimeId) && sample.runtimeId.length > 0 && sample.runtimeId.every(Number.isSafeInteger));
+  if (!valid) return "unavailable";
+  return JSON.stringify(value[0].runtimeId) === JSON.stringify(value[1].runtimeId) ? "ordinary" : "unavailable";
+}
 
 export async function inspectWindowsFocus(
   runner: ComputerCommandRunner,
@@ -120,13 +170,14 @@ export async function inspectWindowsFocus(
       systemPowerShellOnly: true,
       signal,
       timeoutMs: 3_000,
-      maximumStdoutBytes: 128,
+      maximumStdoutBytes: 4096,
       maximumStderrBytes: 4096
     });
     signal.throwIfAborted();
     if (result.signal !== null || result.stdoutTruncated || result.stderrTruncated || result.stderr) return "unavailable";
     const kind = result.stdout.trim();
     if (result.exitCode === 0 && (kind === "password" || kind === "ordinary")) return kind;
+    if (result.exitCode === 0 && kind.startsWith("[")) return virtualEditorVerdict(JSON.parse(kind), pid, windowId);
     if (result.stdout === "") {
       switch (result.exitCode) {
       case 10: case 12: case 15: case 16: return "focus-unconfirmed";

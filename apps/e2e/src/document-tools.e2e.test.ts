@@ -201,7 +201,7 @@ interface WindowProbe {
 }
 
 const executablePath = process.env.JOKO_CI_WINDOW_DRIVER;
-if (executablePath) it.each(["plain", "password", "mask"] as const)("checks the focused Windows editor (%s) before input", async mode => {
+if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-password"] as const)("checks the focused Windows editor (%s) before input", async mode => {
   expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
   const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
   const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script, "-Editor", mode],
@@ -229,12 +229,13 @@ if (executablePath) it.each(["plain", "password", "mask"] as const)("checks the 
     expect(owner).toBe(pid);
     expect(pid > 0 && window_id > 0 && retired > 0 && window_id !== retired).toBe(true);
     const signal = AbortSignal.timeout(30_000);
-    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
+    const expected = mode === "plain" || mode === "virtual" ? "ordinary" : "password";
+    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(expected);
     expect(child.exitCode).toBeNull();
     expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("focus-unconfirmed");
     expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("focus-unconfirmed");
-    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
-    if (mode !== "plain") {
+    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(expected);
+    if (expected === "password") {
       const session = await provider.openSession("secure-editor-" + mode);
       await expect(provider.callTool(session, "type_text", { pid, window_id, text: "blocked" }, signal))
         .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });

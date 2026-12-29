@@ -56,6 +56,36 @@ describe("ComputerRuntime status", () => {
     expect(runner.run).toHaveBeenCalledTimes(14);
   });
 
+  it("only accepts two matching Windows virtual editor samples under the original window", async () => {
+    const sample = {
+      pid: 7, rootPid: 7, root: 42, handle: 0, editor: true, focused: true,
+      enabled: true, readOnly: false, password: false, runtimeId: [42, -7, 3]
+    };
+    const rejected = [
+      { pid: 8 }, { rootPid: 8 }, { root: 41 }, { handle: 42 }, { editor: false }, { focused: false },
+      { enabled: false }, { readOnly: true }, { password: null }, { readOnly: undefined },
+      { runtimeId: [] }, { runtimeId: [42, -7, 4] }, { runtimeId: [42, -7, "3"] }
+    ];
+    const pair = JSON.stringify([sample, sample]);
+    const masked = { ...sample, password: true };
+    const failures = [
+      ...rejected.flatMap(change => [
+        result(JSON.stringify([sample, { ...sample, ...change }])),
+        result(JSON.stringify([{ ...sample, ...change }, sample]))
+      ]),
+      ...[null, {}, [sample], [null, sample], [sample, sample, sample]].map(value => result(JSON.stringify(value))),
+      result(pair + " warning"), result(pair, "warning"), result(pair, "", 1), { ...result(pair), stdoutTruncated: true }
+    ];
+    const runner = queuedRunner([
+      result(pair), result(JSON.stringify([masked, sample])), result(JSON.stringify([sample, masked])), ...failures
+    ]);
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const signal = new AbortController().signal;
+    for (const expected of ["ordinary", "password", "password", ...failures.map(() => "unavailable")]) {
+      expect(await runtime.windowsFocus(7, 42, signal)).toBe(expected);
+    }
+  });
+
   it("reports a missing executable without attempting any mutating command", async () => {
     const runner = queuedRunner([
       new ComputerProcessError("spawn", result("", "not found", null))
