@@ -4,7 +4,7 @@ import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, typ
 import { defaultMobileModelEffort, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
-import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
+import { MobileModelSourceFilters, mobileModelFavoriteLabel, useMobileModelSourceFilter, type MobileModelSourceSelection } from "./MobileModelSourceFilters";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -29,12 +29,12 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   readonly providerUsageTransport?: MobileProviderUsageTransport;
 }) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState("");
-  const [source, setSource] = useState("all");
+  const [source, setSource] = useState<MobileModelSourceSelection>({ key: "all" });
   const accountUsage = useMobileAccountUsage(providerUsageTransport, open, models.map(model => model.providerId));
   const [choice, setChoice] = useState<MobileNewTaskSourceSelection>(), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const route = models.find(model => model.backendId === choice?.backendId && model.providerId === choice.providerId && model.modelId === choice.modelId);
   const selected = models.find(model => model.backendId === value?.backendId && model.providerId === value.providerId && model.modelId === value.modelId);
-  useEffect(() => { setChoice(undefined); setQuery(""); setSource("all"); setError(""); setBusy(false); }, [value?.backendId]);
+  useEffect(() => { setChoice(undefined); setQuery(""); setSource({ key: "all" }); setError(""); setBusy(false); }, [value?.backendId]);
   useEffect(() => {
     if (open && Platform.OS === "ios") {
       Keyboard.dismiss();
@@ -73,7 +73,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
     return entry && model && entry.source?.kind !== ModelSourceKind.SHARE ? [{ entry, favorite, selection: { backendId: favorite.backendId, providerId: model.providerId, modelId: model.modelId,
       ...(favorite.selection?.effortId ? { effortId: favorite.selection.effortId } : {}), fastMode: decodeModelSpeed(favorite.selection ?? {}) } }] : [];
   }) ?? [];
-  const filter = mobileModelSourceFilter(models, source, query, availableFavorites.length > 0, locale);
+  const filter = useMobileModelSourceFilter(models, source, query, availableFavorites.length > 0, locale);
   const matching = models.filter(model => filter.includes(model) && (!needle
     || [model.displayName, model.modelId, label(model)].some(part => part.toLocaleLowerCase().includes(needle))));
   const saved = availableFavorites.filter(({ entry }) => matching.includes(entry));
@@ -97,13 +97,13 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
         value={query} onChangeText={setQuery} editable={!busy && !disabled} placeholderTextColor={colors.muted}
         style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       <MobileModelSourceFilters filter={filter} disabled={busy || disabled} colors={colors} locale={locale}
-        onSelect={key => {
-          setSource(key);
+        onSelect={selection => {
+          setSource(selection);
           setQuery("");
           setChoice(undefined);
           setError("");
         }} />
-      <ScrollView key={filter.selected} testID="new-task-model-results" style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      <ScrollView key={JSON.stringify([filter.selected, filter.brand])} testID="new-task-model-results" style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
         {!!saved.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.favorites")}</Text>}
         {saved.map(({ entry, favorite, selection }) => {
           const quota = quotaFor(entry);

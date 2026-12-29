@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
-import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
+import { MobileModelSourceFilters, mobileModelFavoriteLabel, useMobileModelSourceFilter, type MobileModelSourceSelection } from "./MobileModelSourceFilters";
 import { defaultMobileModelEffort, mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import {
   Keyboard,
@@ -89,7 +89,7 @@ export function MobileRuntimeControlsSheet({
 }) {
   const [view, setView] = useState<RuntimeControlsView>({ kind: "root" });
   const [query, setQuery] = useState("");
-  const [source, setSource] = useState("all");
+  const [source, setSource] = useState<MobileModelSourceSelection>({ key: "all" });
   const [selection, setSelection] = useState<MobileModelControlSelection>();
   const [settling, setSettling] = useState(false);
   const mountedRef = useRef(true);
@@ -123,7 +123,7 @@ export function MobileRuntimeControlsSheet({
     if (visible && Platform.OS === "ios") Keyboard.dismiss();
     setView({ kind: "root" });
     setQuery("");
-    setSource("all");
+    setSource({ key: "all" });
     setSelection(undefined);
     setSettling(false);
     rootScrollOffsetRef.current = 0;
@@ -266,7 +266,7 @@ export function MobileRuntimeControlsSheet({
               }
             }} />}
           {view.kind === "root" && <RootControls controls={controls} routes={routes} query={query}
-            source={source} onSource={key => { setSource(key); setQuery(""); }}
+            source={source} onSource={selection => { setSource(selection); setQuery(""); }}
             providerUsageTransport={providerUsageTransport} accountUsage={accountUsage}
             newFavoriteId={newFavoriteId} onFavorite={mutateFavorite}
             disabled={disabled} colors={colors} locale={locale} onQuery={setQuery} onOpenModel={openModel}
@@ -305,8 +305,8 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
   readonly controls: MobileRuntimeControls;
   readonly routes: readonly MobileModelRoute[];
   readonly query: string;
-  readonly source: string;
-  readonly onSource: (source: string) => void;
+  readonly source: MobileModelSourceSelection;
+  readonly onSource: (selection: MobileModelSourceSelection) => void;
   readonly disabled: boolean;
   readonly colors: MobileInteractionSheetColors;
   readonly locale: MobileSupportedLocale;
@@ -327,7 +327,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
       && candidate.modelId === favorite.modelId);
     return route ? [{ favorite, route }] : [];
   });
-  const filter = mobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0, locale);
+  const filter = useMobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0, locale);
   const filteredRoutes = routes.filter(filter.includes);
   const favoriteRows = availableFavorites.filter(({ route }) => filter.includes(route) && mobileModelRouteMatchesQuery(route, query));
   const menu = (route: MobileModelRoute, saved?: MobileModelFavoriteConfiguration) => {

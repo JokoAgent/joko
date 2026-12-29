@@ -858,6 +858,8 @@ const mobileTaskMessageRows = [
   ["controls.searchModelsLabel", "Search task models", "搜索任务模型", "搜尋任務模型", "タスクモデルを検索", "작업 모델 검색"],
   ["controls.searchModels", "Search models or providers", "搜索模型或提供方", "搜尋模型或提供者", "モデルまたはプロバイダーを検索", "모델 또는 제공자 검색"],
   ["controls.allModelSources", "All sources", "全部来源", "所有來源", "すべての提供元", "모든 소스"],
+  ["controls.allModelBrands", "All brands", "全部品牌", "所有品牌", "すべてのブランド", "모든 브랜드"],
+  ["controls.filterModelBrand", "Model brand: {name}", "模型品牌：{name}", "模型品牌：{name}", "モデルブランド：{name}", "모델 브랜드: {name}"],
   ["controls.sharedModelSource", "Shared", "分享", "分享", "共有", "공유"],
   ["controls.filterModelSource", "Show models: {name}", "显示模型：{name}", "顯示模型：{name}", "モデルを表示：{name}", "모델 표시: {name}"],
   ["controls.noModelMatch", "No current models match this search.", "没有当前模型与此搜索匹配。", "沒有目前模型符合此搜尋。", "検索に一致する現在のモデルがありません。", "검색과 일치하는 현재 모델이 없습니다."],

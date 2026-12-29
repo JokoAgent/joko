@@ -400,6 +400,65 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
     expect(mutateFavorite).not.toHaveBeenCalled();
   });
 
+  it.each(["new task", "existing task"] as const)("filters local model brands and saved favorites together on %s", async surface => {
+    const source = create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.LOCAL, displayName: "Gateway" });
+    const local = ["openai/gpt-5.3", "openrouter/anthropic/claude-opus-4-7", "models/gemini-3-pro", "Private/gpt-5.3", "opaque"].map(modelId =>
+      ({ ...controls.models[0]!, source, key: modelId, modelId, displayName: modelId }));
+    const remote = local.map(model => ({ ...model, key: "remote-" + model.key, backendId: "studio", displayName: "Other " + model.modelId,
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "two", nodeName: "Studio", displayName: "Gateway" }) }));
+    const favorites = local.slice(0, 3).map(({ modelId }) => ({ ...controls.favorites[0]!, modelId, favoriteId: "saved-" + modelId }));
+    const select = vi.fn(async () => undefined);
+    const show = async (models: MobileRuntimeControls["models"]) => {
+      if (surface === "new task") {
+        await act(async () => root.render(createElement(MobileNewTaskModelSelector, { models, colors, locale: "en", disabled: false,
+          favorites: create(ModelFavoriteSettingsSchema, { favorites: favorites.map(({ backendId, providerId, modelId, favoriteId }) =>
+            ({ backendId, favoriteId, selection: { model: { providerId, modelId } } })) }), onSelect: select })));
+      } else await render({ ...controls, models, favorites, unifiedSources: true });
+    };
+    const rows = () => Array.from(host.querySelectorAll('button[role="radio"]:not([aria-label*="Saved favorite"])'), button => button.textContent);
+    const saved = () => Array.from(host.querySelectorAll('button[aria-label*="Saved favorite"]'), button => button.textContent);
+    const brands = () => host.querySelectorAll('button[aria-label^="Model brand: "]');
+    await show([...local, ...remote]);
+    if (surface === "new task") await click("Model");
+    expect(brands()).toHaveLength(0);
+    await click("Show models: Gateway");
+    expect(brands()).toHaveLength(5);
+    await click("Model brand: OpenAI");
+    expect(rows()).toEqual([expect.stringContaining("openai/gpt-5.3")]);
+    expect(saved()).toEqual([expect.stringContaining("openai/gpt-5.3")]);
+    await click("Model brand: Private");
+    expect(rows()).toEqual([expect.stringContaining("Private/gpt-5.3")]);
+    expect(saved()).toHaveLength(0);
+    await click("Model brand: Anthropic");
+    expect(saved()).toEqual([expect.stringContaining("claude-opus")]);
+    await click("Show models: Studio · Gateway");
+    expect(brands()).toHaveLength(0);
+    expect(rows()).toHaveLength(5);
+    await click("Show models: Gateway");
+    expect(rows()).toEqual([expect.stringContaining("claude-opus")]);
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Search task models"]')!;
+    const search = async (text: string) => act(async () => {
+      input.value = text;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    await search("Other opaque");
+    expect(brands()).toHaveLength(0);
+    expect(rows()).toEqual([expect.stringContaining("Other opaque")]);
+    await search("");
+    expect(button("Model brand: Anthropic").getAttribute("aria-checked")).toBe("true");
+    await show(local.slice(0, 3));
+    await click("Model brand: Google");
+    expect(saved()).toEqual([expect.stringContaining("gemini-3-pro")]);
+    await click("Model brand: All brands");
+    expect(rows()).toHaveLength(3);
+    await show(local.slice(0, 2));
+    expect(brands()).toHaveLength(0);
+    expect(rows()).toHaveLength(2);
+    expect(select).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    expect(mutateFavorite).not.toHaveBeenCalled();
+  });
+
   it.each(["new task", "existing task"] as const)("filters exact device and provider routes before subscription folding on %s", async surface => {
     const local = controls.models[0]!;
     const studio = { ...local, key: "studio", backendId: "studio", displayName: "Studio copy", canSetEffort: true,
