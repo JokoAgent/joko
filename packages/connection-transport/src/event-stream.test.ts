@@ -12,7 +12,7 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
 
 afterEach(() => vi.useRealTimers());
 
-it("negotiates remote heartbeats, times out a silent stream and leaves its durable cursor alone", async () => {
+it("requests remote heartbeats, times out a silent stream and leaves its durable cursor alone", async () => {
   vi.useFakeTimers();
   const request = vi.fn();
   const transport = createRouterTransport(router => router.service(EventService, {
@@ -36,27 +36,52 @@ it("negotiates remote heartbeats, times out a silent stream and leaves its durab
   expect(pulse).toMatchObject({ done: false, value: { idleHeartbeat: true } });
   expect(pulse.value?.event).toBeUndefined();
   const silent = expect(stream.next()).rejects.toMatchObject({ code: Code.Unavailable });
-  await vi.advanceTimersByTimeAsync(45_000);
+  await vi.advanceTimersByTimeAsync(35_000);
   await silent;
   expect(request).toHaveBeenCalledOnce();
 });
 
-it("keeps an idle legacy Host connected and cancels it through the caller's signal", async () => {
+it.each([false, true])("expires a stalled read before the first heartbeat (replaying %s)", async replay => {
+  vi.useFakeTimers();
+  const ended = vi.fn();
+  const transport = createRouterTransport(router => router.service(EventService, {
+    async *streamEvents(_input, context) {
+      if (replay) yield { event: { eventId: "replayed", cursor: { generation: 1n, sequence: 12n } } };
+      await waitForAbort(context.signal);
+      ended();
+    }
+  }));
+  const stream = streamLiveEvents(transport, ownerScope, undefined);
+  if (replay) {
+    expect((await stream.next()).value?.event?.eventId).toBe("replayed");
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+  const silent = expect(stream.next()).rejects.toMatchObject({ code: Code.Unavailable });
+  await vi.advanceTimersByTimeAsync((replay ? 35_000 : 15_000) - 1);
+  expect(ended).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ended).toHaveBeenCalledOnce();
+  await silent;
+});
+
+it("cancels a replay through the caller's signal before the deadline", async () => {
   vi.useFakeTimers();
   const stop = new AbortController();
   const transport = createRouterTransport(router => router.service(EventService, {
     async *streamEvents(_input, context) {
-      yield {};
+      yield { event: { eventId: "replayed" } };
       await waitForAbort(context.signal);
     }
   }));
   const stream = streamLiveEvents(transport, ownerScope, undefined, stop.signal);
-  expect(await stream.next()).toMatchObject({ done: false, value: { idleHeartbeat: false } });
+  expect(await stream.next()).toMatchObject({ done: false, value: { event: { eventId: "replayed" } } });
   const finished = vi.fn();
   const idle = stream.next().then(finished, finished);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(finished).not.toHaveBeenCalled();
   stop.abort();
   await idle;
   expect(finished).toHaveBeenCalledOnce();
+  expect(finished).not.toHaveBeenCalledWith(expect.objectContaining({ code: Code.Unavailable }));
+  expect(vi.getTimerCount()).toBe(0);
 });
