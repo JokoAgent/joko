@@ -58,6 +58,15 @@ export function num(value: unknown): number {
   return 0;
 }
 
+/** Discard blank metadata without rewriting a real POSIX directory or a quoted path. */
+export function firstDirectory(...values: unknown[]): string {
+  for (const value of values) {
+    const candidate = str(value);
+    if (candidate.trim()) return candidate;
+  }
+  return '';
+}
+
 export function firstNonEmpty(...values: unknown[]): string {
   for (const value of values) {
     const s = str(value).trim();
@@ -258,6 +267,7 @@ export const MIME_BY_IMAGE_EXT: Readonly<Record<string, string>> = {
 };
 
 export function fileUriToPath(raw: string): string | null {
+  if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (!trimmed.startsWith('file://')) {

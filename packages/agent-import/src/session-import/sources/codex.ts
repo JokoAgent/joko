@@ -15,6 +15,7 @@ import {
   blocksText,
   envDir,
   firstNonEmpty,
+  firstDirectory,
   hasJokoInjection,
   imageFromUrlOrPath,
   isInjectedContextText,
@@ -240,7 +241,7 @@ function normalizeThreadRow(
   const rowUpdated = archived && archivedAt ? Math.max(baseUpdated, archivedAt) : baseUpdated;
   const updatedAt = indexEntry?.updatedAt ? Math.max(rowUpdated, indexEntry.updatedAt) : rowUpdated;
   const createdAt = toMs(row.created_at_ms) || toMs(row.created_at) || updatedAt;
-  const cwd = str(row.cwd).trim();
+  const cwd = firstDirectory(row.cwd);
   const rolloutPath = str(row.rollout_path).trim();
   const firstLine = str(row.first_user_message).split(/\r?\n/)[0] ?? '';
   const title = firstNonEmpty(
@@ -490,7 +491,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
         continue;
       }
       if (needsConversationCheck && summary && !summary.conversation) continue;
-      const cwd = rowCwd.trim() ? rowCwd.trim() : str(summary?.cwd).trim();
+      const cwd = firstDirectory(rowCwd, summary?.cwd);
       const firstMessage = str(row.first_user_message);
       const ranByJoko = Boolean(summary?.joko) || hasJokoInjection(firstMessage) || hasJokoInjection(str(row.title));
       const baseTitle = ranByJoko

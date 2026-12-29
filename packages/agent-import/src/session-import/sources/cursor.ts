@@ -17,6 +17,7 @@ import {
   fileExists,
   fileUriToPath,
   firstNonEmpty,
+  firstDirectory,
   imageFromUrlOrPath,
   isRecord,
   makeTitle,
@@ -60,12 +61,12 @@ function composerWorkspaceCwd(doc: Record<string, unknown>): string | null {
   for (const field of listFields) {
     if (!Array.isArray(field)) continue;
     for (const item of field) {
-      const uri = typeof item === 'string' ? item : isRecord(item) ? firstNonEmpty(item.uri, item.path, item.fsPath) : '';
+      const uri = typeof item === 'string' ? item : isRecord(item) ? firstDirectory(item.uri, item.path, item.fsPath) : '';
       const resolved = uri ? fileUriToPath(uri) : null;
       if (resolved) return resolved;
     }
   }
-  const direct = firstNonEmpty(doc.workspacePath, doc.cwd);
+  const direct = firstDirectory(doc.workspacePath, doc.cwd);
   return direct ? (fileUriToPath(direct) ?? direct) : null;
 }
 

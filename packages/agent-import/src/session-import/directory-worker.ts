@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 import type { DirectoryRequest, DirectoryResult } from "./directory-probe.js";
+import { normalizeWorkingDirForStorage } from "./classify.js";
 import { decodeDashedPath, dirExistsSync } from "./sources/common.js";
 
 // All filesystem access involving a transcript-supplied working directory runs
@@ -15,7 +16,8 @@ function worktree(cwd: string): string | undefined {
       if (!stat.isFile() || stat.size > 65_536) return;
       const pointer = /^gitdir:\s*(.+)$/mu.exec(readFileSync(marker, "utf8"))?.[1]?.trim();
       if (!pointer) return;
-      const absolute = path.resolve(directory, pointer).replace(/\\/gu, "/");
+      const absolute = normalizeWorkingDirForStorage(path.resolve(directory, pointer));
+      if (!absolute) return;
       return /^(.*)\/\.git\/worktrees\/[^/]+$/u.exec(absolute)?.[1];
     }
     const parent = path.dirname(directory);

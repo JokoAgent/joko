@@ -18,6 +18,7 @@ import {
   fileExists,
   fileUriToPath,
   firstNonEmpty,
+  firstDirectory,
   isRecord,
   makeTitle,
   parseMaybeJson,
@@ -45,7 +46,8 @@ async function readWorkspaceYaml(dir: string): Promise<{ cwd: string | null; sum
   const field = (name: string): string => {
     const m = raw.match(new RegExp(`^${name}:\\s*(.+)$`, 'm'));
     if (!m?.[1]) return '';
-    return m[1].trim().replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+    const value = m[1].trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
+    return name === 'cwd' || name === 'git_root' ? firstDirectory(value) : value.trim();
   };
   const cwd = field('cwd') || field('git_root') || null;
   return {
@@ -74,7 +76,7 @@ async function headCli(file: string): Promise<{ id: string; cwd: string; title: 
     if (type === 'session.start') {
       id = id || firstNonEmpty(data.sessionId, obj.sessionId);
       const ctxObj = isRecord(data.context) ? data.context : {};
-      cwd = cwd || firstNonEmpty(ctxObj.cwd, ctxObj.gitRoot, data.cwd);
+      cwd = cwd || firstDirectory(ctxObj.cwd, ctxObj.gitRoot, data.cwd);
     } else if (type === 'user.message' || type === 'user') {
       const text = firstNonEmpty(data.content, data.text, data.prompt);
       if (text) {
@@ -94,7 +96,7 @@ async function readVsCodeWorkspaceFolder(workspaceDir: string): Promise<string |
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed)) return null;
-    const folder = firstNonEmpty(parsed.folder, parsed.workspace);
+    const folder = firstDirectory(parsed.folder, parsed.workspace);
     return folder ? fileUriToPath(folder) : null;
   } catch {
     return null;

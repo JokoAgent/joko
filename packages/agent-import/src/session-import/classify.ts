@@ -28,7 +28,7 @@ export function normalizeWorkingDirForStorage(raw: string | null | undefined): s
   if (raw == null) return null;
   const str = String(raw);
   if (str.trim() === '') return null;
-  const withoutLongPrefix = stripWindowsLongPathPrefix(str.trim());
+  const withoutLongPrefix = stripWindowsLongPathPrefix(isWindowsPathLike(str) ? str.trim() : str);
   const needsWindowsSlash = isWindowsPathLike(str) || isWindowsPathLike(withoutLongPrefix);
   let out = needsWindowsSlash ? withoutLongPrefix.replace(/\\/g, '/') : withoutLongPrefix;
   while (out.length > 1 && out.endsWith('/')) {
@@ -177,7 +177,7 @@ export function createWorktreeResolver(env: ClassifyEnv): (cwd: string) => strin
         const gitdir = m?.[1]?.trim();
         if (gitdir) {
           const abs = path.isAbsolute(gitdir) || isWindowsPathLike(gitdir) ? gitdir : path.resolve(dir, gitdir);
-          const wt = abs.replace(/\\/g, '/').match(/^(.*)\/\.git\/worktrees\/[^/]+\/?$/);
+          const wt = normalizeWorkingDirForStorage(abs)?.match(/^(.*)\/\.git\/worktrees\/[^/]+\/?$/);
           if (wt?.[1]) found = wt[1];
         }
         break;
@@ -223,7 +223,7 @@ export function groupFor(
   const root = resolveWorktree(cwd) ?? cwd;
   const normalized = normalizeWorkingDirForGrouping(root) ?? root;
   const shown = displayPath(normalized, env.homeDir);
-  const label = shown === '~' ? '~' : path.posix.basename(normalized.replace(/\\/g, '/')) || shown;
+  const label = shown === '~' ? '~' : path.posix.basename(normalized) || shown;
   return {
     groupKey: pathKey(normalized, env.platform),
     groupLabel: label,

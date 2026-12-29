@@ -16,6 +16,7 @@ import {
   envDir,
   fileExists,
   firstNonEmpty,
+  firstDirectory,
   imageFromUrlOrPath,
   isRecord,
   makeTitle,
@@ -135,7 +136,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
             const msgCount = Number(row.msg_count ?? 0);
             if (!id || seen.has(id) || msgCount === 0) continue;
             const title = makeTitle(firstNonEmpty(row.name, row.description), '') || 'Goose';
-            const cwd = str(row.working_dir).trim() || null;
+            const cwd = firstDirectory(row.working_dir) || null;
             const updatedAt = toMs(row.updated_at) || toMs(row.created_at) || Date.now();
             const createdAt = toMs(row.created_at) || updatedAt;
             seen.add(id);
@@ -176,7 +177,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
           if (!obj) continue;
           if (lineNo === 1 && !obj.role) {
             title = makeTitle(firstNonEmpty(obj.description, obj.name), '');
-            cwd = firstNonEmpty(obj.working_dir, obj.workingDir, obj.cwd) || null;
+            cwd = firstDirectory(obj.working_dir, obj.workingDir, obj.cwd) || null;
             firstAt = toMs(obj.created_at ?? obj.created);
             continue;
           }

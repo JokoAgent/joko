@@ -15,6 +15,7 @@ import {
   envDir,
   fileExists,
   firstNonEmpty,
+  firstDirectory,
   hasJokoInjection,
   isJokoToolName,
   isRecord,
@@ -214,7 +215,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
             });
 
             const title = makeTitle(titleCol ? str(row[titleCol]) : '', '') || firstUser || 'Orca';
-            const cwd = (cwdCol ? str(row[cwdCol]).trim() : '') || null;
+            const cwd = cwdCol ? firstDirectory(row[cwdCol]) || null : null;
             const updatedAt = toMs(updatedCol ? row[updatedCol] : 0) || toMs(createdCol ? row[createdCol] : 0) || Date.now();
             const createdAt = toMs(createdCol ? row[createdCol] : 0) || updatedAt;
             const underlyingNativeKey = providerCol && nativeIdCol

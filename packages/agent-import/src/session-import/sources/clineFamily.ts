@@ -16,6 +16,7 @@ import {
   editorGlobalStorageDirs,
   fileExists,
   firstNonEmpty,
+  firstDirectory,
   isRecord,
   makeTitle,
   str,
@@ -55,7 +56,7 @@ async function readTaskHistoryIndex(extDir: string): Promise<Map<string, History
       if (!id) continue;
       out.set(id, {
         title: firstNonEmpty(item.task, item.title),
-        cwd: firstNonEmpty(item.cwdOnTaskInitialization, item.workspace, item.cwd) || null,
+        cwd: firstDirectory(item.cwdOnTaskInitialization, item.workspace, item.cwd) || null,
         ts: toMs(item.ts ?? item.updatedAt),
       });
     }
@@ -72,7 +73,7 @@ async function readTaskMetadata(taskDir: string): Promise<{ cwd: string | null; 
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed)) return { cwd: null, title: '' };
     const title = firstNonEmpty(parsed.task, parsed.title);
-    const direct = firstNonEmpty(parsed.cwd, parsed.workspace, parsed.workspacePath);
+    const direct = firstDirectory(parsed.cwd, parsed.workspace, parsed.workspacePath);
     if (direct) return { cwd: direct, title };
     const files = Array.isArray(parsed.files_in_context) ? parsed.files_in_context : [];
     for (const f of files) {

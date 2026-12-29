@@ -42,18 +42,19 @@ function source(paths: string[]): SourceAdapter {
   };
 }
 
-it("groups a real linked worktree without replacing the original path and distinguishes missing from unknown", async () => {
+it.each(process.platform === "win32" ? ["repo"] : ["repo", "literal\\repo "])("groups a real linked worktree without replacing the original path and distinguishes missing from unknown (%j)", async name => {
   const root = await mkdtemp(join(tmpdir(), "joko-dir-probe-"));
   try {
-    const repo = join(root, "repo");
+    const repo = join(root, name);
     const linked = join(root, "linked");
     const missing = join(root, "missing");
     await mkdir(repo);
     await mkdir(linked);
-    await writeFile(join(linked, ".git"), "gitdir: ../repo/.git/worktrees/linked\n");
+    await writeFile(join(linked, ".git"), "gitdir: ../" + name + "/.git/worktrees/linked\n");
     const result = await scanImportableSessions({ homeDir: root, adapters: [source([repo, linked, missing, "relative"])] });
     const [main, checkout, absent, unverified] = result.candidates;
     expect(main?.missingDir).toBe(false);
+    if (name !== "repo") expect(main?.cwd).toBe(repo);
     expect(checkout?.groupKey).toBe(main?.groupKey);
     expect(checkout?.cwd).not.toBe(main?.cwd);
     expect(absent?.missingDir).toBe(true);

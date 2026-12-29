@@ -17,6 +17,7 @@ import {
   fileExists,
   fileUriToPath,
   firstNonEmpty,
+  firstDirectory,
   isRecord,
   makeTitle,
   toMs,
@@ -44,14 +45,14 @@ function ampThreadDirs(ctx: ScanContext): string[] {
 }
 
 function ampCwdOf(doc: Record<string, unknown>): string | null {
-  const direct = firstNonEmpty(doc.cwd, doc.workingDirectory, doc.workspacePath);
+  const direct = firstDirectory(doc.cwd, doc.workingDirectory, doc.workspacePath);
   if (direct) return fileUriToPath(direct) ?? direct;
   const envObj = isRecord(doc.env) ? doc.env : {};
   const initial = isRecord(envObj.initial) ? envObj.initial : envObj;
   const trees = Array.isArray(initial.trees) ? initial.trees : [];
   for (const tree of trees) {
     if (!isRecord(tree)) continue;
-    const uri = firstNonEmpty(tree.uri, tree.path);
+    const uri = firstDirectory(tree.uri, tree.path);
     const resolved = uri ? fileUriToPath(uri) : null;
     if (resolved) return resolved;
   }

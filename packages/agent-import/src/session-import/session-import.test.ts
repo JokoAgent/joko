@@ -13,6 +13,7 @@ import {
   defaultClassifyEnv,
   displayPath,
   mergeScannedSessions,
+  normalizeWorkingDirForStorage,
   readLines,
   readZstdFrames,
   repairImportedSessionTitle,
@@ -461,6 +462,11 @@ describe('session-import 21-harness catalog, safety limits, and deduplication', 
   });
 
   it('preserves literal backslashes in POSIX working directories during grouping and display', () => {
+    expect(normalizeWorkingDirForStorage('/srv/alpha /')).toBe('/srv/alpha ');
+    expect(normalizeWorkingDirForStorage('/srv/alpha ')).toBe('/srv/alpha ');
+    expect(normalizeWorkingDirForStorage('   ')).toBeNull();
+    expect(normalizeWorkingDirForStorage('C:\\work\\repo\\')).toBe('C:/work/repo');
+    expect(displayPath('/home/user/\\qa-backslash ', '/home/user')).toBe('~/\\qa-backslash ');
     expect(collapseWorktreeDirForGrouping('/home/user/\\qa-backslash')).toBe('/home/user/\\qa-backslash');
     expect(displayPath('/home/user/\\qa-backslash', '/home/user')).toBe('~/\\qa-backslash');
     expect(collapseWorktreeDirForGrouping('C:\\work\\repo\\.worktrees\\feat')).toBe('C:/work/repo');

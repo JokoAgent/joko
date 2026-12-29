@@ -15,6 +15,7 @@ import {
   envDir,
   fileExists,
   firstNonEmpty,
+  firstDirectory,
   hasJokoInjection,
   hasJokoToolCall,
   isRecord,
@@ -103,7 +104,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
       }
 
       const title = makeTitle(firstNonEmpty(doc.title, doc.name, doc.label), '') || firstUser || 'Paseo';
-      const cwd = firstNonEmpty(doc.cwd, doc.workingDir, doc.worktreePath, doc.workspacePath) || null;
+      const cwd = firstDirectory(doc.cwd, doc.workingDir, doc.worktreePath, doc.workspacePath) || null;
       const createdAt = toMs(doc.createdAt ?? doc.created_at) || Math.floor(f.mtimeMs);
       const updatedAt = Math.max(toMs(doc.updatedAt ?? doc.updated_at), Math.floor(f.mtimeMs));
       seen.add(id);

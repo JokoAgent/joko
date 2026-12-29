@@ -19,8 +19,8 @@ const exchange = (source: ImportSourceId) => [
   { role: 'assistant', content: 'Checked the ' + source + ' notes' },
 ];
 
-async function writeHistory(home: string, source: ImportSourceId) {
-  const cwd = join(home, 'workspace');
+async function writeHistory(home: string, source: ImportSourceId, recorded?: string) {
+  const cwd = recorded ?? join(home, 'workspace');
   const messages = exchange(source);
   const save = async (relative: string, data: string | Buffer) => {
     const file = join(home, relative);
@@ -34,8 +34,16 @@ async function writeHistory(home: string, source: ImportSourceId) {
       return save('.claude/projects/workspace/' + uuid + '.jsonl', lines(chat.map(message =>
         ({ type: message.role, message, sessionId: uuid, cwd, timestamp }))));
     case 'codex':
+      if (recorded) {
+        await mkdir(join(home, '.codex'), { recursive: true });
+        const db = new DatabaseSync(join(home, '.codex/state_5.sqlite'));
+        try {
+          db.exec('CREATE TABLE threads(id, cwd, title, thread_source)');
+          db.prepare('INSERT INTO threads VALUES(?,?,?,?)').run(uuid, recorded, 'Database title', 'user');
+        } finally { db.close(); }
+      }
       return save('.codex/sessions/2026/03/12/rollout-2026-03-12T10-00-00-' + uuid + '.jsonl', lines([
-        { type: 'session_meta', timestamp, payload: { id: uuid, cwd, timestamp, source: 'cli' } },
+        { type: 'session_meta', timestamp, payload: { id: uuid, cwd: recorded ? cwd.trimEnd() : cwd, timestamp, source: 'cli' } },
         ...messages.map(({ role, content }) => ({ type: 'response_item', timestamp, payload: { type: 'message', role,
           content: [{ type: role === 'user' ? 'input_text' : 'output_text', text: content }] } })),
       ]));
@@ -56,23 +64,38 @@ async function writeHistory(home: string, source: ImportSourceId) {
       return;
     }
     case 'gemini':
+      if (recorded) await save('.gemini/tmp/project/.project_root', recorded + '\r\n');
       return save('.gemini/tmp/project/chats/session-fixture.json', JSON.stringify({ sessionId: id, messages: messages.map(
         ({ role, content }, index) => ({ id: String(index), type: role === 'user' ? 'user' : 'gemini', content: [{ text: content }] })) }));
     case 'cursor':
+      if (recorded) {
+        const directory = join(home, '.config/Cursor/User/globalStorage');
+        await mkdir(directory, { recursive: true });
+        const db = new DatabaseSync(join(directory, 'state.vscdb'));
+        try {
+          db.exec('CREATE TABLE cursorDiskKV(key, value)');
+          db.prepare('INSERT INTO cursorDiskKV VALUES(?,?)').run('composerData:' + id, JSON.stringify({
+            workspacePath: recorded, name: 'Directory identity', conversation: [{ type: 1, text: messages[0]!.content }]
+          }));
+        } finally { db.close(); }
+        return;
+      }
       return save('.cursor/projects/workspace/agent-transcripts/' + id + '.jsonl', lines(chat.map(message => ({ role: message.role, message }))));
     case 'copilot':
       return save('.copilot/session-state/' + id + '/events.jsonl',
-        lines(messages.map(({ role, content }) => ({ type: role + '.message', data: { content } }))));
+        lines([...(recorded ? [{ type: 'session.start', data: { context: { cwd } } }] : []),
+          ...messages.map(({ role, content }) => ({ type: role + '.message', data: { content } }))]));
     case 'cline':
     case 'roocode':
     case 'kilocode': {
       const extension = { cline: 'saoudrizwan.claude-dev', roocode: 'rooveterinaryinc.roo-cline', kilocode: 'kilocode.kilo-code' }[source];
+      if (recorded) await save('.config/Code/User/globalStorage/' + extension + '/tasks/' + id + '/task_metadata.json', JSON.stringify({ cwd }));
       return save('.config/Code/User/globalStorage/' + extension + '/tasks/' + id + '/api_conversation_history.json', JSON.stringify(chat));
     }
     case 'goose':
       return save('.local/share/goose/sessions/' + id + '.jsonl', lines([{ working_dir: cwd }, ...chat]));
     case 'amp':
-      return save('.local/share/amp/threads/' + id + '.json', JSON.stringify({ id, messages: chat }));
+      return save('.local/share/amp/threads/' + id + '.json', JSON.stringify({ id, messages: chat, ...(recorded && { cwd }) }));
     case 'qwen':
       return save('.qwen/projects/workspace/chats/' + uuid + '.jsonl', lines(messages.map(({ role, content }, index) =>
         ({ type: role, uuid: String(index), parentUuid: index ? '0' : null, cwd, timestamp, message: { parts: [{ text: content }] } }))));
@@ -125,6 +148,27 @@ async function snapshot(home: string) {
     return [path, createHash('sha256').update(await readFile(path)).digest('hex')].join(':');
   })).then(paths => paths.sort());
 }
+
+it('preserves literal POSIX workspace identities from source metadata, through grouping and into import', async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), 'joko-import-path-'));
+  try {
+    const root = '/repos/literal\\name ';
+    const sources: ImportSourceId[] = ['claude', 'codex', 'pi', 'opencode', 'gemini', 'cursor', 'copilot', 'cline', 'roocode',
+      'kilocode', 'goose', 'amp', 'qwen', 'factory', 'workbuddy', 'deepseek', 'orca', 'paseo'];
+    for (const source of sources) await writeHistory(homeDir, source, root);
+    const before = await snapshot(homeDir);
+    const scan = await scanImportableSessions({ homeDir, platform: 'linux', env: { HOME: homeDir, USERPROFILE: homeDir },
+      classifyEnv: { ...defaultClassifyEnv({ homeDir, platform: 'linux' }), tempRoots: [] } });
+    expect(scan.sourceErrors).toEqual([]);
+    for (const source of sources) {
+      const item = scan.candidates.find(candidate => candidate.source === source);
+      if (source === 'codex') expect(item?.title).toBe('Database title');
+      expect(item, source).toMatchObject({ cwd: root, groupName: 'literal\\name ', groupPath: root, groupKey: root });
+      expect(scan.byKey.get(item!.key)?.session.cwd, source).toBe(root);
+    }
+    expect(await snapshot(homeDir)).toEqual(before);
+  } finally { await rm(homeDir, { recursive: true, force: true, maxRetries: 3 }); }
+});
 
 describe('external session files in an isolated profile', () => {
   let homeDir: string, before: string[], scan: DetailedImportScanResult;

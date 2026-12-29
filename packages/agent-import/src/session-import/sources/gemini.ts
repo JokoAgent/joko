@@ -73,8 +73,8 @@ async function cwdOf(slugDir: string, roots: Map<string, string>): Promise<strin
   const slug = path.basename(slugDir);
   if (roots.has(slug)) return roots.get(slug)!;
   try {
-    const recorded = (await fsp.readFile(path.join(slugDir, '.project_root'), 'utf8')).trim();
-    return recorded || null;
+    const recorded = (await fsp.readFile(path.join(slugDir, '.project_root'), 'utf8')).replace(/\r?\n$/, '');
+    return recorded.trim() ? recorded : null;
   } catch {
     return null;
   }
