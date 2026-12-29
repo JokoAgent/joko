@@ -59,6 +59,8 @@ export interface MenubarSubscriptionInput {
   accountPool?: string;
   /** Display only. The raw engine identity never leaves the authorized source projection. */
   shortWindowsFirst?: boolean;
+  /** Expose independent short and weekly balances only for a confirmed single account. */
+  separateWindowBalances?: boolean;
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
@@ -799,6 +801,17 @@ class Builder {
       when = roomy ? this.t('cell.resetsIn', { duration }) : duration;
     }
     const whenLevel: MenubarLevel = level;
+    let accessibilityLabel = reserve
+      ? this.t('a11y.reserve', { name: accessibleName })
+      : this.t('a11y.remaining', { name: accessibleName, n: Math.round(remaining) });
+    if (source.separateWindowBalances) {
+      const short = state.windows.find(row => row.window.kind === 'session' && row.window.windowMinutes > 0);
+      const weekly = state.windows.find(row => row.window.kind === 'week');
+      if (short && weekly) {
+        accessibilityLabel = [reserve ? accessibilityLabel : accessibleName, ...[short, weekly].map(row =>
+          this.t('a11y.remaining', { name: this.windowLabel(row.window), n: Math.round(row.remaining) }))].join(this.t('headline.joiner'));
+      }
+    }
     return {
       ...base,
       name,
@@ -810,9 +823,7 @@ class Builder {
       reserve,
       when,
       whenLevel,
-      accessibilityLabel: reserve
-        ? this.t('a11y.reserve', { name: accessibleName })
-        : this.t('a11y.remaining', { name: accessibleName, n: Math.round(remaining) }),
+      accessibilityLabel,
     };
   }
 

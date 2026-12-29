@@ -1963,6 +1963,7 @@ struct CellView: View {
     .onHover { hovering in
       withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) { self.hovering = hovering }
     }
+    .help(cell.accessibilityLabel)
     .accessibilityLabel(cell.accessibilityLabel)
   }
 

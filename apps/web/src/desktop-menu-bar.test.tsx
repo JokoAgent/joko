@@ -172,6 +172,28 @@ it("maps actual Backend names, opaque node/task identities, quota and local/sele
   expect(local.view.tasks).toHaveLength(1); expect(local.view.sources).toHaveLength(1);
 });
 
+it.each(["local", "device", "share"] as const)("announces both live Claude windows for a single authenticated %s source", async kind => {
+  const node = actionableSource(), model = node.snapshot.models[0]!;
+  const identity = { kind, nativeAdapterKind: "claude-agent-sdk-stdio", groupMemberCount: 0, grouped: false,
+    displayName: "Original", nodeId: "private-node", nodeName: "Computer" };
+  const project = async (locale: string, source = identity, current = provider) => {
+    const owner = { ...node, snapshot: { ...node.snapshot, providers: [current], models: [{ ...model, source }] } };
+    const { view } = await projectDesktopMenuBar({ sources: [owner], readings: new Map(), settings: DEFAULT_MENUBAR_SETTINGS, locale, now });
+    return view.sources[0]!;
+  };
+  const cell = await project("en");
+  expect(cell).toMatchObject({ name: "Subscription", value: "10", fill: 0.1 });
+  expect(cell.accessibilityLabel).toBe("Subscription, 5-hour, 20% left, Weekly, 10% left");
+  expect((await project("zh-CN")).accessibilityLabel).toBe("Subscription，5 小时 剩余 20%，本周 剩余 10%");
+  for (const other of [{ ...identity, groupMemberCount: 2 }, { ...identity, grouped: true }, { ...identity, nativeAdapterKind: "codex" }]) {
+    expect((await project("en", other)).accessibilityLabel).toBe("Subscription, 10% left");
+  }
+  const expired = { ...provider, accountUsage: { ...provider.accountUsage!, primaryWindow: { ...provider.accountUsage!.primaryWindow!, resetAt: now } } };
+  expect((await project("en", identity, expired)).accessibilityLabel).toBe("Subscription, 10% left");
+  expect((await project("en", identity, { ...provider, authenticationState: "unknown" })).accessibilityLabel).toBe("Subscription, 10% left");
+  expect((await project("en", identity, { ...provider, capabilities: new Set() })).accessibilityLabel).toBe("Subscription, 10% left");
+});
+
 it("folds only matching live owner subscription quotas, preserving the local action and independent usage", async () => {
   const active = actionableSource(), paired = actionableSource(true);
   const device = { ...active.snapshot.models[0]!, backendId: "private-paired-route", source: {
@@ -405,14 +427,15 @@ it.each([false, true])("keeps pooled menu labels distinct on the original device
   });
   const pool = [account("work", "Team", 90), account("office", "Team", 61), account("home", "Basic", 20),
     account("guest", "Basic", 12, "mira@example.test"), account("no-name", "Plus", 10, "")];
-  const project = async (reversed: boolean, missingBackend = false) => {
+  const project = async (reversed: boolean, missingBackend = false, alias?: string) => {
     const read = async (backendId: string) => {
       const { id } = providers.find(row => row.backendId === backendId)!;
       return create(PluginEngineAccountPoolSchema, { backendId, providerId: id, methods: [{ id: "login" }],
         accounts: id === "first" ? (reversed ? [...pool].reverse() : pool) : [account("work", "Gold", 30)] });
     };
     const pluginQuotas = await readDesktopPluginQuotas({ read }, providers, false, true, new AbortController().signal, () => {});
-    const owner = missingBackend ? { ...remote, snapshot: { ...remote.snapshot, backends: [] } } : remote;
+    const owner = missingBackend ? { ...remote, snapshot: { ...remote.snapshot, backends: [] } }
+      : alias ? { ...remote, snapshot: { ...remote.snapshot, backends: remote.snapshot.backends.map(row => ({ ...row, name: alias })) } } : remote;
     return (await projectDesktopMenuBar({ sources: [local, owner], settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy }, locale: "en", now,
       readings: new Map([[desktopMenuBarSourceKey(remote), { value: { ...usage(), pluginQuotas } }]]) })).view;
   };
@@ -433,6 +456,9 @@ it.each([false, true])("keeps pooled menu labels distinct on the original device
   expect(view.sources.find(row => row.value === "10")?.accessibilityLabel).toBe("Atlas · Office, 10% left");
   const missing = await project(false, true);
   expect(missing.sources.find(row => row.value === "10")?.name).toBe("Subscription · Office");
+  const aliased = await project(false, false, "owner@example.test");
+  expect(aliased.sources.find(row => row.value === "10")?.name).toBe("Subscription · Office");
+  expect(JSON.stringify(aliased)).not.toContain("owner@example.test");
   expect(JSON.stringify(missing)).not.toMatch(/private-|Sensitive login alias/u);
 });
 

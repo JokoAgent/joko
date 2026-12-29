@@ -130,10 +130,17 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   readonly settings: MenubarSettings; readonly locale: string; readonly now: number;
   readonly visibleLocalSessionId?: string }): Promise<DesktopMenuBarProjection> {
   const locale = input.locale === "zh-CN" ? "zh-CN" : "en", messages = MENU_BAR_MESSAGES[locale];
-  const names = [...new Set(input.sources.flatMap(source => source.snapshot.backends.map(backend => backend.name)))].sort((a, b) => a.localeCompare(b));
+  const backendNames = new Map(input.sources.map(source => {
+    const plugins = new Set(source.snapshot.providers.filter(provider => provider.capabilities.has(capabilityNames.providerEngineAccounts))
+      .map(provider => provider.backendId));
+    // A login alias can be reused as a plugin's Backend name. Keep it out of the public chart and quota labels.
+    return [source, new Map(source.snapshot.backends.map(backend => [backend.id, plugins.has(backend.id) && backend.name.trim().indexOf("@") > 0
+      ? messages["detail.subscription"]! : backend.name]))] as const;
+  }));
+  const names = [...new Set([...backendNames.values()].flatMap(rows => [...rows.values()]))].sort((a, b) => a.localeCompare(b));
   const labels: Record<MenubarHarness, string> = { first: text(names[0] ?? "Backend 1"), second: text(names[1] ?? "Backend 2"), other: locale === "zh-CN" ? "其他" : "Other" };
   const harness = (source: DesktopMenuBarSource, id: string): MenubarHarness => {
-    const name = source.snapshot.backends.find(backend => backend.id === id)?.name;
+    const name = backendNames.get(source)?.get(id);
     return name === names[0] ? "first" : name === names[1] ? "second" : "other";
   };
   const t = (key: string, vars?: Record<string, string | number>): string => {
@@ -210,6 +217,13 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     }
     const codexRoutes = new Set(source.snapshot.models.filter(model => model.source?.kind === "local" && model.source.nativeAdapterKind === "codex")
       .map(model => JSON.stringify([model.backendId, model.providerId])));
+    const singleClaudeRoutes = new Map<string, boolean>();
+    for (const model of source.snapshot.models) {
+      const owner = model.source, key = menuProviderKey(model.backendId, model.providerId);
+      const single = owner?.nativeAdapterKind === "claude-agent-sdk-stdio" && owner.kind !== "group"
+        && !owner.grouped && owner.groupMemberCount === 0;
+      singleClaudeRoutes.set(key, single && singleClaudeRoutes.get(key) !== false);
+    }
     for (const provider of source.snapshot.providers.filter(provider => provider.routingEnabled !== false)) {
       const providerIds: string[] = [];
       if (provider.authenticationState === "authenticated" || provider.authenticationState === "notRequired") {
@@ -229,7 +243,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
         const route = pluginQuotaRoute(provider.backendId, remote ? undefined : provider.id);
         const quotas = reading?.pluginQuotas?.byRoute.get(route);
         if (quotas?.providerId !== provider.id) continue;
-        const engine = source.snapshot.backends.find(backend => backend.id === provider.backendId)?.name.trim();
+        const engine = backendNames.get(source)?.get(provider.backendId)?.trim();
         // A missing engine display name is not permission to publish a login alias or a raw routing ID.
         const brand = text(engine && engine !== provider.backendId && engine !== provider.id ? engine : t("detail.subscription"));
         // A remote source has no local action ID. Group labels by the original pool, not by an action or a display name.
@@ -278,6 +292,9 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           : balance !== undefined && /^\d+(?:\.\d+)?$/u.test(balance) && Number.isFinite(Number(balance)) ? Number(balance) : null;
         const value: MenubarSubscriptionInput = { kind: "subscription", id, providerId: actionId ?? id, family: "generic", logoSvg: MARK,
           brand: text(`${provider.name}${buckets[index]?.displayName ? ` · ${buckets[index]!.displayName}` : ""}`), account: null,
+          separateWindowBalances: provider.kind === "subscription" && provider.authenticationState === "authenticated"
+            && provider.capabilities.has(capabilityNames.providerAccountUsage)
+            && !buckets.length && singleClaudeRoutes.get(menuProviderKey(provider.backendId, provider.id)) === true,
           plan: row.planType ? text(row.planType) : null, windows, credits, creditsUnlimited: accountCredits?.unlimited === true,
           prepaidUsd: null, updatedAtMs: row.observedAt ?? null, consuming,
           ...(usage?.resetCredits ? { resetCredits: { count: Math.floor(positive(usage.resetCredits.availableCount)),
