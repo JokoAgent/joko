@@ -21,6 +21,7 @@ export class MobileMessageFocus {
   #interrupted?: string;
   reducedMotion = true;
 
+  get positioning() { return !!this.#anchor && Date.now() < this.#anchor.expires; }
   get lead() { return Math.min(48, Math.max(16, Math.round(this.#viewport * 0.08))); }
 
   resize(height: number, content = this.#content) {

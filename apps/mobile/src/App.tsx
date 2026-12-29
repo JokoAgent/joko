@@ -213,6 +213,7 @@ import { projectMobileInlinePlans } from "./mobile-plan-projection";
 import { mobilePlanMessage } from "./mobile-plan-messages";
 import { isWorkGroup, mobilePiWorkThinkingPreview, mobileWorkContains, mobileWorkExpansionKeys, mobileWorkItems, type MobileWorkItem } from "./mobile-work-projection";
 import { MobileMessageFocus } from "./mobile-message-focus";
+import { useMobileHistoryViewport } from "./use-mobile-history-viewport";
 import { mobileReplyOverflows, mobileTailReply, replyTopInset, type MobileReplyFollow } from "./mobile-reply-follow";
 import { mobileExpandedBlockStore } from "./mobile-expanded-block-memory";
 import { MobileToolCallCard } from "./MobileToolCallCard";
@@ -5703,6 +5704,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const actualSessionStreaming = state.status === "connected" && session?.state === SessionState.RUNNING;
   const blockOwnerKey = JSON.stringify([taskDraftProfileId ?? "", state.selectedId ?? "", session?.backendId ?? "",
     session?.targetId ?? "", session?.nativeBinding?.runtimeGeneration.toString() ?? ""]);
+  const quoteFocus = replyQuoteFocus && replyQuoteFocus.ownerKey === headerSourceKey && replyQuoteFocus.generation === session?.nativeBinding?.runtimeGeneration.toString()
+    ? replyQuoteFocus.focus : undefined;
+  const activeMessageFocus = (quoteFocus ?? messageFocus)?.sessionId === state.selectedId ? quoteFocus ?? messageFocus : undefined;
+  const historyView = useMobileHistoryViewport(state,
+    headerSourceKey && state.status === "connected" && state.taskSource?.kind !== "joined" && partnerIdentity.ready
+      ? JSON.stringify([headerSourceKey, blockOwnerKey, timelineListKey, timelineForegroundEpoch]) : undefined,
+    activeMessageFocus ? JSON.stringify([activeMessageFocus.requestId, activeMessageFocus.messageId, activeMessageFocus.messageEventId])
+      : readingPosition?.eventId);
   const delegatedControls = state.status === "connected" ? client.taskDelegatedControls() : undefined;
   const taskTimelineEvents = useMemo(() => [
     ...(state.window === undefined ? state.older : []),
@@ -5716,20 +5725,20 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const delegatedEntries = useMemo(() => delegatedControls && delegated.ownerKey === delegatedControls.surfaceOwnerKey
     ? delegated.entries : [], [delegated.entries, delegated.ownerKey, delegatedControls?.surfaceOwnerKey]);
   const delegatedAffinity = useMemo(() => mobileDelegatedTimelineAffinity(state.selectedId ?? "",
-    delegatedControls?.generation ?? state.detail?.generation ?? 0n, state.window ?? taskTimelineEvents, delegatedEntries),
-  [delegatedControls?.generation, delegatedEntries, state.detail?.generation, state.selectedId, state.window, taskTimelineEvents]);
-  const inlinePlans = useMemo(() => projectMobileInlinePlans(state.window ?? taskTimelineEvents, {
+    delegatedControls?.generation ?? state.detail?.generation ?? 0n, historyView.window ?? taskTimelineEvents, delegatedEntries),
+  [delegatedControls?.generation, delegatedEntries, state.detail?.generation, state.selectedId, historyView.window, taskTimelineEvents]);
+  const inlinePlans = useMemo(() => projectMobileInlinePlans(historyView.window ?? taskTimelineEvents, {
     sessionId: state.selectedId ?? "", generation: state.detail?.generation ?? 0n,
     nativeGeneration: session?.nativeBinding?.runtimeGeneration ?? 0n
-  }, actualSessionStreaming && state.window === undefined),
-  [actualSessionStreaming, session?.nativeBinding?.runtimeGeneration, state.detail?.generation, state.selectedId, state.window, taskTimelineEvents]);
+  }, actualSessionStreaming && historyView.window === undefined),
+  [actualSessionStreaming, session?.nativeBinding?.runtimeGeneration, state.detail?.generation, state.selectedId, historyView.window, taskTimelineEvents]);
   const sharedParticipantLabel = mobileMessage(locale, "task.sharedParticipant");
   const latestObservedRows = useMemo(() => timelineRows(taskTimelineEvents, actualSessionStreaming, state.detail?.runs, sharedParticipantLabel),
     [actualSessionStreaming, sharedParticipantLabel, state.detail?.runs, taskTimelineEvents]);
-  const observedRows = useMemo(() => state.window === undefined
+  const observedRows = useMemo(() => historyView.window === undefined
     ? latestObservedRows
-    : timelineRows([...state.window, ...taskTimelineEvents.filter(event => event.payload?.kind.case === "runChanged")], false, state.detail?.runs, sharedParticipantLabel),
-  [latestObservedRows, sharedParticipantLabel, state.detail?.runs, state.window, taskTimelineEvents]);
+    : timelineRows([...historyView.window, ...taskTimelineEvents.filter(event => event.payload?.kind.case === "runChanged")], false, state.detail?.runs, sharedParticipantLabel),
+  [latestObservedRows, sharedParticipantLabel, state.detail?.runs, historyView.window, taskTimelineEvents]);
   const localOutbox = client.taskOutboxItems?.() ?? [];
   const unsentOutbox = localOutbox.filter(record => record.state !== "accepted");
   const outboxOwnerCurrent = localOutbox.length === 0 || client.taskOutboxOwnerCurrent();
@@ -5862,9 +5871,6 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ));
   }, [activeOptimisticOperationIds, latestObservedRows, optimisticOwnerKey, optimisticUserRows,
     state.selectedId, state.status]);
-  const quoteFocus = replyQuoteFocus && replyQuoteFocus.ownerKey === client.taskHeaderSourceKey() && replyQuoteFocus.generation === session?.nativeBinding?.runtimeGeneration.toString()
-    ? replyQuoteFocus.focus : undefined;
-  const activeMessageFocus = (quoteFocus ?? messageFocus)?.sessionId === state.selectedId ? quoteFocus ?? messageFocus : undefined;
   const requestedReadingPosition = readingPosition?.sessionId === state.selectedId ? readingPosition : undefined;
   const ordinaryReadingTask = headerRole.role === "ordinary" && partnerIdentity.ready && !partnerIdentity.partner;
   const useReadingPosition = requestedReadingPosition !== undefined && activeMessageFocus === undefined && !focusComposer && !searchVisible;
@@ -6299,11 +6305,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       if (taskMountedRef.current && client.taskHeaderSourceKey() === owner && client.state.window === window) setLocalError(errorText(error));
     });
   };
-  const canLoadNewerHistory = state.windowHasNewer && partnerIdentity.ready && !partnerIdentity.partner
+  const canLoadNewerHistory = historyView.hasNewer && partnerIdentity.ready && !partnerIdentity.partner
     && headerRole.role === "ordinary" && !conversationShare.active && !searchVisible;
   const loadTimelineNewer = (): void => {
     const window = client.state.window;
-    if (!canLoadNewerHistory || !window || !client.state.windowHasNewer || client.state.historyBusy
+    if (!canLoadNewerHistory || historyView.held || !window || !client.state.windowHasNewer || client.state.historyBusy
       || newerHistoryRef.current || AppState.currentState !== "active") return;
     const request = new AbortController();
     newerHistoryRef.current = request;
@@ -9289,9 +9295,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     }}>
     <FlatList key={timelineListKey} CellRendererComponent={FocusCell} ref={timelineListRef} data={displayRows} testID="task.timeline"
       extraData={{ selection: conversationShare.selectedIds, visibleTimelineRows, imageViewportPulse, searchFocus }} keyExtractor={(row) => !isWorkGroup(row) && row.kind === "user" && row.operationId ? `local-send:${row.operationId}` : row.id} style={styles.fill} contentContainerStyle={styles.list}
-      maintainVisibleContentPosition={earlierPagingAvailable ? { minIndexForVisible: 1 } : undefined}
+      maintainVisibleContentPosition={earlierPagingAvailable || historyView.anchored ? { minIndexForVisible: 1 } : undefined}
       viewabilityConfig={timelineViewability} onViewableItemsChanged={onTimelineRowsVisible}
       scrollEventThrottle={100} onScroll={(event) => {
+        historyView.motion.sample(event.nativeEvent.contentOffset.y, focusLayout.positioning);
         observeReadingScroll(event.nativeEvent);
         focusLayout.scroll(event.nativeEvent.contentOffset.y, event.nativeEvent.layoutMeasurement.height, event.nativeEvent.contentSize.height);
         if (initialTimelineTail.requested && !initialTimelineTail.finished) {
@@ -9302,6 +9309,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         setImageViewportPulse((value) => value + 1);
       }}
       onScrollBeginDrag={(event) => {
+        historyView.motion.begin();
         initialTimelineTail.finished = true;
         interruptFocus();
         if (useReadingPosition && requestedReadingPosition) onReadingPositionHandled?.(requestedReadingPosition);
@@ -9319,6 +9327,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         }
       }}
       onScrollEndDrag={(event) => {
+        historyView.motion.release();
         observeReadingScroll(event.nativeEvent);
         recordReadingPosition.current?.();
         const follow = currentTimelineFollow();
@@ -9327,10 +9336,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         follow.motion = "released";
       }}
       onMomentumScrollBegin={() => {
+        if (!focusLayout.positioning) historyView.motion.coast(true);
         const follow = currentTimelineFollow();
         if (follow?.motion === "released") follow.motion = "momentum";
       }}
       onMomentumScrollEnd={(event) => {
+        historyView.motion.coast(false);
         focusLayout.scroll(event.nativeEvent.contentOffset.y, event.nativeEvent.layoutMeasurement.height, event.nativeEvent.contentSize.height);
         focusLayout.settled();
         observeReadingScroll(event.nativeEvent);
@@ -9425,8 +9436,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           newerHistoryRef.current = undefined;
           request?.abort();
         }} />}
-        {!state.historyEnd && <Action label={mobileMessage(locale, state.historyBusy ? "task.loadingHistory" : "task.loadEarlier")} colors={colors}
-          disabled={state.historyBusy || state.status !== "connected"}
+        {!historyView.historyEnd && <Action label={mobileMessage(locale, state.historyBusy ? "task.loadingHistory" : "task.loadEarlier")} colors={colors}
+          disabled={historyView.held || state.historyBusy || state.status !== "connected"}
           onPress={loadTimelineEarlier} />}
         </View>
       </View>}
@@ -9448,7 +9459,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           <Action label={mobileDelegatedTaskMessage(locale, "retry")} colors={colors} compact onPress={delegated.retry} />
         </View>}
         {canLoadNewerHistory && <Action label={mobileMessage(locale, state.historyBusy ? "task.loadingHistory" : "task.loadNewer")} colors={colors}
-          disabled={state.historyBusy || state.status !== "connected"} onPress={loadTimelineNewer} />}
+          disabled={historyView.held || state.historyBusy || state.status !== "connected"} onPress={loadTimelineNewer} />}
       </View> : undefined}
       renderItem={({ item }) => {
         const focused = searchVisible && searchFocus?.scope === searchScope && searchFocus.itemKey === item.id;

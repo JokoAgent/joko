@@ -1656,6 +1656,65 @@ it("loads earlier history on an upward drag near the top and keeps native prepen
   expect(loadEarlier).toHaveBeenCalledTimes(2);
 });
 
+it.each(["drag", "native scroll"] as const)("holds a prepend after measured message focus expires during a %s", async motion => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  const first = taskUserInput("first", "first-operation", 4n, "First visible message");
+  const last = taskUserInput("last", "last-operation", 5n, "A newer row");
+  const prior = taskUserInput("prior", "prior-operation", 2n, "Older page");
+  const target = { requestId: 1, sessionId: session.sessionId, messageId: first.eventId, messageEventId: first.eventId };
+  renderedState = { ...state, window: [first], windowHasNewer: true };
+  await act(async () => root.render(taskScreen(motion === "drag" ? target : undefined)));
+  await act(async () => vi.advanceTimersByTimeAsync(30));
+  const scroll = (y: number) => timelineScrollSample(y, 3_000);
+  await act(async () => {
+    if (motion === "drag") timelineList!.onScrollBeginDrag!(scroll(800));
+    timelineList!.onScroll!(scroll(600));
+  });
+  renderedState = { ...renderedState, window: [first, last] };
+  await act(async () => root.render(taskScreen(motion === "drag" ? target : undefined)));
+  expect(host.textContent).toContain("A newer row");
+  renderedState = { ...renderedState, window: [prior, first, last], historyEnd: true };
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).not.toContain("Older page");
+  if (motion === "drag") await act(async () => {
+    timelineList!.onScrollEndDrag!(scroll(560));
+    timelineList!.onMomentumScrollBegin!();
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  for (const y of [500, 300, 100, 0]) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      timelineList!.onScroll!(scroll(y));
+    });
+    expect(host.textContent).not.toContain("Older page");
+  }
+  if (motion === "drag") await act(async () => timelineList!.onMomentumScrollEnd!(scroll(0)));
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(host.textContent).toContain("Older page");
+  expect(timelineList!.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 1 });
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+});
+
+it.each(["focus", "owner", "reset"] as const)("retires held rows immediately for a new %s during measured message focus", async change => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  const first = taskUserInput("first", "first-operation", 4n, "First visible message");
+  const prior = taskUserInput("prior", "prior-operation", 2n, "Older page");
+  renderedState = { ...state, window: [first], windowHasNewer: true };
+  await act(async () => root.render(taskScreen()));
+  await act(async () => timelineList!.onScrollBeginDrag!(timelineScrollSample(600, 3_000)));
+  renderedState = { ...renderedState, window: [prior, first] };
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).not.toContain("Older page");
+  if (change === "owner") sendFollowSourceKey = "another-task-source";
+  if (change === "reset") renderedState = { ...renderedState, window: undefined };
+  await act(async () => root.render(taskScreen(change === "focus"
+    ? { requestId: 2, sessionId: session.sessionId, messageId: prior.eventId, messageEventId: prior.eventId } : undefined)));
+  if (change === "reset") expect(host.textContent).not.toContain("First visible message");
+  else expect(host.textContent).toContain("Older page");
+});
+
 it("requests each clipped page once under measured message focus and stops fetching after a drag", async () => {
   const anchor = taskUserInput("linked", "linked-operation", 4n, "Linked old message");
   const middle = taskUserInput("middle", "middle-operation", 10n, "Middle reply");
