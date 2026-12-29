@@ -1,10 +1,29 @@
 import { create } from "@bufbuild/protobuf";
-import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, ProviderKind, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
+import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, ProviderApiCompatibility, ProviderConfigurationField,
+  ProviderKind, ProviderRuntimeConfigurationSchema, ProviderRuntimeSupportSchema, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
   SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus,
   SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences,
   decodeRendererPreferences, rendererPreferenceCount, type RendererAppShortcuts } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, hasDesktopSetupSettings, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
+import { setupProviderRuntimeSupported } from "./setup-provider-migration.js";
+
+it("offers an image generation opt-in only on a receiving route with a matching Responses model", () => {
+  const { OPENAI_RESPONSES, OPENAI_COMPLETIONS } = ProviderApiCompatibility;
+  const route = create(ProviderRuntimeConfigurationSchema, { backendId: "codex", apiCompatibility: OPENAI_RESPONSES,
+    supportsImageGeneration: true, models: [{ modelId: "reviewed" }] });
+  const target = create(ProviderRuntimeSupportSchema, { protocols: [OPENAI_RESPONSES, OPENAI_COMPLETIONS] });
+  expect(setupProviderRuntimeSupported(route, target)).toBe(false);
+  expect(setupProviderRuntimeSupported({ ...route, supportsImageGeneration: false }, target)).toBe(true);
+  target.fields.push(ProviderConfigurationField.IMAGE_GENERATION);
+  expect(setupProviderRuntimeSupported(route, target)).toBe(true);
+  expect(setupProviderRuntimeSupported({ ...route, models: [] }, target)).toBe(false);
+  route.models[0]!.apiCompatibility = OPENAI_COMPLETIONS;
+  expect(setupProviderRuntimeSupported(route, target)).toBe(false);
+  route.models[0]!.apiCompatibility = OPENAI_RESPONSES;
+  target.protocols = [OPENAI_COMPLETIONS];
+  expect(setupProviderRuntimeSupported(route, target)).toBe(false);
+});
 
 it("reviews plugin engines by release and approval, preserving local fields and omitting unsupported efforts", () => {
   const binding = { backendId: "pi", marketName: "Plugins", packageName: "example", bindingName: "primary", sourceDigest: "catalog" };
