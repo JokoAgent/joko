@@ -197,6 +197,10 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
     "lead", true, objectSchema({ worker_id: ID_SCHEMA, from_position: GENERATION_SCHEMA })),
   nestedTool("move_queued_message", "Move an original waiting assignment or report to a zero-based position in the same queue.",
     "lead", false, objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA, position: GENERATION_SCHEMA }, ["queued_message_id", "position"])),
+  nestedTool("hold_queued_message", "Pause only your pending assignment on a Worker or omit worker_id to pause a report in your own queue.",
+    "lead", false, objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA }, ["queued_message_id"])),
+  nestedTool("release_queue_hold", "Resume a held report in your own queue or omit queued_message_id to resume all your held reports. Only the user can release a Worker queue.",
+    "lead", false, objectSchema({ queued_message_id: ID_SCHEMA })),
   nestedTool("steer_queued_message", "Deliver an original waiting assignment or report into its current native turn when supported. The receipt refers to that same queue item.",
     "lead", false, objectSchema({ worker_id: ID_SCHEMA, queued_message_id: ID_SCHEMA }, ["queued_message_id"])),
   nestedTool(
@@ -730,7 +734,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         stop_outcome: result.stopOutcome
       };
     }
-    if (name === "get_worker_queue_status" || name === "move_queued_message" || name === "steer_queued_message") {
+    if (name === "release_queue_hold") {
+      assertKeys(input, ["queued_message_id"]);
+      const selected = optionalId(input["queued_message_id"], "queued_message_id");
+      return this.#manager.releaseLeadQueueHold({ operationId: operationId(context, name), goalId: lead.goalId,
+        leadId: lead.session.id, ...(selected && { queueItemId: selected }) }, assertCaller);
+    }
+    if (name === "get_worker_queue_status" || name === "move_queued_message" || name === "steer_queued_message" || name === "hold_queued_message") {
       const read = name === "get_worker_queue_status";
       assertKeys(input, read ? ["worker_id", "from_position"] : name === "move_queued_message" ? ["worker_id", "queued_message_id", "position"] : ["worker_id", "queued_message_id"]);
       const workerRef = optionalId(input["worker_id"], "worker_id");
@@ -744,7 +754,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       if (remote) throw new CollaborationToolError("QUEUED_MESSAGE_NOT_FOUND", "This execution device does not expose a waiting queue.");
       const selection = { operationId: operationId(context, name), goalId: lead.goalId, leadId: lead.session.id,
         ...(workerRef && { workerRef }), queueItemId: requiredId(input, "queued_message_id") };
-      if (name === "steer_queued_message") return this.#manager.steerLeadQueueMessage(selection, () => { signal?.throwIfAborted(); context.assertCurrent?.(); });
+      if (name === "hold_queued_message") return this.#manager.holdLeadQueueMessage(selection, assertCaller);
+      if (name === "steer_queued_message") return this.#manager.steerLeadQueueMessage(selection, assertCaller);
       const position = optionalInteger(input["position"], "position", 0, Number.MAX_SAFE_INTEGER);
       if (position === undefined) throw new CollaborationToolError("INVALID_ARGS", "position is required.");
       return this.#manager.moveLeadQueueMessage({ ...selection, position });

@@ -193,6 +193,44 @@ describe("CollaborationToolBridgeProvider", () => {
     expect((await rawNestedCall(provider, context(store, sessionId, "6"), "move_queued_message", { ...reportRef, position: 0 })).isError).toBe(true);
   });
 
+  it("holds only original assignments or reports and allows the Lead to release only its own queue", async () => {
+    const { store, host, provider, leadSessionId } = await createFixture();
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("a"), "start_goal", { title: "Individual holds", objective: "Verify exact queue receipts." });
+    const { worker } = await nestedCall(provider, lead("b"), "create_worker", { label: "Reviewer", role: "review" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!, scope = { worker_id: worker.id };
+    for (const id of [sessionId, leadSessionId]) store.setQueuePaused({ sessionId: id, paused: true, traceId: "pause" });
+    const connection = store.getConnection("collaboration-tool-test-connection");
+    const owner = host.enqueueInput({ connection, sessionId, operationId: "user-message", prompt: {
+      images: [], files: [], mentions: [], disposition: "prompt", text: "Owner message" } }).value.queueItemId;
+    await nestedCall(provider, lead("c"), "send_to_worker", { ...scope, message: "Assigned review" });
+    const item = store.listQueueItems({ sessionId }).find(row => row.body.text === "Assigned review")!;
+    const hold = (id: string, seed: string) => rawNestedCall(provider, lead(seed), "hold_queued_message", { ...scope, queued_message_id: id });
+    expect((await hold(owner, "d")).isError).toBe(true);
+    const lock = { queueItemId: item.id, connectionId: connection.id, lockToken: "assignment-lock-token" };
+    store.setQueueItemEditLock({ ...lock, locked: true });
+    expect((await hold(item.id, "e")).isError).toBe(true);
+    store.setQueueItemEditLock({ ...lock, locked: false });
+    expect(resultData(await hold(item.id, "f"))).toMatchObject({ worker_id: worker.id, queued_message_id: item.id });
+    expect(await nestedCall(provider, lead("1"), "get_worker_queue_status", scope)).toMatchObject({ queue_held: true,
+      queue: [{ queued_message_id: owner, held: false }, { queued_message_id: item.id, held: true }] });
+    expect((await rawNestedCall(provider, lead("2"), "steer_queued_message", { ...scope, queued_message_id: item.id })).isError).toBe(true);
+    expect((await rawNestedCall(provider, lead("3"), "release_queue_hold", { queued_message_id: item.id })).isError).toBe(true);
+    const report = resultData(await provider.callTool("send_to_lead", { ...scope, message: "Reviewed." }, undefined,
+      rootContext(store, sessionId, "4"))) as { queued_message_id: string };
+    const selected = { queued_message_id: report.queued_message_id };
+    const pauseReport = () => nestedCall(provider, lead("5"), "hold_queued_message", selected);
+    expect(await pauseReport()).toMatchObject({ ...selected, worker_id: null });
+    expect(store.getQueueItem(report.queued_message_id).held).toBe(true);
+    expect(await nestedCall(provider, lead("6"), "release_queue_hold", selected)).toMatchObject({ released: true });
+    expect(await pauseReport()).toMatchObject({ ...selected, worker_id: null });
+    expect(store.getQueueItem(report.queued_message_id).held).toBeFalsy();
+    await nestedCall(provider, lead("7"), "hold_queued_message", selected);
+    expect(await nestedCall(provider, lead("8"), "release_queue_hold", {})).toMatchObject({ released: true });
+    expect(store.getQueueItem(report.queued_message_id).held).toBeFalsy();
+    expect(store.getQueueItem(item.id).held).toBe(true);
+  });
+
   it.each(["dispatching", "dispatch_unknown"] as const)("keeps the original %s slot and protects displaced messages", async state => {
     const { store, host, provider, leadSessionId } = await createFixture();
     const lead = (seed: string) => context(store, leadSessionId, seed);

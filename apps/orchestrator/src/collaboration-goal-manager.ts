@@ -6,6 +6,7 @@ import { currentWorkerRuntimeSession } from "./worker-runtime-target.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
 import { readWorkerDispatches } from "./worker-dispatch-receipts.js";
+import { listAllQueueItems } from "./operational-pagination.js";
 import type { CollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { activePairedWorkerCount, pairedReportStillAuthorized, pairedWorkers, publicPairedWorker, type OutgoingPairedWorker, type WorkerReachability } from "./paired-worker-controller.js";
 
@@ -100,7 +101,7 @@ export interface CollaborationGoalManagerOptions {
     "createServiceSession" | "enqueueServiceInput" | "resume" | "abort" |
     "closeIfActive" | "isSessionActive"
   > & Partial<Pick<SessionHost, "captureToolWorkspace" | "supportsLocalWorkerWorkspace" | "collaborationGroupForSession" | "assertGroupWorkerCurrent"
-    | "currentQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
+    | "currentQueueDrain" | "requestQueueDrain" | "collaborationQueueAuthor" | "captureCollaborationSteer" | "dispatchSelectedCollaborationSteer"
     | "getSessionRuntimeControl" | "setSessionRuntimeControl" | "selectWorkerTaskModelGroup">>;
   readonly readSettings: () => CollaborationSettings;
   readonly now?: () => number;
@@ -1363,7 +1364,8 @@ export class CollaborationGoalManager {
     for (const item of page) {
       const message = this.#leadQueueMessage(item, goalId, leadId, worker);
       if (message) {
-        const entry = { queued_message_id: item.id, position, source: message.source, content: redactSecrets(message.content).slice(0, 32_000), consuming: item.state !== "accepted" };
+        const entry = { queued_message_id: item.id, position, source: message.source, content: redactSecrets(message.content).slice(0, 32_000),
+          consuming: item.state !== "accepted", held: !!item.held };
         const size = Buffer.byteLength(JSON.stringify(entry));
         if (queue.length && bytes + size > 48_000) break;
         bytes += size;
@@ -1375,6 +1377,7 @@ export class CollaborationGoalManager {
     const working = this.#store.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length > 0;
     return { worker_id: worker?.id ?? null, worker_session_id: sessionId, status: worker?.status ?? "lead", is_working: working,
       will_queue: working || control.paused || control.interactionLocked || count > 0, queue_paused: control.paused,
+      queue_held: this.#store.countQueueItems({ sessionId, states: ["accepted"], held: true }) > 0,
       queued_count: count, queue, next_position: position < count ? position : null };
   }
 
@@ -1397,6 +1400,45 @@ export class CollaborationGoalManager {
     }).value;
   }
 
+  holdLeadQueueMessage(input: LeadQueueSelection, assertCaller: () => void) {
+    assertCaller();
+    const { sessionId, worker } = this.#leadQueueTarget(input.goalId, input.leadId, input.workerRef);
+    const { operationId, ...body } = input;
+    const receipt = this.#store.runOperation({ id: operationId, kind: "hold_collaboration_queue_item", body }, store => {
+      assertCaller();
+      const item = this.#ownedWaitingMessage(input, sessionId, worker);
+      if (!worker && !store.currentCollaborationReport(item, (origin, source) => pairedReportStillAuthorized(store, origin, source))) {
+        throw new AuthorizationError("The original report binding is no longer current.");
+      }
+      store.setQueueItemHold({ queueItemId: item.id, held: true, expectedRevision: item.revision, traceId: operationId });
+      return { worker_id: worker?.id ?? null, queued_message_id: item.id };
+    });
+    if (!receipt.replayed) this.#sessionHost.requestQueueDrain?.(sessionId);
+    return receipt.value;
+  }
+
+  releaseLeadQueueHold(input: { operationId: string; leadId: string; goalId: string; queueItemId?: string }, assertCaller: () => void) {
+    assertCaller();
+    const { sessionId } = this.#leadQueueTarget(input.goalId, input.leadId, undefined);
+    const { operationId, ...body } = input;
+    const receipt = this.#store.runOperation({ id: operationId, kind: "release_collaboration_queue_hold", body }, store => {
+      assertCaller();
+      const release = (item: QueueItemRecord) => {
+        if (item.sessionId !== sessionId || item.state !== "accepted"
+          || !store.currentCollaborationReport(item, (origin, source) => pairedReportStillAuthorized(store, origin, source))) {
+          if (input.queueItemId) throw new AuthorizationError("Only a report in the original Lead queue may be released.");
+          return;
+        }
+        if (item.held) store.setQueueItemHold({ queueItemId: item.id, held: false, expectedRevision: item.revision, traceId: operationId });
+      };
+      if (input.queueItemId) release(store.getQueueItem(input.queueItemId));
+      else listAllQueueItems(store, { sessionId, states: ["accepted"], held: true }).forEach(release);
+      return { released: true };
+    });
+    if (!receipt.replayed) this.#sessionHost.requestQueueDrain?.(sessionId);
+    return receipt.value;
+  }
+
   async steerLeadQueueMessage(input: LeadQueueSelection, assertCaller: () => void) {
     const { sessionId, worker } = this.#leadQueueTarget(input.goalId, input.leadId, input.workerRef);
     const { operationId, ...body } = input;
@@ -1405,6 +1447,7 @@ export class CollaborationGoalManager {
       { id: operationId, kind: "steer_collaboration_queue_item", body }, store => {
         assertCaller();
         const item = this.#ownedWaitingMessage(input, sessionId, worker);
+        if (item.held) throw new StoreError("Release the queued input before steering it.");
         if (item.disposition !== "prompt" || item.body.nativeSteerTarget) throw new StoreError("This input is already being delivered.");
         if (!worker && !store.currentCollaborationReport(item, (origin, source) => pairedReportStillAuthorized(store, origin, source))) {
           throw new AuthorizationError("The original report binding is no longer current.");
