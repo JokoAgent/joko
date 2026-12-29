@@ -299,7 +299,7 @@ export function requireInstalledLibraryExtension(catalog: {
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
   "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean;
-    readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string; reviewedDeviceId?: string } } = {}): Promise<void> {
+    readonly localApp?: boolean; readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string; reviewedDeviceId?: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
@@ -336,6 +336,11 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
             ...(desktopForms && { form: true }),
+            ...(options.localApp && { runtime: { html: "runtime/index.html",
+              tools: [{ name: "measure", description: "Open the local measurement page.", inputSchema: { type: "object" }, readOnly: true }],
+              mcpApps: { ui: { resources: [{ uri: "ui://measure/card", file: "measure/index.html", assetRoot: "measure",
+                localOnly: true, browserFeatures: ["worker", "wasm"] }], tools: { measure: { resourceUri: "ui://measure/card" } } } }
+            } }),
             ...(liveScreens && { runtime: { html: "runtime/index.html", liveScreens: true,
               ...(phoneShortcut && { card: { mobilePreview: true } }),
               tools: phoneShortcut ? [{ name: "publish_card", description: "Open the lantern", inputSchema: { type: "object" }, readOnly: true }] : [] } }),

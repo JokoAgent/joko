@@ -391,7 +391,7 @@ jobs:
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/task-shortcuts.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileTaskHeader.test.tsx src/MobileTaskShortcutPreview.test.tsx src/MobileTaskNativeLists.ios.test.tsx src/MobileExtensionCard.test.tsx src/mobile-native-intent.test.ts src/MobileMcpAppCard.test.tsx src/mobile-mcp-app-view.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/cross-process-file-lock.test.ts src/extension-library-vault.test.ts src/skill-mutation-coordinator.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form|mounts approved host views|starts the installed phone screen|streams an installed plugin screen|dispatches the installed card shortcut|runs the installed task SDK on the authenticated paired Pi computer'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form|mounts approved host views|starts the installed phone screen|streams an installed plugin screen|dispatches the installed card shortcut|runs the installed task SDK on the authenticated paired Pi computer|opens the installed local MCP App'
       - name: Verify the owner approval and native permission of plugin tasks
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -2787,6 +2787,7 @@ jobs:
           fi 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/packaged-desktop-regressions.log"
         env:
           JOKO_DOCUMENT_VISUAL_CAPTURE_DIR: ${{ runner.temp }}/joko-web-evidence/packaged-desktop/documents
+          JOKO_PACKAGED_MCP_BROWSER: ${{ steps.browser.outputs.executable }}
 
       - name: Verify packaged X11 remote input against a private X server
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.desktop_package.outcome == 'success' && runner.os == 'Linux' }}

@@ -32,6 +32,7 @@ import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom,
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { exercisePairedPluginTask } from "./extension-paired-task-fixture.js";
+import { verifyLocalAppService } from "./extension-native-app-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
 
 const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !== undefined
@@ -1392,6 +1393,9 @@ describe("mounted Extension Library main-view bridge", () => {
 
   screenIt("runs the installed task SDK on the authenticated paired Pi computer and rejects a replaced grant",
     () => exercisePairedPluginTask(requiredEnvironment("JOKO_BROWSER_EXECUTABLE")), 150_000);
+
+  screenIt("opens the installed local MCP App only for the original Desktop and fences each private asset",
+    () => verifyLocalAppService(requiredEnvironment("JOKO_BROWSER_EXECUTABLE")), 120_000);
 
   mountedIt("dispatches the installed card shortcut once and remembers settled card measurements in Chromium", async () => {
     let publish = true;

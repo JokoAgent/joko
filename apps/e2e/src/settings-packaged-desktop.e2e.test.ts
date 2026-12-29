@@ -30,6 +30,7 @@ import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-nati
 import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
 import { createE2eClients } from "./connect-clients.js";
 import { verifyPackagedPluginAppearance } from "./packaged-plugin-appearance.js";
+import { verifyPackagedLocalApp } from "./extension-native-app-fixture.js";
 import { verifyPackagedProviderSharing } from "./packaged-provider-sharing.js";
 import { verifyPackagedAttachment } from "./packaged-attachment.js";
 import { verifyRecordingAudio, withX11AudioLab } from "./x11-recording-audio-fixture.js";
@@ -223,18 +224,28 @@ async function managedOwner(page: Page) {
   return { connection, authKey, transport, connectionId };
 }
 
+async function openManagedPluginDesktop(profile: string, runtimeBrowser?: string) {
+  const { application } = await launchSettingsDesktop(profile, undefined, true, undefined, runtimeBrowser);
+  const page = await application.firstWindow();
+  const { connection, authKey, connectionId } = await managedOwner(page);
+  await connectManagedDesktop(page, connection.profileId);
+  return { page, origin: connection.origin, owner: { authKey, connectionId, deviceId: connection.deviceId,
+    clients: createE2eClients(connection.origin, authKey) } };
+}
+
+packagedIt("opens the installed local MCP App inside the original Desktop, runs its worker module and revokes the package",
+  { timeout: 180_000 }, async () => {
+    const profile = await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
+    profileDirectory = profile;
+    const { page, owner } = await openManagedPluginDesktop(profile, process.env.JOKO_PACKAGED_MCP_BROWSER);
+    await verifyPackagedLocalApp(profile, page, owner);
+  });
+
 packagedIt("restores only the approved plugin wallpaper after cold launch and retires its file and hidden regions on disable",
   { timeout: 180_000 }, async () => {
     const profile = await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
     profileDirectory = profile;
-    await verifyPackagedPluginAppearance(profile, async () => {
-      const { application } = await launchSettingsDesktop(profile, undefined, true);
-      const page = await application.firstWindow();
-      const { connection, authKey, connectionId } = await managedOwner(page);
-      await connectManagedDesktop(page, connection.profileId);
-      return { page, origin: connection.origin, owner: { authKey, connectionId, deviceId: connection.deviceId,
-        clients: createE2eClients(connection.origin, authKey) } };
-    }, () => closeDesktop(false, "quit"));
+    await verifyPackagedPluginAppearance(profile, () => openManagedPluginDesktop(profile), () => closeDesktop(false, "quit"));
   });
 
 packagedIt("keeps local Provider notes separate and exports only the original managed roster after picker confirmation",
@@ -2273,7 +2284,8 @@ windowsPackagedIt("uses the original native CONNECT host after a real file draft
   }
 });
 
-async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string, managedOrchestrator = false, audioRuntime?: string):
+async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string, managedOrchestrator = false,
+  audioRuntime?: string, runtimeBrowser?: string):
   Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
   const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const profilePath = existingProfile ?? await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
@@ -2286,6 +2298,7 @@ async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: 
       ...process.env,
       ...(developmentUrl === undefined ? {} : { JOKO_WEB_DEV_URL: developmentUrl }),
       ...(audioRuntime && { PIPEWIRE_RUNTIME_DIR: audioRuntime, PIPEWIRE_REMOTE: "pipewire-0" }),
+      ...(runtimeBrowser && { JOKO_BROWSER_EXECUTABLE: runtimeBrowser }),
       JOKO_DESKTOP_MANAGED_ORCHESTRATOR: managedOrchestrator ? "1" : "0",
       JOKO_DESKTOP_PACKAGED_SMOKE: "1",
       JOKO_DESKTOP_SMOKE_SCOPE: "external",
