@@ -49,7 +49,8 @@ async function fixture() {
   const partner = partners.getPartner(created.id), owner = store.createConnection({ id: 'im-ui-owner', name: 'Owner', authKeyDigest: 'im-ui-owner-auth' });
   const messaging = new MessagingManager({ store, credentials, contextVault: vault, sessionHost: host, artifacts }); await messaging.initialize();
   activeMessaging = messaging;
-  runtime = new PartnerMessagingRuntime({ store, profiles, partners, host, messaging, pauseGoal: async () => undefined });
+  const autoTitle = vi.fn<NonNullable<ConstructorParameters<typeof PartnerMessagingRuntime>[0]['autoTitle']>>();
+  runtime = new PartnerMessagingRuntime({ store, profiles, partners, host, messaging, autoTitle, pauseGoal: async () => undefined });
   messaging.setPartnerRuntime(runtime); host.setMessagingQueueGuard(item => runtime!.assertQueueCurrent(item));
   const connect = async () => {
     const initial = messaging.createTelegramConnection({ ownerProviderUserId: '123456' });
@@ -74,7 +75,7 @@ async function fixture() {
     return (await runtime!.resolve(conversation, message))!;
   };
   cleanups.push(async () => { await messaging.close(); await host.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
-  return { root, store, profiles, artifacts, credentials, vault, adapter, host, partners, partner, owner, messaging, runtime, connect, event, resolve };
+  return { root, store, profiles, artifacts, credentials, vault, adapter, host, partners, partner, owner, messaging, runtime, connect, event, resolve, autoTitle };
 }
 
 describe('Partner message routing', () => {
@@ -186,6 +187,32 @@ describe('Partner message routing', () => {
     expect(f.partners.listSessions(f.partner.id).some(row => row.link.role === 'channel')).toBe(false);
     expect(f.partners.listSessions(f.partner.id, true).filter(row => row.link.role === 'channel')).toHaveLength(4);
     expect(f.runtime!.lanes(a.connection.id)).toHaveLength(5);
+  });
+  it('observes only current hidden Partner channels when naming a task from its first admitted message', async () => {
+    const f = await fixture(), { connection } = await f.connect();
+    const admit = async (message: MessagingInboundMessage) => {
+      const thread = await f.resolve(message);
+      const request = f.store.createMessagingInboundRequest({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+        conversationId: thread.id, providerRequestIds: message.providerRequestIds, providerMessageId: message.messageId,
+        bodyHash: operationBodyHash(message), protectedContent: message.protectedContent, occurredAt: Date.now(), receivedAt: Date.now() }).request;
+      const operationId = `messaging-input-${request.id}`;
+      return f.host.enqueueServiceInput({ operationId, sessionId: thread.sessionId!, source: 'system',
+        ...(message.protectedContent && { protectedMessagingRequestId: request.id }),
+        prompt: { text: 'Internal wrapper', mentions: [], images: [], files: [], disposition: 'prompt',
+          messagingOrigin: f.runtime!.origin(thread, message, request.id)! },
+        onAdmitted: (store, receipt) => { store.bindMessagingInboundAdmission({ requestId: request.id, expectedRevision: request.revision,
+          conversationId: thread.id, operationId, runId: receipt.runId, queueItemId: receipt.queueItemId, attemptId: receipt.attemptId }); } }).value.queueItemId;
+    };
+    const direct = f.event(connection.id), topic = f.event(connection.id, '-100', '7', 'group');
+    await f.runtime!.observeChannelMessage(await admit(direct), direct);
+    const queueItemId = await admit(topic);
+    await f.runtime!.observeChannelMessage(queueItemId, { ...topic, protectedContent: true });
+    await f.runtime!.observeChannelMessage(queueItemId, { ...topic, messageId: 'other-message' });
+    await f.runtime!.observeChannelMessage(queueItemId, { ...topic, ambient: true });
+    expect(f.autoTitle).not.toHaveBeenCalled();
+    await f.runtime!.observeChannelMessage(queueItemId, { ...topic, conversationName: 'Parent should not replace a topic' });
+    expect(f.autoTitle).toHaveBeenCalledExactlyOnceWith(f.store.getQueueItem(queueItemId).sessionId,
+      { text: topic.text, disposition: 'prompt', mentions: [], images: [], files: [] }, { label: 'Telegram', current: expect.any(Function) });
   });
   it('observes only current hidden Partner channels and fences reading, pinning and paging on the original connection', async () => {
     const f = await fixture(), a = await f.connect(), b = await f.connect();

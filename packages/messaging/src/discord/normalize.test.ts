@@ -116,6 +116,7 @@ describe("normalizeDiscordUpdates", () => {
     const channel: DiscordChannel = {
       id: THREAD_ID,
       type: 11,
+      name: "Original topic",
       guild_id: GUILD_ID,
       parent_id: ROOT_CHANNEL_ID
     };
@@ -128,6 +129,7 @@ describe("normalizeDiscordUpdates", () => {
     expect(result.events).toEqual([expect.objectContaining({
       kind: "message",
       text: "please inspect",
+      conversationName: "Original topic",
       address: expect.objectContaining({
         providerConversationId: ROOT_CHANNEL_ID,
         providerThreadId: THREAD_ID,

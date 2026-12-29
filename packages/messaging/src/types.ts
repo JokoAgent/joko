@@ -70,6 +70,8 @@ export interface MessagingInboundMessage {
   readonly address: MessagingAddress;
   readonly speaker: MessagingSpeaker;
   readonly occurredAt: number;
+  /** Provider name of the unprotected group, channel, or named Discord thread. */
+  readonly conversationName?: string;
   readonly text: string;
   readonly ambient: boolean;
   readonly protectedContent: boolean;

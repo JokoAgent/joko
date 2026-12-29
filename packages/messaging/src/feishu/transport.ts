@@ -191,6 +191,11 @@ export class FeishuTransport {
     return result;
   }
 
+  async resolveChatName(chatId: string, signal?: AbortSignal) {
+    this.#requireProbe();
+    return this.#api.resolveChatName?.(chatId, signal);
+  }
+
   async listChatDirectory(signal?: AbortSignal) {
     if (!this.#api.listChatDirectory) throw new Error("Chat directory is unavailable.");
     return this.#api.listChatDirectory(signal);

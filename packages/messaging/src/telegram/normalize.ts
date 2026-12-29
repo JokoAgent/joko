@@ -203,6 +203,8 @@ function normalizeMessage(
       address,
       speaker,
       occurredAt: message.date * 1_000,
+      ...(!protectedContent && address.conversationKind === "group" && !address.providerThreadId && message.chat.title?.trim()
+        ? { conversationName: message.chat.title.trim() } : {}),
       text,
       ambient,
       protectedContent,

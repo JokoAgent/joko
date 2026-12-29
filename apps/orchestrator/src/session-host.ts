@@ -810,6 +810,8 @@ export interface CreateServiceSessionInput {
   readonly dedicatedSchedule?: { readonly requestHash: string; readonly adopt: (store: OperationalStore, session: StoredSession) => void };
   /** Approved plugin ownership is adopted atomically with its normal Session. */
   readonly hidden?: boolean;
+  /** Only a new, private Partner channel can defer its title to the first admitted message. */
+  readonly partnerChannelDraft?: true;
   readonly onExtensionAdmitted?: (store: OperationalStore, session: StoredSession) => void;
   readonly onPairedWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
   /** The Goal owner adopts its original reservation with an explicitly routed native Worker. */
@@ -2921,6 +2923,7 @@ export class SessionHost {
     }
     const privatePartnerChannel = input.serviceKind === "partner" && input.hidden === true
       && input.preparePrivateSession !== undefined && input.permissionMode === "ask";
+    if (input.partnerChannelDraft && !privatePartnerChannel) throw new StoreError("A channel title needs its private Partner task.");
     if (input.onMessagingAdmitted !== undefined && (input.serviceKind !== "messaging" && !privatePartnerChannel
       || input.assertServiceScope === undefined || input.nativeStart !== undefined || input.worktree !== undefined)) {
       throw new StoreError("Messaging task adoption requires a new task and its exact channel owner.");
@@ -17983,6 +17986,7 @@ export class SessionHost {
               pinned: false,
               archived: input.catalogImport?.archived ?? false,
               ...("serviceKind" in input && input.hidden === true ? { hidden: true } : {}),
+              ...("serviceKind" in input && input.partnerChannelDraft ? { titleSource: "draft" as const } : {}),
               permissionMode: catalogBinding === undefined
                 ? attachedState?.permissionMode ?? input.permissionMode
                 : "ask",

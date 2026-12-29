@@ -3303,6 +3303,7 @@ export async function createOrchestratorApplication(
     resumeIndependentReturns: async (partnerId) => partnerSessionTasks?.refreshPartner(partnerId)
   });
   partnerMessaging = new PartnerMessagingRuntime({ store, profiles: partnerStore, partners, host: sessionHost, messaging,
+    autoTitle: (sessionId, input, channel) => navigationForHelperTools?.observeAcceptedPrompt(sessionId, input, channel),
     pauseGoal: async (sessionId, operationId) => {
       const goal = store.findObjective(sessionId);
       if (goal && (goal.status === 'active' || goal.status === 'dispatch_unknown')) await objectives!.pause({ sessionId, operationId,

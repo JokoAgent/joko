@@ -61,6 +61,7 @@ export interface FeishuTaskCardChange {
 }
 
 export interface FeishuApiPort {
+  resolveChatName?(chatId: string, signal?: AbortSignal): Promise<string | undefined>;
   listChatDirectory?(signal?: AbortSignal): Promise<readonly { id: string; name?: string; avatarUrl?: string }[]>;
   applyTaskCard?(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal,
     assertCurrent: () => void): Promise<{ readonly entityId: string; readonly messageId?: string; readonly chatId?: string }>;
@@ -207,6 +208,18 @@ export class FeishuApi implements FeishuApiPort {
         providerMessageId: messageId, author: boundedDisplayName(item.sender?.sender_name ?? item.sender?.id ?? "Unknown"),
         text: `Video: ${fileName}`, isBot: item.sender?.sender_type === "app", attachmentCount: 1
       } };
+    });
+  }
+
+  async resolveChatName(chatId: string, signal?: AbortSignal) {
+    return this.#read(async () => {
+      signal?.throwIfAborted();
+      const result = await this.#checkPermission("group", this.#client.im.v1.chat.get({
+        path: { chat_id: feishuPathSegment(chatId, "chat") }
+      }));
+      signal?.throwIfAborted();
+      assertBusinessSuccess(result, "chat name");
+      return result.data?.name?.trim() || undefined;
     });
   }
 

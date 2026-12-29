@@ -13,6 +13,43 @@ afterEach(() => {
 });
 
 describe("SessionNavigationCoordinator", () => {
+  it("uses only the current private channel's first safe text, preserving the original label and manual edits", async () => {
+    const store = fixtureStore(), generated = deferred<string>();
+    const infer = vi.fn(() => generated.promise);
+    const coordinator = new SessionNavigationCoordinator({ store, auxiliary: auxiliaryRouting(store, infer),
+      credentials: { redactText: text => text.replaceAll("private-key", "[redacted]") } });
+    store.updateSession("session-a", { hidden: true });
+    let active = true;
+    const channel = { label: "Telegram", current: () => active };
+    try {
+      coordinator.observeAcceptedPrompt("session-a", prompt("Harbor private-key"), channel);
+      await vi.waitFor(() => expect(infer).toHaveBeenCalledOnce());
+      expect(store.getSession("session-a").descriptor).toMatchObject({ title: "Telegram · Harbor [redacted]", titleSource: "placeholder" });
+      store.updateSession("session-a", { title: "Owner label" });
+      active = false;
+      generated.resolve("Late name");
+      coordinator.observeAcceptedPrompt("session-a", prompt("Later turn"), channel);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(store.getSession("session-a").descriptor).toMatchObject({ title: "Owner label", titleSource: "manual" });
+      expect(infer).toHaveBeenCalledOnce();
+    } finally { coordinator.dispose(); }
+  });
+
+  it("keeps a stable channel name without inference and refuses an expired channel before naming", async () => {
+    const store = fixtureStore(), infer = vi.fn(async () => "Model name");
+    const coordinator = new SessionNavigationCoordinator({ store, auxiliary: auxiliaryRouting(store, infer) });
+    store.updateSession("session-a", { hidden: true });
+    try {
+      coordinator.observeAcceptedPrompt("session-a", prompt("No longer current"), { label: "Telegram", current: () => false });
+      coordinator.observeAcceptedPrompt("session-a", prompt("Private content"), {
+        label: "Telegram", current: () => true, conversationName: "Original dock"
+      });
+      await vi.waitFor(() => expect(store.getSession("session-a").descriptor)
+        .toMatchObject({ title: "Telegram · Original dock", titleSource: "automatic" }));
+      expect(infer).not.toHaveBeenCalled();
+    } finally { coordinator.dispose(); }
+  });
+
   it.each([
     { title: "完整保留中文标题".repeat(5), valid: true },
     { title: "🧭".repeat(40), valid: true },

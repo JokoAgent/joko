@@ -277,6 +277,7 @@ export class MessagingManagerError extends Error {
 }
 
 interface MessagingTransportEffectsPort {
+  readonly resolveChatName?: FeishuTransport["resolveChatName"];
   readonly resolveTopicVideo?: FeishuTransport["resolveTopicVideo"];
   readonly channel: SupportedMessagingChannel;
   readonly connectionId: string;
@@ -5377,6 +5378,12 @@ export class MessagingManager {
     }
     if (execution.replayed) quote?.release();
     if (execution.value.queueItemId === "") throw new Error("Messaging Queue admission failed.");
+    if (origin && !card && !execution.replayed) {
+      // The input is already committed. A retired title owner cannot cancel or replay it.
+      const readGroup = transport.channel === "feishu" || transport.channel === "lark"
+        ? () => transport.resolveChatName?.(event.address.providerConversationId, signal) : undefined;
+      void this.#partnerRuntime?.observeChannelMessage(execution.value.queueItemId, event, readGroup).catch(() => undefined);
+    }
     if (!card && !execution.replayed && (connection.channel === "feishu" || connection.channel === "lark")
       && !origin && !activeConversation.partnerId && !event.protectedContent && !event.ambient && !event.speaker.isBot
       && event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId) {

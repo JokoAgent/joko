@@ -163,6 +163,7 @@ function normalizeMessage(
       providerRequestIds: [requestId],
       messageId: message.id,
       address,
+      ...(address.conversationKind === "channel" && channel.name?.trim() ? { conversationName: channel.name.trim() } : {}),
       speaker: speakerOf(message.author, options.ownerUserId),
       occurredAt,
       text,

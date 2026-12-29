@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ImportedBotTarget } from '@joko/agent-import';
 import type { PromptInput, SessionDescriptor } from '@joko/core';
+import type { PartnerChannelTitle } from './session-navigation-coordinator.js';
 import type { MessagingInboundEvent, MessagingInboundMessage } from '@joko/messaging';
 import { StoreError, NotFoundError, type ConnectionRecord, type MessagingConnectionRecord, type MessagingConversationRecord,
   type OperationalStore, type PartnerStore, type QueueItemRecord, type MessagingDeliveryRecord } from '@joko/store';
@@ -42,6 +43,7 @@ export class PartnerMessagingRuntime {
   readonly #closingSessions = new Set<string>();
   constructor(readonly options: { readonly store: OperationalStore; readonly profiles: PartnerStore; readonly partners: PartnerManager;
     readonly host: Pick<SessionHost, 'restartPartnerSession' | 'canRestartPartnerSession'>; readonly messaging: MessagingManager;
+    readonly autoTitle?: (sessionId: string, input: PromptInput, channel: PartnerChannelTitle) => void;
     readonly pauseGoal: (sessionId: string, operationId: string) => Promise<void> }) {}
 
   binding(connectionId: string): PartnerMessagingBinding {
@@ -244,7 +246,7 @@ export class PartnerMessagingRuntime {
         ? this.options.profiles.getSessionLink(conversation.sessionId) : undefined;
       const key = link?.partnerId === partner.id && link.role === 'channel' && matchesChannelKey(link.channelKey, baseKey)
         ? link.channelKey : baseKey;
-      session = await this.options.partners.ensureChannel({ partnerId: partner.id, key,
+      session = await this.options.partners.ensureChannel({ partnerId: partner.id, key, autoTitle: true,
         title: `${connection.channel} ${conversation.providerThreadId ? 'topic' : conversation.conversationKind === 'direct' ? event.speaker.displayName : conversation.providerConversationId}`,
         assertCurrent });
     }
@@ -283,7 +285,7 @@ export class PartnerMessagingRuntime {
         // same candidate, and keep the archived task's private link intact.
         const key = previousId === undefined ? baseKey : `${baseKey}:${digest(previousId)}`;
         const assertAdoption = () => { assertCurrent(); assertIdle(); };
-        await this.options.partners.ensureChannel({ partnerId: partner.id, key,
+        await this.options.partners.ensureChannel({ partnerId: partner.id, key, autoTitle: true,
           title: `telegram ${conversation.providerThreadId ? 'topic' : conversation.providerConversationId}`, assertCurrent: assertAdoption,
           onMessagingAdmitted: (store, { descriptor: session }) => {
             assertAdoption();
@@ -306,6 +308,49 @@ export class PartnerMessagingRuntime {
       bindingRevision: binding.revision, partnerId: binding.partnerId, conversationId: conversation.id, requestId,
       channel: connection.channel, providerUserId: event.speaker.providerUserId,
       isOwner: event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId, userText: event.text };
+  }
+
+  /** An ordinary owner DM uses the canonical task and never names a channel.
+   * Never pass prompt wrappers, quoted text, ambient history or files to the title model. */
+  async observeChannelMessage(queueItemId: string, event: MessagingInboundMessage,
+    readGroup?: () => Promise<string | undefined> | undefined): Promise<void> {
+    const { store, profiles, autoTitle } = this.options;
+    if (!autoTitle || event.protectedContent || event.ambient || event.speaker.isBot) return;
+    const item = store.getQueueItem(queueItemId), origin = item.body.messagingOrigin;
+    if (!origin || origin.connectionId !== event.address.connectionId || origin.userText !== event.text) return;
+    const request = store.getMessagingInboundRequest(origin.requestId);
+    if (request.protectedContent || request.queueItemId !== item.id || request.runId !== item.runId
+      || request.providerMessageId !== event.messageId || request.conversationId !== origin.conversationId
+      || request.connectionId !== origin.connectionId || request.channelGeneration !== origin.channelGeneration) return;
+    const sessionId = item.sessionId;
+    const session = store.getSession(sessionId).descriptor;
+    if (!session.hidden || session.titleSource !== 'draft' || profiles.getSessionLink(sessionId)?.role !== 'channel'
+      || store.listRuns({ sessionId, limit: 2 }).length !== 1) return;
+    const conversation = store.getMessagingConversation(origin.conversationId);
+    const destination = this.#destination(conversation);
+    if (!destination || destination.partner.id !== origin.partnerId || destination.binding.revision !== origin.bindingRevision
+      || conversation.providerConversationId !== event.address.providerConversationId
+      || (conversation.providerThreadId ?? null) !== event.address.providerThreadId) return;
+    const current = () => {
+      destination.assertCurrent();
+      const active = store.getMessagingConversation(conversation.id);
+      return active.status === 'active' && active.sessionId === sessionId && active.sessionGeneration === session.binding.generation
+        && active.partnerId === origin.partnerId && active.partnerBindingRevision === origin.bindingRevision
+        && active.channelGeneration === origin.channelGeneration && profiles.getSessionLink(sessionId)?.role === 'channel'
+        && !this.isRestarting(sessionId);
+    };
+    const label = { telegram: 'Telegram', discord: 'Discord', dingtalk: 'DingTalk', feishu: 'Feishu',
+      lark: 'Lark', wecom: 'WeCom', wechat: 'WeChat', slack: 'Slack', imessage: 'iMessage' }[destination.connection.channel];
+    if (!current()) return;
+    const rootGroup = conversation.conversationKind === 'group' && !conversation.providerThreadId;
+    const discord = destination.connection.channel === 'discord' && conversation.conversationKind === 'channel';
+    const namedGroup = rootGroup && (destination.connection.channel === 'feishu' || destination.connection.channel === 'lark');
+    const conversationName = namedGroup ? await readGroup?.() : rootGroup || discord ? event.conversationName : undefined;
+    // A provider-owned group or channel name cannot be inferred from a private message.
+    if ((namedGroup || discord) && !conversationName) return;
+    if (!current() || !conversationName && !event.text.trim()) return;
+    autoTitle(sessionId, { text: event.text, images: [], files: [], mentions: [], disposition: 'prompt' },
+      { current, label, ...(conversationName && { conversationName }) });
   }
 
   assertQueueCurrent(item: QueueItemRecord): void {

@@ -617,6 +617,7 @@ export class PartnerManager {
   /** The message owner supplies a private key and rechecks its exact channel
    * grant around original Host native creation. No visible-history replay. */
   async ensureChannel(input: { readonly partnerId: string; readonly key: string; readonly title: string;
+    readonly autoTitle?: true;
     readonly assertCurrent: () => void; readonly onMessagingAdmitted?: CreateServiceSessionInput['onMessagingAdmitted'] }): Promise<SessionDescriptor> {
     const profile = this.getPartner(input.partnerId);
     const assertOwner = () => {
@@ -656,6 +657,7 @@ export class PartnerManager {
     const primary = profile.capabilities.modelChain[0]!;
     const result = await this.#sessionHost.createServiceSession({ operationId, serviceKind: 'partner', targetId: profile.homeTargetId, hidden: true,
       runtimeBackendId: primary.backendId, savedModelGroupId: primary.taskModelGroupId, title: `${profile.displayName}: ${input.title}`.slice(0, 200),
+      ...(input.autoTitle && { partnerChannelDraft: true }),
       providerId: primary.providerId, modelId: primary.modelId, ...(primary.effort === undefined ? {} : { effort: primary.effort }),
       fastMode: primary.fastMode, permissionMode: 'ask', planMode: profile.capabilities.planMode,
       appendSystemPrompt: profile.identitySource, assertServiceScope: assertOwner,

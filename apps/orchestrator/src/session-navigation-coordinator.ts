@@ -19,6 +19,11 @@ export interface SessionTitleSuggestion {
   readonly title: string;
   readonly status: SessionTitleSuggestionStatus;
 }
+export interface PartnerChannelTitle {
+  readonly label: string;
+  readonly conversationName?: string;
+  current(): boolean;
+}
 
 interface SessionNavigationCoordinatorOptions {
   readonly store: OperationalStore;
@@ -84,7 +89,7 @@ export class SessionNavigationCoordinator {
   }
 
   /** Called only after SessionHost has durably accepted and queued the input. */
-  observeAcceptedPrompt(sessionId: string, prompt: PromptInput): void {
+  observeAcceptedPrompt(sessionId: string, prompt: PromptInput, channel?: PartnerChannelTitle): void {
     if (this.#disposed || prompt.disposition !== "prompt") return;
     let source: StoredSession;
     try { source = this.#store.getSession(sessionId); } catch { return; }
@@ -95,7 +100,8 @@ export class SessionNavigationCoordinator {
       if (this.#disposed || !this.#auxiliary.isCurrent(plan) || this.#localeRevision() !== localeRevision) return false;
       try {
         const current = this.#store.getSession(sessionId).descriptor;
-        return current.backendId === source.descriptor.backendId && current.targetId === source.descriptor.targetId
+        return (!channel || current.hidden === true && channel.current())
+          && current.backendId === source.descriptor.backendId && current.targetId === source.descriptor.targetId
           && current.binding.generation === source.descriptor.binding.generation
           && current.binding.opaqueRef === source.descriptor.binding.opaqueRef;
       } catch {
@@ -105,7 +111,7 @@ export class SessionNavigationCoordinator {
     const previous = this.#titleTails.get(sessionId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
-      .then(() => this.#autoTitle(sessionId, prompt, plan, locale, admissionCurrent))
+      .then(() => this.#autoTitle(sessionId, prompt, plan, locale, admissionCurrent, channel))
       .catch(() => undefined)
       .finally(() => {
         if (this.#titleTails.get(sessionId) === next) this.#titleTails.delete(sessionId);
@@ -187,7 +193,8 @@ export class SessionNavigationCoordinator {
     prompt: PromptInput,
     plan: AuxiliaryTextPlan,
     locale: string,
-    admissionCurrent: () => boolean
+    admissionCurrent: () => boolean,
+    channel?: PartnerChannelTitle
   ): Promise<void> {
     if (!admissionCurrent()) return;
     let session: StoredSession;
@@ -196,6 +203,14 @@ export class SessionNavigationCoordinator {
     const source = session.descriptor.titleSource ?? "manual";
     if (source === "manual" || source === "automatic") return;
 
+    const format = (text: string) => channel ? normalizePlaceholder(`${channel.label} · ${text}`) : text;
+    if (channel?.conversationName) {
+      const name = normalizePlaceholder(this.#redact(channel.conversationName).replace(/[\p{Cc}\p{Cf}]/gu, " "));
+      if (name) this.#store.updateAutomaticSessionTitle({
+        sessionId, title: format(name), source: "automatic", expectedRevision: session.revision
+      });
+      return;
+    }
     const safeText = normalizePlaceholder(this.#redact(prompt.text));
     if (safeText === "") {
       if (source !== "draft") return;
@@ -212,7 +227,7 @@ export class SessionNavigationCoordinator {
 
     const placeholder = this.#store.updateAutomaticSessionTitle({
       sessionId,
-      title: safeText,
+      title: format(safeText),
       source: "placeholder",
       expectedRevision: session.revision
     });
@@ -237,7 +252,7 @@ export class SessionNavigationCoordinator {
       if (result.status !== "ok") return;
       this.#store.updateAutomaticSessionTitle({
         sessionId,
-        title: result.text,
+        title: format(result.text),
         source: "automatic",
         expectedRevision: placeholder.revision
       });

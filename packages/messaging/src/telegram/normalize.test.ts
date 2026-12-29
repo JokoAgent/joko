@@ -31,6 +31,16 @@ describe("normalizeTelegramUpdates", () => {
     expect(JSON.stringify(result.ignored)).not.toContain("secret please");
   });
 
+  it("keeps a stable group name only on unprotected group messages outside a topic", () => {
+    const incoming = message({ id: 8, from: OWNER, chatId: -1005, chatType: "supergroup", text: "@jokobot help",
+      entities: [{ type: "mention", offset: 0, length: 8 }] });
+    const named = { ...incoming, chat: { ...incoming.chat, title: "North dock" } };
+    const read = (item: typeof incoming) => normalizeTelegramUpdates([update(12, item)], options()).events[0];
+    expect(read(named)).toHaveProperty("conversationName", "North dock");
+    expect(read({ ...named, has_protected_content: true })).not.toHaveProperty("conversationName");
+    expect(read({ ...named, message_thread_id: 7, is_topic_message: true })).not.toHaveProperty("conversationName");
+  });
+
   it("routes an addressed protected topic turn but never emits protected history", () => {
     const replied = message({
       id: 7,

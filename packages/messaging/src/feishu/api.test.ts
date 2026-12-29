@@ -27,6 +27,22 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it.each(["feishu", "lark"] as const)("reads a %s channel name only for the original group and owner", async service => {
+    const get = vi.fn().mockResolvedValue({ code: 0, data: { name: "Dock" } });
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service,
+      client: { im: { v1: { chat: { get } } } } as unknown as Lark.Client });
+    expect(await api.resolveChatName("oc_group")).toBe("Dock");
+    expect(get).toHaveBeenCalledWith({ path: { chat_id: "oc_group" } });
+    await expect(api.resolveChatName("oc_group", AbortSignal.abort())).rejects.toThrow();
+    await expect(api.resolveChatName("oc_other/../../chat")).rejects.toThrow();
+    expect(get).toHaveBeenCalledOnce();
+    const owner = new AbortController();
+    get.mockImplementationOnce(async () => { owner.abort(); return { code: 0, data: { name: "Late" } }; });
+    await expect(api.resolveChatName("oc_group", owner.signal)).rejects.toThrow();
+    get.mockResolvedValueOnce({ code: 99991672, msg: "denied" });
+    await expect(api.resolveChatName("oc_group")).rejects.toMatchObject({ permission: "group" });
+  });
+
   it.each(["feishu", "lark"] as const)("reads only the %s bot's paged chat directory and stops a repeated token", async service => {
     const list = vi.fn().mockResolvedValueOnce({ data: { items: [
       { chat_id: "oc_one", name: "One", avatar: "https://example.test/one" }, { chat_id: "ou_person" }
