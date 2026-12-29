@@ -125,7 +125,32 @@ it("never retries a hung first start and escalates only a helper that ignores th
   expect(owner.status().state).toBe("unavailable");
 });
 
-it("bounds recovery after a live session drops and preserves dependency diagnostics", async () => {
+it("keeps restoring a known session with capped backoff and cancels recovery on disable", async () => {
+  const { owner, open, reply, children } = await setup();
+  reply({ ready: true, trigger: "Ctrl+Alt+Space" });
+  const delays = [1500, 1500, 1500, 3000, 6000, 12000, 24000, 48000, 60000, 60000];
+  for (const [attempt, delay] of delays.entries()) {
+    children[attempt]!.child.emit("close");
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(open).toHaveBeenCalledTimes(attempt + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(open).toHaveBeenCalledTimes(attempt + 2);
+    expect(open).toHaveBeenLastCalledWith("CTRL+ALT+space", true);
+  }
+  const restored = children.at(-1)!;
+  restored.reply({ ready: true, trigger: "Super+V" });
+  expect(owner.status().trigger).toBe("Super+V");
+  restored.child.emit("close");
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(open).toHaveBeenCalledTimes(delays.length + 2);
+  children.at(-1)!.child.emit("close");
+  owner.register("disabled");
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(open).toHaveBeenCalledTimes(delays.length + 2);
+  expect(owner.status().state).toBe("disabled");
+});
+
+it.each(["dependency", "identity"] as const)("stops automatic recovery on a permanent %s failure", async reason => {
   const { owner, open, reply, children } = await setup();
   reply({ ready: true, trigger: "Ctrl+Alt+Space" });
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -134,7 +159,9 @@ it("bounds recovery after a live session drops and preserves dependency diagnost
   }
   expect(open).toHaveBeenCalledTimes(4);
   const setupResult = owner.configure();
-  children[4]!.reply({ error: "dependency" });
+  children[4]!.reply({ error: reason });
   await expect(setupResult).resolves.toBe("failed");
-  expect(owner.status().state).toBe("dependency");
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(open).toHaveBeenCalledTimes(5);
+  expect(owner.status().state).toBe(reason);
 });

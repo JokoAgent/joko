@@ -9,6 +9,8 @@ import type {
 } from "./channels.js";
 import { ShortcutHoldController, type ShortcutHoldPhase } from "./shortcut-hold-controller.js";
 
+const RECONNECT_DELAYS_MS = [1_500, 1_500, 1_500, 3_000, 6_000, 12_000, 24_000, 48_000, 60_000] as const;
+
 const keyNames: Readonly<Record<string, string>> = {
   Space: "space", Enter: "Return", Tab: "Tab", Escape: "Escape", Backspace: "BackSpace",
   Delete: "Delete", Insert: "Insert", Home: "Home", End: "End", PageUp: "Page_Up", PageDown: "Page_Down",
@@ -89,7 +91,8 @@ export class WaylandVoiceShortcut {
   #desired?: string;
   #child?: ChildProcessWithoutNullStreams;
   #generation = 0;
-  #retries = 0;
+  // Only an observed live portal may be restored in the background.
+  #retryIndex?: number;
   #timer?: NodeJS.Timeout;
   #config?: Configuration;
   #sequence = 0;
@@ -112,7 +115,6 @@ export class WaylandVoiceShortcut {
       this.stop();
       if (desired) {
         this.#desired = desired;
-        this.#retries = 0;
         void this.#start();
       }
     }
@@ -127,6 +129,7 @@ export class WaylandVoiceShortcut {
 
   stop(): void {
     this.#desired = undefined;
+    this.#retryIndex = undefined;
     this.#retire("cancelled");
     this.#update("disabled");
   }
@@ -138,7 +141,7 @@ export class WaylandVoiceShortcut {
     return new Promise(resolve => {
       this.#config = { id: ++this.#sequence, resolve };
       if (this.#child && this.#state.state !== "connecting") this.#sendConfiguration();
-      else if (!this.#child) { this.#retries = 0; void this.#start(); }
+      else if (!this.#child) void this.#start();
     });
   }
 
@@ -233,7 +236,7 @@ export class WaylandVoiceShortcut {
     if (trigger !== null && (typeof trigger !== "string" || trigger.length > 512)) return;
     if (message.ready === true && this.#state.state === "connecting") {
       clearTimeout(this.#timer);
-      this.#retries = 0;
+      this.#retryIndex = 0;
       this.#binding(trigger);
       this.#sendConfiguration();
     } else if (message.changed === true && this.#state.state !== "connecting" && !this.#config) {
@@ -261,12 +264,14 @@ export class WaylandVoiceShortcut {
   }
 
   #lost(reason: "dependency" | "identity" | "unavailable"): void {
-    const reconnect = this.#state.state === "available" || this.#state.state === "bound" || this.#retries > 0;
     this.#retire("failed");
+    const generation = this.#generation;
     this.#update(reason);
-    if (reconnect && reason === "unavailable" && this.#retries < 3 && this.#desired) {
-      this.#retries++;
-      this.#timer = setTimeout(() => { void this.#start(); }, 1500);
+    if (this.#retryIndex !== undefined && reason === "unavailable" && this.#desired && this.#generation === generation) {
+      const delay = RECONNECT_DELAYS_MS[this.#retryIndex]!;
+      this.#retryIndex = Math.min(this.#retryIndex + 1, RECONNECT_DELAYS_MS.length - 1);
+      this.#timer = setTimeout(() => { void this.#start(); }, delay);
+      this.#timer.unref();
     }
   }
 }
