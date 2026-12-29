@@ -19,6 +19,7 @@ export interface ProviderGroupMember extends ProviderGroupKey {
 }
 export interface ProviderGroupConfig {
   readonly strategy: ProviderGroupStrategy; readonly autoSwitch: boolean; readonly members: readonly ProviderGroupMember[];
+  readonly allowFast?: boolean;
 }
 export interface ProviderGroupCleanupIntent {
   readonly id: string; readonly removedMembers: readonly ProviderGroupMember[]; readonly deleted: boolean;
@@ -251,7 +252,8 @@ export function providerGroupCapacity(member: ProviderGroupMember): number {
   return member.unlimitedCapacity === true ? Number.POSITIVE_INFINITY : member.capacity;
 }
 export function assertProviderGroupConfig(value: unknown): asserts value is ProviderGroupConfig {
-  if (!object(value) || !keys(value, ["strategy", "autoSwitch", "members"]) || !STRATEGIES.includes(String(value["strategy"]))
+  if (!object(value) || !keys(value, ["strategy", "autoSwitch", "members", "allowFast"]) || !STRATEGIES.includes(String(value["strategy"]))
+    || value["allowFast"] !== undefined && typeof value["allowFast"] !== "boolean"
     || typeof value["autoSwitch"] !== "boolean" || !Array.isArray(value["members"]) || value["members"].length > 512) throw invalid();
   const seen = new Set<string>();
   for (const member of value["members"]) {

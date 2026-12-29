@@ -196,6 +196,8 @@ message ProviderGroupSummary {
   ProviderGroupStrategy strategy = 1; bool auto_switch = 2; uint32 member_count = 3;
   // The exact selection policy. The original strategy remains readable by older peers.
   optional ProviderGroupStrategy pick = 4;
+  // A group restriction can disable Fast but never override the executing subscription.
+  optional bool allow_fast = 5;
 }
 message ProviderGroupReceivedIdentity {
   string join_id = 1; string share_id = 2; string member_id = 3; uint64 generation = 4;
@@ -211,8 +213,14 @@ message ProviderGroupMember {
 message ProviderGroupConfig {
   ProviderGroupStrategy strategy = 1; bool auto_switch = 2; repeated ProviderGroupMember members = 3;
   optional ProviderGroupStrategy pick = 4;
+  // Unset permits Fast when both the selected model and the executing subscription permit it.
+  optional bool allow_fast = 5;
 }
-message ProviderGroupSnapshot { ProviderGroupKey key = 1; uint64 revision = 2; ProviderGroupConfig config = 3; }
+message ProviderGroupSnapshot {
+  ProviderGroupKey key = 1; uint64 revision = 2; ProviderGroupConfig config = 3;
+  // The owner resolves the current subscription independently of the visible model list.
+  bool fast_policy_supported = 4;
+}
 message ProviderGroupCandidate {
   ProviderGroupMember member = 1; string provider_name = 2; string agent_kind = 3;
   bool available = 4; bool remotely_enabled = 5; repeated ModelDescriptor models = 6;

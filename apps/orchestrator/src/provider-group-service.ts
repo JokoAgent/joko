@@ -8,6 +8,7 @@ import type { ProviderSharingDirectoryPort, ProviderSharingRecipient } from "./p
 import { providerGroupRebalanceTarget, type ProviderGroupQuota } from "./provider-group-quota.js";
 import type { ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { isLocalOpenAiPool, localOpenAiPoolKey } from "./local-openai-pool.js";
+import { supportsSubscriptionFastPolicy } from "./provider-fast-policy.js";
 import { providerReconnectLimit, type ProviderReconnectProgress } from "./paired-codex-queue.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
@@ -77,6 +78,10 @@ export class ProviderGroupService {
   constructor(readonly options: ProviderGroupServiceOptions) {}
   get router(): ProviderGroupRouter { return this.options.router; }
   snapshot(group: ProviderGroupKey): ProviderGroupSnapshot { return this.router.store.snapshot(group); }
+  supportsFastPolicy(group: ProviderGroupKey): boolean {
+    try { return supportsSubscriptionFastPolicy(this.router.store.store.getBackend(group.backendId).descriptor, group.providerId); }
+    catch { return false; }
+  }
   list(): readonly ProviderGroupSnapshot[] { return this.router.store.list().filter(group => !isLocalOpenAiPool(group)); }
   configuredLocalAccountPool(route: ProviderGroupKey): ProviderGroupKey | undefined {
     const pool = localOpenAiPoolKey(route);
@@ -128,7 +133,11 @@ export class ProviderGroupService {
         actual.assertCurrent();
       }
     }
-    signal.throwIfAborted(); const snapshot = this.router.store.update(group, config, expectedRevision);
+    signal.throwIfAborted();
+    if (config?.allowFast !== undefined && !this.supportsFastPolicy(group)) {
+      throw new Error("The original Provider group does not support a subscription Fast preference.");
+    }
+    const snapshot = this.router.store.update(group, config, expectedRevision);
     // Configuration and release markers are already durable. Failures in the
     // original issuer's reshare bookkeeping must not resurrect removed members.
     await this.#syncReshares(group, previous.config?.members ?? [], snapshot.config?.members ?? [], signal).catch(() => {});

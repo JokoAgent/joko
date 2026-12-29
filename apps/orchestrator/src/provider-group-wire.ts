@@ -36,10 +36,10 @@ export function fromGroupMember(value: contract.ProviderGroupMember): ProviderGr
       generation: exactNumber(received.generation), hostServerId: received.hostServerId, nativeBackendId: received.nativeBackendId, providerId: received.providerId } } : {}) };
   assertProviderGroupConfig({ strategy: "ordered", autoSwitch: true, members: [member] }); return member;
 }
-export function toGroupSnapshot(value: ProviderGroupSnapshot): contract.ProviderGroupSnapshot {
-  return create(contract.ProviderGroupSnapshotSchema, { key: { backendId: value.backendId, providerId: value.providerId }, revision: value.revision,
+export function toGroupSnapshot(value: ProviderGroupSnapshot, fastPolicySupported: boolean): contract.ProviderGroupSnapshot {
+  return create(contract.ProviderGroupSnapshotSchema, { key: { backendId: value.backendId, providerId: value.providerId }, revision: value.revision, fastPolicySupported,
     config: value.config === undefined ? undefined : { ...contract.providerGroupStrategyFields(toGroupStrategy(value.config.strategy)),
-      autoSwitch: value.config.autoSwitch, members: value.config.members.map(toGroupMember) } });
+      autoSwitch: value.config.autoSwitch, allowFast: value.config.allowFast, members: value.config.members.map(toGroupMember) } });
 }
 export function fromGroupConfig(value: contract.ProviderGroupConfig, previous?: ProviderGroupConfig): ProviderGroupConfig {
   const members = value.members.map(wire => {
@@ -52,7 +52,8 @@ export function fromGroupConfig(value: contract.ProviderGroupConfig, previous?: 
   });
   const saved = previous && contract.providerGroupStrategyFields(toGroupStrategy(previous.strategy));
   const pick = value.pick ?? (saved?.strategy === value.strategy ? saved.pick : undefined) ?? value.strategy;
-  const config = { strategy: fromGroupStrategy(pick), autoSwitch: value.autoSwitch, members };
+  const config = { strategy: fromGroupStrategy(pick), autoSwitch: value.autoSwitch, members,
+    ...(value.allowFast === undefined ? {} : { allowFast: value.allowFast }) };
   assertProviderGroupConfig(config);
   return config;
 }

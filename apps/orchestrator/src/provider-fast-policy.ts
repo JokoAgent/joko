@@ -10,7 +10,7 @@ const key = "settings.provider_fast_policy";
 const limit = 4096;
 const identity = (item: Pick<Choice, "providerId" | "backendId">) => JSON.stringify([item.backendId, item.providerId]);
 
-function eligible(backend: BackendDescriptor, providerId: string): boolean {
+export function supportsSubscriptionFastPolicy(backend: BackendDescriptor, providerId: string): boolean {
   const provider = backend.providers?.find(candidate => candidate.providerId === providerId);
   if (!provider || provider.accessKind !== "subscription" && provider.accessKind !== "oauth") return false;
   return provider.accessProduct === "ChatGPT" || provider.accessProduct === "Claude"
@@ -35,7 +35,7 @@ function choices(store: ReadStore) {
 }
 
 export function subscriptionFastAllowed(store: ReadStore, backend: BackendDescriptor, providerId: string): boolean {
-  if (!eligible(backend, providerId)) return true;
+  if (!supportsSubscriptionFastPolicy(backend, providerId)) return true;
   try { return choices(store).get(identity({ backendId: backend.id, providerId }))?.allowFast !== false; }
   catch { return false; }
 }
@@ -48,7 +48,7 @@ export function subscriptionSpeedCatalog(store: ReadStore, backend: BackendDescr
 
 export function portableProviderFastPolicies(store: ReadStore, backends: readonly BackendDescriptor[]) {
   const saved = choices(store);
-  const entries = backends.flatMap(backend => (backend.providers ?? []).filter(provider => eligible(backend, provider.providerId)).map(provider => {
+  const entries = backends.flatMap(backend => (backend.providers ?? []).filter(provider => supportsSubscriptionFastPolicy(backend, provider.providerId)).map(provider => {
     const row = { backendId: backend.id, providerId: provider.providerId };
     return { ...row, allowFast: saved.get(identity(row))?.allowFast };
   }));
@@ -64,7 +64,7 @@ export function writeProviderFastPolicies(store: OperationalStore, rows: readonl
     const id = identity(row), backend = backends.get(row.backendId);
     if (typeof row.allowFast !== "boolean" || seen.has(id)) throw new ConnectError("Choose one explicit preference per connection.", Code.InvalidArgument);
     seen.add(id);
-    if (!backend || !eligible(backend, row.providerId)) throw new ConnectError("The original subscription connection is unavailable.", Code.FailedPrecondition);
+    if (!backend || !supportsSubscriptionFastPolicy(backend, row.providerId)) throw new ConnectError("The original subscription connection is unavailable.", Code.FailedPrecondition);
     if (keepExisting && saved.has(id)) continue;
     saved.set(id, { backendId: row.backendId, providerId: row.providerId, allowFast: row.allowFast });
     appliedFields++;

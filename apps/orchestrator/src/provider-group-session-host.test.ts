@@ -164,6 +164,32 @@ it("admits only authenticated official Responses API keys for the requested wire
   expect(isOfficialOpenAiKeyModel({ ...key, requestPath: "/responses" }, "exact")).toBe(false);
 });
 
+it("binds the group's Fast preference to the current subscription and owner revision", async () => {
+  const f = await fixture(true), key = f.key;
+  const client = (management: boolean) => createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management, trust: "owner", assertCurrent() {} }))))));
+  const owner = client(true), peer = client(false);
+  const members = (await owner.listProviderGroupCandidates({ key })).candidates.flatMap(candidate => candidate.member ? [candidate.member] : []);
+  expect(members.length).toBeGreaterThan(0);
+  const update = (allowFast: boolean, expectedRevision = 0n) => ({ key, expectedRevision, update: { case: "config" as const,
+    value: { members, strategy: contract.ProviderGroupStrategy.ORDERED, autoSwitch: true, allowFast } } });
+  expect((await owner.getProviderGroup({ key })).group?.fastPolicySupported).toBe(false);
+  await expect(owner.updateProviderGroup(update(false))).rejects.toThrow(/failed_precondition/i);
+  const original = f.store.getBackend(key.backendId).descriptor;
+  f.store.upsertBackend({ ...original, providers: [{ providerId: key.providerId, displayName: "Original", accessKind: "subscription", accessProduct: "ChatGPT",
+    api: "openai-responses", authenticationState: "authenticated", loginMethods: [], supportsLogin: false, supportsLogout: false,
+    supportsRefresh: false, supportsModelRefresh: false }] });
+  await expect(peer.updateProviderGroup(update(false))).rejects.toThrow(/permission_denied/i);
+  expect((await owner.getProviderGroup({ key })).group).toMatchObject({ fastPolicySupported: true, revision: 0n });
+  const saved = (await owner.updateProviderGroup(update(false))).group!;
+  expect(saved).toMatchObject({ fastPolicySupported: true, revision: 1n, config: { allowFast: false } });
+  expect((await owner.listProviderGroups({})).groups).toEqual([saved]);
+  expect((await owner.getProviderGroup({ key })).group).toEqual(saved);
+  await expect(owner.updateProviderGroup(update(true))).rejects.toThrow(/aborted/i);
+  expect(f.groups.store.snapshot(key).config?.allowFast).toBe(false);
+  expect((await owner.updateProviderGroup(update(true, 1n))).group?.config?.allowFast).toBe(true);
+});
+
 it("opts a local subscription into an exact account pool, switches its owned send and keeps the pool private", async () => {
   let subscriptionReady = true;
   const f = await fixture(false, (backend, provider, model) => provider !== "test" || model !== "text" ? undefined

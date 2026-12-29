@@ -36,6 +36,30 @@ it("commits configuration, removed-task release and recoverable reshare intent i
     expect(new ProviderGroupStore(db, "other-owner").snapshot(key).revision).toBe(0n);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 });
+it("keeps the owner's group Fast restriction across restart and rejects malformed or stale changes", () => {
+  const root = mkdtempSync(join(tmpdir(), "joko-group-fast-")), path = join(root, "store.db");
+  let db = new OperationalStore(path);
+  try {
+    let groups = new ProviderGroupStore(db, "owner");
+    const original = config([member("a")]);
+    expect(groups.update(key, original, 0n).config).not.toHaveProperty("allowFast");
+    groups.update(key, { ...original, allowFast: false }, 1n);
+    db.close(); db = new OperationalStore(path); groups = new ProviderGroupStore(db, "owner");
+    expect(groups.snapshot(key).config).toEqual({ ...original, allowFast: false });
+    expect(new ProviderGroupStore(db, "other-owner").snapshot(key).config).toBeUndefined();
+    expect(() => groups.update(key, { ...original, allowFast: true }, 1n)).toThrow("revision");
+    for (const invalid of ["false", 1, null]) {
+      expect(() => groups.update(key, { ...original, allowFast: invalid as unknown as boolean }, 2n)).toThrow();
+    }
+    expect(groups.snapshot(key).config?.allowFast).toBe(false);
+    expect(groups.update(key, { ...original, allowFast: true }, 2n).config?.allowFast).toBe(true);
+    const remote = { ...key, backendId: "paired" };
+    groups.observeRemote(remote, "server", 2n, { ...original, allowFast: false });
+    expect(() => groups.observeRemote(remote, "server", 1n, { ...original, allowFast: true })).toThrow("stale");
+    expect(() => groups.update(remote, { ...original, allowFast: true }, 2n)).toThrow("owner");
+    expect(groups.snapshot(remote).config?.allowFast).toBe(false);
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+});
 it("preserves the four current strategies and exact soft-capacity and weight bounds", () => {
   const db = new OperationalStore(":memory:"); try {
     const groups = new ProviderGroupStore(db, "owner");

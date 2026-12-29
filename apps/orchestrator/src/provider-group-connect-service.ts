@@ -116,12 +116,13 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const offer = await options.taskModelGroupSwitch?.(request, context.signal);
       return create(contract.GetTaskModelGroupSwitchResponseSchema, offer === undefined ? {} : { offer });
     }),
-    listProviderGroups: (_request, context) => invoke(context, true, async () => create(contract.ListProviderGroupsResponseSchema, { groups: service.list().map(toGroupSnapshot) })),
+    listProviderGroups: (_request, context) => invoke(context, true, async () => create(contract.ListProviderGroupsResponseSchema, {
+      groups: service.list().map(group => toGroupSnapshot(group, service.supportsFastPolicy(group))) })),
     getProviderGroup: (request, context) => invoke(context, false, async principal => {
       const group = service.snapshot(key(request.key, principal));
       const members = request.agentKind && request.modelId && group.config ? await service.router.directory.members(group.config.members, { agentKind: request.agentKind, modelId: request.modelId,
         ...(request.logicalModelId === undefined ? {} : { logicalModelId: request.logicalModelId }), ownTask: false, fresh: true }, context.signal) : [];
-      return create(contract.GetProviderGroupResponseSchema, { group: toGroupSnapshot(group), members: members.map(member => ({ memberKey: member.member.key, available: member.available,
+      return create(contract.GetProviderGroupResponseSchema, { group: toGroupSnapshot(group, service.supportsFastPolicy(group)), members: members.map(member => ({ memberKey: member.member.key, available: member.available,
         reachable: member.reachable, modelId: member.model?.modelId ?? "", quota: service.router.quotaWithLoad(member), running: member.running, reason: member.reason ?? "" })) });
     }),
     listProviderGroupCandidates: (request, context) => invoke(context, true, async principal => {
@@ -133,7 +134,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       if (request.update.case !== "config" && request.update.case !== "delete") throw new ConnectError("A Provider group update is required.", Code.InvalidArgument);
       const group = key(request.key, principal);
       const value = await service.update(group, request.update.case === "delete" ? undefined : fromGroupConfig(request.update.value, service.snapshot(group).config), request.expectedRevision, context.signal);
-      return create(contract.UpdateProviderGroupResponseSchema, { group: toGroupSnapshot(value) });
+      return create(contract.UpdateProviderGroupResponseSchema, { group: toGroupSnapshot(value, service.supportsFastPolicy(value)) });
     }),
     getProviderGroupUsage: (request, context) => invoke(context, false, async principal => create(contract.GetProviderGroupUsageResponseSchema, { rows: options.usage.usage.rows({ group: key(request.key, principal),
       ...(request.fromDay === undefined ? {} : { fromDay: request.fromDay }), ...(request.throughDay === undefined ? {} : { throughDay: request.throughDay }),
@@ -164,7 +165,7 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
         exclude: new Set(request.excludeMemberKeys) }, context.signal);
       try {
         assignment.assertCurrent(); principal.assertCurrent();
-        const response = create(contract.PickProviderGroupMemberResponseSchema, { group: toGroupSnapshot(assignment.snapshot), member: toGroupMember(assignment.member), modelId: assignment.profile.modelId,
+        const response = create(contract.PickProviderGroupMemberResponseSchema, { group: toGroupSnapshot(assignment.snapshot, service.supportsFastPolicy(assignment.snapshot)), member: toGroupMember(assignment.member), modelId: assignment.profile.modelId,
           quota: assignment.status.quota, running: assignment.status.running });
         service.router.rememberRemoteSelection(principal.id, request.sessionId, request.modelId, assignment);
         return response;
