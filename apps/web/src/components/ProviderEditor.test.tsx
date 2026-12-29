@@ -53,6 +53,36 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it.each([true, false])("preserves an undeclared output limit when changing native image access to %s", async enabled => {
+    const source = provider();
+    const runtime = source.runtimes[0]!;
+    const { saveProvider, reviewProviderUpdate, updateBackends } = await render({
+      ...source, runtimes: [{ ...runtime, supportsImageGeneration: !enabled, keyless: true, authHeader: false,
+        endpoint: "http://127.0.0.1:11434/v1", credentialOrigin: "", credentialId: "", environmentName: "",
+        models: [{ ...runtime.models[0]!, maximumOutputTokens: 0 }] }]
+    });
+    await updateBackends([{ ...backends[0]!, providerRuntimeSupport: { protocols: ["openaiResponses"],
+      fields: ["keyless", "modelLimits", "imageGeneration"] } }]);
+    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Allow native Codex image generation and editing"]')!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe(String(enabled));
+    const output = control<HTMLInputElement>("Maximum output", "input");
+    expect(output.value).toBe("");
+    expect(button("Save").disabled).toBe(false);
+    for (const invalid of ["0", "-1", "1.5", "9007199254740992"]) {
+      await fill(output, invalid);
+      expect(button("Save").disabled).toBe(true);
+    }
+    await fill(output, "8192");
+    expect(button("Save").disabled).toBe(false);
+    await fill(output, "");
+    await act(async () => button("Save").click());
+    const expected = { runtimes: [{ supportsImageGeneration: enabled, models: [{ modelId: "text-model", maximumOutputTokens: 0 }] }] };
+    expect(reviewProviderUpdate.mock.calls[0]?.[0]).toMatchObject(expected);
+    expect(saveProvider.mock.calls[0]?.[0]).toMatchObject(expected);
+    expect(saveProvider.mock.calls[0]?.[0].runtimes[0]?.models[0]).not.toHaveProperty("maximumOutputInput");
+  });
+
   it("debounces new-provider detection, cancels changed origins and applies only a chosen preset without dropping manual fields", async () => {
     const backend: BackendView = { ...backends[0]!, id: "codex", name: "Codex", providerRuntimeSupport: {
       protocols: ["openaiResponses", "openaiCompletions"], fields: ["keyless", "modelEndpoint"] } };

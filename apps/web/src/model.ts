@@ -4383,10 +4383,11 @@ export interface ProviderModelConfigurationView {
   readonly defaultVisible?: boolean;
   readonly supportsTools?: boolean;
   readonly inheritedFields?: readonly ProviderModelInheritedFieldView[];
-  /** A host-reported limit or an explicit declaration, absent on older hosts. */
+  /** A host-reported limit or an explicit declaration. */
   readonly contextWindowVerified?: boolean;
   /** Raw text belongs only to the open settings draft. */
   readonly contextWindowInput?: string;
+  readonly maximumOutputInput?: string;
   readonly contextWindowMaxTokens?: number;
 }
 
