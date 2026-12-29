@@ -89,7 +89,7 @@ jobs:
         run: |
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update --error-on=any
-          sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes bubblewrap apparmor-profiles
+          sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes bubblewrap apparmor-profiles socat
           node scripts/ci/configure-linux-codex-sandbox.mjs
           node --import tsx scripts/ci/prepare-codex-native.mjs
       - name: Verify the installed standalone profile and runtime preflight
