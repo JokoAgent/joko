@@ -39,7 +39,9 @@ export function getSleepAwareState(): SleepState {
 
 export function getDesktopPowerSleep() {
   const snapshot = activeSleepAware?.powerSleepTime();
-  return snapshot && { suspended: snapshot.suspended, suspendedMs: BigInt(Math.floor(snapshot.suspendedMs)) };
+  return snapshot && { suspended: snapshot.suspended, suspendedMs: BigInt(Math.floor(snapshot.suspendedMs)),
+    screenLocked: activeSleepAware!.isScreenLocked(),
+    ...(snapshot.lastPowerEventAt === undefined ? {} : { lastPowerEventAtMs: BigInt(snapshot.lastPowerEventAt) }) };
 }
 
 export function getDesktopWakeRecovery(): DesktopWakeRecovery | undefined {

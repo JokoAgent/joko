@@ -85,15 +85,15 @@ describe("sleep-aware tracker", () => {
     h.step(251_000);
     h.emit("suspend");
     h.step();
-    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 252_000 });
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 252_000, lastPowerEventAt: 266_000 });
     h.emit("resume");
     for (let i = 0; i < 21; ++i) h.step();
-    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 252_000 });
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 252_000, lastPowerEventAt: 267_000 });
     h.emit("suspend");
     h.setIdleSeconds(Number.POSITIVE_INFINITY);
     h.step(105_000);
     for (let i = 0; i < SLEEP_CLOCK_FALLBACK_MS; i += 1000) h.step();
-    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 357_000 });
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 357_000, lastPowerEventAt: 288_000 });
     h.controller.dispose();
     expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
   });
@@ -107,6 +107,23 @@ describe("sleep-aware tracker", () => {
     expect(h.logs).toEqual([]);
     expect(h.published).toEqual([]);
     h.controller.dispose();
+  });
+
+  it("reports real Mac suspend and resume timestamps even with enforcement off, independently of idle probes and clock jumps", () => {
+    const h = createHarness("darwin", "off", () => true);
+    expect(h.controller.powerSleepTime().lastPowerEventAt).toBeUndefined();
+    h.emit("suspend");
+    expect(h.controller.powerSleepTime()).toMatchObject({ suspended: false, suspendedMs: 0, lastPowerEventAt: 10_000 });
+    h.step(100_000);
+    h.emit("resume");
+    h.controller.noteClockJump(120_000);
+    expect(h.controller.powerSleepTime().lastPowerEventAt).toBe(110_000);
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.controller.getRecovery()).toBeUndefined();
+    expect(h.isSampling()).toBe(false);
+    expect(h.published).toEqual([]);
+    h.controller.dispose();
+    expect(h.controller.powerSleepTime().lastPowerEventAt).toBeUndefined();
   });
 
   it("tracks suspend -> Dark Wake clock jumps -> resume -> unlock and shadow decision logs on darwin", () => {
@@ -222,7 +239,7 @@ describe("sleep-aware tracker", () => {
     h.step(4_000);
     expect(h.controller.getState()).toBe("asleep");
     expect(h.published).toEqual(["asleep", "awake", "asleep"]);
-    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 36_000 });
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 36_000, lastPowerEventAt: 10_000 });
     expect(h.logs).toContainEqual({ message: "false wake reverted", fields: { reason: "user-input", durationMs: 4_000 } });
 
     h.step();
@@ -271,6 +288,7 @@ describe("sleep-aware tracker", () => {
     expect(h.controller.getState()).toBe("awake");
     expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, remoteHeld: true, networkReady: false });
     h.emit("lock-screen");
+    expect(h.controller.isScreenLocked()).toBe(true);
     for (let i = 2; i < 20; ++i) h.step();
     expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, remoteHeld: false, networkReady: false });
     expect(checks).toBe(0);
@@ -282,7 +300,7 @@ describe("sleep-aware tracker", () => {
     expect(checks).toBe(1);
     h.step();
     expect(h.observations).toEqual(["asleep/true//false", "waking/true//false", "awake/true//false",
-      "awake/false//false", "awake/false/130000/false", "awake/false/130000/true"]);
+      "awake/true//false", "awake/false//false", "awake/false/130000/false", "awake/false/130000/true"]);
     expect(h.isSampling()).toBe(false);
     h.controller.dispose();
     expect(h.controller.getRecovery()).toBeUndefined();
@@ -313,7 +331,7 @@ describe("sleep-aware tracker", () => {
   });
 
   it.each([
-    ["darwin", "enforce", true, false], ["darwin", "off", false, false],
+    ["darwin", "enforce", true, false], ["darwin", "off", true, false],
     ["darwin", "unknown", true, true], ["win32", "enforce", false, false]
   ] as const)("applies explicit %s sleep mode %s only to the installed Desktop tracker", (platform, requested, enabled, shadow) => {
     vi.stubEnv("JOKO_SLEEP_AWARE_MODE", requested);

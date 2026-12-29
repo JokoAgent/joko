@@ -99,7 +99,7 @@ export interface ScheduleCoordinatorOptions {
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
   readonly readHostWake?: ReadHostWake;
-  readonly onSuspendGap?: (gapMs: number) => void;
+  readonly onSuspendGap?: (gapMs: number, lastPulseAt: number) => void;
   readonly observeSleepDecision?: import("./sleep-aware.js").ObserveSleepDecision;
   readonly pullRequestProviders?: (authority: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
   readonly onPullRequestObserved?: (observation: {

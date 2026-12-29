@@ -3712,7 +3712,17 @@ export async function createOrchestratorApplication(
     pullRequestProviders: authorizedCodeHosts,
     onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
     readHostWake,
-    onSuspendGap: (gapMs) => sleepAware.noteClockJump(gapMs),
+    onSuspendGap: (gapMs, lastPulseAt) => {
+      const observed = nativeInputHandoff?.didSystemSuspendSince(lastPulseAt);
+      sleepAware.noteClockJump(gapMs);
+      try {
+        store.appendDiagnostic({
+          severity: observed === false ? "warning" : "info", component: "scheduler", code: "SCHEDULE_CLOCK_GAP",
+          message: "Excluded the interval from schedule progress and queue deadlines.",
+          details: { gapMs, reason: observed === undefined ? "unobserved" : observed ? "system-suspend" : "event-loop-stall" }
+        });
+      } catch { /* Diagnostics cannot interrupt clock recovery. */ }
+    },
     observeSleepDecision: sleepAware.observe,
     onConcurrencyGateHolding: diagnostic => {
       if (!closed) store.appendDiagnostic({

@@ -1515,6 +1515,10 @@ if (!app.requestSingleInstanceLock()) {
     installProviderModelPowerLifecycle();
     const stopSleepAware = installSleepAware({
       platform: process.platform,
+      isScreenLocked: () => {
+        const status = powerMonitor.getSystemIdleState(1);
+        return status === "unknown" ? undefined : status === "locked";
+      },
       isOnline: () => net.isOnline(),
       onPowerChange: state => desktopInputHandoffHost?.reportSleepState(state),
       subscribe(event, listener) {

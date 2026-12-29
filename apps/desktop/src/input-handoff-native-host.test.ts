@@ -57,6 +57,11 @@ it("reports independent wake decisions through the registered host and re-regist
     await vi.waitFor(() => expect(reports).toHaveLength(5));
     expect(reports[4]).toMatchObject({ powerSleep: { suspendedMs: 8_000n, suspended: false }, hostGeneration: 2n, sequence: 5n,
       recovery: { suspendedAtMs: 10_000n, confirmedAtMs: 30_000n, networkReady: true } });
+    expect(reports[4]?.powerSleep?.lastPowerEventAtMs).toBe(10_000n);
+    events.get("lock-screen")!();
+    await vi.waitFor(() => expect(reports[5]?.powerSleep?.screenLocked).toBe(true));
+    events.get("unlock-screen")!();
+    await vi.waitFor(() => expect(reports[6]?.powerSleep?.screenLocked).toBe(false));
   } finally { host.close(); stop(); }
 });
 

@@ -182,13 +182,14 @@ describe("SchedulerOccurrenceRecovery", () => {
     const store = scheduleStore();
     const runtime = new SchedulerRuntimeState({ instanceId: "owner-suspended", now: () => now });
     const abort = vi.fn();
+    const onSuspendGap = vi.fn();
     const recovery = new SchedulerOccurrenceRecovery(store, runtime, {
       now: () => now,
       heartbeatIntervalMs: 10,
       heartbeatLeaseMs: 40,
       runStallMs: 30,
       stallAbortGraceMs: 20,
-      suspendGapMs: 15
+      suspendGapMs: 15, onSuspendGap
     });
     recovery.begin({
       scheduleId: "schedule-one",
@@ -205,6 +206,7 @@ describe("SchedulerOccurrenceRecovery", () => {
     now = 200;
     recovery.pulse();
 
+    expect(onSuspendGap).toHaveBeenCalledExactlyOnceWith(90, 100);
     expect(abort).not.toHaveBeenCalled();
     expect(runtime.find("run-suspended")).toMatchObject({
       phase: "running",

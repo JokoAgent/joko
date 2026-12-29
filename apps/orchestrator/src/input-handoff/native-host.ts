@@ -47,7 +47,8 @@ interface Host {
   readonly unlisten: () => void; readonly receipts: Map<string, { digest: string; expires: number }>;
   readonly supportsSystemContacts: boolean;
   readonly idleOnly: boolean;
-  sleep?: { readonly sequence: bigint; readonly state: SleepState; readonly recovery?: HostWakeRecovery };
+  sleep?: { readonly sequence: bigint; readonly state: SleepState; readonly recovery?: HostWakeRecovery;
+    readonly lastPowerEventAt?: number; readonly screenLocked: boolean };
   poll?: () => void; seenAt: number;
 }
 
@@ -172,6 +173,19 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     try { this.#current(host); return host.sleep.state; } catch { return undefined; }
   }
 
+  desktopPresence(): "active" | "locked" | "asleep" | undefined {
+    const state = this.desktopSleepState();
+    if (state === undefined) return undefined;
+    return state === "awake" ? this.#host?.sleep?.screenLocked ? "locked" : "active" : "asleep";
+  }
+
+  didSystemSuspendSince(since: number): boolean | undefined {
+    const state = this.desktopSleepState();
+    if (state === undefined) return undefined;
+    const observed = this.#host?.sleep?.lastPowerEventAt;
+    return state === "asleep" || observed !== undefined && observed >= since;
+  }
+
   desktopWakeRecovery(): HostWakeRecovery | undefined {
     const host = this.#host;
     if (!host?.sleep?.recovery) return undefined;
@@ -250,12 +264,15 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
             recovery = { hostGeneration: host.generation, suspendedAt, confirmedAt, remoteHeld, networkReady };
           }
           const power = request.powerSleep;
+          const lastPowerEventAt = power?.lastPowerEventAtMs === undefined ? undefined : Number(power.lastPowerEventAtMs);
+          if (lastPowerEventAt !== undefined && (!Number.isSafeInteger(lastPowerEventAt) || lastPowerEventAt <= 0 ||
+            lastPowerEventAt > Date.now() + 5_000)) throw new ConnectError("Invalid Desktop power event.", Code.InvalidArgument);
           if (power && (!Number.isSafeInteger(Number(power.suspendedMs)) || power.suspended && (state !== "asleep" || !recovery?.remoteHeld))) {
             throw new ConnectError("Invalid Desktop suspension.", Code.InvalidArgument);
           }
           this.#observePower(power);
           this.#observeWorkState(state);
-          host.sleep = { sequence: request.sequence, state, recovery };
+          host.sleep = { sequence: request.sequence, state, recovery, lastPowerEventAt, screenLocked: power?.screenLocked === true };
         }
         return create(contract.ReportNativeDesktopSleepStateResponseSchema, { accepted });
       },

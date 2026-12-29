@@ -42,6 +42,7 @@ export interface SleepAwareDeps {
   now(): number;
   monotonicNow?(): number;
   getSystemIdleTime?(): number;
+  isScreenLocked?(): boolean | undefined;
   onStateChange?(state: SleepState): void;
   onPowerChange?(state: SleepState, recovery: DesktopWakeRecovery | undefined): void;
   isOnline?(): boolean;
@@ -53,7 +54,8 @@ export interface SleepAwareController {
   readonly mode: SleepAwareMode;
   getState(): SleepState;
   getRecovery(): DesktopWakeRecovery | undefined;
-  powerSleepTime(): { readonly suspended: boolean; readonly suspendedMs: number };
+  powerSleepTime(): { readonly suspended: boolean; readonly suspendedMs: number; readonly lastPowerEventAt?: number };
+  isScreenLocked(): boolean;
   noteClockJump(gapMs: number): void;
   readonly observe: ObserveSleepDecision;
   dispose(): void;
@@ -69,6 +71,7 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   let state: SleepState = "awake";
   const monotonic = deps.monotonicNow ?? (() => performance.now());
   let powerStart: number | undefined, suspendedMs = 0;
+  let lastPowerEventAt: number | undefined;
   let tentative: { start: number; duration: number } | undefined;
   const finishPower = (awakeMs = 0) => {
     if (powerStart === undefined) return;
@@ -93,8 +96,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   let nextNetworkCheck: number | undefined;
   let published: DesktopWakeRecovery | undefined, publishedState: SleepState = "awake";
 
-  function publish(): void {
-    if (recovery === published && state === publishedState) return;
+  function publish(observationChanged = false): void {
+    if (!observationChanged && recovery === published && state === publishedState) return;
     published = recovery;
     publishedState = state;
     try { deps.onPowerChange?.(state, recovery); } catch { /* The next host registration reads the live snapshot. */ }
@@ -277,17 +280,21 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     }
   }
 
-  const stopEvents = mode === "off" || deps.subscribe === undefined ? [] : [
+  const stopEvents = deps.platform !== "darwin" || deps.subscribe === undefined ? [] : [
     deps.subscribe("suspend", () => {
+      lastPowerEventAt = deps.now();
+      if (mode === "off") return publish(true);
       powerStart ??= monotonic();
       tentative = undefined;
       if (state === "asleep") resetSampleWindow(deps.now());
       observedSleepGap = false;
       beginWait(deps.now(), false);
       transition("asleep", "suspend");
-      publish();
+      publish(true);
     }),
     deps.subscribe("resume", () => {
+      lastPowerEventAt = deps.now();
+      if (mode === "off") return publish(true);
       finishPower();
       tentative = undefined;
       if (pending && !pending.resumed) beginWait(deps.now(), true);
@@ -295,18 +302,20 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
         resumedAt = deps.now();
         transition("waking", "resume");
       }
-      publish();
+      publish(true);
     }),
     deps.subscribe("lock-screen", () => {
       screenLocked = true;
       if (pending) pending.input = undefined;
       recentInputSince = undefined;
+      publish(true);
     }),
     deps.subscribe("unlock-screen", () => {
       screenLocked = false;
+      if (mode === "off") return publish(true);
       confirmWake(deps.now());
       transition("awake", "unlock");
-      publish();
+      publish(true);
     })
   ];
 
@@ -314,7 +323,11 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     mode,
     getState: () => state,
     getRecovery: () => recovery,
+    isScreenLocked() {
+      try { return deps.isScreenLocked?.() ?? screenLocked; } catch { return screenLocked; }
+    },
     powerSleepTime: () => ({ suspended: powerStart !== undefined,
+      ...(lastPowerEventAt === undefined ? {} : { lastPowerEventAt }),
       suspendedMs: suspendedMs + (powerStart === undefined ? 0 : Math.max(0, monotonic() - powerStart)) }),
     noteClockJump(gapMs) {
       if (mode === "off" || !Number.isFinite(gapMs) || gapMs <= CLOCK_GAP_MS) return;
@@ -341,6 +354,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
       state = "awake";
       pending = recovery = undefined;
       powerStart = tentative = undefined;
+      lastPowerEventAt = undefined;
+      screenLocked = false;
       suspendedMs = 0;
       nextNetworkCheck = undefined;
       unconfirmedWakeUntil = undefined;

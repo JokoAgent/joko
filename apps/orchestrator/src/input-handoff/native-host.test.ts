@@ -56,6 +56,33 @@ it("uses ordered power observations only from the current authenticated macOS ho
   expect(sleep.getState()).toBe("awake");
 });
 
+it("classifies real sleep separately from stalls and exposes presence only on an ordered live host", async () => {
+  const f = fixture();
+  expect(f.host.didSystemSuspendSince(10_000)).toBeUndefined();
+  const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  const scope = { hostGeneration: first.hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  const { ASLEEP, WAKING, AWAKE } = contract.NativeDesktopSleepState;
+  const report = (sequence: bigint, state: contract.NativeDesktopSleepState, screenLocked: boolean, lastPowerEventAtMs?: bigint) =>
+    f.client.reportNativeDesktopSleepState({ ...scope, sequence, state, powerSleep: { screenLocked, lastPowerEventAtMs } }, { headers: f.headers });
+  await report(1n, AWAKE, false);
+  expect(f.host.desktopPresence()).toBe("active");
+  expect(f.host.didSystemSuspendSince(10_000)).toBe(false);
+  await report(3n, AWAKE, true, 10_000n);
+  expect((await report(2n, AWAKE, false)).accepted).toBe(false);
+  expect(f.host.desktopPresence()).toBe("locked");
+  expect(f.host.didSystemSuspendSince(10_000)).toBe(true);
+  expect(f.host.didSystemSuspendSince(10_001)).toBe(false);
+  await report(4n, ASLEEP, false, 10_000n);
+  expect(f.host.didSystemSuspendSince(12_000)).toBe(true);
+  await report(5n, WAKING, true, 20_000n);
+  expect(f.host.desktopPresence()).toBe("asleep");
+  await expect(report(6n, AWAKE, false, BigInt(Date.now() + 60_000))).rejects.toThrow();
+  expect(f.host.desktopPresence()).toBe("asleep");
+  await f.client.registerNativeInputHandoffHost({ ...f.registration, hostInstanceId: randomUUID() }, { headers: f.headers });
+  expect(f.host.desktopPresence()).toBeUndefined();
+  expect(f.host.didSystemSuspendSince(10_000)).toBeUndefined();
+});
+
 it("freezes the work clock through waking and retires only the current authenticated host's hold", async () => {
   const f = fixture();
   let time = 10_000;

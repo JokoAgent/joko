@@ -27,7 +27,7 @@ export interface ScheduleOccurrenceRecoveryOptions {
   readonly stallAbortGraceMs?: number;
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
-  readonly onSuspendGap?: (gapMs: number) => void;
+  readonly onSuspendGap?: (gapMs: number, lastPulseAt: number) => void;
   readonly onAbortStale?: (occurrence: ScheduleRuntimeOccurrenceRecord) => unknown;
   readonly onForceRelease?: (
     occurrence: ScheduleRuntimeOccurrenceRecord,
@@ -101,7 +101,7 @@ export class SchedulerOccurrenceRecovery {
   readonly #stallAbortGraceMs: number;
   readonly #staleAbortGraceMs: number;
   readonly #suspendGapMs: number;
-  readonly #onSuspendGap?: (gapMs: number) => void;
+  readonly #onSuspendGap?: (gapMs: number, lastPulseAt: number) => void;
   readonly #onAbortStale: (occurrence: ScheduleRuntimeOccurrenceRecord) => unknown;
   readonly #onForceRelease: (
     occurrence: ScheduleRuntimeOccurrenceRecord,
@@ -586,7 +586,7 @@ export class SchedulerOccurrenceRecovery {
     if (lastPulseAt === undefined || this.#suspendGapMs === 0) return;
     const gapMs = now - lastPulseAt - this.#heartbeatIntervalMs;
     if (gapMs <= this.#suspendGapMs) return;
-    this.#onSuspendGap?.(gapMs);
+    this.#onSuspendGap?.(gapMs, lastPulseAt);
     const shiftFor = (run: ScheduleRuntimeOccurrenceRecord) => Math.min(gapMs,
       Math.max(0, now - Math.max(run.startedAt, run.lastProgressAt, run.stallDetectedAt ?? 0, run.abortRequestedAt ?? 0)));
     for (const tracked of [...this.#tracked.values()]) {
