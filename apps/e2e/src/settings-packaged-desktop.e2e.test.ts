@@ -22,6 +22,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
 import { withExternalHistoryProductFixture } from "./external-history-product-fixture.js";
+import { verifyPartnerImport } from "./partner-import-product.js";
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, startLocalProvider, type CapturedProviderRequest } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
@@ -91,6 +92,15 @@ afterEach(async ({ task }) => {
     }
   }
 }, 90_000);
+
+packagedIt("opens the original partner with the chosen portrait, a private review file and a paused routine", { timeout: 150_000 }, async () => {
+  await verifyPartnerImport(undefined, async source => {
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, source);
+    return page;
+  });
+});
 
 packagedIt("imports original histories from the packaged Home and the current project's Settings entry", { timeout: 150_000 }, async () => {
   await withExternalHistoryProductFixture(undefined, async (source, verifyImports) => {
