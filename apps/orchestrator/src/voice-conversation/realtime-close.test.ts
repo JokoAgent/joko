@@ -496,6 +496,44 @@ describe("RealtimeVoiceSession graceful WebSocket close", () => {
     expect(() => quotaSession.check()).toThrow("realtime_unavailable");
   });
 
+  it.each(["openai-realtime", "qwen-audio-realtime"] as const)(
+    "only suppresses a non-quota rejection of this call's mute update on %s",
+    async protocol => {
+      vi.useFakeTimers();
+      const startMuted = async () => {
+        const socket = createFakeRealtimeSocket();
+        const call = new RealtimeVoiceSession(
+          { url: "wss://realtime.example/v1/realtime", headers: {}, protocol },
+          "voice", "Be concise.", () => undefined, () => undefined, async () => socket
+        );
+        await call.open();
+        const muted = call.read(1n, CaptureState.MUTED);
+        await vi.advanceTimersByTimeAsync(REALTIME_PING_INTERVAL_MS);
+        await muted;
+        const eventId = socket.sentMessages.find(message => message.type === "session.update" && message.event_id)?.event_id;
+        expect(eventId).toEqual(expect.stringContaining(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX));
+        const reject = (id: unknown, message: string) => socket.emit("message", {
+          data: JSON.stringify({ type: "error", error: { type: "invalid_request_error", event_id: id, message } })
+        });
+        return { call, eventId, reject };
+      };
+      const previous = await startMuted();
+      previous.reject(previous.eventId, "Unsupported session update");
+      expect(() => previous.call.check()).not.toThrow();
+      previous.call.close();
+
+      const current = await startMuted();
+      current.reject(previous.eventId, "Invalid request");
+      expect(current.call.lastDisconnect).toMatchObject({ reason: "provider_error", recoverable: false });
+      expect(() => current.call.check()).toThrow("realtime_unavailable");
+
+      const exhausted = await startMuted();
+      exhausted.reject(exhausted.eventId, "You exceeded your current quota.");
+      expect(exhausted.call.lastDisconnect).toMatchObject({ reason: "quota_exceeded", recoverable: false });
+      expect(() => exhausted.call.check()).toThrow("realtime_unavailable");
+    }
+  );
+
   it("sends trailing silence close frames when muting after speech audio, and skips silence when no speech was sent", async () => {
     vi.useFakeTimers();
     const socket = createFakeRealtimeSocket();

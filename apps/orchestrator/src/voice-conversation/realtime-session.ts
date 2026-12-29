@@ -667,20 +667,6 @@ export function isNonRecoverableRealtimeCloseCode(code: number | undefined): boo
   return code === 1002 || code === 1003 || code === 1007 || code === 1008 || (code >= 4000 && code <= 4999);
 }
 
-function isQuotaProviderError(error?: { type?: unknown; code?: unknown }): boolean {
-  const normalizedType = typeof error?.type === "string"
-    ? error.type.trim().toLowerCase()
-    : typeof error?.type === "number" && Number.isFinite(error.type)
-      ? String(error.type)
-      : "";
-  const normalizedCode = typeof error?.code === "string"
-    ? error.code.trim().toLowerCase()
-    : typeof error?.code === "number" && Number.isFinite(error.code)
-      ? String(error.code)
-      : "";
-  return QUOTA_ERROR_CODES.has(normalizedType) || QUOTA_ERROR_CODES.has(normalizedCode);
-}
-
 export function recoverableProviderError(error?: { type?: unknown; code?: unknown }): boolean {
   const normalizedType = typeof error?.type === "string"
     ? error.type.trim().toLowerCase()
@@ -1067,10 +1053,6 @@ export class RealtimeVoiceSession {
               const normalizedCode = errorCode?.toLowerCase() ?? "";
               const normalizedType = errorType?.toLowerCase() ?? "";
               const rawMessage = typeof error?.message === "string" ? error.message.trim() : "";
-              if (this.#isMuteKeepaliveRejection(error)) {
-                this.#muteKeepaliveRejected = true;
-                return;
-              }
               if (
                 !resume && !this.#ready && native &&
                 !NON_RECOVERABLE_ERROR_CODES.has(normalizedCode) &&
@@ -1083,15 +1065,14 @@ export class RealtimeVoiceSession {
                 disconnected(true, "dial_rate_limit", { errorCode, errorType });
                 return;
               }
-              const quotaExceeded = isRealtimeQuotaErrorPayload(error?.message, error?.code, error?.type);
-              if (native && error?.code === "response_idle_timeout") {
+              if (isRealtimeQuotaErrorPayload(error?.message, error?.code, error?.type)) {
+                disconnected(false, "quota_exceeded", { errorCode, errorType, quotaExceeded: true });
+              } else if (this.#ready && normalizedType === "invalid_request_error" && this.#muteKeepaliveEvents.delete(error?.event_id)) {
+                this.#muteKeepaliveRejected = true;
+              } else if (native && error?.code === "response_idle_timeout") {
                 disconnected(false, "native_idle_timeout", { errorCode, errorType });
-              } else if (!this.#isCancellationReply(error) && !(!quotaExceeded && native && this.#rejectedNativeRequest(error))) {
-                disconnected(!quotaExceeded && recoverableProviderError(error), quotaExceeded ? "quota_exceeded" : "provider_error", {
-                  errorCode,
-                  errorType,
-                  ...(quotaExceeded ? { quotaExceeded: true } : {})
-                });
+              } else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error))) {
+                disconnected(recoverableProviderError(error), "provider_error", { errorCode, errorType });
               }
             }
             else if (!this.#preview && this.#ready && item.type === "response.done" && item.response?.status === "failed"
@@ -1369,15 +1350,6 @@ export class RealtimeVoiceSession {
   #supportsMuteKeepalive(): boolean {
     return this.binding.protocol === "openai-realtime" || this.binding.protocol === "qwen-audio-realtime";
   }
-  #isMuteKeepaliveRejection(error?: { type?: unknown; code?: unknown; event_id?: unknown }): boolean {
-    if (!this.#ready || this.#preview || !error || isQuotaProviderError(error)) return false;
-    const normalizedType = typeof error.type === "string" ? error.type.trim().toLowerCase() : "";
-    if (normalizedType !== "invalid_request_error") return false;
-    const eventId = typeof error.event_id === "string" ? error.event_id : "";
-    if (!eventId.startsWith(REALTIME_MUTE_KEEPALIVE_EVENT_PREFIX)) return false;
-    this.#muteKeepaliveEvents.delete(eventId);
-    return true;
-  }
   #keepMutedSocketAlive(socket: RealtimeSocket): void {
     if (
       !this.#ready ||
@@ -1499,8 +1471,9 @@ export class RealtimeVoiceSession {
       this.#requestedInput = undefined;
       this.#discardRequested = false;
       this.#requestReply();
+      return true;
     }
-    return true;
+    return false;
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
     if (!error) return false;
