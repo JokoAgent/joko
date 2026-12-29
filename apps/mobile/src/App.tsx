@@ -8869,7 +8869,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const taskReceipt = item.partnerTaskReceipt;
         const importBoundary = item.externalHistoryImportBoundary && sessionImportBoundaryCopy(locale, item.externalHistoryImportBoundary);
         const receiptChild = taskReceipt?.taskSessionId;
-        const taskSource = item.taskMessageOrigin;
+        const taskSource = state.taskSource?.kind !== "joined" && !item.collaboration && !item.partnerPrivateOrigin
+          && !item.automationOrigin && !item.internalInput ? item.taskMessageOrigin : undefined;
         const pairedSource = taskSource?.senderDeviceId ? readTaskMessageSource(taskSource) : undefined;
         const sourceName = taskSource?.senderPartnerName?.trim() || taskSource?.senderSessionTitle?.trim();
         const sourceLabel = taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
@@ -8889,6 +8890,43 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           openMessageImageGallery(signal => client.openMarkdownDiagramGallery({ messageId: item.id, eventId: item.eventId,
             attachmentOwnerKey: diagramAttachmentOwner, sourceLabel: mobileMessage(locale, "markdown.diagram") }, image, signal));
         };
+        const letterLabel = partnerIdentity.partner && item.kind === "user" && taskSource && !pairedSource?.groupReplyUnavailable
+          ? (pairedSource ? pairedTaskMessageLabel(pairedSource, locale === "zh-CN") : sourceLabel) : undefined;
+        const openLabel = letterLabel ? mobileMessage(locale, "partnerOutputs.openSource") : sourceLabel;
+        const localSender = taskSource && !taskSource.senderDeviceId && taskSource.senderSessionId !== state.selectedId
+          && state.owner?.sessions.find(candidate => candidate.sessionId === taskSource.senderSessionId);
+        const sourceLink = localSender && openLabel ? <Pressable accessibilityRole="button" accessibilityLabel={openLabel}
+          disabled={state.status !== "connected" || state.busy || attachmentBusy || voice.busy || navigationBusy}
+          onPress={() => {
+            if (client.state.taskSource?.kind === "joined" || !client.state.owner?.sessions.includes(localSender)) return;
+            requestTaskHomeNavigation({ kind: "session", sessionId: localSender.sessionId }, drawerMountedRef.current);
+          }}
+          style={styles.inlineTouchAction}>
+          <Text style={[styles.caption, { color: colors.accent }]}>{openLabel}</Text>
+        </Pressable> : !letterLabel && !pairedSource && sourceLabel
+          ? <Text style={[styles.caption, { color: colors.muted }]}>{sourceLabel}</Text> : null;
+        const userContent = item.kind === "user" && <MobileUserMessageContent ownerKey={`${blockOwnerKey}/${item.id}`} text={item.text}
+            quoteAction={quoteAction} formatExpandedCode={!item.optimistic}
+            automation={item.automationOrigin !== undefined} selectable={!item.optimistic} colors={colors} locale={locale} />;
+        const messageActions = !delegatedOnly && !item.optimistic && !conversationShare.active && <View style={styles.messageActions}>
+          <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "task.viewContextFor", { name: item.label })}
+            disabled={state.historyBusy || state.status !== "connected"}
+            onPress={() => { setLocalError(""); void client.around(item.eventId).catch((error) => setLocalError(errorText(error))); }}
+            style={styles.inlineTouchAction}>
+            <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale, "task.viewContext")}</Text>
+          </Pressable>
+           {buildMobileMessageActions(item, { canDelete: client.canDeleteMessage(item.eventId), locale, copyDisabled: copyBusy }).length > 0
+            && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "task.moreFor", { name: item.label })}
+              disabled={(state.status !== "connected" && state.status !== "offline")
+                || (state.status === "connected" && voice.busy)}
+              onPress={() => openMessageActions(item)}
+              style={[styles.inlineTouchAction,
+                ((state.status !== "connected" && state.status !== "offline")
+                  || (state.status === "connected" && voice.busy)) && styles.disabled]}>
+              <Text style={[styles.caption, { color: (state.status !== "connected" && state.status !== "offline")
+                || (state.status === "connected" && voice.busy) ? colors.muted : colors.accent }]}>{mobileMessage(locale, "common.more")}</Text>
+            </Pressable>}
+        </View>;
         return <View accessibilityLiveRegion={linked ? "polite" : undefined}
           {...conversationShare.rowTouchHandlers(item)}
           collapsable={false} ref={(view) => {
@@ -8931,16 +8969,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           testID="message.automationOrigin">{item.automationOrigin.scheduleName
             ? mobileMessage(locale, "task.automationSourceNamed", { name: item.automationOrigin.scheduleName })
             : mobileMessage(locale, "task.automationSource")}</Text>}
-        {pairedSource && !item.collaboration && <Text style={[styles.caption, { color: colors.muted }]}>
+        {pairedSource && !letterLabel && <Text style={[styles.caption, { color: colors.muted }]}>
           {pairedTaskMessageLabel(pairedSource, locale === "zh-CN")}
         </Text>}
-        {taskSource && !taskSource.senderDeviceId && !item.collaboration && <Pressable accessibilityRole="button" accessibilityLabel={sourceLabel || ""}
-          disabled={state.status !== "connected" || state.busy || attachmentBusy || voice.busy || navigationBusy
-            || taskSource.senderSessionId === state.selectedId}
-          onPress={() => { requestTaskHomeNavigation({ kind: "session", sessionId: taskSource.senderSessionId }, drawerMountedRef.current); }}
-          style={styles.inlineTouchAction}>
-          <Text style={[styles.caption, { color: colors.accent }]}>{sourceLabel}</Text>
-        </Pressable>}
+        {!letterLabel && sourceLink}
         {partnerIdentity.partner && item.partnerPrivateOrigin && item.kind === "assistant" && <Text style={[styles.caption, { color: colors.muted }]}>
           {mobileMessage(locale, "partnerConversation.privateReply")}
         </Text>}
@@ -9002,9 +9034,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           ownerKey={markdownOwnerKey} resourceClient={client} messageId={item.id}
           resourceOwnerKey={item.completed && !item.optimistic ? client.markdownResourceOwnerKey() : undefined}
           onOpenImage={openMarkdownImage} onOpenPath={openMarkdownPath} onRetryPath={retryMarkdownPath} onAnnotateDiagram={annotateDiagram} />
-          : item.kind === "user" ? <MobileUserMessageContent ownerKey={`${blockOwnerKey}/${item.id}`} text={item.text}
-            quoteAction={quoteAction} formatExpandedCode={!item.optimistic}
-            automation={item.automationOrigin !== undefined} selectable={!item.optimistic} colors={colors} locale={locale} />
+          : item.kind === "user" ? (letterLabel ? <MobileTaskLetter
+            key={JSON.stringify([blockOwnerKey, partnerIdentity.partner?.partnerId, item.id, item.eventId,
+              taskSource?.senderSessionId, taskSource?.senderDeviceId])}
+            label={letterLabel} body={item.text} colors={colors}>
+            {userContent}
+            {sourceLink}
+            {messageActions}
+          </MobileTaskLetter> : userContent)
           : item.planReview ? <View style={styles.field}>
             <Text style={[styles.label, { color: colors.ink }]}>{mobilePlanDecisionLabel(item.planReview.decision, locale)}</Text>
             {item.planReview.feedback !== "" && <Text selectable style={[styles.body, { color: colors.ink }]}>{item.planReview.feedback}</Text>}
@@ -9050,25 +9087,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           return loaded && <MobileMemoryReadsFooter key={JSON.stringify([loaded.owner, item.memoryRunId])}
             loaded={loaded} runId={item.memoryRunId} colors={colors} locale={locale} />;
         })()}
-        {!delegatedOnly && !item.optimistic && !conversationShare.active && <View style={styles.messageActions}>
-          <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "task.viewContextFor", { name: item.label })}
-            disabled={state.historyBusy || state.status !== "connected"}
-            onPress={() => { setLocalError(""); void client.around(item.eventId).catch((error) => setLocalError(errorText(error))); }}
-            style={styles.inlineTouchAction}>
-            <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale, "task.viewContext")}</Text>
-          </Pressable>
-           {buildMobileMessageActions(item, { canDelete: client.canDeleteMessage(item.eventId), locale, copyDisabled: copyBusy }).length > 0
-            && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "task.moreFor", { name: item.label })}
-              disabled={(state.status !== "connected" && state.status !== "offline")
-                || (state.status === "connected" && voice.busy)}
-              onPress={() => openMessageActions(item)}
-              style={[styles.inlineTouchAction,
-                ((state.status !== "connected" && state.status !== "offline")
-                  || (state.status === "connected" && voice.busy)) && styles.disabled]}>
-              <Text style={[styles.caption, { color: (state.status !== "connected" && state.status !== "offline")
-                || (state.status === "connected" && voice.busy) ? colors.muted : colors.accent }]}>{mobileMessage(locale, "common.more")}</Text>
-            </Pressable>}
-        </View>}
+        {!letterLabel && messageActions}
         </View>
       </View>;
   };
@@ -9524,7 +9543,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
             {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
           </Text>}
-          {letterOwner && senderLabel ? <MobileQueuedTaskLetter
+          {letterOwner && senderLabel ? <MobileTaskLetter
             key={JSON.stringify([letterOwner, item.sessionId, item.version?.generation.toString(), item.version?.revision?.value.toString()])}
             label={senderLabel} body={queueItemSummary(item, locale)} colors={colors} /> : <>
             {senderLabel && <Text style={[styles.caption, { color: colors.muted }]}>{senderLabel}</Text>}
@@ -11416,7 +11435,7 @@ function queueState(value: QueueItemState, locale: MobileSupportedLocale): strin
   }
 }
 
-function MobileQueuedTaskLetter({ label, body, colors }: { label: string; body: string; colors: Colors }) {
+function MobileTaskLetter({ label, body, colors, children }: { label: string; body: string; colors: Colors; children?: ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }}
@@ -11424,7 +11443,7 @@ function MobileQueuedTaskLetter({ label, body, colors }: { label: string; body: 
       <Text numberOfLines={1} style={[styles.caption, { color: colors.accent }]}>{expanded ? "▾ " : "▸ "}{label}</Text>
       {!expanded && <Text numberOfLines={1} style={[styles.body, { color: colors.ink }]}>{body.trimStart().split("\n", 1)[0]?.trimEnd()}</Text>}
     </Pressable>
-    {expanded && <Text selectable style={[styles.body, { color: colors.ink }]}>{body}</Text>}
+    {expanded && (children ?? <Text selectable style={[styles.body, { color: colors.ink }]}>{body}</Text>)}
   </>;
 }
 

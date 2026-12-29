@@ -541,7 +541,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx src/gateway.task-sharing.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx src/components/PartnerConversation.test.tsx -t 'the Host participant|queued task letter|local task letter|a missing work directory|individual queue hold'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.queue-input.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant|queued task letter|a missing work directory|individual queue hold'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant|queued task letter|accepted task letter|Task private source pill|a missing work directory|individual queue hold'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/connection-storage.test.ts -t 'individual queue hold|round-trips message and Queue receipts|original ordinary queue item|exact known queue retry'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts src/session-host.test.ts -t 'typed task senders|paired task and group reply|trusted task sender'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'cross-computer reply|local task letter|a missing work directory'

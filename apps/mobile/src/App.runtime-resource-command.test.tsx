@@ -253,6 +253,7 @@ beforeAll(async () => {
   vi.doMock("expo", () => ({ requireOptionalNativeModule: () => null }));
   vi.doMock("./mobile-client", () => ({ MobileClient: class { constructor() { return client; } } }));
   vi.doMock("./storage", () => new Proxy({ mobileComposerDrafts: drafts, mobileInteractionDrafts: interactionDrafts,
+    mobileNewTaskDrafts: { flush: async () => {} },
     mobileFilesPreferences: new MobileFilesPreferenceStore(drafts.driver),
     mobileLocalePreferences: { snapshot: { effectiveLocale: "en" } },
     mobileReplyQuotePreferences: { snapshot: { ready: true, visible: true, saving: false, failed: false }, subscribe: () => () => {}, hydrate: async () => {} } }, {
@@ -567,6 +568,43 @@ it("folds a queued task letter for a Partner and retires its expanded body on re
   expect(host.textContent).toContain("Revised");
   expect(host.textContent).not.toContain("New details");
   expect(send).not.toHaveBeenCalled();
+});
+it("folds an accepted task letter only in its Partner conversation and opens only a current local sender", async () => {
+  const sender = create(SessionSchema, { ...session, sessionId: "source", displayName: "Draft review" });
+  const event = (eventId: string, paired = false) => create(EventSchema, { eventId,
+    identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 1n, opaqueToken: "cursor" },
+    payload: { kind: { case: "messageStarted", value: { messageId: "same-message", role: MessageRole.USER,
+      userInputAccepted: true, taskMessageOrigin: paired
+        ? { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: false }
+        : { senderSessionId: "source", senderSessionTitle: "Draft review" },
+      userInput: { parts: [{ content: { case: "text", value: "First line\nExpanded details" } }] } } } } });
+  renderedState = { ...state, owner: create(SnapshotSchema, { sessions: [session, sender] }), live: [event("original")] };
+  await render(false);
+  expect(host.textContent).toContain("Expanded details");
+  activePartner = { ...peer, partnerId: "ada", displayName: "Ada", canonicalSessionId: "session" };
+  await render(false);
+  const open = () => host.querySelector<HTMLButtonElement>('[aria-label="Open source task"]');
+  const toggle = () => host.querySelector<HTMLButtonElement>('[aria-label="From task Draft review"]')!;
+  expect(host.textContent).toContain("First line");
+  expect(host.textContent).not.toContain("Expanded details");
+  expect(open()).toBeNull();
+  await act(async () => toggle().click());
+  expect(select).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("Expanded details");
+  await act(async () => open()!.click());
+  expect(select).toHaveBeenCalledExactlyOnceWith("source");
+  renderedState = { ...renderedState, owner: snapshot, live: [event("replacement")] };
+  await render(false);
+  expect(host.textContent).not.toContain("Expanded details");
+  await act(async () => toggle().click());
+  expect(open()).toBeNull();
+  renderedState = { ...renderedState, live: [event("paired", true)] };
+  await render(false);
+  expect(host.textContent).not.toMatch(/Expanded details|private-task|private-device/u);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Task on another computer"]')!.click());
+  expect(host.textContent).toContain("Expanded details");
+  expect(open()).toBeNull();
+  expect(select).toHaveBeenCalledOnce();
 });
 it("distinguishes a missing work directory from an unavailable attachment and retries only the original input", async () => {
   const original = create(QueueItemSchema, { queueItemId: "failed", sessionId: session.sessionId, runId: "original-run",
