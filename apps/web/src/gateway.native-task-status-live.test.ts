@@ -54,7 +54,7 @@ it("withdraws an interrupted source and requires a fresh authenticated owner sna
   try {
     await gateway.connect(); await vi.advanceTimersByTimeAsync(0);
     expect(observed.filter(Boolean).map(value => value!.cursor)).toEqual([1n]); expect(observed.at(-1)).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(500);
     expect(reads).toBe(2); expect(streams).toBe(1); expect(observed.at(-1)).toBeUndefined();
     finishRefresh(ownerSnapshot(2n)); await vi.advanceTimersByTimeAsync(0);
     expect(streams).toBe(2); expect(observed.at(-1)).toBeUndefined();
@@ -387,7 +387,7 @@ it("does not retain the previous stream's buffered lifecycle when a new stream s
   try {
     await gateway.connect(); await vi.advanceTimersByTimeAsync(0);
     expect(reads).toBe(2); expect(streams).toBe(1);
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(500);
     expect(reads).toBe(3); expect(streams).toBe(2); expect(replayed).toBe(true);
     expect(latest?.cursor).toBe(2n); expect(latest?.sessions[0]?.compacting).toBe(false);
     expect(latest?.timelineBySession.get("task") ?? []).toEqual([]);

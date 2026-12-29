@@ -10,7 +10,7 @@ const gateways: OrchestratorGateway[] = [];
 afterEach(async () => {
   gateways.splice(0).forEach(gateway => gateway.disconnect());
   await Promise.resolve();
-  vi.useRealTimers(); vi.unstubAllGlobals();
+  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 function timers() {
   vi.useFakeTimers();
@@ -108,6 +108,7 @@ describe("Event connection acceptance", () => {
 
   it("retains offline errors throughout HTTP failures and pending retries, then recovers on the idle stream's successful response", async () => {
     timers(); const source = httpSource();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const states: GatewayConnectionState[] = [], live: boolean[] = [];
     let error: string | undefined;
     const gateway = createOrchestratorGateway(profile, "credential", {
@@ -120,12 +121,14 @@ describe("Event connection acceptance", () => {
     expect(source.calls).toHaveLength(1);
     expect(live.every(ready => !ready)).toBe(true);
     const initialConnections = states.filter(state => state === "connected").length;
-    for (const [index, delay] of [350, 700, 1_400].entries()) {
+    for (const [index, delay] of [250, 500, 1_000].entries()) {
       source.calls[index]!.respond(new Response("Unavailable", { status: 503,
         headers: { "content-type": "application/connect+proto", "x-response-attempt": String(index) } }));
       await vi.advanceTimersByTimeAsync(0);
       expect(states.at(-1)).toBe("offline"); expect(error).toBe("HTTP 503");
-      await vi.advanceTimersByTimeAsync(delay);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(source.calls).toHaveLength(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(source.calls).toHaveLength(index + 2);
       expect(states.at(-1)).toBe("offline"); expect(error).toBe("HTTP 503"); expect(live.at(-1)).toBe(false);
       expect(states.filter(state => state === "connected")).toHaveLength(initialConnections);
@@ -140,6 +143,59 @@ describe("Event connection acceptance", () => {
     expect(states.at(-1)).toBe("connected"); expect(error).toBeUndefined(); expect(live.at(-1)).toBe(true);
     expect(states.filter(state => state === "connected")).toHaveLength(initialConnections + 1);
     gateway.disconnect(); await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("backs off through flapping replay and resets only after ten seconds on one accepted stream", async () => {
+    timers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    let attempts = 0;
+    const transport = createRouterTransport(router => router.service(EventService, {
+      getSnapshot: () => ({ snapshot: { generation: 7n, resumeCursor: { generation: 7n, sequence: 0n } } }),
+      async *streamEvents() {
+        const n = ++attempts;
+        if (n === 2) await new Promise(resolve => setTimeout(resolve, 11_000));
+        yield { event: { eventId: String(n), cursor: { generation: 7n, sequence: BigInt(n) } } };
+        if (n === 3 || n === 8) await new Promise(resolve => setTimeout(resolve, n === 3 ? 9_999 : 10_000));
+        throw new ConnectError("flapping", Code.Unavailable);
+      }
+    }));
+    const gateway = createOrchestratorGateway(profile, "credential", {}, () => transport);
+    gateways.push(gateway);
+    await gateway.connect();
+    for (const [index, delay] of [375, 750, 1_500, 3_000, 6_000, 11_250, 11_250, 375].entries()) {
+      const connected = index === 1 ? 11_000 : index === 2 ? 9_999 : index === 7 ? 10_000 : 0;
+      await vi.advanceTimersByTimeAsync(connected + delay - 1);
+      expect(attempts).toBe(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(index + 2);
+    }
+    gateway.disconnect();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(attempts).toBe(9);
+  });
+
+  it("does not spin when the Host keeps invalidating each fresh snapshot cursor", async () => {
+    timers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let snapshots = 0;
+    const cursors: bigint[] = [];
+    const transport = createRouterTransport(router => router.service(EventService, {
+      getSnapshot: () => ({ snapshot: { generation: 7n, resumeCursor: { generation: 7n, sequence: BigInt(++snapshots) } } }),
+      async *streamEvents(input) {
+        cursors.push(input.afterCursor!.sequence);
+        if (cursors.length < 3) throw new ConnectError("cursor expired", Code.FailedPrecondition);
+        yield { idleHeartbeat: true };
+      }
+    }));
+    const gateway = createOrchestratorGateway(profile, "credential", {}, () => transport);
+    gateways.push(gateway);
+    await gateway.connect();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(cursors).toEqual([1n]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(cursors).toEqual([1n, 2n]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cursors).toEqual([1n, 2n, 3n]);
   });
 
   it.each([Code.Unauthenticated, Code.Unavailable])("does not restore connection for a real Connect handler's initial error envelope (%s)", async code => {

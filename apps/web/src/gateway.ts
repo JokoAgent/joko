@@ -14725,14 +14725,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   private async consumeEvents(signal: AbortSignal): Promise<void> {
-    let delay = 350;
+    let retryCeiling = 500;
+    const waitForRetry = () => {
+      const delay = Math.round(retryCeiling * (0.5 + Math.random() / 2));
+      retryCeiling = Math.min(retryCeiling * 2, 15_000);
+      return abortableDelay(delay, signal);
+    };
     let refreshLiveSnapshot = false;
     while (!signal.aborted) {
       let accepting = true;
-      let accepted = false;
+      let acceptedAt: number | undefined;
       const onAccepted = (): void => {
-        if (!accepting || accepted || signal.aborted || this.#abort?.signal !== signal) return;
-        accepted = true;
+        if (!accepting || acceptedAt !== undefined || signal.aborted || this.#abort?.signal !== signal) return;
+        acceptedAt = Date.now();
         if (!this.#liveSnapshotConnected) this.publishLiveSnapshot(true);
         this.#callbacks.onState?.(this.browserReportedOffline() ? "offline" : "connected");
       };
@@ -14780,7 +14785,6 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             lastSequence = consumedSequence = this.#snapshot?.cursor;
             onAccepted();
             if (!this.#liveSnapshotConnected) this.publishLiveSnapshot(true);
-            delay = 350;
             continue;
           }
           // Connect can return HTTP 200 headers before an initial error
@@ -14888,12 +14892,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
               lastSequence = this.#snapshot?.cursor;
             } else if (projected.refresh === "batched") this.scheduleEventRefresh();
           }
-          delay = 350;
         }
         if (!signal.aborted) throw new GatewayError("The Orchestrator event stream closed.", { offline: true });
       } catch (error) {
         accepting = false;
         if (signal.aborted || this.#abort?.signal !== signal) return;
+        // A replayed row or a refreshed snapshot alone cannot prove stability.
+        if (acceptedAt !== undefined && Date.now() - acceptedAt >= 10_000) retryCeiling = 500;
         this.publishLiveSnapshot(false);
         refreshLiveSnapshot = true;
         let retryError = error;
@@ -14906,7 +14911,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             } else await this.refresh();
             if (signal.aborted || this.#abort?.signal !== signal) return;
             refreshLiveSnapshot = false;
-            delay = 350;
+            await waitForRetry();
             continue;
           } catch (refreshError) {
             retryError = refreshError;
@@ -14919,8 +14924,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
         this.#callbacks.onError?.(gatewayError);
         this.#callbacks.onState?.(gatewayError.offline || this.browserReportedOffline() ? "offline" : "reconnecting", "Connection interrupted; retrying…");
-        await abortableDelay(delay, signal);
-        delay = Math.min(delay * 2, 10_000);
+        await waitForRetry();
       } finally {
         accepting = false;
       }

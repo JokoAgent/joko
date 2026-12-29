@@ -65,12 +65,12 @@ describe("shared Event connection occurrence", () => {
       await vi.advanceTimersByTimeAsync(0);
       const established = states.filter(state => state === "connected").length;
       expect(states.at(-1)).toBe("offline");
-      await vi.advanceTimersByTimeAsync(350);
+      await vi.advanceTimersByTimeAsync(500);
       expect(workers).toHaveLength(2); workers[1]!.port.emit({ type: "ready" });
       expect(states.at(-1)).toBe("offline"); expect(errors.at(-1)).toBe("Upstream offline");
       expect(states.filter(state => state === "connected")).toHaveLength(established);
       workers[1]!.port.emit({ type: "error", code: Code.Unavailable, message: "Still offline" });
-      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(workers).toHaveLength(3); workers[2]!.port.emit({ type: "ready" });
       expect(states.at(-1)).toBe("offline"); expect(errors.at(-1)).toBe("Still offline");
       workers[0]!.port.emit({ type: "accepted" }); workers[1]!.port.emit({ type: "accepted" });

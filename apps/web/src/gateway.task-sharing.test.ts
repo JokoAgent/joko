@@ -185,7 +185,7 @@ describe("guest gateway operation recovery", () => {
     await f.gateway.connect(); await vi.advanceTimersByTimeAsync(0);
     const established = states.filter(state => state === "connected").length;
     expect(states.at(-1)).toBe("offline");
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(500);
     expect(f.api.events).toHaveBeenCalledTimes(2); expect(states.at(-1)).toBe("offline");
     expect(errors.at(-1)).toBe("Guest events offline");
     expect(states.filter(state => state === "connected")).toHaveLength(established);
