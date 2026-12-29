@@ -519,7 +519,7 @@ function computerDangerousCall(tool: McpTool | undefined, input: unknown): boole
 }
 
 function classifyTool(name: string, input: unknown, control: Control): ToolRisk {
-  if (name === "ask_user_question") return "safe_read";
+  if (name === "ask_user_question" || name === "joko_load_tool") return "safe_read";
   const descriptor = managedTool(name);
   if (descriptor || name.startsWith("mcp__")) {
     if (contactsHostApproval(descriptor, input)) return descriptor?.name === "call_sensitive_tool" ? "dangerous" : "ambiguous";
@@ -1149,7 +1149,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
         return;
       }
       if (hostedExecutor.trust === "guest") {
-        const allowed = new Set(["ask_user_question", "subagent", "subagent_status",
+        const allowed = new Set(["ask_user_question", "joko_load_tool", "subagent", "subagent_status",
           ...(mcp?.tools.map(tool => tool.runtimeName ?? "mcp__" + tool.serverId + "__" + tool.name) ?? [])]);
         if (!allowed.has(event.toolName)) return { block: true, reason: "Shared Agent tool is outside the task executor allowlist" };
       }
@@ -1455,8 +1455,19 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
   });
 
   if (mcp) {
+    // Keep the native registry and the original execution/approval handlers.
+    // The full workbench schemas alone can exhaust a small model's window.
+    // Pi projects hidden declarations out of both the prompt and the wire.
+    const catalog = new Set<string>();
+    const grouped = new Set(["joko-scheduler", "joko-document-tools", "joko-remote-host-tools",
+      "joko_plugin_authoring", "joko_plugin_market", "joko_lsp"]);
     for (const descriptor of mcp.tools) {
       const toolName = descriptor.runtimeName ?? "mcp__" + descriptor.serverId + "__" + descriptor.name;
+      if (toolName === "joko_load_tool") throw new Error("Reserved tool name");
+      if (grouped.has(descriptor.serverId) || (descriptor.serverId === "joko_collaboration" &&
+        ["create_worker", "create_workers", "create_paired_worker", "manage_paired_worker", "list_execution_targets"].includes(descriptor.name))) {
+        catalog.add(toolName);
+      }
       pi.registerTool({
         name: toolName,
         label: descriptor.name,
@@ -1516,6 +1527,37 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
         },
       });
     }
+    if (catalog.size) {
+      let selected: string | undefined;
+      const description = "Load one workbench tool's full parameter schema for the next request. Then call it by its exact name. Loading a new tool replaces the previous selection.";
+      pi.registerTool({
+        name: "joko_load_tool",
+        label: "Load workbench tool",
+        description,
+        parameters: Type.Object({ name: Type.String({ description: "Exact name from the available tools." }) }, { additionalProperties: false }),
+        prepareLoadout({ declared }) {
+          const names = declared.map(tool => tool.name).filter(name => catalog.has(name));
+          if (!names.length) return { hiddenDeclarations: ["joko_load_tool"] };
+          return {
+            descriptions: { joko_load_tool: description + " Available tools: " + names.join(", ") },
+            hiddenDeclarations: names.filter(name => name !== selected),
+          };
+        },
+        async execute(_id, { name }, signal) {
+          signal?.throwIfAborted();
+          const active = pi.getActiveTools();
+          if (!catalog.has(name) || !active.includes(name)) throw new Error("That workbench tool is unavailable.");
+          selected = name;
+          pi.setActiveTools(active);
+          return { content: [{ type: "text", text: "Loaded " + name + ". Use its declared parameters." }], details: { name } };
+        },
+      });
+      pi.on("agent_end", event => {
+        if (selected === undefined || event.willRetry) return;
+        selected = undefined;
+        pi.setActiveTools(pi.getActiveTools());
+      });
+    }
   }
 
   let compactionParent: { entryId: string | null; reason: string } | undefined;
@@ -1556,7 +1598,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     if (snapshotNames.size) pi.setActiveTools([...snapshotNames]);
     else restoreCheckoutTools(ctx);
     if (hostedExecutor?.trust === "guest") {
-      const allowed = new Set([...hostedToolNames, "ask_user_question", "subagent", "subagent_status",
+      const allowed = new Set([...hostedToolNames, "ask_user_question", "joko_load_tool", "subagent", "subagent_status",
         ...(mcp?.tools.map(tool => tool.runtimeName ?? "mcp__" + tool.serverId + "__" + tool.name) ?? [])]);
       pi.setActiveTools(pi.getActiveTools().filter(name => allowed.has(name)));
     }

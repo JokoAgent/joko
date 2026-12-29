@@ -18,6 +18,49 @@ import {
 } from "./runtime-tool-catalog.js";
 
 describe("managed Pi bridge boundaries", () => {
+  it("only lets the model load one active workbench schema without calling a tool or adding an inactive name", async () => {
+    const start = MANAGED_BRIDGE_SOURCE.lastIndexOf("if (mcp) {", MANAGED_BRIDGE_SOURCE.indexOf("const catalog = new Set<string>()"));
+    const end = MANAGED_BRIDGE_SOURCE.indexOf("let compactionParent", start);
+    expect(start).toBeGreaterThan(0);
+    const output = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    type Loader = {
+      name: string;
+      execute(id: string, args: { name: string }): Promise<unknown>;
+      prepareLoadout(loadout: { declared: { name: string }[] }): {
+        descriptions: { joko_load_tool: string }; hiddenDeclarations: string[];
+      };
+    };
+    const active = ["joko_load_tool", "schedule_list", "schedule_update", "mcp__mail__read"];
+    let loader!: Loader;
+    let ended!: (event: { willRetry: boolean }) => void;
+    const pi = {
+      registerTool(tool: Loader) { if (tool.name === "joko_load_tool") loader = tool; },
+      getActiveTools: () => [...active],
+      setActiveTools: (names: string[]) => expect(names).toEqual(active),
+      on(_name: string, handler: typeof ended) { ended = handler; }
+    };
+    const tools = ["schedule_list", "schedule_update", "schedule_delete"].map(name => ({
+      serverId: "joko-scheduler", name, runtimeName: name
+    }));
+    new Function("pi", "mcp", "Type", output)(pi, { tools: [...tools, { serverId: "mail", name: "read" }] },
+      { Object, String });
+    const loadout = () => loader.prepareLoadout({ declared: active.map(name => ({ name })) });
+    expect(loadout().descriptions.joko_load_tool).not.toContain("schedule_delete");
+    expect(loadout().hiddenDeclarations).toEqual(["schedule_list", "schedule_update"]);
+    for (const name of ["schedule_delete", "mcp__mail__read", "joko_load_tool"]) {
+      await expect(loader.execute("attempt", { name })).rejects.toThrow("unavailable");
+    }
+    await loader.execute("first", { name: "schedule_list" });
+    expect(loadout().hiddenDeclarations).toEqual(["schedule_update"]);
+    await loader.execute("second", { name: "schedule_update" });
+    ended({ willRetry: true });
+    expect(loadout().hiddenDeclarations).toEqual(["schedule_list"]);
+    ended({ willRetry: false });
+    expect(loadout().hiddenDeclarations).toEqual(["schedule_list", "schedule_update"]);
+  });
+
   it("fits Chat, Responses, Messages and Gemini tool text without changing calls, images or original results", () => {
     const text = "😀中文".repeat(4_000);
     const user = { role: "user", content: "unchanged" };

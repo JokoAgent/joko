@@ -340,6 +340,7 @@ export function createPiAutoReviewer(options: PiAutoReviewerOptions = {}): PiAut
     if (pathHazard(input, cwd)) return { tier: "red", reason: "Protected system paths require explicit user consent", evidence };
 
     if (name === "ask_user_question") return { tier: "green", reason: "The tool itself obtains explicit user input and has no other side effect", evidence };
+    if (request.event.toolName === "joko_load_tool") return { tier: "green", reason: "Only the active tool's parameter declaration is shown", evidence };
 
     if (["read", "grep", "find", "ls"].includes(name)) {
       const target = field(input, ["path", "file", "directory"]) ?? ".";

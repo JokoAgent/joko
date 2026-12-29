@@ -802,8 +802,23 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
 
   it("preserves omitted, explicit and null Schedule patches through the published Pi tool bridge", { timeout: 60_000 }, async () => {
     let reply: RealPiProviderReply = { kind: "text", text: "No pending Schedule tool call." };
+    let inspect = true;
     fixture = await RealPiSystemFixture.start({ enableInternalServer: true, providerResponder: ({ request }) => {
       const messages = request.body["messages"] as readonly { readonly role: string }[];
+      if (inspect) {
+        const tools = (request.body["tools"] as { function: { name: string; description: string; parameters: object } }[]).map(row => row.function);
+        const lookup = tools.find(tool => tool.name === "joko_load_tool");
+        expect(lookup?.description).toContain("schedule_create");
+        expect(tools.some(tool => tool.name === "schedule_update")).toBe(false);
+        const create = tools.find(tool => tool.name === "schedule_create");
+        if (messages.at(-1)?.role !== "tool") {
+          expect(create).toBeUndefined();
+          return { kind: "tool", name: "joko_load_tool", arguments: { name: "schedule_create" } };
+        }
+        expect(JSON.stringify(create?.parameters)).toContain("useWorktree");
+        inspect = false;
+        return reply;
+      }
       return messages.at(-1)?.role === "tool" ? { kind: "text", text: "Schedule tool result received." } : reply;
     } });
     const { store } = fixture.application;
@@ -833,6 +848,8 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
 
     await callTool("schedule_create", { name: "Bound interval", prompt: "Scheduled work", intervalMs: 3_600_000,
       targetSessionId: sessionId, enabled: false });
+    expect(inspect).toBe(false);
+    expect(fixture.providerRequests).toHaveLength(3);
     const { catalog } = await clients.tool.getRuntimeToolCatalog({ sessionId });
     const createScheduleTool = catalog?.tools.find(tool => tool.name === "schedule_create");
     expect(createScheduleTool?.inputSchema?.fields).toEqual(expect.arrayContaining([
