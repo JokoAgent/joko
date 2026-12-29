@@ -10,6 +10,7 @@ export interface ModelWorkingContextRoute {
   readonly model: ProviderModel;
   readonly catalogRevision: bigint;
   readonly instanceGeneration: number;
+  readonly executionCeiling?: number;
   readonly providerRevision?: bigint;
   readonly supported: boolean;
   readonly available: boolean;
@@ -105,8 +106,8 @@ export class ModelWorkingContextCoordinator {
     if (!owner) return undefined;
     const route = this.options.resolveRoute(target);
     if (!route?.supported) return undefined;
-    return this.state(owner.ownerId).entries.find(entry => key(entry.target) === key(target))?.overrideTokens
-      ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model));
+    const configured = this.state(owner.ownerId).entries.find(entry => key(entry.target) === key(target))?.overrideTokens;
+    return executionWindow(route, configured ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model)));
   }
   /** Capture the node's route settings once for the owning model catalog. */
   catalogWindowProjection(): (target: ModelRouteTarget, model: ProviderModel) => number | undefined {
@@ -125,7 +126,7 @@ export class ModelWorkingContextCoordinator {
       if (configured === undefined && model.defaultWorkingContextTokens === undefined) return undefined;
       const route = this.options.resolveRoute(target);
       if (!route?.supported) return undefined;
-      return configured ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model));
+      return executionWindow(route, configured ?? (route.model.contextWindowDisplayOnly ? undefined : defaultWorkingContext(route.model)));
     };
   }
   async read(query: ModelWorkingContextQuery, signal?: AbortSignal): Promise<ModelWorkingContextView> {
@@ -289,6 +290,7 @@ export class ModelWorkingContextCoordinator {
       const route = routes[index]; return [target, route === undefined ? null : [route.catalogRevision.toString(), route.instanceGeneration,
         route.providerRevision?.toString() ?? null, route.supported, route.available, route.model.contextWindow,
         route.defaultAutoCompactionThresholdPercent ?? null, route.model.logicalId ?? null,
+        ...(route.executionCeiling === undefined ? [] : [{ executionCeiling: route.executionCeiling }]),
         ...(route.model.defaultWorkingContextTokens === undefined ? [] : [route.model.defaultWorkingContextTokens])]];
     }))).digest("hex");
     return { routes, revision };
@@ -302,10 +304,11 @@ export class ModelWorkingContextCoordinator {
     const autoCompactionThresholdPercent = defaultAutoCompactionThresholdPercent === undefined || !primary ? undefined
       : this.compactionThreshold(state, targets[0]!, primary.model);
     const defaultContextWindowTokens = primary === undefined ? undefined : defaultWorkingContext(primary.model);
+    const effectiveContextWindowTokens = executionWindow(primary, values[0] ?? defaultContextWindowTokens);
     const canConfigure = source.routes.every(route => route !== undefined && route.supported && route.available);
     return { target: targets[0]!, ...(limitTokens === undefined ? {} : { limitTokens }),
       ...(defaultContextWindowTokens === undefined ? {} : { defaultContextWindowTokens }),
-      ...((values[0] ?? defaultContextWindowTokens) === undefined ? {} : { effectiveContextWindowTokens: values[0] ?? defaultContextWindowTokens }),
+      ...(effectiveContextWindowTokens === undefined ? {} : { effectiveContextWindowTokens }),
       ...(defaultAutoCompactionThresholdPercent === undefined ? {} : { defaultAutoCompactionThresholdPercent }),
       ...(autoCompactionThresholdPercent === undefined ? {} : { autoCompactionThresholdPercent }),
       customized: values.some(value => value !== undefined), mixed: values.some(value => value !== values[0]),
@@ -352,6 +355,9 @@ function text(value: unknown): value is string { return typeof value === "string
 function validLimit(value: number): boolean { return Number.isSafeInteger(value) && value >= 1000 && value <= 100_000_000; }
 function validThreshold(value: number): boolean {
   return Number.isSafeInteger(value) && value >= PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MINIMUM && value <= PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MAXIMUM;
+}
+function executionWindow(route: ModelWorkingContextRoute | undefined, requested: number | undefined): number | undefined {
+  return requested === undefined || !route?.executionCeiling ? requested : Math.min(route.executionCeiling, requested);
 }
 function defaultWorkingContext(model: ProviderModel): number | undefined {
   const value = model.defaultWorkingContextTokens ?? model.contextWindow;

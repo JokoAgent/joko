@@ -6,6 +6,26 @@ import { expect, it, vi } from "vitest";
 import { HostedAgentSourceAdapter, HostedNativeCapacityError, type HostedAgentSourceConnection, type HostedAgentSourceController, type HostedAgentSourceAdapterOptions } from "./adapter.js";
 import { HostedAgentConnectionPool } from "./connection-pool.js";
 
+it("binds the shared task window to its original selection on open, change, refresh and dispatch", async () => {
+  const f = await fixture();
+  try {
+    const resolveModelWorkingContext: NonNullable<AdapterContext["resolveModelWorkingContext"]> =
+      selection => selection.modelId === "model" ? 64_000 : 32_000;
+    const context = { ...f.context, resolveModelWorkingContext };
+    const binding = await f.adapter.createSession({ target: context.target, providerId: "provider", modelId: "model",
+      fastMode: false, permissionMode: "ask" }, context);
+    expect(f.open.mock.calls[0]?.[0]).toMatchObject({ providerId: "provider", modelId: "model", workingContextTokens: 64_000 });
+    await f.adapter.setModel("provider", "small", { ...context, binding, operationId: "change" });
+    expect(f.call.mock.calls.at(-1)?.[2]).toMatchObject({ kind: "set_model", modelId: "small", workingContextTokens: 32_000 });
+    const selection = { providerId: "provider", modelId: "small" };
+    const next = { ...context, binding, modelSelection: selection, resolveModelWorkingContext: () => 16_000 };
+    await f.adapter.refreshModelWorkingContext({ ...next, operationId: "budget" });
+    expect(f.call.mock.calls.at(-1)?.[2]).toEqual({ kind: "refresh_working_context", ...selection, workingContextTokens: 16_000 });
+    await f.adapter.send({ text: "One", images: [], files: [], mentions: [], disposition: "prompt" }, { ...next, operationId: "send" });
+    expect(f.call.mock.calls.at(-1)?.[2]).toMatchObject({ kind: "send", workingContext: { ...selection, workingContextTokens: 16_000 } });
+  } finally { await f.cleanup(); }
+});
+
 it("reads an adopted workflow after Source close without reopening or resuming the native runtime", async () => {
   const result = { status: "available" as const, text: "", totalBytes: 100, truncated: false, capturedAtMs: Date.now(),
     workflow: { runId: "workflow", status: "done", phases: [], agents: [], logs: ["Durable log"] } };

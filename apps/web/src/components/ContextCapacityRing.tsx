@@ -16,6 +16,7 @@ export function ContextCapacityRing({
   session,
   context,
   modelContextWindow,
+  sharedContextWindow,
   onCompact,
   onJumpToMessage,
   t
@@ -24,6 +25,7 @@ export function ContextCapacityRing({
   readonly session?: SessionView;
   readonly context?: ContextView;
   readonly modelContextWindow?: number;
+  readonly sharedContextWindow?: number;
   readonly onCompact?: () => void;
   readonly onJumpToMessage?: (eventId: string) => void;
   readonly t: Translator;
@@ -31,8 +33,9 @@ export function ContextCapacityRing({
   const guest = controller?.state.sessionAccess?.role === "guest";
   const model = session?.model, source = model?.source;
   // A grouped or borrowed route may run elsewhere. Never borrow the viewer's catalog or a Codex estimate.
-  const executionWindow = !guest && model && model.backendId === session?.backendId && model.available
-    && source?.kind === "device" && source.nodeId && !source.grouped && source.nativeAdapterKind
+  const executionModel = !guest && model && model.backendId === session?.backendId && model.available;
+  const executionWindow = executionModel && source?.kind === "share" ? sharedContextWindow
+    : executionModel && source?.kind === "device" && source.nodeId && !source.grouped && source.nativeAdapterKind
     && source.nativeAdapterKind !== "codex" && model.metadata?.contextWindowSource !== "estimated"
     && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : undefined;
   const contextKnown = context !== undefined

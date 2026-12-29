@@ -947,6 +947,11 @@ export class HostedAgentSources {
     }
     const authorized = this.#peerRelationAllowed(entry);
     const providers = authorized ? entry.catalog.providers : [];
+    if (entry.record.received && authorized && entry.available && entry.record.remoteControlEnabled
+      && native.get("model.working_context")?.supported && providers.some(provider =>
+        provider.connected && provider.remoteInvocationEnabled && provider.models.some(model => model.available))) {
+      capabilities.set("model.working_context", { key: "model.working_context", supported: true });
+    }
     const hasModels = authorized && providers.some(provider => provider.connected && provider.remoteInvocationEnabled && provider.models.length > 0);
     if (this.#options.mcpRouter && native.get("tool.mcp")?.supported) {
       capabilities.set("tool.mcp", { key: "tool.mcp", supported: true });
@@ -1060,6 +1065,7 @@ function fromModel(model: contract.ModelDescriptor): ProviderModel {
     ...(model.referenceApi === undefined ? {} : { referenceApi: model.referenceApi }),
     ...(["matching", "compatibility", "unknown"].includes(model.protocolMode ?? "") ? { protocolMode: model.protocolMode as ProviderModel["protocolMode"] } : {}),
     ...(["declared", "estimated"].includes(model.contextWindowSource ?? "") ? { contextWindowSource: model.contextWindowSource as "declared" | "estimated" } : {}),
+    ...(model.contextWindowSource === "estimated" ? { contextWindowDisplayOnly: true as const } : {}),
     ...(model.contextWindowMaxTokens === undefined ? {} : { contextWindowMax: number(model.contextWindowMaxTokens) }),
     ...(["declared", "estimated"].includes(model.maxOutputTokensSource ?? "") ? { maxOutputTokensSource: model.maxOutputTokensSource as "declared" | "estimated" } : {}),
     ...(model.priceSource === contract.ModelPriceSource.UNSPECIFIED ? {} : { pricing: {

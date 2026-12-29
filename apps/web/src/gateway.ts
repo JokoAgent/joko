@@ -11003,6 +11003,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     generation: bigint,
     signal?: AbortSignal,
     options?: {
+      readonly limitsOnly?: boolean;
       readonly reportedContextTokens?: number;
       readonly reportedContextWindow?: number;
       readonly expectedAccountFingerprint?: string;
@@ -11028,10 +11029,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const request: {
       sessionId: string;
       generation: bigint;
+      limitsOnly?: boolean;
       reportedContextTokens?: bigint;
       reportedContextWindow?: bigint;
       expectedAccountFingerprint?: string;
-    } = { sessionId, generation };
+    } = { sessionId, generation, limitsOnly: options?.limitsOnly };
     if (typeof options?.reportedContextTokens === "number" && Number.isFinite(options.reportedContextTokens) && options.reportedContextTokens > 0) {
       request.reportedContextTokens = BigInt(Math.floor(options.reportedContextTokens));
     }

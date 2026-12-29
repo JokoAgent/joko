@@ -40,6 +40,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
   readonly resolveSharedProvider?: HostedAgentRuntimeOptions["resolveSharedProvider"];
   readonly pluginEngine?: boolean;
+  readonly observeWindow?: (tokens: number | undefined) => void;
   readonly endpointPublicKey?: string;
   readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
@@ -58,12 +59,17 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     ...(options.resolveSharedProvider && { resolveSharedProvider: options.resolveSharedProvider }),
     authenticateGuest: context => sharing.authenticateNative(context),
     factories: [{ backendId, providerIds: () => ["provider", "foreign-provider"], isolatedGuests: () => true,
+      ...(options.observeWindow || backendId === "pi" ? { capabilities: () => new Map([["model.working_context", { key: "model.working_context", supported: true }]]) } : {}),
       ...(options.pluginEngine && { ordinaryTasksOnly: true as const }),
       models: () => models,
       describe: () => ({ adapterKind: options.pluginEngine ? "plugin-acp" : "native-test", providers: [] }), create: async creation => {
         await beforeCreate?.(); if (options.createNative) return options.createNative(creation);
         return { id: backendId, hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
-          createSession: async (_input: CreateNativeSessionInput, context: AdapterContext) => { captured = context; return { opaqueRef: `private-native-${++created}`, nativeSessionId: `sdk-${created}`, generation: 1 }; },
+          createSession: async (_input: CreateNativeSessionInput, context: AdapterContext) => {
+            captured = context; options.observeWindow?.(context.resolveModelWorkingContext?.(model));
+            return { opaqueRef: `private-native-${++created}`, nativeSessionId: `sdk-${created}`, generation: 1 };
+          },
+          refreshModelWorkingContext: async (context: AdapterContext) => { options.observeWindow?.(context.resolveModelWorkingContext?.(model)); },
           send: async (_input: PromptInput, context: AdapterContext) => { captured = context; await context.emit({ type: "run_state", state: "running" }); },
           setModel: async (providerId: string, modelId: string) => ({ providerId, modelId }),
           inspectSession: async (binding: NativeSessionBinding) => ({ binding, streaming: false, compacting: false, pendingMessages: 0, permissionMode: "ask", fastMode: false }),
@@ -233,6 +239,25 @@ it("retains separate working and maximum capacities through the original shared 
     expect(f.home().received()[0]!.models[0]).toMatchObject({ key: { modelId: "model" }, contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n });
     await f.home().refresh(f.authority);
     expect(f.home().received()[0]!.models[0]).toMatchObject({ key: { modelId: "model" }, contextWindowTokens: 32768n, contextWindowMaxTokens: 262144n });
+  } finally { await f.close(); }
+});
+
+it("caps the recipient working window on the granted model and refuses edits after revocation", async () => {
+  const windows: Array<number | undefined> = [];
+  const f = await fixture({ observeWindow: tokens => windows.push(tokens) });
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const { client } = f.home().captureNative(received, "source");
+    const route = f.open("shared-window");
+    await client.open({ ...route, workingContextTokens: 500_000 }, signal());
+    const refresh = { kind: "refresh_working_context" as const, providerId: "provider", modelId: "model", workingContextTokens: 8_000 };
+    await client.call(route.runId, "budget", refresh, signal());
+    await expect(client.call(route.runId, "foreign", { ...refresh, providerId: "foreign-provider" }, signal())).rejects.toBeDefined();
+    const share = f.sharing.list()[0]!, member = share.members[0]!;
+    f.sharing.setModelAccess(create(contract.SetProviderShareModelAccessRequestSchema, { operationId: "withdraw", shareId: share.shareId,
+      memberId: member.memberId, expectedRevision: share.revision, memberGeneration: member.generation, access: contract.toRemoteModelAccess([]) }));
+    await expect(client.call(route.runId, "after-revocation", refresh, signal())).rejects.toBeDefined();
+    expect(windows).toEqual([262_144, 8_000]);
   } finally { await f.close(); }
 });
 
@@ -915,9 +940,12 @@ it("runs the published native SDK through an approved received Provider and read
         close: () => capture.close(runId, signal()), createController: input => createHostedAgentSourceController({ ...input, poller: activePoller, temporaryRoot: join(f.root, "incoming"), assertContext,
           assertCurrent: capture.assertCurrent, readPolicy: () => ({ revision: "source-policy", permissionMode: "bypassPermissions", planMode: false, approvedRoots: [], confirmCredentials: true }) }) }) });
     const context: AdapterContext = { sessionId: "source-task", target, generation: 1, backendInstanceGeneration: 1, operationId: "create-source", signal: signal(),
+      modelSelection: { providerId: "provider", modelId: "model" },
+      resolveModelWorkingContext: ({ providerId, modelId }) => providerId === "provider" && modelId === "model" ? 49_152 : undefined,
       emit: async event => { events.push(event); }, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024 * 1024,
       storeArtifact: async () => { throw new Error("This check reads Source bytes only."); } };
     const binding = await adapter.createSession({ target, providerId: "provider", modelId: "model", permissionMode: "bypassPermissions", fastMode: false }, context);
+    expect((await adapter.inspectSession(binding, { ...context, binding })).usage?.contextWindow).toBe(49_152);
     const persist = vi.fn(async preparation => { expect(preparation.inputFingerprint).toMatch(/^[a-f0-9]{64}$/u); expect(requests).toBe(0); });
     await adapter.sendWithDurableNativeDispatchFence!({ text: "Read proof.txt", images: [], files: [], mentions: [], disposition: "prompt" }, { ...context, binding, operationId: "source-send" }, persist);
     await vi.waitFor(() => expect(events.some(event => event.type === "done" && event.outcome === "completed")).toBe(true), { timeout: 30_000 });

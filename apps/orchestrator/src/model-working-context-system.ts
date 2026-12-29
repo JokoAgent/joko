@@ -24,10 +24,11 @@ export function composeModelWorkingContext(options: ModelWorkingContextSystemOpt
         ? [{ backendId: descriptor.id, providerId: model.providerId, modelId: model.modelId }] : []);
     }),
     resolveRoute: target => {
-      const configuration = options.providers.listConfigurations().find(item => item.providerId === target.providerId);
-      if (configuration?.runtimes.some(runtime => isOwnedGgufProvider(runtime))) return undefined;
       const backend = options.store.listBackends().find(item => item.descriptor.id === target.backendId);
       if (!backend) return undefined;
+      const hosted = backend.descriptor.adapterKind === "hosted";
+      const configuration = hosted ? undefined : options.providers.listConfigurations().find(item => item.providerId === target.providerId);
+      if (configuration?.runtimes.some(runtime => isOwnedGgufProvider(runtime))) return undefined;
       const model = backend.descriptor.models.find(item => item.providerId === target.providerId && item.modelId === target.modelId);
       if (!model) return undefined;
       const supported = backend.descriptor.capabilities.get("model.working_context")?.supported === true;
@@ -35,6 +36,7 @@ export function composeModelWorkingContext(options: ModelWorkingContextSystemOpt
       const defaultAutoCompactionThresholdPercent = supported && textModel ? options.defaultAutoCompactionThreshold?.(target.backendId) : undefined;
       const route: ModelWorkingContextRoute = {
         model,
+        ...(hosted && { executionCeiling: model.contextWindowMax ?? (model.contextWindowSource !== "estimated" && model.contextWindow > 0 ? model.contextWindow : undefined) }),
         catalogRevision: backend.revision,
         instanceGeneration: backend.descriptor.instanceGeneration,
         ...(configuration === undefined ? {} : { providerRevision: configuration.version }),

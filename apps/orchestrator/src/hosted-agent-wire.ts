@@ -32,17 +32,20 @@ const prompt = z.strictObject({ text, images: z.array(z.strictObject({ blob, alt
   objectiveContinuation: z.strictObject({ ownerGeneration: unsigned, turn: unsigned }).optional()
 });
 const noArgs = ["state", "turn_activity", "abort", "delete", "abort_retry", "commands", "resources", "tools", "tree", "history", "abort_shell"] as const;
+const workingContextTokens = z.number().int().min(1_000).max(100_000_000).optional();
+const workingContext = z.strictObject({ providerId: id, modelId: id, workingContextTokens });
 const callSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("derive"), derivationKind: z.enum(["fork", "clone"]), sessionId: id, targetId: id, nativeSessionId: id, entryId: id.optional(),
     completedSnapshot: z.strictObject({ kind: z.literal("completed_assistant"), nativeBoundaryId: id }).optional() }),
   z.strictObject({ kind: z.literal("derivation_lifecycle"), action: z.enum(["adopt", "cleanup"]), derivationKind: z.enum(["fork", "clone"]), operationId: id,
     backendId: id, providerId: id, sourceSessionId: id, sourceTargetId: id, sourceNativeSessionId: id, sessionId: id, targetId: id, nativeSessionId: id }),
-  z.strictObject({ kind: z.literal("send"), input: prompt, durableFence: z.boolean(), newGroupRound: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("send"), input: prompt, durableFence: z.boolean(), newGroupRound: z.boolean().optional(), workingContext: workingContext.required().optional() }),
   ...noArgs.map(kind => z.strictObject({ kind: z.literal(kind) })),
   z.strictObject({ kind: z.literal("idle_release"), idleMinutes: z.number().int().min(1).max(120) }),
   z.strictObject({ kind: z.literal("idle_release_status"), releaseCallId: id }),
   z.strictObject({ kind: z.literal("close_status") }),
-  z.strictObject({ kind: z.literal("set_model"), providerId: id, modelId: id }),
+  z.strictObject({ kind: z.literal("set_model"), ...workingContext.shape }),
+  z.strictObject({ kind: z.literal("refresh_working_context"), ...workingContext.shape }),
   z.strictObject({ kind: z.literal("set_effort"), effort: id }),
   z.strictObject({ kind: z.literal("application_instructions"),
     instructions: z.string().max(1024 * 1024).refine(value => !value.includes("\0")).optional() }),
@@ -67,6 +70,7 @@ const callSchema = z.discriminatedUnion("kind", [
     action: z.enum(["stop", "steer", "follow_up", "resume"]), message: text.optional() }) })
 ]);
 const openSchema = z.strictObject({ runId: id, nativeSessionId: id, start: z.enum(["create", "resume"]), sessionId: id, targetId: id, generation: unsigned, backendId: id, providerId: id, modelId: id,
+  workingContextTokens,
   name: z.string().max(16_384).refine(value => !value.includes("\0")).optional(), groupSwitch: z.string().regex(/^[a-f0-9]{64}$/u).optional(), groupMember: z.boolean().optional(),
   permissionMode: permission, fastMode: z.union([z.boolean(), z.literal("ultrafast")]), effort: id.optional(), workspace: z.strictObject({ platform: z.enum(["win32", "darwin", "linux"]),
     shell: z.string().max(16_384), isGitRepository: z.boolean(), personalInstructions: z.string().max(1024 * 1024).optional(),

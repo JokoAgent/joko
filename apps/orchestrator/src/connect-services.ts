@@ -2760,6 +2760,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       authenticate(context);
       if (!dependencies.sessionContextBudget) throw new ConnectError("Task context budgets are unavailable.", Code.Unimplemented);
       const readOptions = {
+        ...(request.limitsOnly ? { includeBreakdown: false } : {}),
         ...(request.reportedContextTokens === undefined ? {} : { reportedContextTokens: Number(request.reportedContextTokens) }),
         ...(request.reportedContextWindow === undefined ? {} : { reportedContextWindow: Number(request.reportedContextWindow) }),
         ...(request.expectedAccountFingerprint === undefined ? {} : { expectedAccountFingerprint: request.expectedAccountFingerprint })

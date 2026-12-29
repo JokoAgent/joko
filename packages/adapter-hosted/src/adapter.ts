@@ -206,7 +206,16 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
   async send(input: PromptInput, context: AdapterContext): Promise<void> { await this.#send(input, context); }
   async abort(context: AdapterContext): Promise<void> { const active = this.#active(context); active.controller.abortPending(); await this.#call(active, { kind: "abort" }, context); }
   async setModel(providerId: string, modelId: string, context: AdapterContext): Promise<ProviderModel> {
-    return await this.#call(this.#active(context), { kind: "set_model", providerId, modelId }, context) as ProviderModel;
+    return await this.#call(this.#active(context), { kind: "set_model", providerId, modelId,
+      workingContextTokens: context.resolveModelWorkingContext?.({ providerId, modelId }) }, context) as ProviderModel;
+  }
+  async refreshModelWorkingContext(context: AdapterContext): Promise<void> {
+    const active = this.#active(context);
+    if (active.idleClosed || active.idleRelease) return;
+    const selection = context.modelSelection;
+    if (!selection) throw new Error("The shared task no longer has a selected model.");
+    await this.#call(active, { kind: "refresh_working_context", ...selection,
+      workingContextTokens: context.resolveModelWorkingContext?.(selection) }, context);
   }
   async setEffort(effort: string, context: AdapterContext): Promise<void> { await this.#call(this.#active(context), { kind: "set_effort", effort }, context); }
   async setFastMode(enabled: boolean | "ultrafast", context: AdapterContext): Promise<void> { await this.#call(this.#active(context), { kind: "set_fast", enabled }, context); }
@@ -357,7 +366,10 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       prepared.assertCurrent(); await fence(value); prepared.assertCurrent(); await prepared.commit?.(value); prepared.assertCurrent();
     } : fence;
     const { backgroundCommandContinuation: _hostOnly, ...nativeInput } = prepared?.input ?? input;
+    const selection = context.modelSelection;
+    const workingContextTokens = selection && context.resolveModelWorkingContext?.(selection);
     await this.#call(active, { kind: "send", input: nativeInput, durableFence: fence !== undefined,
+      ...(selection && workingContextTokens !== undefined ? { workingContext: { ...selection, workingContextTokens } } : {}),
       ...(newGroupRound ? { newGroupRound: true } : {}) }, context, preparedFence);
   }
   #binding(context: AdapterContext, nativeSessionId: string): NativeSessionBinding {
@@ -418,6 +430,7 @@ export class HostedAgentSourceAdapter implements BackendAdapter {
       creation?.assertNativeCreationCurrent?.();
       const opened = await connection.client.open({ runId, nativeSessionId: saved.nativeSessionId, start, sessionId: context.sessionId, targetId: context.target.id,
         generation: context.generation, backendId: this.#options.source.backendId, providerId: selection.providerId, modelId: selection.modelId,
+        workingContextTokens: context.resolveModelWorkingContext?.(selection),
         ...(creation?.name === undefined ? {} : { name: creation.name }), ...(groupSwitch === undefined ? {} : { groupSwitch }), ...(groupMember ? { groupMember: true } : {}),
         permissionMode: creation?.permissionMode ?? policy.permissionMode, fastMode: creation?.fastMode ?? policy.fastMode,
         ...((creation?.effort ?? policy.effort) === undefined ? {} : { effort: creation?.effort ?? policy.effort }), workspace }, context.signal);

@@ -7162,6 +7162,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     generation: bigint,
     signal?: AbortSignal,
     options?: {
+      readonly limitsOnly?: boolean;
       readonly reportedContextTokens?: number;
       readonly reportedContextWindow?: number;
       readonly expectedAccountFingerprint?: string;

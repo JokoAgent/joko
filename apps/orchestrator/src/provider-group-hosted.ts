@@ -199,7 +199,11 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     if (entry.calls.size >= 65_536) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
     const value = Promise.resolve().then(async () => {
       await entry.opening; this.#assertEntry(entry, principal); entry.touched = this.#now();
-      if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
+      if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "refresh_working_context" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
+      const requestedWindow = command.kind === "send" ? command.workingContext
+        : command.kind === "refresh_working_context" ? command : undefined;
+      if (requestedWindow && (requestedWindow.providerId !== entry.input.providerId
+        || requestedWindow.modelId !== entry.binding!.outerModelId)) throw new HostedAgentHostError("CONFLICT");
       let dispatchedTurn: string | undefined;
       if (usesHostedModel(command)) this.#assertBudget(entry.principal, entry.input, command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
       if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
@@ -228,6 +232,12 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
       }
       let forwarded = this.#down(entry, command) as HostedAgentCall;
+      if (requestedWindow) {
+        const member = this.#liveMember(entry);
+        const selection = { providerId: member.providerId, modelId: entry.binding!.modelId };
+        if (forwarded.kind === "send" && forwarded.workingContext) forwarded = { ...forwarded, workingContext: { ...forwarded.workingContext, ...selection } };
+        else if (forwarded.kind === "refresh_working_context") forwarded = { ...forwarded, ...selection };
+      }
       let childScope: string | undefined;
       let modelChange: { readonly binding: ProviderGroupHostedBinding; readonly modelId: string; readonly outerModelId: string } | undefined;
       if (command.kind === "derive") {
@@ -247,7 +257,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           || !directory.modelEnabled(source, model.modelId)) throw new HostedAgentHostError("UNAVAILABLE");
         source.assertCurrent();
         entry.capture!.assertCurrent();
-        forwarded = { kind: "set_model", providerId: member.providerId, modelId: model.modelId };
+        forwarded = { ...command, providerId: member.providerId, modelId: model.modelId };
         modelChange = { binding: entry.binding!, modelId: model.modelId, outerModelId: command.modelId };
         entry.modelChanging = true;
       }

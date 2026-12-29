@@ -1388,7 +1388,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-codex-mcp-bridge.test.ts -t 'serves a standard private route'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope|rechecks the shared member limit'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/hosted-execution.test.ts
-          pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'
+          pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen|shared task window'
       - name: Verify Pi child retirement and observed thinking
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |

@@ -45,6 +45,11 @@ export interface HostedEngineAccountState {
   readonly blocked: boolean;
   readonly available: boolean;
 }
+export interface HostedWorkingContext {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly workingContextTokens?: number;
+}
 export type HostedNativeCommand =
   | HostedNativeDerivationLifecycle
   | HostedEngineAccountCommand
@@ -57,10 +62,11 @@ export type HostedNativeCommand =
   | { readonly kind: "idle_release"; readonly idleMinutes: number }
   | { readonly kind: "idle_release_status"; readonly releaseCallId: string }
   | { readonly kind: "close_status" }
-  | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean }
+  | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean; readonly workingContext?: Required<HostedWorkingContext> }
   | { readonly kind: "abort" }
   | { readonly kind: "delete" }
-  | { readonly kind: "set_model"; readonly providerId: string; readonly modelId: string }
+  | ({ readonly kind: "set_model" } & HostedWorkingContext)
+  | ({ readonly kind: "refresh_working_context" } & HostedWorkingContext)
   | { readonly kind: "set_effort"; readonly effort: string }
   | { readonly kind: "set_fast"; readonly enabled: boolean | "ultrafast" }
   | { readonly kind: "set_permission"; readonly mode: PermissionMode }
@@ -83,6 +89,7 @@ export type HostedNativeCommand =
   | { readonly kind: "background_output"; readonly taskId: string; readonly maximumBytes: number }
   | { readonly kind: "control_subagent"; readonly input: SubagentControlInput };
 export interface HostedNativeOpen {
+  readonly workingContextTokens?: number;
   readonly runId: string;
   readonly nativeSessionId: string;
   readonly start: "create" | "resume";

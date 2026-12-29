@@ -484,6 +484,20 @@ export class HostedAgentRuntime {
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),
       modelIds, applicationEfforts, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
+      // The recipient owns this preference. Never read or edit the granting
+      // account's personal working window, including on a shared group member.
+      ...(principal.trust === "guest" && principal.providerGrant && !input.localApplicationTools ? {
+        settleWorkingContext: ({ providerId, modelId, workingContextTokens }) => {
+          principal.assertCurrent(); assertModelAllowed(providerId, modelId);
+          const model = factory.models().find(item => item.providerId === providerId && item.modelId === modelId);
+          if (!model || !factory.capabilities?.().get("model.working_context")?.supported
+            || model.declaredOutputModalities && !model.declaredOutputModalities.includes("text")
+            || workingContextTokens === undefined || !Number.isSafeInteger(workingContextTokens)
+            || workingContextTokens < 1_000 || workingContextTokens > 100_000_000) throw new HostedAgentHostError("ACCESS_DENIED");
+          const ceiling = model.contextWindowMax ?? (model.contextWindowSource !== "estimated" ? model.contextWindow : undefined);
+          return ceiling && ceiling > 0 ? Math.min(ceiling, workingContextTokens) : workingContextTokens;
+        }
+      } : {}),
       ...(assertBudget ? { assertBudget } : {}),
       createAdapter: creation => { principal.assertCurrent(); assertModelAllowed(creation.providerId, input.modelId);
         assertBudget?.(input.modelId);

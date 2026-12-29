@@ -8,6 +8,7 @@ import type { AppController } from "../controller.js";
 import { emptySnapshot, type SessionView } from "../model.js";
 import { translate } from "../i18n.js";
 import { SessionContextBudget } from "./SessionContextBudget.js";
+import { ContextCapacityRing } from "./ContextCapacityRing.js";
 const roots: Root[] = [];
 const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
@@ -28,6 +29,31 @@ function fixture() {
   const open = async () => { await act(async () => host.querySelector("button")!.click()); };
   return { controller, read, save, host, root, render, open, session, view: () => view };
 }
+it("reads only the shared task window for the ring, refreshes after saving and prefers the SDK observation", async () => {
+  const f = fixture();
+  const session = { ...f.session, context: { ...f.session.context!, usedTokens: 250_000, contextWindow: 0 },
+    model: { ...f.session.model!, backendId: "pi", available: true, contextWindow: 2_000_000,
+      source: { kind: "share", nodeId: "member", nodeName: "Shared", nativeAdapterKind: "pi", displayName: "Name", grouped: false, groupMemberCount: 0 } } } as SessionView;
+  const render = async (target: SessionView, controller = f.controller) => {
+    await act(async () => f.root.render(<SessionContextBudget controller={controller} session={target} supported t={t}>
+      {window => <ContextCapacityRing controller={controller} session={target} context={target.context} sharedContextWindow={window}
+        modelContextWindow={2_000_000} t={t} />}
+    </SessionContextBudget>));
+    return f.host.querySelector(".context-capacity-ring")?.textContent;
+  };
+  expect(await render(session)).toContain("25%");
+  expect(f.read).toHaveBeenCalledWith("one", 1n, expect.any(AbortSignal), { limitsOnly: true });
+  await act(async () => [...f.host.querySelectorAll("button")].find(button => button.textContent === t("contextBudget.title"))!.click());
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Task context budget"]')!;
+  await act(async () => { select.value = "500000"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(f.host.querySelector(".context-capacity-ring")?.textContent).toContain("50%");
+  f.read.mockClear();
+  expect(await render({ ...session, context: { ...session.context!, contextWindow: 250_000 } })).toContain("100%");
+  expect(await render(session, { ...f.controller, state: { ...f.controller.state, sessionAccess: { role: "guest" } } } as AppController)).toContain("—");
+  expect(f.read).not.toHaveBeenCalled();
+  expect(await render({ ...session, generation: 2n })).toContain("—");
+  expect(f.read).toHaveBeenCalledOnce();
+});
 it("saves an exact percentage for this task and clears the override when choosing model default", async () => {
   const f = fixture(); await f.render(); expect(f.read).not.toHaveBeenCalled(); await f.open();
   const select = document.querySelector<HTMLSelectElement>('select[aria-label="Task context budget"]')!;

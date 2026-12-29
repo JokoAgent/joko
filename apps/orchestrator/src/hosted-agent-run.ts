@@ -13,7 +13,7 @@ import { HostedAgentSessionSlots, type HostedAgentSlot } from "./hosted-agent-li
 import { createHostedAgentToolChannel, type HostedAgentToolChannel } from "./hosted-agent-tool-channel.js";
 import { HostedAgentNativeMcp } from "./hosted-agent-native-mcp.js";
 import { localAgentToolExecutor, type LocalAgentTools } from "./local-agent-tools.js";
-import type { HostedNativeCommand } from "@joko/adapter-hosted";
+import type { HostedNativeCommand, HostedWorkingContext } from "@joko/adapter-hosted";
 import { materializeHostedProjectFiles } from "./hosted-agent-project-files.js";
 import { hostedDirectoryPath } from "./hosted-agent-directories.js";
 import { HostedAgentNavigation } from "./hosted-agent-navigation.js";
@@ -58,6 +58,8 @@ export interface HostedAgentRunOptions {
   readonly slots: HostedAgentSessionSlots;
   readonly assertCurrent: () => void;
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
+  readonly workingContextTokens?: number;
+  readonly settleWorkingContext?: (selection: HostedWorkingContext) => number;
   readonly assertBudget?: (modelId: string, providerId?: string) => void;
   readonly usage?: {
     begin(callId: string, modelId: string, baseline: UsageSnapshot | undefined, providerId: string): void;
@@ -296,6 +298,7 @@ export class HostedAgentRun {
         || this.#options.trust === "guest" && this.#adapter.hostedExecutionCapabilities.isolatedGuests !== true) throw new Error("This native Adapter does not support isolated hosted execution.");
       const target = { id: `hosted-target:${this.#storageKey}`, backendId: this.#adapter.id, displayName: "Hosted Agent", workspaceRoot: workspace, trusted: false, managed: true };
       this.#context = { sessionId: `hosted-session:${this.id}`, generation: retainedBinding?.generation ?? 1, backendInstanceGeneration: 1, target, hostedExecution: hosted,
+        resolveModelWorkingContext: this.#windowResolver(this.#options),
         ...(this.#persistentReadOnly ? { runtimePolicy: "review_read_only" as const, persistentReadOnly: "side_chat" as const } : {}),
         signal: this.#lifetime.signal, operationId: this.#options.runId, modelSelection: { providerId: this.#options.providerId, modelId: this.#options.modelId },
         emit: (event, metadata) => this.#emit(event, metadata, this.#options.runId),
@@ -551,6 +554,15 @@ export class HostedAgentRun {
     if (received !== blob.byteLength || createHash("sha256").update(bytes).digest("hex") !== blob.sha256) throw new Error("The Source input image failed integrity validation.");
     return bytes;
   }
+  #windowResolver(route: HostedWorkingContext): AdapterContext["resolveModelWorkingContext"] {
+    const { providerId, modelId, workingContextTokens } = route;
+    if (workingContextTokens === undefined) return undefined;
+    const settle = this.#options.settleWorkingContext;
+    if (!settle || this.#options.localApplication || this.#options.localApplicationTools) throw new Error("The shared context window is unavailable.");
+    this.#options.assertModelAllowed(providerId, modelId);
+    const tokens = settle({ providerId, modelId, workingContextTokens });
+    return selected => selected.providerId === providerId && selected.modelId === modelId ? tokens : undefined;
+  }
   #operationContext(id: string): AdapterContext {
     return { ...this.#context!, operationId: id,
       emit: (event, metadata) => this.#emit(event, metadata, id),
@@ -599,7 +611,7 @@ export class HostedAgentRun {
     this.#assertCurrent();
     if (this.#navigating) throw new Error("Native history navigation is in progress.");
     const adapter = this.#adapter!, observation = READ_ONLY_HOSTED_CALLS.has(command.kind) || command.kind === "dispatch_during_compaction";
-    const context = this.#operationContext(observation ? this.#options.runId : id);
+    let context = this.#operationContext(observation ? this.#options.runId : id);
     if (usesHostedModel(command)) {
       const selected = command.kind === "set_model" ? command : context.modelSelection!;
       if (command.kind === "set_model") this.#options.assertModelAllowed(selected.providerId, selected.modelId);
@@ -620,21 +632,45 @@ export class HostedAgentRun {
         return null;
       }
       case "send": {
+        if (command.workingContext) {
+          const route = command.workingContext;
+          if (route.providerId !== context.modelSelection?.providerId || route.modelId !== context.modelSelection.modelId) {
+            throw new Error("The shared model changed before dispatch.");
+          }
+          context = { ...context, resolveModelWorkingContext: this.#windowResolver(route) };
+        }
         const application = this.#options.localApplication || this.#options.localApplicationTools;
         if (application && command.input.disposition === "steer" && (!this.#inputOperationId || !this.#activeProvider)) {
           throw new Error("There is no active application turn to steer.");
         }
         if (this.#pendingInstructions && command.input.disposition === "prompt") {
           await this.#applyInstructions(this.#pendingInstructions);
-          return this.#send(id, command, this.#operationContext(id));
+          return this.#send(id, command, { ...this.#operationContext(id), resolveModelWorkingContext: context.resolveModelWorkingContext });
         }
         return this.#send(id, command, context);
       }
       case "abort": await adapter.abort(context); return null;
       case "delete": await adapter.deleteSession(this.#binding!, context); return null;
       case "set_model": {
-        const model = await adapter.setModel(command.providerId, command.modelId, context); this.#assertCurrent();
-        this.#context = { ...this.#context!, modelSelection: { providerId: command.providerId, modelId: command.modelId } }; return model;
+        const resolveModelWorkingContext = this.#windowResolver(command);
+        const model = await adapter.setModel(command.providerId, command.modelId, { ...context, resolveModelWorkingContext }); this.#assertCurrent();
+        this.#context = { ...this.#context!, resolveModelWorkingContext, modelSelection: { providerId: command.providerId, modelId: command.modelId } }; return model;
+      }
+      case "refresh_working_context": {
+        if (this.#persistentReadOnly || this.#activeProvider || this.#inputOperationId || !adapter.refreshModelWorkingContext
+          || !this.#options.settleWorkingContext || this.#options.localApplicationTools || this.#options.localApplication
+          || command.providerId !== context.modelSelection?.providerId || command.modelId !== context.modelSelection.modelId) {
+          throw new Error("The original shared model is unavailable for a context window change.");
+        }
+        const original = this.#context;
+        const resolveModelWorkingContext = this.#windowResolver(command);
+        this.#options.assertModelAllowed(command.providerId, command.modelId);
+        await adapter.refreshModelWorkingContext({ ...context, resolveModelWorkingContext });
+        this.#assertCurrent();
+        this.#options.assertModelAllowed(command.providerId, command.modelId);
+        if (this.#context !== original) throw new Error("The active shared task changed.");
+        this.#context = { ...this.#context!, resolveModelWorkingContext };
+        return null;
       }
       case "set_effort": {
         if ((this.#options.localApplication || this.#options.localApplicationTools)

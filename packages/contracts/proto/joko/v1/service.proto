@@ -1480,6 +1480,8 @@ message GetSessionContextBudgetRequest {
   optional uint64 reported_context_tokens = 3;
   optional uint64 reported_context_window = 4;
   optional string expected_account_fingerprint = 5;
+  // Read configuration for the capacity indicator without scanning active history.
+  bool limits_only = 6;
 }
 message GetSessionContextBudgetResponse { SessionContextBudgetView budget = 1; }
 

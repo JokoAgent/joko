@@ -3541,8 +3541,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         {!guest && !readOnly && !session.remoteWorkspace && controller.state.snapshot?.providers
           .filter(runtime => runtime.backendId === session.backendId && runtime.id === session.backendId && runtime.capabilities.has("provider.engine_accounts"))
           .map(runtime => <PluginEngineAccounts key={runtime.backendId} controller={controller} runtime={runtime} taskProvider={session.model?.providerId} sessionId={session.id} t={t} />)}
-        <ContextCapacityRing controller={controller} session={session} context={session.context} modelContextWindow={session.model?.contextWindow} onCompact={onCompact} onJumpToMessage={onJumpToMessage} t={t} />
-        <SessionContextBudget controller={controller} session={session} supported={!guest && !readOnly && backend?.capabilities.get("model.working_context")?.supported === true} t={t} />
+        <SessionContextBudget controller={controller} session={session} supported={!guest && !readOnly && backend?.capabilities.get("model.working_context")?.supported === true} t={t}>
+          {sharedContextWindow => <ContextCapacityRing controller={controller} session={session} context={session.context}
+            sharedContextWindow={sharedContextWindow} modelContextWindow={session.model?.contextWindow} onCompact={onCompact} onJumpToMessage={onJumpToMessage} t={t} />}
+        </SessionContextBudget>
       </div>}
     </div>
     <ComposerPastedTextDialog

@@ -68,6 +68,47 @@ it.each(["same", "opaqueRef", "nativeSessionId", "generation"] as const)("confir
   }
 });
 
+it("keeps the recipient's shared context bound to the granted route through refresh and withdrawal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-hosted-window-")), database = new OperationalStore(":memory:");
+  const route = { providerId: "provider", modelId: "model" };
+  const observed: Array<number | undefined> = [];
+  let allowed = true;
+  const read = (context: AdapterContext) => {
+    observed.push(context.resolveModelWorkingContext?.(route));
+    expect(context.resolveModelWorkingContext?.({ ...route, providerId: "other" })).toBeUndefined();
+  };
+  const adapter = { id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
+    createSession: async (_input, context) => { read(context); return { opaqueRef: "window", nativeSessionId: "window", generation: 1 }; },
+    refreshModelWorkingContext: async context => { read(context); },
+    send: async (_input, context) => { read(context); },
+    dispose: async () => {} } satisfies Partial<BackendAdapter>;
+  let run: NativeRun | undefined;
+  try {
+    run = await NativeRun.create({ root, runId: "shared-window", nativeSessionId: "window", start: "create",
+      store: new HostedAgentStore(database), slots: new HostedAgentSessionSlots(),
+      source: { authorityId: "approved-share", deviceId: "source", sessionId: "task", targetId: "workspace", generation: 1 },
+      trust: "guest", backendId: "native", ...route, workingContextTokens: 200_000, modelIds: ["model"], permissionMode: "ask", fastMode: false,
+      workspace: { platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false }, artifactCapacityBytes: 1024,
+      assertCurrent: () => {}, assertModelAllowed: () => { if (!allowed) throw new Error("withdrawn"); },
+      settleWorkingContext: selection => Math.min(selection.workingContextTokens!, 80_000),
+      createAdapter: () => adapter as unknown as BackendAdapter });
+    const update = { kind: "refresh_working_context" as const, ...route, workingContextTokens: 32_000 };
+    await expect(run.call("stale", { ...update, modelId: "other" })).rejects.toThrow();
+    await run.call("selected", decodeHostedAgentCall(encodeHostedAgentValue(update)));
+    await run.call("selected", update);
+    const send = { kind: "send" as const, durableFence: false, input: { text: "prompt", images: [], files: [], mentions: [], disposition: "prompt" as const } };
+    await expect(run.call("wrong", { ...send, workingContext: { ...route, modelId: "wrong", workingContextTokens: 8_000 } })).rejects.toThrow();
+    await run.call("next", { ...send, workingContext: { ...route, workingContextTokens: 16_000 } });
+    allowed = false;
+    expect(() => run!.call("revoked", update)).toThrow("withdrawn");
+    expect(observed).toEqual([80_000, 32_000, 16_000]);
+  } finally {
+    allowed = true;
+    await run?.close(); run?.disposeExchange(); database.close();
+    if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("preserves the original sharing usage turn through steer and queued follow-up without inventing missing usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-hosted-usage-turn-")), database = new OperationalStore(":memory:");
   const store = new HostedAgentStore(database), contexts = new Map<string, AdapterContext>();
@@ -501,6 +542,11 @@ it.each(["sweep", "concurrent close"] as const)("keeps an uncertain startup's na
 it("accepts only current native commands and source data without inbound trust, callbacks, private grants or unsupported child controls", () => {
   const f = fixture(); void f.host.dispose();
   expect(decodeHostedAgentOpen(encodeHostedAgentValue(f.input))).toEqual(f.input);
+  for (const workingContextTokens of [0, 999, 1_000.1, 100_000_001, "1000"]) {
+    expect(() => decodeHostedAgentOpen(encodeHostedAgentValue({ ...f.input, workingContextTokens }))).toThrow("invalid");
+    expect(() => decodeHostedAgentCall(encodeHostedAgentValue({ kind: "refresh_working_context",
+      providerId: "provider", modelId: "model", workingContextTokens }))).toThrow("invalid");
+  }
   for (const field of ["trust", "deviceId", "assertCurrent", "createAdapter", "modelIds"]) {
     expect(() => decodeHostedAgentOpen(encodeHostedAgentValue({ ...f.input, [field]: "inbound-authority" }))).toThrow("invalid");
   }

@@ -71,6 +71,22 @@ async function openNode(root: string, generation: number, sharedCompaction = fal
 }
 
 describe("node model working-context composition", () => {
+  it("keeps a received model's effective window inside its grant without changing the same local Provider", async () => {
+    const node = await openNode(await mkdtemp(join(tmpdir(), "joko-received-window-")), 1);
+    try {
+      const local = targets[0]!, target = { ...local, backendId: "received-provider" };
+      const backend = node.store.getBackend(local.backendId).descriptor;
+      node.store.upsertBackend({ ...backend, id: target.backendId, adapterKind: "hosted",
+        models: [{ ...backend.models[0]!, contextWindow: 32_000, contextWindowMax: 64_000 }] });
+      const current = (await node.client.getModelWorkingContext({ target })).context!;
+      const saved = await node.client.setModelWorkingContext({ operationId: "received-budget", target, contextWindowTokens: 256_000n,
+        expectedRevision: current.revision, expectedSourceRevision: current.sourceRevision });
+      expect(saved.context).toMatchObject({ limitTokens: 256_000n, effectiveContextWindowTokens: 64_000n });
+      expect(node.contexts.resolve(target)).toBe(64_000);
+      expect(node.contexts.resolve(local)).toBe(32_000);
+      expect(node.contexts.configuredLimit(local)).toBeUndefined();
+    } finally { await node.close(); }
+  });
   it("deletes the supplier compaction policy with the Provider operation and rolls both back on a failed commit", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-compaction-delete-"));
     let node = await openNode(root, 1, true);
@@ -218,6 +234,12 @@ describe("node model working-context composition", () => {
         targetId: "task-budget-target", title: "Budget task", providerId: targets[0]!.providerId, modelId: targets[0]!.modelId, permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
       generation = node.store.getSession(sessionId).descriptor.binding.generation;
       const view = (await node.client.getSessionContextBudget({ sessionId, generation: BigInt(generation) })).budget!;
+      const limits = (await node.client.getSessionContextBudget({ sessionId, generation: BigInt(generation), limitsOnly: true })).budget!;
+      expect(limits.breakdown).toBeUndefined();
+      expect(limits.codexContext).toBeUndefined();
+      expect(limits.target).toEqual(view.target);
+      expect(limits.effectiveWindowTokens).toBe(view.effectiveWindowTokens);
+      expect(limits.sourceRevision).toBe(view.sourceRevision);
       const request = { operationId: "save-task-budget", connectionId: node.paired.connection.id, mutation: { payload: { case: "setSessionContextBudget" as const, value: {
         sessionId, generation: BigInt(generation), budgetTokens: 16_000n, expectedRevision: view.revision, expectedSourceRevision: view.sourceRevision } } } };
       expect((await node.operations.submitOperation(request)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
