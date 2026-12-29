@@ -10,13 +10,13 @@ import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
-import java.util.ArrayDeque;
 
 /** One two-finger gesture in the owned AVD's workspace diagram. This class
  * runs in the test APK, outside both the mobile app and its WebView. */
 public final class DiagramPinch extends Instrumentation {
     private Rect painted;
     private String phase = "window";
+    private int matchingSurfaces;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -28,44 +28,65 @@ public final class DiagramPinch extends Instrumentation {
         start();
     }
 
+    private static boolean action(AccessibilityNodeInfo node, String label) {
+        return node.isEnabled() && node.isClickable()
+                && (label.equals(String.valueOf(node.getContentDescription())) || label.equals(String.valueOf(node.getText())));
+    }
+
     private Rect diagramBounds(UiAutomation automation) {
         automation.clearCache();
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         phase = "window";
         if (root == null || !"app.joko.mobile".equals(String.valueOf(root.getPackageName())) || painted.isEmpty()) return null;
-        ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
-        pending.add(root);
-        Rect bounds = null;
+        AccessibilityNodeInfo[] nodes = new AccessibilityNodeInfo[4096];
+        int[] parent = new int[nodes.length];
+        Rect[] surfaces = new Rect[nodes.length];
+        nodes[0] = root;
+        parent[0] = -1;
+        int count = 1, source = -1, rendered = -1, toolbarBottom = 0;
+        matchingSurfaces = 0;
         boolean original = false;
-        int visited = 0;
-        while (!pending.isEmpty() && ++visited <= 4096) {
-            AccessibilityNodeInfo node = pending.remove();
+        for (int index = 0; index < count; ++index) {
+            AccessibilityNodeInfo node = nodes[index];
             if (node.isVisibleToUser() && "app.joko.mobile".equals(String.valueOf(node.getPackageName()))) {
                 if (node.isPassword()) { phase = "protected"; return null; }
-                original |= node.isEnabled() && node.isClickable()
-                        && ("Share zoom.mmd".equals(String.valueOf(node.getContentDescription()))
-                            || "Share zoom.mmd".equals(String.valueOf(node.getText())));
+                original |= action(node, "Share zoom.mmd");
+                boolean sourceButton = action(node, "Source");
+                boolean renderedButton = action(node, "Rendered");
+                if (sourceButton || renderedButton) {
+                    if ((sourceButton && source >= 0) || (renderedButton && rendered >= 0)) { phase = "multiple-toolbars"; return null; }
+                    if (sourceButton) source = index;
+                    if (renderedButton) rendered = index;
+                    Rect button = new Rect();
+                    node.getBoundsInScreen(button);
+                    toolbarBottom = Math.max(toolbarBottom, button.bottom);
+                }
                 if ("android.webkit.WebView".equals(String.valueOf(node.getClassName()))) {
                     Rect rect = new Rect();
                     node.getBoundsInScreen(rect);
-                    // The task composer may remain mounted behind the file.
-                    // Only the web surface containing the entire painted node
-                    // can own this gesture. Never choose between two matches.
-                    if (rect.contains(painted)) {
-                        if (bounds != null && !bounds.equals(rect)) { phase = "ambiguous"; return null; }
-                        bounds = rect;
-                    }
+                    if (rect.contains(painted)) surfaces[index] = rect;
                 }
             }
-            for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
+            for (int i = 0; i < node.getChildCount(); ++i) {
+                if (count == nodes.length) { phase = "incomplete"; return null; }
                 AccessibilityNodeInfo child = node.getChild(i);
-                if (child != null) pending.add(child);
+                if (child != null) { parent[count] = index; nodes[count++] = child; }
             }
         }
-        if (!pending.isEmpty()) { phase = "incomplete"; return null; }
         if (!original) { phase = "file"; return null; }
+        if (source < 0 || rendered < 0 || toolbarBottom <= 0) { phase = "toolbar"; return null; }
+        for (int i = 0; i < count; ++i) {
+            if (surfaces[i] == null) continue;
+            // The test document's blue center node straddles the middle of
+            // the fitted diagram, directly below these native file controls.
+            if (surfaces[i].top < toolbarBottom || !painted.contains(surfaces[i].centerX(), surfaces[i].centerY())) surfaces[i] = null;
+            else matchingSurfaces++;
+        }
+        int selected = DiagramSurface.select(parent, count, source, rendered, surfaces);
+        if (selected < 0) { phase = selected == -2 ? "ambiguous" : "surface"; return null; }
+        Rect bounds = surfaces[selected];
         phase = "viewport";
-        if (bounds == null || bounds.width() <= 200 || bounds.height() <= 200) return null;
+        if (bounds.width() <= 200 || bounds.height() <= 200) return null;
         int reach = (int) Math.ceil(0.24 * bounds.width());
         return bounds.contains(painted.centerX() - reach, painted.centerY())
                 && bounds.contains(painted.centerX() + reach, painted.centerY()) ? bounds : null;
@@ -130,11 +151,14 @@ public final class DiagramPinch extends Instrumentation {
             }
             phase = "injection";
             if (!pinch(automation, bounds)) break;
+            result.putString("diagramViewport", bounds.toShortString());
+            result.putInt("diagramSurfaces", matchingSurfaces);
             result.putBoolean("diagramPinch", true);
             finish(Activity.RESULT_OK, result);
             return;
         }
         result.putString("diagramPhase", phase);
+        result.putInt("diagramSurfaces", matchingSurfaces);
         finish(Activity.RESULT_CANCELED, result);
     }
 }
