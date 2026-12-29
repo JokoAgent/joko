@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
@@ -80,6 +80,37 @@ it("resolves only the committed original Main peer and rejects stale task and ow
     await expect(f.client.openInputHandoffLiveView(request, { headers: f.headers })).rejects.toBeDefined();
     f.invalidate(); await expect(f.client.beginInputHandoffSubmission(request, { headers: f.headers })).rejects.toBeDefined();
     f.connections.revoke(f.owner.connection.id); await expect(f.client.listInputHandoffs({ sessionId: "task" }, { headers: f.headers })).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
+it("limits original and current private input revisions to the phone that claimed the step", async () => {
+  const f = await fixture();
+  try {
+    const original = f.step();
+    const pending = (await f.client.beginInputHandoffSubmission({ requestId: original.requestId, expectedRevision: BigInt(original.revision),
+      presentationSha256: presentationDigest(original) }, { headers: f.otherHeaders })).ticket!;
+    const claim = await f.client.decideInputHandoff({ requestId: original.requestId, expectedRevision: BigInt(original.revision),
+      decision: contract.InputHandoffDecisionKind.CLAIM }, { headers: f.headers });
+    expect(claim.accepted).toBe(true);
+    const held = f.step();
+    expect(held.revision).toBe(original.revision + 1);
+    const ask = (step: typeof original) => ({ requestId: step.requestId, expectedRevision: BigInt(step.revision),
+      presentationSha256: presentationDigest(step) });
+    for (const step of [original, held]) {
+      await expect(f.client.beginInputHandoffSubmission(ask(step), { headers: f.otherHeaders })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    }
+    const revoked = await f.client.submitInputHandoff({ requestId: original.requestId, expectedRevision: BigInt(original.revision),
+      credentialUploadTicketId: pending.ticketId }, { headers: f.otherHeaders });
+    expect(revoked.accepted).toBe(false);
+    expect(f.desktop.acts).toEqual([]);
+    const fast = (await f.client.beginInputHandoffSubmission(ask(original), { headers: f.headers })).ticket!;
+    const field = original.controls.find(value => value.kind === "text")!;
+    f.credentials.upload(fast.ticketId, JSON.stringify({ expectedRevision: original.revision,
+      values: { [field.id]: "private-autofill" }, action: { kind: "submit" } }), f.owner.connection.id);
+    expect((await f.client.submitInputHandoff({ requestId: original.requestId, expectedRevision: BigInt(original.revision),
+      credentialUploadTicketId: fast.ticketId }, { headers: f.headers })).accepted).toBe(true);
+    expect(f.desktop.acts.filter(value => value.kind === "text" && value.value === "private-autofill")).toHaveLength(1);
+    expect(JSON.stringify(f.coordinator.list("task"))).not.toContain("private-autofill");
   } finally { await f.close(); }
 });
 

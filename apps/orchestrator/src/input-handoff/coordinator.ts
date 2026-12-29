@@ -155,6 +155,7 @@ export class InputHandoffCoordinator {
   }
   beginSubmission(requestId: string, revision: number, digest: string, owner: InputHandoffOwner) {
     owner.assertCurrent(); this.#purge(); const entry = this.#request(requestId), step = this.#step(requestId, revision, digest);
+    if (inputHandoffHeldElsewhere(step, this.#actor(owner))) throw new Error("Another device holds this input step.");
     if (step.accountVerification) throw new Error("Account verification does not accept typed input.");
     this.#retireRequestTickets(requestId, owner.connectionId);
     const purpose = `input-handoff:${requestId}:${revision}`;
@@ -172,8 +173,9 @@ export class InputHandoffCoordinator {
     let submission: InputHandoffSubmission | undefined, entry: RequestScope | undefined;
     const current = () => owner.assertCurrent();
     try {
-      entry = this.#request(requestId); this.#assert(ticket.scope); this.#step(requestId, revision, ticket.digest);
-      if (entry.operationOwner) return false;
+      entry = this.#request(requestId); this.#assert(ticket.scope);
+      const step = this.#step(requestId, revision, ticket.digest);
+      if (entry.operationOwner || inputHandoffHeldElsewhere(step, this.#actor(owner))) return false;
       entry.operationOwner = current;
       const raw = this.options.credentials.consumeServiceInput({ credentialUploadTicketId: ticketId, connectionId: owner.connectionId, kind: "header_secret", servicePurpose: ticket.purpose });
       submission = parseInputHandoffSubmission(JSON.parse(raw));
@@ -189,7 +191,7 @@ export class InputHandoffCoordinator {
   picture(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): InputHandoffPrivatePicture | null {
     owner.assertCurrent(); this.#request(requestId);
     const step = this.#step(requestId, revision, digest);
-    if (step.accountVerification && step.holder && (step.holder.local ? !owner.local : step.holder.deviceId !== owner.deviceId)) return null;
+    if (inputHandoffHeldElsewhere(step, this.#actor(owner))) return null;
     return this.#service.picture(requestId, revision);
   }
   async authorizeLiveView(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): Promise<boolean> {
@@ -266,7 +268,7 @@ export class InputHandoffCoordinator {
   }
   #request(id: string): RequestScope { const entry = this.#requests.get(id); if (!entry) throw new Error("Input handoff is unavailable."); this.#assert(entry.scope); return entry; }
   #assert(scope: InputHandoffTaskScope): void { if (this.#closed) throw new Error("Input handoff has closed."); scope.assertCurrent(); }
-  #actor(owner: InputHandoffOwner): InputHandoffHolder { return owner.local ? { local: true } : { deviceId: owner.deviceId }; }
+  #actor(owner: InputHandoffOwner): { local: true } | { deviceId: string } { return owner.local ? { local: true } : { deviceId: owner.deviceId }; }
   #releaseLiveOwner(requestId: string, entry: RequestScope, deviceId: string): void {
     const live = entry.liveOwners?.get(deviceId);
     if (!live) return;
