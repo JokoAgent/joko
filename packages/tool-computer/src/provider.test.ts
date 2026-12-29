@@ -2414,13 +2414,18 @@ describe("public computer automation surface", () => {
       callTool: async (name) => name === "list_windows"
         ? { structuredContent: { ok: true, windows: [
           { pid: 7, window_id: 2, process_name: "Simulator", title: "Demo" },
-          { pid: 8, window_id: 3, process_name: "Safari", title: "Simulator" }
+          { pid: 8, window_id: 3, process_name: "Safari", title: "Simulator" },
+          { pid: 9, window_id: 4, process_name: "Simulator", title: "Stale window" }
         ] } }
         : name === "verify_state"
           ? { structuredContent: { status: "satisfied", stable: true } }
           : { structuredContent: { ok: true, effect: "confirmed" } }
     });
-    const runtime = new ComputerRuntime();
+    // The driver's sample PIDs belong to this process table, not the machine running the suite.
+    const runtime = new ComputerRuntime({ platform: "win32", runner: { run: async () => ({
+      stdout: JSON.stringify([{ ProcessId: 7, Name: "Simulator.exe" }, { ProcessId: 8, Name: "Safari.exe" }]),
+      stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 0, signal: null
+    }) } });
     vi.spyOn(runtime, "windowsFocus").mockResolvedValue("ordinary");
     const provider = new PublicComputerToolProvider({
       runtime, connectionFactory: connectionHarness([connection]).factory,
@@ -2456,7 +2461,9 @@ describe("public computer automation surface", () => {
       }
       expect(connection.callRequests).toHaveLength(calls);
       const filtered = await provider.callTool(fence, "list_windows", { process_name: "Simulator", session: "caller-session" });
-      expect(filtered.structuredContent?.["windows"]).toEqual([expect.objectContaining({ pid: 7, window_id: 2 })]);
+      expect(filtered.structuredContent?.["windows"]).toEqual([expect.objectContaining({
+        pid: 7, window_id: 2, process: expect.objectContaining({ name: "Simulator.exe" })
+      })]);
       expect(connection.callRequests.at(-1)?.arguments).toEqual({ session: "schema-validation-computer-fence-1-1" });
       for (const extra of [{ include_screenshot: false }, { capture_mode: "ax" }]) {
         await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, ...extra });

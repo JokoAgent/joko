@@ -77,8 +77,10 @@ export class ComputerProcessSnapshotReader {
             ...(processInfo.cwd === undefined ? {} : { cwd: processInfo.cwd }),
             ...(processInfo.executable === undefined ? {} : { executable: processInfo.executable })
           };
+      // Only a process table entry for this PID can supply host enrichment.
+      const { process: _process, identity: _identity, ...details } = window;
       return {
-        ...window,
+        ...details,
         ...(processPayload === undefined ? {} : { process: processPayload }),
         ...(processInfo === undefined ? {} : { identity: this.#identity(window, processInfo, workspaceCache) })
       };
@@ -244,8 +246,8 @@ export function matchesWindowDetails(
 ): boolean {
   const proc = isRecord(window["process"]) ? window["process"] : undefined;
   const identity = isRecord(window["identity"]) ? window["identity"] : undefined;
-  const name = proc?.["name"] ?? window["process_name"];
-  const executable = proc?.["executable"] ?? window["executable_path"];
+  const name = proc?.["name"];
+  const executable = proc?.["executable"];
   const command = typeof proc?.["command"] === "string" ? proc["command"] : undefined;
   const query = normalizedFilter(args["query"]);
   if (query !== undefined) {

@@ -131,11 +131,27 @@ describe("ComputerProcessSnapshotReader", () => {
     });
 
     await expect(reader.enrichAndFilter({
-      data: { windows: [{ id: 1, pid: 99, title: "Editor" }] }
+      data: { windows: [{ id: 1, pid: 99, title: "Editor", process_name: "node", executable_path: "/usr/bin/node" }] }
     }, { process_name: "node" })).resolves.toEqual({
       enrichment: "unavailable",
       data: { windows: [] }
     });
+  });
+
+  it("never matches a missing process by the window's reported name or executable", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "darwin", runner: runnerReturning(result("7 1 /Applications/Simulator"))
+    });
+    const data = { windows: [
+      { pid: 7, window_id: 1, title: "Demo" },
+      { pid: 8, window_id: 2, process_name: "Simulator" },
+      { pid: 9, window_id: 3, executable_path: "/Applications/Simulator" },
+      { window_id: 4, process: { name: "Simulator" }, identity: { workspace_root: "/Applications" } }
+    ] };
+    for (const filters of [{ process_name: "Simulator" }, { workspace_root: "/Applications" }, { query: "Simulator" }]) {
+      const result = await reader.enrichAndFilter(data, filters);
+      expect(result["windows"]).toEqual([expect.objectContaining({ pid: 7, window_id: 1 })]);
+    }
   });
 
   it("marks a safely truncated public process command instead of hiding the projection boundary", async () => {
