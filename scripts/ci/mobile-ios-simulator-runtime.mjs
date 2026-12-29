@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   computerPhases, computerScreenshots, computerVerified,
+  partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
@@ -565,7 +566,8 @@ function startWorkspacePdfFixture() {
         metrics: message.metrics, preview: message.preview };
     } else if (message.kind === "group-photo-receipt" && groupPhotoRequests.has(message.phase)) {
       groupPhotoReceipts.set(message.phase, { verified: String(message.verified === true),
-        ...(message.phase === "prepare" ? { local: message.local, network: message.network, localId: message.localId, networkId: message.networkId }
+        ...(message.phase === "prepare" ? { local: message.local, network: message.network, localId: message.localId, networkId: message.networkId,
+          asterId: message.asterId, berylId: message.berylId }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
       const needsDigest = message.phase === "revise" || message.phase === "diagram";
@@ -764,7 +766,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...diagramScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
-    ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes", ...groupPhotoScreenshots] : []),
+    ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes",
+      ...partnerWallpaperScreenshots, ...groupPhotoScreenshots] : []),
     ...(verifyWorkspacePdf ? computerScreenshots : [])];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
@@ -1065,6 +1068,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, sampleVerified: workspacePdf?.wallpaperSampleVerified === true,
+      partnerVerified: partnerWallpaperVerified(groupPhotoObservations?.prepare, steps),
       observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
@@ -1075,7 +1079,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         ? JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 })).words : [];
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
-    if (wallpaper) wallpaper.passed = wallpaper.sampleVerified && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
+    if (wallpaper) wallpaper.passed = wallpaper.sampleVerified && wallpaper.partnerVerified
+      && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
     const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
     const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
     const handoffClosedFrame = steps.find(step => step.name === runtimeHandoffClosedScreenshot && step.screenshotExported);

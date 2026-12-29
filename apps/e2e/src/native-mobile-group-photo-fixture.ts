@@ -14,7 +14,8 @@ interface PhotoGroup {
   photo(sha256: string): Promise<Uint8Array>;
 }
 
-export async function provisionNativeGroupPhotos(manager: PairedClient, backendId: string): Promise<Record<"local" | "network", PhotoGroup>> {
+export async function provisionNativeGroupPhotos(manager: PairedClient, backendId: string):
+  Promise<Record<"local" | "network", PhotoGroup> & { readonly memberIds: readonly string[] }> {
   const { partner, partnerGroup, partnerNetwork } = manager.clients;
   const memberIds: string[] = [];
   // Distinct, reproducible member portraits make a crossed group fallback visible.
@@ -37,6 +38,7 @@ export async function provisionNativeGroupPhotos(manager: PairedClient, backendI
     displayName: "Photo owner", partnerIds: memberIds });
   if (!group || !room) throw new Error("The original photo groups could not be created.");
   return {
+    memberIds,
     local: {
       id: group.id, name: nativeLocalGroupName,
       summary: async () => (await partnerGroup.getPartnerGroup({ groupId: group.id })).detail?.group,

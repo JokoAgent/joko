@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   computerPhases, computerScreenshots, computerVerified,
+  partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
@@ -27,6 +28,20 @@ test("requires every paired iOS observation, plugin screen frame, shortcut trans
   }
   for (const missing of steps) {
     assert.equal(computerVerified(receipts, widget, steps.map(step => ({ ...step, screenshotExported: step !== missing }))), false);
+  }
+});
+
+test("requires two verified iOS Partners and every wallpaper state on the original device", () => {
+  const owners = { verified: "true", asterId: "a", berylId: "b" };
+  const steps = ["partner-wallpaper-dynamic", "partner-wallpaper-independent", "partner-wallpaper-reopened",
+    "partner-wallpaper-follow"].map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(partnerWallpaperScreenshots, steps.map(step => step.name));
+  assert.equal(partnerWallpaperVerified(owners, steps), true);
+  for (const invalid of [undefined, { verified: "false" }, { asterId: "" }, { berylId: " " }, { berylId: "a" }]) {
+    assert.equal(partnerWallpaperVerified(invalid && { ...owners, ...invalid }, steps), false);
+  }
+  for (const missing of steps) {
+    assert.equal(partnerWallpaperVerified(owners, steps.map(step => ({ ...step, screenshotExported: step !== missing }))), false);
   }
 });
 

@@ -22,6 +22,15 @@ export function computerVerified(observations, widgetUsage, steps) {
 export const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"];
 
+export const partnerWallpaperScreenshots = ["partner-wallpaper-dynamic", "partner-wallpaper-independent",
+  "partner-wallpaper-reopened", "partner-wallpaper-follow"];
+
+export function partnerWallpaperVerified(owners, steps) {
+  return owners?.verified === "true" && typeof owners.asterId === "string" && !!owners.asterId.trim()
+    && typeof owners.berylId === "string" && !!owners.berylId.trim() && owners.asterId !== owners.berylId
+    && partnerWallpaperScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export function groupPhotoVerified(observations, steps) {
   return groupPhotoPhases.every(phase => observations[phase]?.verified === "true")
     && ["local", "network"].every(kind => {

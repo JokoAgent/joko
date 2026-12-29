@@ -2031,6 +2031,75 @@ final class JokoConnectionUITests: XCTestCase {
         return header
     }
 
+    private func checkPartnerWallpapers(_ owners: [String: String]) throws {
+        let aster = try XCTUnwrap(owners["asterId"])
+        let beryl = try XCTUnwrap(owners["berylId"])
+        XCTAssertFalse(aster.isEmpty || beryl.isEmpty)
+        XCTAssertNotEqual(aster, beryl)
+        func control(_ key: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "settings.wallpaper.\(key)").firstMatch
+        }
+        func open(_ id: String) {
+            tapModelControl(app.buttons["Open menu"].firstMatch, "the current Home menu")
+            tapModelControl(app.buttons["Partners"].firstMatch, "the current Partner directory")
+            let settings = app.buttons.matching(identifier: "partnerDirectory.settings." + id)
+            let row = settings.firstMatch
+            wait(row, "exists == true AND enabled == true", timeout: 30)
+            XCTAssertEqual(settings.count, 1)
+            tapModelControl(row, "the original Partner's settings")
+            wait(control("follow"), "exists == true", timeout: 30)
+            XCTAssertFalse(control("visibility").exists)
+            XCTAssertFalse(control("blur").exists)
+        }
+        func committed(_ selected: String, _ other: String) {
+            // A pending write disables all controls, including the selected mode.
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let active = control(selected), alternate = control(other)
+                return active.exists && !active.isEnabled && alternate.exists && alternate.isEnabled && !control("saving").exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed,
+                           "The Partner must commit \(selected) and keep \(other) available.")
+        }
+        func close(_ name: String) {
+            tapModelControl(app.buttons["Close"].firstMatch, "Close Partner settings")
+            wait(control("follow"), "exists == false")
+            let identity = app.buttons.matching(identifier: "partner.header.identity").firstMatch
+            wait(identity, "exists == true AND hittable == true")
+            XCTAssertEqual(identity.label, name)
+            let back = app.buttons.matching(identifier: "task.header.back").firstMatch
+            wait(back, "exists == true AND hittable == true")
+            XCTAssertEqual(back.label, "Back to Tasks")
+            tapModelControl(back, "the original Partner task's Back action")
+            wait(identity, "exists == false")
+            wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
+        }
+        open(aster)
+        committed("follow", "mode.off")
+        tapModelControl(control("aurora"), "Aster's Aurora wallpaper")
+        committed("mode.static", "mode.dynamic")
+        tapModelControl(control("mode.dynamic"), "Aster's moving wallpaper")
+        committed("mode.dynamic", "mode.static")
+        screenshot("partner-wallpaper-dynamic")
+        close("Aster")
+
+        open(beryl)
+        committed("follow", "mode.off")
+        XCTAssertFalse(control("mode.dynamic").exists)
+        screenshot("partner-wallpaper-independent")
+        close("Beryl")
+
+        open(aster)
+        committed("mode.dynamic", "mode.static")
+        screenshot("partner-wallpaper-reopened")
+        tapModelControl(control("mode.off"), "turning off only Aster's wallpaper")
+        committed("mode.off", "follow")
+        tapModelControl(control("follow"), "Aster following the application wallpaper again")
+        committed("follow", "mode.off")
+        XCTAssertFalse(control("mode.dynamic").exists)
+        screenshot("partner-wallpaper-follow")
+        close("Aster")
+    }
+
     private func checkOriginalGroupPhotos() throws {
         // Creating the two groups publishes a new Partner directory. Finish the
         // original task's single Back gesture before changing that directory.
@@ -2042,6 +2111,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch.exists)
         XCTAssertEqual(app.buttons.matching(identifier: "task.header.back").count, 0)
         reportCheckpoint("group-photo-directory-ready")
+        try checkPartnerWallpapers(groups)
         for kind in ["local", "network"] {
             if kind == "network" {
                 tapModelControl(app.buttons["Back"].firstMatch, "the ordinary group from Settings")

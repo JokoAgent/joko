@@ -146,9 +146,11 @@ async function observePdfTask(): Promise<void> {
       const verify = async () => {
         if (phase === "prepare") {
           photoGroups ??= provisionNativeGroupPhotos(manager, profile.id);
-          const { local, network } = await photoGroups;
+          const { local, network, memberIds } = await photoGroups;
+          const [asterId, berylId] = memberIds;
+          if (!asterId || !berylId || asterId === berylId) throw new Error("Expected two distinct wallpaper owners.");
           runsBeforePhotos ??= runIds();
-          return { local: nativeLocalGroupName, network: nativeNetworkGroupName, localId: local.id, networkId: network.id };
+          return { local: nativeLocalGroupName, network: nativeNetworkGroupName, localId: local.id, networkId: network.id, asterId, berylId };
         }
         const [kind, action] = phase.split("-");
         if (!photoGroups || (kind !== "local" && kind !== "network") || (action !== "set" && action !== "reset")) throw new Error("Unexpected group photo phase.");
