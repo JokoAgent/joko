@@ -31,8 +31,7 @@ export interface TeamMember {
   readonly role: string;
   readonly assignment: string;
   readonly targetId: string;
-  /** Old local drafts stored a concrete project without a mode. */
-  readonly projectMode?: "lead" | "project" | "dialogue";
+  readonly projectMode: "lead" | "project" | "dialogue" | "paired";
   readonly dialogueBackendId?: string;
   readonly providerId: string;
   readonly modelId: string;
@@ -115,10 +114,11 @@ function validMember(item: unknown): item is TeamMember {
   if (!record(item)) return false;
   const review = item["review"];
   const mode = item["projectMode"];
+  if ((mode === "paired") !== (item["computer"] !== undefined)) return false;
   if (mode === "dialogue") {
-    if (item["computer"] || !id(item["dialogueBackendId"]) || item["directory"] || item["createWorktree"] || item["sourceRef"]) return false;
-  } else if (item["dialogueBackendId"] !== undefined || mode !== undefined
-    && (item["computer"] || mode !== "project" && (mode !== "lead" || item["directory"]))) return false;
+    if (!id(item["dialogueBackendId"]) || item["directory"] || item["createWorktree"] || item["sourceRef"]) return false;
+  } else if (item["dialogueBackendId"] !== undefined
+    || mode !== "paired" && mode !== "project" && (mode !== "lead" || item["directory"])) return false;
   return id(item["id"]) && text(item["label"], 64) && text(item["role"], 128) && text(item["assignment"], 32_768)
     && text(item["targetId"], 512) && text(item["providerId"], 512) && text(item["modelId"], 512)
     && optional(item["taskModelGroupId"], id) && text(item["effort"], 128)
@@ -187,7 +187,7 @@ export function teamModels(snapshot: AppSnapshot, targetId: string) {
 export function newTeamMember(snapshot: AppSnapshot, targetId: string, providerId: string, modelId: string): TeamMember {
   const modes: readonly PermissionMode[] = teamPermissionModes(snapshot, targetId);
   const preferred = snapshot.settings.collaboration.defaultWorkerPermissionMode;
-  return { id: randomUuid(), label: "", role: "", assignment: "", targetId, providerId, modelId, effort: "",
+  return { id: randomUuid(), label: "", role: "", assignment: "", targetId, projectMode: "project", providerId, modelId, effort: "",
     fastMode: false, followDefault: true, permissionMode: preferred && modes.includes(preferred) ? preferred : "ask",
     planMode: false, directory: "", createWorktree: false, sourceRef: "" };
 }
@@ -215,7 +215,7 @@ function deviceIdentity(device: DevicePeerRouteIdentityView): TeamComputer["devi
 
 export function selectTeamComputer(member: TeamMember, destination: WorkerDestination): TeamMember {
   const { project, device, partner } = destination;
-  return { ...member, review: undefined, partner: undefined, projectMode: undefined, dialogueBackendId: undefined,
+  return { ...member, review: undefined, partner: undefined, projectMode: "paired", dialogueBackendId: undefined,
     targetId: project.targetId, providerId: destination.providerId,
     modelId: destination.modelId, taskModelGroupId: undefined, effort: destination.effort ?? "", fastMode: destination.fastMode ?? false,
     permissionMode: destination.permissionMode ?? "ask", followDefault: false, planMode: false, directory: destination.workingDirectory ?? "",
@@ -232,7 +232,7 @@ export function teamScope(profile: ConnectionProfile, snapshot: AppSnapshot, lea
     member.targetId, member.providerId, member.modelId, member.taskModelGroupId, member.effort, member.fastMode, member.permissionMode,
     member.planMode, member.followDefault, member.directory, member.createWorktree, member.sourceRef, member.computer,
     project && [String(project.expectedTargetRevision), project.backendId, String(project.expectedBackendGeneration)],
-    ...(member.projectMode ? [member.projectMode, member.dialogueBackendId] : []),
+    member.projectMode, member.dialogueBackendId,
     ...(member.partner ? [member.partner.id, member.partner.version] : [])];
   return sha256HexSync(new TextEncoder().encode(JSON.stringify(values)));
 }

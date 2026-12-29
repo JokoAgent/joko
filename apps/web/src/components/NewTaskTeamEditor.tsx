@@ -189,7 +189,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
             if (destination) patch(selectTeamComputer(member, { ...destination,
               permissionMode: destination.permissionMode ?? pairedWorkerPermission(destination.project, preferred) }));
             else if (destination === undefined) reset(lead.targetId, "lead");
-            else patch({ computer: undefined, partner: undefined, projectMode: undefined, dialogueBackendId: undefined,
+            else patch({ computer: undefined, partner: undefined, projectMode: "project", dialogueBackendId: undefined,
               targetId: "", providerId: "", modelId: "" });
           }} />}
         {member.computer ? <p className="wide">{member.computer.device.targetDeviceId} · {member.computer.projectName} · {member.modelId} · {t(permissionLabels[member.permissionMode])}

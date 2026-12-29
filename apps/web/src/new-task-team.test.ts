@@ -31,7 +31,7 @@ it("rebinds inherited projects and clears a dialogue's old directory, review and
   const template = snapshotTeamTemplate({ version: 1, members: [
     { ...member, projectMode: "lead" }, dialogue,
     { ...member, id: "project", projectMode: "project", directory: "/repo/sub" },
-    { ...member, id: "old-record" }
+    { ...member, id: "fixed" }
   ] });
   expect(validTaskTeam(template)).toBe(true);
   expect(JSON.stringify(template)).not.toMatch(/private-dialogue|private\/dialogue|Private review/u);
@@ -43,7 +43,7 @@ it("rebinds inherited projects and clears a dialogue's old directory, review and
   const malformed = [
     { ...dialogue, directory: "/private/dialogue" }, { ...dialogue, createWorktree: true },
     { ...dialogue, dialogueBackendId: undefined }, { ...member, projectMode: "lead", directory: "/old-lead" },
-    { ...member, projectMode: "other" }
+    { ...member, projectMode: "other" }, { ...member, projectMode: undefined }, { ...member, projectMode: "paired" }
   ];
   for (const row of malformed) expect(validTaskTeam({ ...team, members: [row] })).toBe(false);
   const preview = vi.fn();
@@ -107,7 +107,10 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
     const selected = selectTeamComputer(member, { device: route, serverId: "destination", partner, project: target, permissionMode: "auto",
       providerId: "provider", modelId: "model", fastMode: true, effort: "high", workingDirectory: "/project/src" });
     const restored = restoreTeamTemplate(snapshotTeamTemplate({ version: 1, members: [selected] }), "other-lead")[0]!;
-    expect(restored).toMatchObject({ computer: selected.computer, targetId: "repo", directory: "/project/src", assignment: "" });
+    expect(restored).toMatchObject({ computer: selected.computer, projectMode: "paired", targetId: "repo", directory: "/project/src", assignment: "" });
+    expect(validTaskTeam({ version: 1, members: [restored] })).toBe(true);
+    expect(validTaskTeam({ version: 1, members: [{ ...selected, computer: undefined }] })).toBe(false);
+    expect(validTaskTeam({ version: 1, members: [{ ...selected, projectMode: undefined }] })).toBe(false);
     expect(validTaskTeam({ version: 1, members: [{ ...selected, projectMode: "lead" }] })).toBe(false);
     let updated = false;
     const changed = (kind: string) => updated && change === kind;
