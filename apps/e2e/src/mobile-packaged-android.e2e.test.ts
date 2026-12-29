@@ -1999,12 +1999,23 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
     if (back) await interaction("tap", () => tapNode(back));
     await openAndroidLocalGroup(connection.connectionProfileId, group);
     const open = async (name: string) => {
+      // On foregrounding, the message can move as the composer and insets return.
+      // Tap the original attachment once, after two native reads agree on its position.
+      let previousBounds: string | undefined;
       const attachment = await waitFor(async () => {
         const items = await nodes();
-        if (!items.some(item => shows(item, group.name))) return undefined;
         const matches = items.filter(item => shows(item, name) && item.enabled && item.clickable);
-        return matches.length === 1 ? matches[0] : undefined;
-      }, item => item !== undefined, "one readable HTML attachment in the original group", 25_000);
+        const row = matches.length === 1 ? matches[0] : undefined;
+        if (!row || !items.some(item => shows(item, group.name)) || items.some(item => shows(item, "Rendered"))
+          || row.bounds.x1 >= row.bounds.x2 || row.bounds.y1 >= row.bounds.y2) {
+          previousBounds = undefined;
+          return undefined;
+        }
+        const bounds = JSON.stringify(row.bounds);
+        const stable = bounds === previousBounds;
+        previousBounds = bounds;
+        return stable ? row : undefined;
+      }, item => item !== undefined, "one stable HTML attachment in the original group", 25_000);
       await interaction("tap", () => tapNode(attachment!));
       await waitFor(nodes, items => items.some(item => shows(item, name)) && items.some(item => shows(item, "Rendered"))
         && items.some(item => shows(item, "Source") && item.enabled && item.clickable), "the opened group HTML file", 25_000);
