@@ -26,6 +26,29 @@ function memory() {
 }
 
 describe("durable mobile task outbox storage", () => {
+  it("serializes cancellation after the same preparation update but never cancels a dispatched attempt or a replacement", async () => {
+    const f = memory(), store = new MobileTaskOutboxStore(f.driver);
+    const first = await store.add(input());
+    const ready = store.update(first, { state: "failed", failureKind: "preparation", error: "Offline" });
+    const cancelled = store.cancelPending(first, () => true);
+    const [updated, settled] = await Promise.all([ready, cancelled]);
+    expect(updated.state).toBe("failed");
+    expect(settled.state).toBe("settled");
+    expect(store.records).toEqual([settled]);
+    await store.remove(settled);
+    const second = await store.add({ ...input(), createdAt: first.createdAt + 1 });
+    await expect(store.cancelPending(first, () => true)).rejects.toThrow("changed");
+    await expect(store.cancelPending(second, () => false)).rejects.toThrow("changed");
+    const dispatched = store.update(second, { state: "confirming", attempted: true });
+    const refused = store.cancelPending(second, () => true);
+    const current = await dispatched;
+    await expect(refused).rejects.toThrow("original operation");
+    const retry = await store.update(current, { state: "queued", operationId: "new-attempt", attempted: false });
+    await expect(store.cancelPending(second, () => true)).rejects.toThrow("changed");
+    const reopened = new MobileTaskOutboxStore(f.driver); await reopened.load();
+    expect(reopened.records).toEqual([retry]);
+  });
+
   it("publishes ownership only after the durable write and preserves existing records on failure", async () => {
     const f = memory(), store = new MobileTaskOutboxStore(f.driver); await store.load();
     let writing!: () => void, release!: () => void;

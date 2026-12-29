@@ -941,7 +941,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(first.client.state.detail?.timeline).toEqual([]);
     expect(await first.drafts.readDurable({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
     await expect(first.client.retryTaskOutbox(operationId)).rejects.toThrow("Only a failed");
-    await expect(first.client.cancelTaskOutbox(operationId)).rejects.toThrow("original operation");
+    await expect(first.client.cancelTaskOutbox(first.client.taskOutboxItems().find(item => item.operationId === operationId)!)).rejects.toThrow("original operation");
 
     const input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Keep this accepted message" } }] });
     const history = acceptedHistory(operationId, input, 11);
@@ -1052,7 +1052,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual(["lost-result"]);
     expect(f.network.getOperation.mock.calls.map(call => call[1])).toEqual(["lost-result", "lost-result"]);
     await expect(client.retryTaskOutbox("lost-result")).rejects.toThrow("Only a failed");
-    await expect(client.cancelTaskOutbox("lost-result")).rejects.toThrow("original operation");
+    await expect(client.cancelTaskOutbox(client.taskOutboxItems().find(item => item.operationId === "lost-result")!)).rejects.toThrow("original operation");
     client.dispose(); const restarted = f.makeClient(); await restarted.client.start();
     expect(f.network.submit).toHaveBeenCalledTimes(1);
     const input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "First" } }] });
@@ -1141,7 +1141,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
     expect(restarted.client.taskOutboxItems()[0]).toMatchObject({ state: "failed", failureKind: "not-admitted", attempted: true });
     await expect(restarted.client.editTaskOutbox("not-admitted")).rejects.toThrow("Only an unsent or rejected");
-    await expect(restarted.client.cancelTaskOutbox("not-admitted")).rejects.toThrow("may have been accepted");
+    await expect(restarted.client.cancelTaskOutbox(restarted.client.taskOutboxItems().find(item => item.operationId === "not-admitted")!)).rejects.toThrow("may have been accepted");
     await restarted.client.reconcile(); expect(f.network.submit).not.toHaveBeenCalled();
     await restarted.client.retryTaskOutbox("not-admitted");
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual(["not-admitted"]);
@@ -1177,7 +1177,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
     expect(client.taskOutboxItems()[0]).toMatchObject({ runtimeGeneration: "8", attempted: false, state: "failed" });
     expect(client.taskOutboxItems()[0]?.error).toContain("generation");
-    await client.cancelTaskOutbox("old-native-context"); expect(client.taskOutboxItems()).toEqual([]);
+    await client.cancelTaskOutbox(client.taskOutboxItems().find(item => item.operationId === "old-native-context")!); expect(client.taskOutboxItems()).toEqual([]);
   });
 
   it("retries an uncertain original operation with identical wire bytes even after the task's native runtime changes", async () => {
@@ -1207,7 +1207,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(client.taskOutboxOwnerCurrent()).toBe(false);
     await expect(client.retryTaskOutbox(operationId)).rejects.toThrow("input owner");
     await expect(client.editTaskOutbox(operationId)).rejects.toThrow("Only an unsent");
-    await client.cancelTaskOutbox(operationId);
+    await client.cancelTaskOutbox(client.taskOutboxItems().find(item => item.operationId === operationId)!);
     expect(client.taskOutboxItems()).toEqual([]);
     expect(f.network.submit).not.toHaveBeenCalled();
   });
@@ -1268,7 +1268,7 @@ describe("durable ordinary mobile task inputs", () => {
     await f.files.stageOwnedBytes(credential.profileId, "composer-file", replacement, replacementHash);
     drafts.save({ profileId: credential.profileId, sessionId: "session" }, plainTextMobileComposerDraft("New composer"));
     await drafts.flush({ profileId: credential.profileId, sessionId: "session" });
-    await client.cancelTaskOutbox(retained.id);
+    await client.cancelTaskOutbox(retained);
     expect(f.blobs.has(f.fileKey(credential.profileId, retained.storageIds[0]!))).toBe(false);
     expect(f.blobs.get(f.fileKey(credential.profileId, "composer-file"))).toEqual(replacement);
     expect(drafts.readSync({ profileId: credential.profileId, sessionId: "session" })?.text).toBe("New composer");

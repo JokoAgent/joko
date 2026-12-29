@@ -125,6 +125,26 @@ export class MobileTaskOutboxStore {
     });
   }
 
+  cancelPending(expected: MobileTaskOutboxRecord, isCurrent: (record: MobileTaskOutboxRecord) => boolean): Promise<MobileTaskOutboxRecord> {
+    // Preparation can finish while the native confirmation is open. Decide against
+    // the latest durable state inside the same write queue as dispatch.
+    return this.#mutate(records => {
+      const current = records.find(item => item.id === expected.id);
+      if (!current || !sameMobileTaskOutboxAttempt(current, expected) || !isCurrent(current)) {
+        throw new Error("The retained task input changed.");
+      }
+      if (!["staging", "queued", "failed"].includes(current.state)) {
+        throw new Error("Check the original operation before removing an input with an unknown result.");
+      }
+      if (current.attempted && current.failureKind !== "rejected") {
+        throw new Error("Retry or query the original operation before removing an input that may have been accepted.");
+      }
+      const settled = readRecord({ ...current, state: "settled", sourceDraft: undefined, failureKind: undefined,
+        error: undefined, uploadAttachmentId: undefined });
+      return { records: records.map(item => item === current ? settled : item), result: settled };
+    });
+  }
+
   remove(record: MobileTaskOutboxRecord): Promise<void> {
     return this.#mutate((records) => {
       if (!records.includes(record)) throw new Error("The retained task input changed.");
@@ -261,6 +281,13 @@ function storedIdentity(value: unknown, key: string): string | undefined {
 
 function validIdentity(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && value.length <= 1_024 && !/[\u0000-\u001f]/u.test(value);
+}
+
+export function sameMobileTaskOutboxAttempt(left: MobileTaskOutboxRecord, right: MobileTaskOutboxRecord): boolean {
+  return left.id === right.id && left.operationId === right.operationId && left.createdAt === right.createdAt
+    && left.sessionId === right.sessionId && left.backendId === right.backendId && left.targetId === right.targetId
+    && left.targetBackendId === right.targetBackendId && left.runtimeGeneration === right.runtimeGeneration
+    && mobileTaskOutboxOwnerMatches(left.owner, right.owner);
 }
 
 export function mobileTaskOutboxOwnerMatches(left: MobileTaskOutboxOwner, right: MobileTaskOutboxOwner): boolean {

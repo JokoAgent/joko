@@ -14011,15 +14011,14 @@ export class MobileClient {
     this.#publishTaskOutbox(); await this.reconcile();
   }
 
-  async cancelTaskOutbox(id: string): Promise<void> {
+  async cancelTaskOutbox(original: MobileTaskOutboxRecord): Promise<void> {
     const store = this.#taskOutbox;
-    const record = this.taskOutboxItems().find((item) => item.id === id);
-    if (!store || !record || !["staging", "queued", "failed"].includes(record.state)) throw new Error("Check the original operation before removing an input with an unknown result.");
-    if (record.attempted && record.failureKind !== "rejected") throw new Error("Retry or query the original operation before removing an input that may have been accepted.");
+    if (!store) throw new Error("The retained task input changed.");
     if (this.#state.busy) throw new Error("Finish the current operation before removing this input.");
-    const settled = await store.update(record, { state: "settled", sourceDraft: undefined, failureKind: undefined, uploadAttachmentId: undefined });
-    await this.#cleanupTaskOutbox(settled);
+    const settled = await store.cancelPending(original, current => !this.#disposed && !this.#state.busy
+      && this.taskOutboxItems().includes(current));
     this.#publishTaskOutbox();
+    await this.#cleanupTaskOutbox(settled);
   }
 
   async editTaskOutbox(id: string): Promise<void> {

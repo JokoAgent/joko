@@ -120,7 +120,7 @@ let stopControl: { authorityKey: string; pending: boolean } | undefined;
 const loadEarlier = vi.fn(async () => undefined);
 const loadNewer = vi.fn(async (_signal: AbortSignal) => {});
 const retryOutbox = vi.fn(async (_id: string) => undefined);
-const cancelOutbox = vi.fn(async (_id: string) => undefined);
+const cancelOutbox = vi.fn(async (_record: MobileTaskOutboxRecord) => undefined);
 const shareFilesItem = vi.fn<MobileClient["shareFilesItem"]>();
 const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
@@ -2064,10 +2064,21 @@ it("requires destructive Alert confirmation before removing a pending outbox mes
   const destructive = buttons?.find(button => button.style === "destructive");
   expect(destructive?.text).toBe(mobileMessage("en", "common.remove"));
 
-  // Simulate delivery replacing the record object reference while the alert is open (7e2660ea1a).
+  for (const replacement of [
+    { ...queued, operationId: "another-attempt" },
+    { ...queued, createdAt: queued.createdAt + 1 },
+    { ...queued, owner: { ...queued.owner, connectionId: "another-connection" } },
+    { ...queued, state: "confirming" as const, attempted: true },
+    { ...queued, state: "accepted" as const, attempted: true }
+  ]) {
+    retainedOutbox = [replacement];
+    await act(async () => destructive?.onPress?.());
+    expect(cancelOutbox).not.toHaveBeenCalled();
+  }
+  // Preparation can replace the record object without replacing the original attempt.
   retainedOutbox = [{ ...queued, state: "failed", failureKind: "preparation", error: "Network offline" }];
   await act(async () => destructive?.onPress?.());
-  expect(cancelOutbox).toHaveBeenCalledExactlyOnceWith("pending-remove");
+  expect(cancelOutbox).toHaveBeenCalledExactlyOnceWith(queued);
 });
 
 it("renders the associated PR strip above the task composer and opens the PR webUrl on tap", async () => {

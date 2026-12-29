@@ -231,6 +231,7 @@ import {
   type MobileOptimisticUserRow
 } from "./mobile-optimistic-user-row";
 import { projectMobilePendingOutboxRows, type MobilePendingSendProgress } from "./mobile-pending-send";
+import { sameMobileTaskOutboxAttempt, type MobileTaskOutboxRecord } from "./mobile-task-outbox";
 import { MobilePendingSendBubble } from "./MobilePendingSendBubble";
 import { confirmMobileProviderRebalance } from "./mobile-provider-rebalance-confirmation";
 import type { MobileTimelineArtifact } from "./mobile-timeline-artifacts";
@@ -5663,17 +5664,18 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         } }
       ], { cancelable: true, onDismiss: () => { if (taskMetadataOccurrence.current === occurrence) taskMetadataOccurrence.current++; } });
   };
-  const confirmCancelTaskOutbox = (outboxId: string): void => {
+  const confirmCancelTaskOutbox = (original: MobileTaskOutboxRecord): void => {
     const profileId = client.state.activeProfileId, sessionId = client.state.selectedId;
     if (!profileId || !sessionId) return;
-    if (!client.taskOutboxItems().some(candidate => candidate.id === outboxId)) return;
+    if (!client.taskOutboxItems().includes(original)) return;
     Alert.alert(mobileMessage(locale, "task.outboxRemoveTitle"), mobileMessage(locale, "task.outboxRemoveBody"), [
       { text: mobileMessage(locale, "common.cancel"), style: "cancel" },
       { text: mobileMessage(locale, "common.remove"), style: "destructive", onPress: () => {
-        if (client.state.activeProfileId !== profileId || client.state.selectedId !== sessionId) return;
-        const latest = client.taskOutboxItems().find(candidate => candidate.id === outboxId);
-        if (!latest || latest.state === "accepted" || latest.state === "restoring") return;
-        void client.cancelTaskOutbox(latest.id).catch(error => setLocalError(errorText(error)));
+        if (!taskMountedRef.current || client.state.activeProfileId !== profileId || client.state.selectedId !== sessionId) return;
+        const latest = client.taskOutboxItems().find(candidate => sameMobileTaskOutboxAttempt(candidate, original));
+        if (!latest || !["staging", "queued", "failed"].includes(latest.state)
+          || latest.attempted && latest.failureKind !== "rejected") return;
+        void client.cancelTaskOutbox(original).catch(error => setLocalError(errorText(error)));
       } }
     ]);
   };
@@ -8844,7 +8846,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             {(record.state === "queued" || record.state === "failed") && <Action label={mobileMessage(locale, "common.edit")} colors={colors} compact disabled={state.busy || voice.busy || attachmentBusy || queueEdit !== undefined}
               onPress={() => void client.editTaskOutbox(record.id).catch(error => setLocalError(errorText(error)))} />}
             {record.state !== "restoring" && <Action label={mobileMessage(locale, "common.remove")} colors={colors} compact disabled={state.busy || voice.busy || attachmentBusy}
-              onPress={() => confirmCancelTaskOutbox(record.id)} />}
+              onPress={() => confirmCancelTaskOutbox(record)} />}
           </>}
         </View> : item.pendingSend.phase === "unknown" ? <Action label={mobileMessage(locale, "receipt.check")} colors={colors} compact disabled={state.status !== "connected" || state.busy}
           onPress={() => void client.reconcile().catch(error => setLocalError(errorText(error)))} /> : item.pendingSend.phase === "failed" ? <View style={styles.queueActions}>
@@ -9498,7 +9500,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
                 onPress={() => void client.editTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
               {item.state !== "restoring" && (!item.attempted || item.failureKind === "rejected") && <Action label={mobileMessage(locale, "common.remove")} colors={colors} compact
                 disabled={state.busy || voice.busy || attachmentBusy}
-                onPress={() => confirmCancelTaskOutbox(item.id)} />}
+                onPress={() => confirmCancelTaskOutbox(item)} />}
             </>}
           </View>
         </View>)}
