@@ -43,7 +43,8 @@ export function MobileTaskShortcutPreview(props: Props) {
   const snapshot = useRef<AbortController | undefined>(undefined);
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [confirmed, setConfirmed] = useState(false);
-  const [reload, setReload] = useState(0);
+  const [renderer, setRenderer] = useState({ id: 0, failed: false });
+  const latest = useRef(renderer);
   const web = useRef<WebView>(null), loaded = useRef(false), revision = useRef("");
   const current = useRef(props);
   current.current = props;
@@ -61,6 +62,28 @@ export function MobileTaskShortcutPreview(props: Props) {
     visible(false);
     current.current.onClose();
     if (failed && !current.current.preview.minimized) current.current.onError(copy.actionUnconfirmed);
+  };
+  const ownsRenderer = () => owner.current && latest.current === renderer;
+  const replaceRenderer = (failed: boolean) => {
+    if (!ownsRenderer()) return;
+    if (!access.current()) { retire(true); return; }
+    // Retire this WebView and its private server together. Keep the click
+    // and pinned revision so a fresh read cannot silently switch content.
+    latest.current = { id: renderer.id + 1, failed };
+    loaded.current = false;
+    snapshot.current?.abort();
+    snapshot.current = undefined;
+    setDocument(undefined);
+    setCovered(false);
+    setPlayed(false);
+    setConfirmed(false);
+    setRenderer(latest.current);
+  };
+  const reclaim = () => replaceRenderer(!current.current.preview.minimized);
+  const reload = () => {
+    if (!ownsRenderer() || current.current.preview.minimized || AppState.currentState !== "active") return;
+    if (loaded.current) visible(false);
+    replaceRenderer(false);
   };
   useLayoutEffect(() => {
     owner.current = true;
@@ -83,15 +106,16 @@ export function MobileTaskShortcutPreview(props: Props) {
     if (!foreground) return;
     let timer: ReturnType<typeof setTimeout>;
     const controller = new AbortController();
-    const live = () => !controller.signal.aborted && owner.current && AppState.currentState === "active";
+    const live = () => !controller.signal.aborted && ownsRenderer() && AppState.currentState === "active";
     const poll = async () => {
       try {
-        const response = await access.poll(revision.current, controller.signal);
+        const needsDocument = !snapshot.current && !renderer.failed;
+        const response = await access.poll(needsDocument ? "" : revision.current, controller.signal);
         if (!live()) return;
         if (!access.current() || !response.active || revision.current && response.revision !== revision.current) {
           retire(true); return;
         }
-        if (response.revision && !revision.current) {
+        if (response.revision && needsDocument) {
           const resource = new AbortController();
           const cancel = () => resource.abort();
           controller.signal.addEventListener("abort", cancel, { once: true });
@@ -107,13 +131,13 @@ export function MobileTaskShortcutPreview(props: Props) {
           setCovered(!!prepared.game);
           setDocument(prepared);
         }
-        setConfirmed(!minimized);
+        setConfirmed(!minimized && !renderer.failed);
         timer = setTimeout(() => { void poll(); }, !revision.current ? 750 : minimized ? 8_000 : 3_000);
       } catch { if (live()) retire(true); }
     };
     queueMicrotask(() => { if (live()) void poll(); });
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [access, foreground, minimized]);
+  }, [access, foreground, minimized, renderer]);
   const source = document?.source, game = document?.game;
   const uri = source && "uri" in source ? source.uri : undefined;
   const zh = locale === "zh-CN";
@@ -131,11 +155,7 @@ export function MobileTaskShortcutPreview(props: Props) {
       {game && !covered && button(zh ? "玩法" : "Guide", () => {
         if (active && access.current()) setCovered(true);
       })}
-      {document && button(locale === "zh-CN" ? "重新载入" : "Reload", () => {
-        if (!active || !access.current()) return;
-        visible(false); loaded.current = false;
-        if (uri) web.current?.reload(); else setReload(value => value + 1);
-      })}
+      {document && button(zh ? "重新载入" : "Reload", () => { if (active) reload(); })}
       {document?.immersive && button(locale === "zh-CN" ? "最小化" : "Minimize", () => {
         if (active && access.current()) { setConfirmed(false); current.current.onMinimize(); }
       })}
@@ -144,16 +164,20 @@ export function MobileTaskShortcutPreview(props: Props) {
     <View style={styles.fill}>
       <View style={styles.fill} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
         pointerEvents={covered ? "none" : "auto"}>
-      {source && <WebView ref={web} key={reload} source={source} originWhitelist={["*"]} style={styles.fill}
+      {source && <WebView ref={web} key={renderer.id} source={source} originWhitelist={["*"]} style={styles.fill}
         javaScriptEnabled javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
         allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
         mediaCapturePermissionGrantType="deny" mediaPlaybackRequiresUserAction geolocationEnabled={false}
         sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} domStorageEnabled={false} incognito cacheEnabled={false}
-        onShouldStartLoadWithRequest={request => owner.current && access.current() && (uri
+        onShouldStartLoadWithRequest={request => ownsRenderer() && access.current() && (uri
           ? !loaded.current && request.url === uri || snapshotDocumentAddress(request.url, uri) !== undefined
           : allowMobileHtmlNavigation(request.url, loaded.current))}
-        onLoadEnd={() => { loaded.current = true; visible(showing.current && AppState.currentState === "active"); }}
-        onError={() => retire(true)} onContentProcessDidTerminate={() => retire(true)} onRenderProcessGone={() => retire(true)} />}
+        onLoadEnd={() => {
+          if (!ownsRenderer() || !access.current()) return;
+          loaded.current = true;
+          visible(showing.current && AppState.currentState === "active");
+        }}
+        onError={() => replaceRenderer(true)} onContentProcessDidTerminate={reclaim} onRenderProcessGone={reclaim} />}
       </View>
       {game && covered && <ScrollView style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}
         contentContainerStyle={styles.guide} testID="task.shortcut.game">
@@ -170,7 +194,12 @@ export function MobileTaskShortcutPreview(props: Props) {
           if (active && access.current()) { setPlayed(true); setCovered(false); }
         })}
       </ScrollView>}
-      {(!document || !confirmed) && <View style={[StyleSheet.absoluteFill, styles.waiting, { backgroundColor: colors.background }]}>
+      {renderer.failed ? <View style={[StyleSheet.absoluteFill, styles.waiting, { backgroundColor: colors.background }]}>
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>
+          {zh ? "无法显示插件预览。" : "Could not display the plugin preview."}
+        </Text>
+        {button(zh ? "重新载入" : "Reload", reload)}
+      </View> : (!document || !confirmed) && <View style={[StyleSheet.absoluteFill, styles.waiting, { backgroundColor: colors.background }]}>
         <ActivityIndicator color={colors.muted} />
         <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{locale === "zh-CN" ? "正在打开插件预览…" : "Opening plugin preview…"}</Text>
       </View>}

@@ -149,6 +149,80 @@ it("keeps the original game behind the native guide and retires a changed entry 
   expect(f.element.querySelector("[data-preview]")).toBeNull();
 });
 
+it.each(["onContentProcessDidTerminate", "onRenderProcessGone"])(
+  "rebuilds a minimized game on the same click only in the foreground after %s", async event => {
+    const f = await mount();
+    const game = body(true, true);
+    f.poll.mockImplementation(async known => known
+      ? create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision: game.revision }) : game);
+    await f.click("Header");
+    await f.click("Start");
+    await f.click("Minimize");
+    await f.state("background");
+    const old = native.web;
+    f.poll.mockClear();
+    await act(async () => { old[event](); });
+    expect(f.element.querySelector("[data-preview]")).toBeNull();
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.poll).not.toHaveBeenCalled();
+    await f.state("active");
+    expect(f.poll).toHaveBeenCalledExactlyOnceWith("", expect.any(AbortSignal));
+    expect(f.element.querySelector("[data-preview]")).not.toBeNull();
+    expect(native.web.source).not.toBe(old.source);
+    native.web.onLoadEnd();
+    expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(false)"));
+    const replacement = native.web.source;
+    await act(async () => { old.onError(); old[event](); old.onLoadEnd(); });
+    expect(old.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(false);
+    expect(native.web.source).toBe(replacement);
+    await f.click("Header");
+    expect(f.poll).toHaveBeenLastCalledWith(game.revision, expect.any(AbortSignal));
+    await f.click("Start");
+    expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(true)"));
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.failed).not.toHaveBeenCalled();
+    expect(f.close).not.toHaveBeenCalled();
+  });
+
+it("keeps a visible renderer failure retryable, rereads on reload and rejects another revision", async () => {
+  const f = await mount();
+  await f.click("Card");
+  const original = native.web;
+  await act(async () => { original.onError(); });
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.element.textContent).toContain("Could not display the plugin preview.");
+  expect(f.close).not.toHaveBeenCalled();
+  await f.click("Reload");
+  expect(f.poll).toHaveBeenLastCalledWith("", expect.any(AbortSignal));
+  expect(native.web.source).not.toBe(original.source);
+  expect(f.element.textContent).not.toContain("Could not display the plugin preview.");
+  f.poll.mockResolvedValueOnce(body(true, true));
+  await f.click("Reload");
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.failed).toHaveBeenCalledOnce();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.close).toHaveBeenCalledOnce();
+});
+
+it("discards a late replacement when the original task leaves while a minimized renderer is being reclaimed", async () => {
+  const f = await mount();
+  await f.click("Card");
+  await f.click("Minimize");
+  let resolve!: (value: ReturnType<typeof body>) => void;
+  f.poll.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await act(async () => { native.web.onRenderProcessGone(); });
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.poll).toHaveBeenLastCalledWith("", expect.any(AbortSignal));
+  const signal = f.poll.mock.calls.at(-1)![1];
+  await f.render("other");
+  expect(signal.aborted).toBe(true);
+  await act(async () => { resolve(body()); });
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.failed).not.toHaveBeenCalled();
+});
+
 it("retires the original preview on revocation and rejects a late read after a task switch", async () => {
   const f = await mount();
   f.poll.mockResolvedValueOnce(body(false));

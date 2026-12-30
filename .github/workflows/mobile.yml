@@ -151,7 +151,7 @@ jobs:
           src/MobilePartnerDirectoryScreen.test.tsx src/mobile-computer-usage.test.ts src/MobileExtensionsScreen.test.tsx
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/MobileDeviceTerminalScreen.test.tsx src/mobile-device-terminal-html.test.ts src/mobile-release-artifact.test.mjs
           src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts src/native-brand.test.mjs
-          src/MobileMarkdownMessage.test.tsx src/MobilePendingSendBubble.test.tsx src/watch-voice/watch-voice.test.ts
+          src/MobileMarkdownMessage.test.tsx src/MobilePendingSendBubble.test.tsx src/MobileTaskShortcutPreview.test.tsx src/watch-voice/watch-voice.test.ts
 
       - name: Verify project editing, directory grants, original save receipts and task navigation
         run: >-
