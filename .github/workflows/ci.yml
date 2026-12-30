@@ -2125,10 +2125,10 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkspaceTextEditor.search.test.tsx src/components/workspace-markdown-live-preview.drag.test.ts src/components/PinnedPlanPanel.test.tsx src/components/DesktopVoiceConversation.test.tsx
 
-      - name: Verify Partner catalog recovery and Provider sharing ownership on the Web
+      - name: Verify Web archive targets, Partner catalog recovery and Provider sharing ownership
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner.test.ts src/components/PartnersPage.test.tsx src/components/PartnerNetwork.test.tsx src/components/ProviderSharingSettings.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner.test.ts src/components/ProjectsPage.test.tsx src/components/PartnersPage.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/PartnerNetwork.test.tsx src/components/ProviderSharingSettings.test.tsx
 
       - name: Verify confirmed native file open receipts in attachment previews
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}

@@ -194,6 +194,22 @@ it("requires explicit read-write selection and preserves removal of an unavailab
   expect(addExtraDirectory).toHaveBeenCalledExactlyOnceWith(target.workspaceId, "/new-directory", "readWrite");
 });
 
+it.each([
+  ["en", false, "Archive project"], ["en", true, "Restore project"],
+  ["zh-CN", false, "归档项目"], ["zh-CN", true, "恢复项目"]
+] as const)("identifies the project as the archive target in %s, archived=%s", async (locale, archived, label) => {
+  const view = await mount(false, { locale, archived });
+  const card = required(view.host.querySelector<HTMLElement>(".project-card"));
+  const action = button(card, label);
+  expect(action).toBe(card.querySelector("[data-project-archive-action]"));
+  expect(card.textContent).not.toContain(translate(locale, "session.archive"));
+  await act(async () => { action.click(); action.click(); });
+  expect(view.archiveTarget).toHaveBeenCalledExactlyOnceWith("project", !archived);
+  await act(async () => { view.resolve({ ...view.target, archived: !archived }); await view.settled(); });
+  expect(view.errors).toEqual([]);
+  if (!archived) expect(view.setSidebarOwnerLayout).not.toHaveBeenCalled();
+});
+
 it("restores the same project once and includes it in the current sidebar filter after persistence", async () => {
   const view = await mount();
   expect(view.host.querySelector(".project-card dl")?.textContent).toContain("projects.tasks1");
@@ -549,10 +565,10 @@ it("keeps the project when one task lifecycle deletion fails", async () => {
   expect(view.errors).toEqual([expect.objectContaining({ message: "Task cleanup failed" })]);
 });
 
-async function mount(secondProject = false) {
+async function mount(secondProject = false, card?: { locale: "en" | "zh-CN"; archived: boolean }) {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); roots.push(root);
-  const target: TargetView = { id: "project", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Workspace", trusted: false, pinned: true, archived: true };
+  const target: TargetView = { id: "project", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Workspace", trusted: false, pinned: true, archived: card?.archived ?? true };
   let resolvePending!: (value: TargetView | undefined) => void; let reject!: (error: Error) => void;
   const pending = new Promise<TargetView | undefined>((done, fail) => { resolvePending = done; reject = fail; });
   const resolve = (...outcomes: [] | [TargetView | undefined]): void => resolvePending(
@@ -570,11 +586,11 @@ async function mount(secondProject = false) {
   } as unknown as AppController;
   let operation: Promise<void> = Promise.resolve();
   const errors: unknown[] = [];
-  const render = () => act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot} t={(key) => key}
+  const render = () => act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot} t={(key, values) => card ? translate(card.locale, key, values) : key}
     runAction={(_key, action) => { operation = action().catch((error) => { errors.push(error); }); }} onOpenNavigation={() => undefined}
     prepareSessionRemoval={async (sessions) => ({ clean: sessions.length, dirty: 0, unknown: 0 })} />));
   await render();
-  await act(async () => button(host, "nav.archived").click());
+  if (target.archived) await act(async () => button(host, card ? translate(card.locale, "nav.archived") : "nav.archived").click());
   return { host, target, archiveTarget, setSidebarOwnerLayout, errors, resolve, reject, settled: () => operation,
     changeOwner: async () => {
       controller = { ...controller, state: { ...controller.state, activeProfile: { ...controller.state.activeProfile!, id: "new-profile", serverId: "new-owner" } } };

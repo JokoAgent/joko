@@ -425,7 +425,7 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
       {!missingModel && <Button onClick={onEdit} disabled={preparationTarget && partner.capabilities.modelChain.length > 0}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}
       {partner.lifecycle === "active" && partner.canonicalSessionId !== undefined && <Button onClick={onRestart} disabled={pending}><RefreshCcw aria-hidden="true" />{t("partners.restartAction")}</Button>}
       {partner.lifecycle === "paused" && <Button onClick={onResume} disabled={pending || !workingOwner}><RotateCcw aria-hidden="true" />{partnerResumeMessages(controller.state.effectiveLocale).action}</Button>}
-      {partner.lifecycle !== "paused" && <Button onClick={onArchive} disabled={pending}><Archive aria-hidden="true" />{partner.lifecycle === "archived" ? t("partners.restore") : t("session.archive")}</Button>}
+      {partner.lifecycle !== "paused" && <Button onClick={onArchive} disabled={pending}><Archive aria-hidden="true" />{t(partner.lifecycle === "archived" ? "partners.restore" : "partners.archive")}</Button>}
       <Button tone="ghost" className="partner-card__delete" onClick={onDelete}><Trash2 aria-hidden="true" />{t("common.delete")}</Button>
     </footer>
   </article>;

@@ -87,11 +87,12 @@ describe("Extension main view", () => {
     await act(async () => { document.querySelector("iframe")!.dispatchEvent(new Event("load")); });
     await settle();
     expect(update.mock.calls[0]?.[1]).toBe("markRead");
-    await press("session.archive");
+    expect(document.querySelector(".extension-task-pages")?.textContent).not.toContain("session.archive");
+    await press("extensions.pages.archive");
     expect(update.mock.calls[1]?.[1]).toBe(true);
     expect(document.querySelector("iframe")).toBeNull();
     await press("extensions.pages.archived");
-    await press("session.unarchive");
+    await press("extensions.pages.restore");
     expect(update.mock.calls[2]?.[1]).toBe(false);
     await render(false);
     expect(document.body.textContent).not.toContain("Dashboard task");

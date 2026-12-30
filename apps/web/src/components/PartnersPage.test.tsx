@@ -847,7 +847,8 @@ describe("PartnersPage", () => {
     expect(view.navigate).toHaveBeenCalledWith({ kind: "partners", partnerId: "partner-two" });
 
     const firstCard = required(view.host.querySelector<HTMLElement>('[data-partner-id="partner-one"]'));
-    await act(async () => { button(firstCard, "session.archive").click(); await settle(); });
+    expect(firstCard.textContent).not.toContain("session.archive");
+    await act(async () => { button(firstCard, "partners.archive").click(); await settle(); });
     expect(setPartnerLifecycle).toHaveBeenLastCalledWith("partner-one", 8n, "archived");
     await act(async () => button(view.host, "partners.archived").click());
     const archivedCard = required(view.host.querySelector<HTMLElement>('[data-partner-id="partner-one"]'));

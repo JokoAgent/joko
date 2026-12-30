@@ -456,9 +456,16 @@ describe("mounted Extension Library main-view bridge", () => {
       await dashboardView.getByRole("button", { name: "Close", exact: true }).click();
       await expect(owner.clients.extension.updateExtensionTaskPage({ extensionId, pageId: dashboard.pageId, expectedExtensionRevision: dashboard.extensionRevision,
         expectedPageRevision: dashboard.pageRevision, change: { case: "archived", value: true } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
-      await pageList.getByRole("button", { name: "Archive task", exact: true }).click();
+      expect(await pageList.getByRole("button", { name: "Archive task", exact: true }).count()).toBe(0);
+      await pageList.getByRole("button", { name: "Archive page", exact: true }).click();
+      await waitFor(async () => (await pages()).pages.find(item => item.pageId === dashboard.pageId),
+        item => item?.archived === true, "the archived plugin page on its original installation");
+      expect((await owner.clients.session.getSession({ sessionId })).session?.archived).toBe(false);
       await pageList.getByRole("button", { name: "Archived pages" }).click();
-      await pageList.getByRole("button", { name: "Unarchive task", exact: true }).click();
+      await pageList.getByRole("button", { name: "Restore page", exact: true }).click();
+      await waitFor(async () => (await pages()).pages.find(item => item.pageId === dashboard.pageId),
+        item => item?.archived === false, "the restored plugin page on its original installation");
+      expect((await owner.clients.session.getSession({ sessionId })).session?.archived).toBe(false);
       await pageList.getByTitle("Open dashboard").waitFor();
       await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
       await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();

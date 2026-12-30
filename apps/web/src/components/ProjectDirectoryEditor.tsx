@@ -74,7 +74,7 @@ export function useProjectDirectoryEditor({ target, controller, t, owner, cycle,
       {removed.map(item => <div key={item.serverPath} className="project-creation__directory">
         <bdi dir="ltr">{item.serverPath}</bdi>
         <Button disabled={disabled || rows.length >= 10} onClick={() => change({ rows: [...rows, item], approved: false })}>
-          {t("projects.restore")}</Button>
+          {t("projects.restoreDirectory")}</Button>
       </div>)}
       <small>{t("projects.removeDirectoryBody")}</small>
     </div>}

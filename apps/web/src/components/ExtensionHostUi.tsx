@@ -349,7 +349,7 @@ function PageList({ controller, entries, t }: { readonly controller: AppControll
           <small>{[extension.name, phase(page.phase), page.preview].filter(Boolean).join(" · ")}</small>
         </button>
         <Button type="button" tone="ghost" onClick={() => update(page, !page.archived)}>
-          {t(page.archived ? "session.unarchive" : "session.archive")}
+          {t(page.archived ? "extensions.pages.restore" : "extensions.pages.archive")}
         </Button>
       </div>)}
     {rows.some(row => row.page.archived) && <button type="button" aria-expanded={showArchived}
