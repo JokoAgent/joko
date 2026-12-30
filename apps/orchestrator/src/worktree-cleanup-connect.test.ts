@@ -26,7 +26,11 @@ async function git(cwd: string, args: readonly string[]): Promise<string> {
 }
 
 describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
-  it("persists 7/14/30d auto-cleanup policy, scans & cleans only registered cleanupIds, resolves linked Targets, and switches/undoes main branch checkout", { timeout: 30_000 }, async () => {
+  async function withRepository(run: (fixture: {
+    baseDir: string; repoDir: string; coordinator: SessionWorktreeCoordinator; host: SessionHost;
+    store: OperationalStore; backendId: string; owner: { id: string; authKeyDigest: string };
+    service: ReturnType<typeof createWorktreeConnectService>; ctx: HandlerContext;
+  }) => Promise<void>) {
     const baseDir = await mkdtemp(join(tmpdir(), "joko-wt-cleanup-connect-"));
     const repoDir = join(baseDir, "repo");
     const storageRoot = join(baseDir, "isolated");
@@ -99,6 +103,18 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       });
       const ctx = { signal: new AbortController().signal } as HandlerContext;
 
+      await run({ baseDir, repoDir, coordinator, host, store, backendId: adapter.id, owner, service, ctx });
+    } finally {
+      await host.dispose().catch(() => undefined);
+      coordinator.dispose();
+      await workspaceService.close();
+      store.close();
+      await rm(baseDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+
+  it("persists 7/14/30d auto-cleanup policy, scans & cleans only registered cleanupIds and resolves linked Targets",
+    { timeout: 30_000 }, () => withRepository(async ({ baseDir, repoDir, host, backendId, service, ctx }) => {
       // 1. Default policy & invalid threshold rejection
       const initialPolicy = await service.getWorktreeAutoCleanupPolicy(
         create(contract.GetWorktreeAutoCleanupPolicyRequestSchema),
@@ -146,7 +162,7 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       expect(repos[0]?.volume?.freeBytes).toBeLessThanOrEqual(disk.blocks * disk.bsize);
       const otherRoot = join(baseDir, "other");
       await git(baseDir, ["clone", "--no-hardlinks", repoDir, otherRoot]);
-      const other = { id: "another-project", backendId: adapter.id, displayName: "Other", workspaceRoot: otherRoot, managed: false };
+      const other = { id: "another-project", backendId, displayName: "Other", workspaceRoot: otherRoot, managed: false };
       const inspectOther = () => service.listWorktreeCleanupOverview(
         create(contract.ListWorktreeCleanupOverviewRequestSchema, { targetIds: ["another-project"] }), ctx
       );
@@ -212,50 +228,61 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       const resolvedTarget2 = resolved2.target as contract.Target | undefined;
       expect(resolvedTarget1?.targetId).toBeTruthy();
       expect(resolvedTarget2?.targetId).toBe(resolvedTarget1?.targetId);
+    }));
 
-      // 4. CheckoutTargetBranch (stash strategy on dirty main) + UndoTargetBranchCheckout
+  it("switches/undoes main branch checkout using the original receipt across service recreation",
+    { timeout: 30_000 }, () => withRepository(async ({ repoDir, coordinator, store, service, owner, ctx }) => {
+      const targetId = "target-main";
+      const sourceRef = "refs/heads/feature/login";
       await writeFile(join(repoDir, "dirty.txt"), "local-draft\n");
-      const cleanAttempt = await service.checkoutTargetBranch(
-        create(contract.CheckoutTargetBranchRequestSchema, {
-          targetId: "target-main",
-          branch: "feature/login",
-          strategy: contract.TargetBranchCheckoutStrategy.CLEAN
-        }),
-        ctx
-      );
+      const review = async () => (await service.reviewTargetBranchCheckout(
+        create(contract.ReviewTargetBranchCheckoutRequestSchema, { targetId, sourceRef }), ctx)).review!;
+      const preview = await review();
+      expect(preview.files).toMatchObject([{ path: "dirty.txt", status: "??" }]);
+      const request = (operationId: string, strategy: contract.TargetBranchCheckoutStrategy) =>
+        create(contract.ApplyTargetBranchCheckoutRequestSchema, { targetId, operationId, expectedRevision: preview.revision,
+          action: { case: "switchBranch", value: { sourceRef, strategy } } });
+      const cleanAttempt = (await service.applyTargetBranchCheckout(request("clean-review", contract.TargetBranchCheckoutStrategy.CLEAN), ctx)).operation!;
       expect(cleanAttempt.ok).toBe(false);
       expect(cleanAttempt.conflictCode).toBe("DIRTY_TREE");
-
-      const stashCheckout = await service.checkoutTargetBranch(
-        create(contract.CheckoutTargetBranchRequestSchema, {
-          targetId: "target-main",
-          branch: "feature/login",
-          strategy: contract.TargetBranchCheckoutStrategy.STASH
-        }),
-        ctx
-      );
+      const stash = request("stash-review", contract.TargetBranchCheckoutStrategy.STASH);
+      const stashCheckout = (await service.applyTargetBranchCheckout(stash, ctx)).operation!;
       expect(stashCheckout.ok).toBe(true);
       expect(stashCheckout.previousBranch).toBe("main");
       expect(stashCheckout.stashCommit).toMatch(/^[0-9a-f]{40}$/u);
-      expect(stashCheckout.status?.branch).toBe("feature/login");
-
-      const undone = await service.undoTargetBranchCheckout(
-        create(contract.UndoTargetBranchCheckoutRequestSchema, {
-          targetId: "target-main",
-          previousBranch: stashCheckout.previousBranch ?? "",
-          stashCommit: stashCheckout.stashCommit ?? ""
-        }),
-        ctx
-      );
+      expect(stashCheckout.review?.status?.branch).toBe("feature/login");
+      expect((await service.applyTargetBranchCheckout(stash, ctx)).operation).toEqual(stashCheckout);
+      await expect(service.applyTargetBranchCheckout(request(stash.operationId, contract.TargetBranchCheckoutStrategy.CARRY), ctx))
+        .rejects.toMatchObject({ code: Code.AlreadyExists });
+      const read = create(contract.GetTargetBranchCheckoutOperationRequestSchema, { targetId, operationId: stash.operationId });
+      const second = store.createConnection({ id: "conn-2", name: "Other", authKeyDigest: "digest-2" });
+      const otherDevice = createWorktreeConnectService(coordinator, store, () => ({ connectionId: second.id, authKeyDigest: second.authKeyDigest }));
+      await expect(otherDevice.getTargetBranchCheckoutOperation(read, ctx)).rejects.toMatchObject({ code: Code.NotFound });
+      const reopened = createWorktreeConnectService(coordinator, store, () => ({ connectionId: owner.id, authKeyDigest: owner.authKeyDigest }));
+      expect((await reopened.getTargetBranchCheckoutOperation(read, ctx)).operation).toEqual(stashCheckout);
+      const undo = create(contract.ApplyTargetBranchCheckoutRequestSchema, { targetId, operationId: "undo-stash",
+        expectedRevision: stashCheckout.review!.revision, action: { case: "undoOperationId", value: stash.operationId } });
+      await expect(otherDevice.applyTargetBranchCheckout(undo, ctx)).rejects.toMatchObject({ code: Code.NotFound });
+      const undone = (await reopened.applyTargetBranchCheckout(undo, ctx)).operation!;
       expect(undone.ok).toBe(true);
-      expect(undone.status?.branch).toBe("main");
-      expect(undone.status?.dirtyFiles).toBeGreaterThanOrEqual(1);
-    } finally {
-      await host.dispose().catch(() => undefined);
-      coordinator.dispose();
-      await workspaceService.close();
-      store.close();
-      await rm(baseDir, { recursive: true, force: true, maxRetries: 3 });
-    }
-  });
+      expect(undone.undoApplied).toBe(true);
+      expect(undone.review?.status?.branch).toBe("main");
+      expect(undone.review?.status?.dirtyFiles).toBeGreaterThanOrEqual(1);
+      expect((await reopened.applyTargetBranchCheckout(undo, ctx)).operation).toEqual(undone);
+      await expect(reopened.applyTargetBranchCheckout({ ...undo, operationId: "undo-drifted" }, ctx))
+        .rejects.toMatchObject({ code: Code.Aborted });
+      expect(await git(repoDir, ["branch", "--show-current"])).toBe("main");
+    }));
+
+  it("does not list or switch outside the trusted project subdirectory", { timeout: 30_000 },
+    () => withRepository(async ({ repoDir, host, backendId, service, ctx }) => {
+      const workspaceRoot = join(repoDir, "nested");
+      await mkdir(workspaceRoot);
+      await host.registerTarget({ id: "nested", backendId, displayName: "Nested", workspaceRoot, trusted: true, managed: false });
+      await writeFile(join(repoDir, "other.txt"), "not in nested");
+      await expect(service.reviewTargetBranchCheckout(create(contract.ReviewTargetBranchCheckoutRequestSchema, {
+        targetId: "nested", sourceRef: "refs/heads/feature/login"
+      }), ctx)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(await git(repoDir, ["branch", "--show-current"])).toBe("main");
+    }));
 });

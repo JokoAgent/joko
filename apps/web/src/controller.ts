@@ -6044,8 +6044,7 @@ export function useAppController(): AppController {
     cleanupIdleWorktrees: (input, signal) => gateway().cleanupIdleWorktrees(input, signal),
     getTargetWorktreeWorkspaceSummary: (targetId, signal) => gateway().getTargetWorktreeWorkspaceSummary(targetId, signal),
     resolveTargetLinkedWorktree: (targetId, worktreeKey, signal) => gateway().resolveTargetLinkedWorktree(targetId, worktreeKey, signal),
-    checkoutTargetBranch: (targetId, branch, strategy, signal) => gateway().checkoutTargetBranch(targetId, branch, strategy, signal),
-    undoTargetBranchCheckout: (targetId, previousBranch, stashCommit, signal) => gateway().undoTargetBranchCheckout(targetId, previousBranch, stashCommit, signal),
+    projectCheckout: targetId => gateway().projectCheckout(targetId),
     suggestWorktreeName: async (targetId, revision, text, signal) => preferencesRef.current.worktreeModelNaming
       ? gateway().suggestWorktreeName?.(targetId, revision, text, signal) : undefined,
     probeTargetWorktree: (targetId, signal) => gateway().probeTargetWorktree(targetId, signal),

@@ -587,8 +587,9 @@ service WorktreeService {
   rpc CleanupIdleWorktrees(CleanupIdleWorktreesRequest) returns (CleanupIdleWorktreesResponse);
   rpc GetTargetWorktreeWorkspaceSummary(GetTargetWorktreeWorkspaceSummaryRequest) returns (GetTargetWorktreeWorkspaceSummaryResponse);
   rpc ResolveTargetLinkedWorktree(ResolveTargetLinkedWorktreeRequest) returns (ResolveTargetLinkedWorktreeResponse);
-  rpc CheckoutTargetBranch(CheckoutTargetBranchRequest) returns (CheckoutTargetBranchResponse);
-  rpc UndoTargetBranchCheckout(UndoTargetBranchCheckoutRequest) returns (UndoTargetBranchCheckoutResponse);
+  rpc ReviewTargetBranchCheckout(ReviewTargetBranchCheckoutRequest) returns (ReviewTargetBranchCheckoutResponse);
+  rpc ApplyTargetBranchCheckout(ApplyTargetBranchCheckoutRequest) returns (ApplyTargetBranchCheckoutResponse);
+  rpc GetTargetBranchCheckoutOperation(GetTargetBranchCheckoutOperationRequest) returns (GetTargetBranchCheckoutOperationResponse);
 }
 
 service ExtensionService {
@@ -2339,32 +2340,82 @@ enum TargetBranchCheckoutStrategy {
   TARGET_BRANCH_CHECKOUT_STRATEGY_STASH = 3;
 }
 
-message CheckoutTargetBranchRequest {
+message ReviewTargetBranchCheckoutRequest {
   string target_id = 1;
+  // Empty for the current checkout, otherwise a full branch ref.
+  string source_ref = 2;
+}
+
+message TargetBranchCheckoutFile {
+  string path = 1;
+  string status = 2;
+  optional uint32 added = 3;
+  optional uint32 removed = 4;
+}
+
+message TargetBranchCheckoutStash {
+  string commit = 1;
   string branch = 2;
-  TargetBranchCheckoutStrategy strategy = 3;
 }
 
-message CheckoutTargetBranchResponse {
-  bool ok = 1;
-  MainCheckoutStatus status = 2;
-  string conflict_code = 3;
-  string previous_branch = 4;
-  string stash_commit = 5;
-  string message = 6;
-}
-
-message UndoTargetBranchCheckoutRequest {
+message TargetBranchCheckoutReview {
   string target_id = 1;
-  string previous_branch = 2;
-  string stash_commit = 3;
+  string source_ref = 2;
+  // Binds project authority, checkout, index, local edits and destination.
+  string revision = 3;
+  MainCheckoutStatus status = 4;
+  string destination = 5;
+  repeated TargetBranchCheckoutFile files = 6;
+  bool carry_allowed = 7;
+  repeated string ignored_collisions = 8;
+  repeated TargetBranchCheckoutStash stashes = 9;
+  string blocked = 10;
 }
 
-message UndoTargetBranchCheckoutResponse {
-  bool ok = 1;
-  MainCheckoutStatus status = 2;
-  string conflict_code = 3;
-  string message = 4;
+message ReviewTargetBranchCheckoutResponse {
+  TargetBranchCheckoutReview review = 1;
+}
+
+message SwitchTargetBranch {
+  string source_ref = 1;
+  TargetBranchCheckoutStrategy strategy = 2;
+}
+
+message ApplyTargetBranchCheckoutRequest {
+  string target_id = 1;
+  string operation_id = 2;
+  string expected_revision = 3;
+  oneof action {
+    SwitchTargetBranch switch_branch = 4;
+    string undo_operation_id = 5;
+    string restore_stash = 6;
+  }
+}
+
+message TargetBranchCheckoutOperation {
+  string operation_id = 1;
+  string target_id = 2;
+  bool pending = 3;
+  bool unknown = 4;
+  bool ok = 5;
+  TargetBranchCheckoutReview review = 6;
+  string conflict_code = 7;
+  string previous_branch = 8;
+  string stash_commit = 9;
+  bool undo_applied = 10;
+}
+
+message ApplyTargetBranchCheckoutResponse {
+  TargetBranchCheckoutOperation operation = 1;
+}
+
+message GetTargetBranchCheckoutOperationRequest {
+  string target_id = 1;
+  string operation_id = 2;
+}
+
+message GetTargetBranchCheckoutOperationResponse {
+  TargetBranchCheckoutOperation operation = 1;
 }
 
 message ListWorkspacesRequest {

@@ -8,6 +8,7 @@ export * from './task-shortcuts.js';
 export * from './history-fork.js';
 export * from './project-creation.js';
 export * from './project-directories.js';
+export * from './project-checkout.js';
 
 export function createConnectionFetch(input: EndpointTrust, options: { readonly isolateFailures?: boolean } = {}): typeof globalThis.fetch {
   const origin = endpointOrigin(input.origin);

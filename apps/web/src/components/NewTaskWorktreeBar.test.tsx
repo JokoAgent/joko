@@ -112,17 +112,11 @@ function makeController(): AppController {
     state: {
       effectiveLocale: "en"
     },
-    checkoutTargetBranch: vi.fn(async () => ({
-      ok: true,
-      conflictCode: "",
-      previousBranch: "main",
-      stashCommit: "",
-      message: ""
-    })),
-    undoTargetBranchCheckout: vi.fn(async () => ({
-      ok: true,
-      conflictCode: "",
-      message: ""
+    projectCheckout: vi.fn(() => ({
+      resume: vi.fn(async () => undefined),
+      review: vi.fn(async (sourceRef: string) => ({ sourceRef, revision: "a".repeat(64), status: summary.mainCheckout,
+        files: [], stashes: [], destination: sourceRef.slice(11), carryAllowed: true, blocked: "" })),
+      apply: vi.fn()
     })),
     listWorktreeCleanupOverview: vi.fn(async () => ({
       policy: { enabled: false, idleDays: 14 as const, deleteMergedBranches: true, customized: false },
@@ -189,6 +183,43 @@ async function openCleanup(candidates: WorktreeCleanupCandidateView[]) {
 }
 
 describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
+  it("reviews the project branch, stashes under that exact confirmation and undoes by receipt", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const controller = makeController();
+    const api = controller.projectCheckout("target-1");
+    vi.mocked(controller.projectCheckout).mockReturnValue(api);
+    const fresh = await api.review("", new AbortController().signal);
+    const dirty = { ...fresh, sourceRef: "refs/heads/feature/free", destination: "feature/free", revision: "e".repeat(64),
+      status: { ...fresh.status, dirtyFiles: 1 }, files: [{ path: "my draft.txt", status: " M" }], carryAllowed: false } as typeof fresh;
+    const after = { ...fresh, revision: "c".repeat(64), status: { ...fresh.status, branch: "feature/free" } };
+    vi.mocked(api.review).mockImplementation(async ref => ref ? dirty : fresh);
+    vi.mocked(api.apply).mockResolvedValueOnce({ state: "complete", review: after, operationId: "first-op",
+      previousBranch: "main", ok: true, conflictCode: "", stashCommit: "b".repeat(40), undoApplied: false })
+      .mockResolvedValueOnce({ state: "complete", review: fresh, operationId: "undo-first", previousBranch: "", ok: true,
+        conflictCode: "", stashCommit: "", undoApplied: true });
+    const onSelect = vi.fn();
+    await act(async () => root.render(<NewTaskWorktreeBar controller={controller} targetId="target-1" ownerKey="owner"
+      probe={probe} sources={sources} summary={summary} loading={false} probeNeedsRetry={false} projectWorktreeEnabled={false}
+      wtOneOff={false} wtUseMainOnce={false} worktreeSourceRef="refs/heads/main" refreshWorktreeRemote={false}
+      clutterSnoozed={false} disabled={false} t={t} onRetryProbe={vi.fn()} onSetProjectWorktreeEnabled={vi.fn()}
+      onSelectExistingWorktree={vi.fn()} onSetOneOff={vi.fn()} onSetUseMainOnce={vi.fn()} onSelectSourceRef={onSelect}
+      onSetRefreshRemote={vi.fn()} onRefreshWorkspaceSummary={vi.fn()} onBranchUpdated={vi.fn()} onSnoozeClutter={vi.fn()} />));
+    await act(async () => host.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")!.click());
+    const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent?.includes(text))!;
+    await act(async () => button("feature/free").click());
+    expect(api.apply).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("my draft.txt");
+    expect(button("worktreeBar.carryAndSwitch").disabled).toBe(true);
+    await act(async () => button("worktreeBar.stashAndSwitch").click());
+    expect(api.apply).toHaveBeenCalledWith(dirty, { kind: "stash" }, expect.any(AbortSignal));
+    expect(onSelect).toHaveBeenCalledWith("refs/heads/feature/free");
+    await act(async () => button("worktreeBar.undoSwitch").click());
+    expect(api.apply).toHaveBeenLastCalledWith(after, { kind: "undo", operationId: "first-op" }, expect.any(AbortSignal));
+    expect(onSelect).toHaveBeenLastCalledWith("refs/heads/main");
+  });
+
   it("limits cleanup to the selected rows, reconfirms unpublished work and displays the actual outcomes", async () => {
     const f = await openCleanup([cleanupCandidate("safe"), cleanupCandidate("keep"),
       cleanupCandidate("local", { category: "caution", merged: false, unpushedCommits: 2 }),

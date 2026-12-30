@@ -46,6 +46,47 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   return { owner, root, git, pin, sessionId, store, before, isolated };
 }
 
+it("switches the original project branch from a paired phone, recovers the receipt and restores the staged draft", { timeout: 90_000 }, async () => {
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
+  try {
+    const { git, root } = await initializeProject(fixture);
+    await git("config", "core.autocrlf", "false");
+    await git("branch", "topic");
+    await writeFile(join(root, "README.md"), "phone-index\n");
+    await git("add", "README.md");
+    await writeFile(join(root, "README.md"), "phone-working\n");
+    await writeFile(join(root, "phone.txt"), "not tracked\n");
+    phone = (await createDispatchPhone()).phone;
+    await phone.start();
+    const name = "Checkout phone", targetId = "workspace-real-pi";
+    const challenge = await phone.requestPairing(fixture.baseUrl, name);
+    await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+    const api = phone.newTaskProjectCheckout(targetId)!;
+    const signal = AbortSignal.timeout(70_000);
+    const before = await api.review("refs/heads/topic", signal);
+    expect(before.status).toMatchObject({ branch: "main", dirtyFiles: 2 });
+    expect(before.files.map(row => row.path).sort()).toEqual(["README.md", "phone.txt"]);
+    expect(await git("branch", "--show-current")).toBe("main");
+    const result = await api.apply(before, { kind: "stash" }, signal);
+    expect(result).toMatchObject({ state: "complete", ok: true, previousBranch: "main", review: { status: { branch: "topic" } } });
+    expect(await git("status", "--porcelain")).toBe("");
+    expect(await git("branch", "--show-current")).toBe("topic");
+    const current = phone.newTaskProjectCheckout(targetId)!;
+    const receipt = await current.resume(signal);
+    expect(receipt).toEqual(result);
+    if (receipt?.state !== "complete") throw new Error("Missing original checkout receipt.");
+    const undone = await current.apply(receipt.review, { kind: "undo", operationId: receipt.operationId }, signal);
+    expect(undone).toMatchObject({ state: "complete", ok: true, undoApplied: true });
+    expect(await git("branch", "--show-current")).toBe("main");
+    expect(await git("show", ":README.md")).toBe("phone-index");
+    expect(await readFile(join(root, "README.md"), "utf8")).toBe("phone-working\n");
+    expect(await readFile(join(root, "phone.txt"), "utf8")).toBe("not tracked\n");
+    expect(await git("stash", "list")).toBe("");
+    expect(fixture.application.store.listSessions({ targetId })).toHaveLength(0);
+  } finally { phone?.dispose(); await fixture.close(); }
+});
+
 it("fast-forwards the selected branch from a paired phone only after explicit sync and reads the original receipt", { timeout: 90_000 }, async () => {
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
   let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;

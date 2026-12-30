@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { resolveSparseProfile, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { MobileProjectCheckout } from "./MobileProjectCheckout";
 import { MobileWorktreeBranchSync } from "./MobileWorktreeBranchSync";
 import type { MobileBranchSync } from "./mobile-worktree-branch";
 import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
@@ -11,13 +12,15 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
   readonly onChange: (value: WorktreeSelection | undefined) => void;
   readonly disabled: boolean;
   readonly onDemandBlocked?: boolean;
+  readonly checkout?: import("@joko/connection-transport").ProjectCheckout;
+  readonly onCheckoutBusy?: (busy: boolean) => void;
   readonly branchSync?: (sourceRef: string) => MobileBranchSync | undefined;
   readonly colors: Pick<MobilePartnersColors, "border" | "surface" | "brandBackground" | "ink" | "negative" | "muted">;
   readonly locale: MobileSupportedLocale;
@@ -39,7 +42,12 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [ownerKey, reload]);
-  const locked = disabled || !ownerKey || loading;
+  const [switching, setSwitching] = useState(false);
+  const locked = disabled || !ownerKey || loading || switching;
+  const refreshSources = async (signal: AbortSignal) => {
+    const fresh = await latest.current(signal);
+    if (!signal.aborted && ownerKey) setProof({ owner: ownerKey, proof: fresh });
+  };
   const needle = query.trim().toLocaleLowerCase();
   const sources = proof?.sources.filter(source => !needle || [source.displayName, source.ref, source.commit]
     .some(field => field.toLocaleLowerCase().includes(needle))) ?? [];
@@ -68,10 +76,11 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     {proof && proof.eligibility !== "eligible" && <Text style={{ color: colors.muted }}>
       {mobileAutomationWorktreeEligibilityLabel(locale, proof.eligibility)}</Text>}
     {branch && <MobileWorktreeBranchSync key={branch.ownerKey} api={branch} disabled={locked} colors={colors} locale={locale}
-      onUpdated={async signal => {
-        const fresh = await latest.current(signal);
-        if (!signal.aborted && ownerKey) setProof({ owner: ownerKey, proof: fresh });
-      }} />}
+      onUpdated={refreshSources} />}
+    {!value && checkout && proof?.eligibility === "eligible" && <MobileProjectCheckout
+      key={checkout.ownerKey} api={checkout} sources={proof.sources} disabled={disabled || loading} locale={locale}
+      colors={colors} onUpdated={refreshSources} onBusy={busy => { setSwitching(busy); onCheckoutBusy?.(busy); }}
+      onIsolate={sourceRef => onChange({ sourceRef, refreshRemote: false, ...(defaultProfile && { sparseProfile: defaultProfile }) })} />}
     {value && <>
       {(proof?.onDemandAvailable || value.onDemand) && <>
         {choice(mobileMessage(locale, "newTask.checkout.immediate"), !value.onDemand, () => {

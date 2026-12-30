@@ -12560,6 +12560,18 @@ export class MobileClient {
 
   readonly #branchWrites = new Set<string>();
 
+  newTaskProjectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout | undefined {
+    const ownerKey = this.newTaskWorktreeOwnerKey(targetId), credential = this.#credential, storage = this.newTaskDrafts?.driver;
+    const lifetime = this.#abort?.signal;
+    const allowed = () => !this.#joinedTask && this.#state.owner?.scope?.kind.case === "owner"
+      && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted === true;
+    if (!ownerKey || !credential || !storage || !lifetime || !allowed()) return;
+    const scope = JSON.stringify([mobileCredentialKey(credential), targetId]);
+    return this.network.projectCheckout?.(credential, { targetId, storage, ownerKey, lifetime, newId: this.newId,
+      storageKey: "joko.mobile.project-checkout." + bytesToHex(sha256(new TextEncoder().encode(scope))),
+      current: () => credential === this.#credential && allowed() && this.newTaskWorktreeOwnerKey(targetId) === ownerKey });
+  }
+
   newTaskBranchSync(targetId: string, sourceRef: string): MobileBranchSync | undefined {
     const ownerKey = this.newTaskWorktreeOwnerKey(targetId), credential = this.#credential, driver = this.newTaskDrafts?.driver;
     const rpc = this.network.worktreeBranchRpc, lifetime = this.#abort?.signal;

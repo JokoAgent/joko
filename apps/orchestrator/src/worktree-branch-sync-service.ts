@@ -4,6 +4,7 @@ import * as contract from "@joko/contracts";
 import { AuthorizationError, NotFoundError, StoreClosedError, operationBodyHash, type OperationalStore } from "@joko/store";
 import { WorktreeServiceError, type WorktreeBranchStatus, type WorktreeBranchSyncResult } from "@joko/worktree";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { createWorktreeCheckoutService, type CheckoutMethods } from "./worktree-checkout-service.js";
 import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
 
 interface Receipt {
@@ -24,7 +25,7 @@ type BranchMethods = Pick<ServiceImpl<typeof contract.WorktreeService>,
  * retire observation, while explicit revocation still fences each Git effect.
  * A service restart leaves started receipts unknown rather than re-running. */
 export function createWorktreeBranchSyncService(coordinator: SessionWorktreeCoordinator | undefined, store: OperationalStore,
-  authenticate: (context: HandlerContext) => unknown): BranchMethods {
+  authenticate: (context: HandlerContext) => unknown): BranchMethods & CheckoutMethods {
   const active = new Set<string>();
   const connection = (context: HandlerContext) => {
     const value = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
@@ -141,6 +142,7 @@ export function createWorktreeBranchSyncService(coordinator: SessionWorktreeCoor
     }
   };
   return {
+    ...createWorktreeCheckoutService(store, scope, invoke),
     getTargetWorktreeBranchStatus: (request, context) => invoke(() => methods.getTargetWorktreeBranchStatus(request, context)),
     syncTargetWorktreeBranch: (request, context) => invoke(() => methods.syncTargetWorktreeBranch(request, context)),
     getWorktreeBranchSyncOperation: (request, context) => invoke(() => methods.getWorktreeBranchSyncOperation(request, context))

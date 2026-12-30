@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, Check, GitBranch, Search, Sparkles } from "lucide-react";
+import type { CheckoutChoice, CheckoutReceipt, CheckoutReview, ProjectCheckout } from "@joko/connection-transport";
 import type { AppController } from "../controller.js";
 import type {
   LinkedWorktreeSummaryView,
   MainCheckoutStatusView,
-  TargetBranchCheckoutStrategyView,
   TargetWorktreeProbeView,
   TargetWorktreeWorkspaceSummaryView,
   WorktreeSourceView
@@ -111,11 +111,6 @@ function buildWorktreeAiCleanupPrompt(input: {
   ].join("\n");
 }
 
-interface CheckoutUndoReceipt {
-  readonly previousBranch: string;
-  readonly stashCommit: string;
-}
-
 export interface NewTaskBranchPopoverProps {
   readonly controller: AppController;
   readonly targetId: string;
@@ -187,11 +182,11 @@ export function NewTaskBranchPopover({
   }>();
   const [checkoutPrompt, setCheckoutPrompt] = useState<
     | { readonly kind: "busy"; readonly branch: string; readonly sourceRef: string }
-    | { readonly kind: "dirty"; readonly branch: string; readonly sourceRef: string; readonly dirtyFiles: number }
+    | { readonly kind: "dirty"; readonly branch: string; readonly sourceRef: string; readonly review: CheckoutReview }
   >();
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string>();
-  const [undoReceipt, setUndoReceipt] = useState<CheckoutUndoReceipt>();
+  const [undoReceipt, setUndoReceipt] = useState<Extract<CheckoutReceipt, { state: "complete" }>>();
 
   const [cleanupMode, setCleanupMode] = useState<"direct" | "review">("review");
   const [scopes, setScopes] = useState<Record<CleanupScope, boolean>>({ merged: true, worktrees: true, unpushed: false });
@@ -244,64 +239,83 @@ export function NewTaskBranchPopover({
     return map;
   }, [linkedWorktrees]);
 
-  const runCheckout = async (branch: string, strategy: TargetBranchCheckoutStrategyView, fallbackSourceRef: string): Promise<void> => {
-    if (checkoutBusy || typeof controller.checkoutTargetBranch !== "function") return;
+  const checkoutFlight = useRef(false);
+  const checkoutLife = useRef<AbortController | undefined>(undefined);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [currentReview, setCurrentReview] = useState<CheckoutReview>();
+  const perform = async (action: (api: ProjectCheckout, signal: AbortSignal) => Promise<void>) => {
+    const signal = checkoutLife.current?.signal;
+    if (!signal || signal.aborted || checkoutFlight.current) return;
+    checkoutFlight.current = true;
     setCheckoutBusy(true);
     setCheckoutError(undefined);
-    try {
-      const result = await controller.checkoutTargetBranch(targetId, branch, strategy);
-      if (!result.ok) {
-        if ((result.conflictCode === "DIRTY_TREE" || result.conflictCode === "dirty") && strategy === "clean") {
-          setCheckoutPrompt({
-            kind: "dirty",
-            branch,
-            sourceRef: fallbackSourceRef,
-            dirtyFiles: Math.max(1, result.status?.dirtyFiles ?? 1)
-          });
-        } else {
-          setCheckoutError(result.message || t("worktreeBar.checkoutFailed"));
-        }
-        return;
+    try { await action(controller.projectCheckout(targetId), signal); }
+    catch (error) {
+      if (!signal.aborted) {
+        setCheckoutPrompt(undefined);
+        setCheckoutError(error instanceof Error ? error.message : t("worktreeBar.checkoutFailed"));
       }
-      setCheckoutPrompt(undefined);
+    } finally {
+      if (!signal.aborted) { checkoutFlight.current = false; setCheckoutBusy(false); }
+    }
+  };
+  const recover = () => perform(async (api, signal) => {
+    const result = await api.resume(signal);
+    if (signal.aborted) return;
+    setUnconfirmed(!!result && result.state !== "complete");
+    const fresh = await api.review("", signal);
+    if (signal.aborted) return;
+    setCurrentReview(fresh);
+    setUndoReceipt(result?.state === "complete" && result.ok && result.previousBranch && fresh.revision === result.review.revision
+      ? result : undefined);
+    if (result?.state === "complete" && !result.ok) setCheckoutError(t("worktreeBar.checkoutFailed"));
+  });
+  useEffect(() => {
+    const abort = new AbortController();
+    checkoutLife.current = abort;
+    checkoutFlight.current = false;
+    setCheckoutPrompt(undefined);
+    setCheckoutBusy(false);
+    setCurrentReview(undefined);
+    setUndoReceipt(undefined);
+    setUnconfirmed(false);
+    if (mode === "main") void recover();
+    return () => abort.abort();
+  }, [ownerKey, targetId, mode]);
+
+  const apply = async (api: ProjectCheckout, signal: AbortSignal, review: CheckoutReview, choice: CheckoutChoice) => {
+    const result = await api.apply(review, choice, signal);
+    if (signal.aborted) return;
+    setCheckoutPrompt(undefined);
+    setUndoReceipt(undefined);
+    setUnconfirmed(result.state !== "complete");
+    if (result.state !== "complete") return;
+    setCurrentReview(result.review);
+    const branch = result.review.status.branch;
+    if (!result.ok) setCheckoutError(t(choice.kind === "undo" ? "worktreeBar.undoCheckoutFailed" : "worktreeBar.checkoutFailed"));
+    if (result.ok || result.undoApplied) {
       onSelectExistingWorktree(undefined);
       onSetOneOff(false);
-      onSelectSourceRef(fallbackSourceRef);
-      if (result.previousBranch && result.previousBranch !== branch) {
-        setUndoReceipt({ previousBranch: result.previousBranch, stashCommit: result.stashCommit });
-      }
-      onRefreshWorkspaceSummary();
-    } catch (cause) {
-      setCheckoutError(cause instanceof Error ? cause.message : t("worktreeBar.checkoutFailed"));
-    } finally {
-      setCheckoutBusy(false);
+      onSelectSourceRef(branch ? "refs/heads/" + branch : undefined);
+      if (result.previousBranch && result.previousBranch !== branch) setUndoReceipt(result);
     }
+    onRefreshWorkspaceSummary();
+    await onBranchUpdated(signal);
   };
-
-  const handleUndoCheckout = async (): Promise<void> => {
-    if (undoReceipt === undefined || checkoutBusy || typeof controller.undoTargetBranchCheckout !== "function") return;
-    setCheckoutBusy(true);
-    setCheckoutError(undefined);
-    try {
-      const result = await controller.undoTargetBranchCheckout(
-        targetId,
-        undoReceipt.previousBranch,
-        undoReceipt.stashCommit
-      );
-      if (!result.ok) {
-        setCheckoutError(result.message || t("worktreeBar.undoCheckoutFailed"));
-        return;
-      }
-      const previousRef = sources.find((candidate) => !candidate.remote && candidate.name === undoReceipt.previousBranch)?.ref;
-      if (previousRef !== undefined) onSelectSourceRef(previousRef);
-      setUndoReceipt(undefined);
-      onRefreshWorkspaceSummary();
-    } catch (cause) {
-      setCheckoutError(cause instanceof Error ? cause.message : t("worktreeBar.undoCheckoutFailed"));
-    } finally {
-      setCheckoutBusy(false);
+  const pick = (branch: string, sourceRef: string) => perform(async (api, signal) => {
+    const review = await api.review(sourceRef, signal);
+    if (signal.aborted) return;
+    if (review.blocked === "BUSY" || review.blocked === "GIT_OPERATION") {
+      setCheckoutPrompt({ kind: "busy", branch, sourceRef });
+    } else if (review.blocked || review.destination !== branch) {
+      setCheckoutError(review.ignoredCollisions.length
+        ? t("worktree.branch.resolveFiles", { files: review.ignoredCollisions.join(", ") }) : t("worktree.branch.changed"));
+    } else if (review.status.dirtyFiles) {
+      setCheckoutPrompt({ kind: "dirty", branch, sourceRef, review });
+    } else {
+      await apply(api, signal, review, { kind: "clean" });
     }
-  };
+  });
 
   const handleSelectSource = (source: WorktreeSourceView): void => {
     setCheckoutError(undefined);
@@ -346,15 +360,8 @@ export function NewTaskBranchPopover({
         setCheckoutPrompt({ kind: "busy", branch: plan.branch, sourceRef: plan.sourceRef });
         return;
       case "prompt-dirty-main-checkout":
-        setCheckoutPrompt({
-          kind: "dirty",
-          branch: plan.branch,
-          sourceRef: plan.sourceRef,
-          dirtyFiles: plan.dirtyFiles
-        });
-        return;
       case "checkout-main-clean":
-        void runCheckout(plan.branch, "clean", plan.sourceRef);
+        void pick(plan.branch, plan.sourceRef);
         return;
     }
   };
@@ -526,6 +533,19 @@ export function NewTaskBranchPopover({
         </div>
       )}
 
+      {unconfirmed && <div role="alert" className="new-task-branch-popover__prompt">
+        {t("worktree.branch.unknown")}
+        <Button tone="secondary" disabled={checkoutBusy} onClick={() => void recover()}>{t("common.refresh")}</Button>
+      </div>}
+      {currentReview && !unconfirmed && currentReview.stashes.filter(row =>
+        row.branch === (currentReview.status.branch || currentReview.status.headCommit)).map(row =>
+        <div className="new-task-branch-popover__undo" key={row.commit}>
+          <span>{row.branch} · {row.commit.slice(0, 10)}</span>
+          <button type="button" disabled={disabled || checkoutBusy || !!currentReview.blocked || !!currentReview.status.dirtyFiles}
+            onClick={() => void perform((api, signal) => apply(api, signal, currentReview, { kind: "restore", stash: row.commit }))}>
+            {t("worktreeBar.restoreStash")}
+          </button>
+        </div>)}
       {undoReceipt !== undefined && (
         <div className="new-task-branch-popover__undo" role="status">
           <span>
@@ -534,7 +554,7 @@ export function NewTaskBranchPopover({
           <button
             type="button"
             disabled={disabled || checkoutBusy}
-            onClick={() => { void handleUndoCheckout(); }}
+            onClick={() => { void perform((api, signal) => apply(api, signal, undoReceipt.review, { kind: "undo", operationId: undoReceipt.operationId })); }}
           >
             {t("worktreeBar.undoSwitch")}
           </button>
@@ -611,21 +631,25 @@ export function NewTaskBranchPopover({
           <p>
             {t("worktreeBar.dirtyMainCheckoutPrompt", {
               branch: checkoutPrompt.branch,
-              count: checkoutPrompt.dirtyFiles
+              count: checkoutPrompt.review.files.length || checkoutPrompt.review.status.dirtyFiles
             })}
           </p>
+          <ul>{checkoutPrompt.review.files.map(file => <li key={file.path}>
+            <code>{file.status} {file.path}</code>{file.added !== undefined && <span> +{file.added} −{file.removed}</span>}
+          </li>)}</ul>
+          {!checkoutPrompt.review.carryAllowed && <p>{t("worktree.branch.conflict")}</p>}
           <div className="new-task-branch-popover__prompt-actions">
             <Button
               tone="primary"
               disabled={disabled || checkoutBusy}
-              onClick={() => { void runCheckout(checkoutPrompt.branch, "stash", checkoutPrompt.sourceRef); }}
+              onClick={() => void perform((api, signal) => apply(api, signal, checkoutPrompt.review, { kind: "stash" }))}
             >
               {t("worktreeBar.stashAndSwitch")}
             </Button>
             <Button
               tone="secondary"
-              disabled={disabled || checkoutBusy}
-              onClick={() => { void runCheckout(checkoutPrompt.branch, "carry", checkoutPrompt.sourceRef); }}
+              disabled={disabled || checkoutBusy || !checkoutPrompt.review.carryAllowed}
+              onClick={() => void perform((api, signal) => apply(api, signal, checkoutPrompt.review, { kind: "carry" }))}
             >
               {t("worktreeBar.carryAndSwitch")}
             </Button>
@@ -706,7 +730,7 @@ export function NewTaskBranchPopover({
                     <button
                       type="button"
                       className={cx("new-task-branch-popover__item", selected && "is-selected")}
-                      disabled={disabled || checkoutBusy}
+                      disabled={disabled || checkoutBusy || unconfirmed}
                       onClick={() => handleSelectLinkedWorktree(wt)}
                     >
                       <GitBranch aria-hidden="true" />
@@ -757,7 +781,7 @@ export function NewTaskBranchPopover({
                     <button
                       type="button"
                       className={cx("new-task-branch-popover__item", isSelected && "is-selected")}
-                      disabled={disabled || checkoutBusy}
+                      disabled={disabled || checkoutBusy || unconfirmed}
                       onClick={() => handleSelectSource(source)}
                     >
                       <GitBranch aria-hidden="true" />

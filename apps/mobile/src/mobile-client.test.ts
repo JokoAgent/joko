@@ -4,7 +4,8 @@ import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ModelGroupFavoritesSchema, ModelSourceKind, ModelSourceDescriptorSchema, SetSessionRuntimeMutationSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
-import { WorktreeBranchStatusSchema, WorktreeBranchSyncOperationSchema } from "@joko/contracts";
+import { projectCheckout } from "@joko/connection-transport";
+import { WorktreeService, WorktreeBranchStatusSchema, WorktreeBranchSyncOperationSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema, DecideProviderReshareResponseSchema,
@@ -10616,6 +10617,51 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toEqual({
       targetId: "target", name: "Review", input: plainTextMobileComposerDraft("Keep this input"), worktree
     });
+  });
+
+  it("rechecks the original project branch checkout permission before switching, across reconnects and after revocation", async () => {
+    const owner = clone(SnapshotSchema, automationAuthoringOwnerSnapshot);
+    const network = projectedNetwork(owner), drafts = memoryDraftStores(), saved = memoryStorage(credential);
+    const signal = new AbortController().signal;
+    const sourceRef = "refs/heads/topic", id = "checkout-request-1", targetId = "target";
+    const before = { targetId, sourceRef, destination: "topic", revision: "a".repeat(64), status: { branch: "main", headCommit: "b".repeat(40) } };
+    const after = { ...before, sourceRef: "", revision: "c".repeat(64), status: { ...before.status, branch: "topic" } };
+    const apply = vi.fn(async () => { throw new ConnectError("Lost ack", Code.Unavailable); });
+    const read = vi.fn(async () => ({ operation: { operationId: id, targetId, review: after, ok: true, previousBranch: "main" } }));
+    const transport = createRouterTransport(router => router.service(WorktreeService, {
+      reviewTargetBranchCheckout: () => ({ review: before }), applyTargetBranchCheckout: apply,
+      getTargetBranchCheckoutOperation: read
+    }));
+    network.projectCheckout = (paired, input) => {
+      expect(paired).toEqual(credential);
+      return projectCheckout({ ...input, transport });
+    };
+    const app = client(network, saved.storage, undefined, undefined, () => id, undefined, drafts);
+    await app.start();
+    const api = app.newTaskProjectCheckout(targetId)!;
+    const review = await api.review(sourceRef, signal);
+    owner.workspaces[0]!.trusted = false;
+    expect(app.newTaskProjectCheckout(targetId)).toBeUndefined();
+    await expect(api.apply(review, { kind: "clean" }, signal)).rejects.toThrow();
+    expect(apply).not.toHaveBeenCalled();
+    owner.workspaces[0]!.trusted = true;
+    const current = app.newTaskProjectCheckout(targetId)!;
+    expect(await current.apply(review, { kind: "clean" }, signal)).toEqual({ state: "unknown", operationId: id });
+    const entries = [...drafts.values].filter(([key]) => key.startsWith("joko.mobile.project-checkout."));
+    expect(entries.map(([, value]) => value)).toEqual([id]);
+    expect(JSON.stringify(entries)).not.toContain(credential.authKey);
+    app.dispose();
+    await expect(current.resume(signal)).rejects.toThrow();
+    const reopened = client(network, saved.storage, undefined, undefined, () => "another-id", undefined, {
+      ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) });
+    await reopened.start();
+    expect(await reopened.newTaskProjectCheckout(targetId)!.resume(signal)).toMatchObject({
+      state: "complete", operationId: id, previousBranch: "main", review: { status: { branch: "topic" } }
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(network.submit).not.toHaveBeenCalled();
+    reopened.dispose();
   });
 
   it("recovers only the original branch sync on the paired project after losing its response", async () => {

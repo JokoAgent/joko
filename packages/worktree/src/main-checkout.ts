@@ -323,7 +323,7 @@ interface ResolvedTargetBranch {
   readonly trackingRemoteRef?: string;
 }
 
-async function resolveCheckoutTargetBranch(
+export async function resolveCheckoutTargetBranch(
   physicalMainRepo: string,
   rawInput: string,
   execGit: GitExecFn,
@@ -462,7 +462,7 @@ async function resolveCheckoutTargetBranch(
   return null;
 }
 
-async function isBranchOccupiedByLinkedWorktree(
+export async function isBranchOccupiedByLinkedWorktree(
   physicalMainRepo: string,
   localBranch: string,
   execGit: GitExecFn,
@@ -500,7 +500,7 @@ async function buildStashIdentityArgs(
   return prefix;
 }
 
-async function applyAndDropTopStashIfMatching(
+export async function applyReviewedStash(
   physicalMainRepo: string,
   stashCommit: string,
   execGit: GitExecFn,
@@ -510,18 +510,12 @@ async function applyAndDropTopStashIfMatching(
     readOnly: false,
     signal
   });
-  const topStash = await optionalGitTrimmed(
-    physicalMainRepo,
-    ["rev-parse", "--verify", "refs/stash^{commit}"],
-    execGit,
-    signal
-  );
-  if (topStash !== null && topStash.toLowerCase() === stashCommit.toLowerCase()) {
-    await execGit(physicalMainRepo, ["stash", "drop", "stash@{0}"], {
-      readOnly: false,
-      signal
-    });
-  }
+  const ids = await execGit(physicalMainRepo, ["stash", "list", "--format=%H"], { readOnly: true, signal });
+  const position = ids.stdout.split(/\r?\n/u).indexOf(stashCommit);
+  if (position < 0) return;
+  const ref = `stash@{${position}}`;
+  const current = await optionalGitTrimmed(physicalMainRepo, ["rev-parse", "--verify", ref], execGit, signal);
+  if (current === stashCommit) await execGit(physicalMainRepo, ["stash", "drop", ref], { readOnly: false, signal });
 }
 
 export async function checkoutMainBranch(
@@ -667,7 +661,7 @@ export async function checkoutMainBranch(
         )?.toLowerCase();
 
         const identityArgs = await buildStashIdentityArgs(physicalMainRepo, exec, request.signal);
-        const stashMessage = `joko-branch-switch:${previousBranch}->${resolvedTarget.localBranch}`;
+        const stashMessage = `joko-branch-switch:${previousBranch}`;
 
         try {
           await exec(
@@ -737,7 +731,7 @@ export async function checkoutMainBranch(
             request.signal
           );
           if ((currentBranch ?? "") === before.branch) {
-            await applyAndDropTopStashIfMatching(
+            await applyReviewedStash(
               physicalMainRepo,
               stashCommit,
               exec,
@@ -923,7 +917,7 @@ export async function undoMainBranchCheckout(
         });
 
         if (normalizedStash !== undefined) {
-          await applyAndDropTopStashIfMatching(
+          await applyReviewedStash(
             physicalMainRepo,
             normalizedStash,
             exec,

@@ -23,6 +23,7 @@ export * from "./auto-cleanup-policy.js";
 export * from "./idle-cleanup.js";
 export * from "./workspace-clutter.js";
 export * from "./main-checkout.js";
+export * from "./checkout-review.js";
 export {
   ProvisionalWorktreePool,
   type PooledWorktreeEntry,

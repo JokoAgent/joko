@@ -6,7 +6,6 @@ import type { TargetDescriptor } from "@joko/core";
 import {
   isValidWorktreeIdleDays,
   isWorktreeServiceError,
-  type MainBranchCheckoutStrategy,
   type WorktreeAutoCleanupPolicy
 } from "@joko/worktree";
 import { createWorktreeBranchSyncService } from "./worktree-branch-sync-service.js";
@@ -384,59 +383,6 @@ export function createWorktreeConnectService(
         headCommit: resolved.headCommit,
         busy: resolved.busy
       });
-    }),
-
-    checkoutTargetBranch: async (request, context) => worktreeRpc(async () => {
-      const assertCurrent = requireConnectionFence(context);
-      const target = store.getTarget(publicTargetId(request.targetId));
-      const strategy = fromProtoCheckoutStrategy(request.strategy);
-      const branch = request.branch.trim();
-      if (branch === "" || branch.length > 1_024 || /[\0\r\n]/u.test(branch)) {
-        throw new ConnectError("branch is invalid.", Code.InvalidArgument);
-      }
-      const result = await requireCoordinator(coordinator).checkoutTargetMainBranch(target.descriptor, {
-        branch,
-        strategy,
-        signal: context.signal,
-        assertCurrent
-      }).catch((error: unknown) => {
-        assertCurrent();
-        throw error;
-      });
-      assertCurrent();
-      return create(contract.CheckoutTargetBranchResponseSchema, {
-        ok: result.ok,
-        status: toProtoMainCheckoutStatus(result.status),
-        conflictCode: result.conflictCode ?? "",
-        previousBranch: result.previousBranch ?? "",
-        stashCommit: result.stashCommit ?? "",
-        message: result.message ?? ""
-      });
-    }),
-
-    undoTargetBranchCheckout: async (request, context) => worktreeRpc(async () => {
-      const assertCurrent = requireConnectionFence(context);
-      const target = store.getTarget(publicTargetId(request.targetId));
-      const previousBranch = request.previousBranch.trim();
-      if (previousBranch === "" || previousBranch.length > 1_024 || /[\0\r\n]/u.test(previousBranch)) {
-        throw new ConnectError("previous_branch is invalid.", Code.InvalidArgument);
-      }
-      const result = await requireCoordinator(coordinator).undoTargetMainBranchCheckout(target.descriptor, {
-        previousBranch,
-        stashCommit: request.stashCommit,
-        signal: context.signal,
-        assertCurrent
-      }).catch((error: unknown) => {
-        assertCurrent();
-        throw error;
-      });
-      assertCurrent();
-      return create(contract.UndoTargetBranchCheckoutResponseSchema, {
-        ok: result.ok,
-        status: toProtoMainCheckoutStatus(result.status),
-        conflictCode: result.conflictCode ?? "",
-        message: result.message ?? ""
-      });
     })
   } satisfies ServiceImpl<typeof contract.WorktreeService>;
 }
@@ -464,19 +410,6 @@ function toProtoMainCheckoutStatus(status: MainCheckoutStatusWithSessions): cont
       running: session.running
     }))
   });
-}
-
-function fromProtoCheckoutStrategy(value: contract.TargetBranchCheckoutStrategy): MainBranchCheckoutStrategy {
-  switch (value) {
-    case contract.TargetBranchCheckoutStrategy.CLEAN:
-      return "clean";
-    case contract.TargetBranchCheckoutStrategy.CARRY:
-      return "carry";
-    case contract.TargetBranchCheckoutStrategy.STASH:
-      return "stash";
-    default:
-      throw new ConnectError("checkout strategy is invalid.", Code.InvalidArgument);
-  }
 }
 
 function toProtoRecycleRecord(record: SessionWorktreeRecycleRecord): contract.WorktreeRecycleRecord {

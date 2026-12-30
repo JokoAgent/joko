@@ -6,7 +6,7 @@ import type { SessionWorktreeBinding, TargetDescriptor } from "@joko/core";
 import { isTargetDeleted, type OperationalStore, type StoredTarget } from "@joko/store";
 import {
   applyWorktreeAutoCleanupPolicyPatch,
-  checkoutMainBranch,
+  applyMainBranchCheckout,
   cleanupRepoIdleWorktrees,
   computeWorktreeCleanupId,
   createGitLinkWarningReporter,
@@ -22,14 +22,15 @@ import {
   resolveMainRepoRoot,
   resolvePhysicalOrMissingPath,
   shouldTriggerAutoCleanupAfterPolicyChange,
-  undoMainBranchCheckout,
+  reviewMainBranchCheckout,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
   WorktreeServiceError,
   type EphemeralWorktreeService,
   type IsManagedWorktreePathFn,
   type LinkedWorktreeSummary,
-  type MainBranchCheckoutConflictCode,
-  type MainBranchCheckoutStrategy,
+  type BranchCheckoutAction,
+  type BranchCheckoutReview,
+  type BranchCheckoutResult,
   type MainCheckoutStatus,
   type WorkspaceClutterSummary,
   type WorktreeAutoCleanupPolicy,
@@ -137,20 +138,12 @@ export interface ResolvedLinkedWorktreeEntry {
   readonly busy: boolean;
 }
 
-export interface CheckoutTargetMainBranchResult {
-  readonly ok: boolean;
+export interface TargetCheckoutReview extends BranchCheckoutReview {
   readonly status: MainCheckoutStatusWithSessions;
-  readonly conflictCode?: MainBranchCheckoutConflictCode;
-  readonly previousBranch?: string;
-  readonly stashCommit?: string;
-  readonly message?: string;
 }
 
-export interface UndoTargetMainBranchCheckoutResult {
-  readonly ok: boolean;
-  readonly status: MainCheckoutStatusWithSessions;
-  readonly conflictCode?: MainBranchCheckoutConflictCode;
-  readonly message?: string;
+export interface TargetCheckoutResult extends BranchCheckoutResult {
+  readonly review: TargetCheckoutReview;
 }
 
 export interface AutoCleanupMaintenanceOptions {
@@ -1047,96 +1040,40 @@ export class SessionWorktreeCleanupEngine {
     };
   }
 
-  async checkoutTargetMainBranch(
-    target: TargetDescriptor,
-    input: {
-      readonly branch: string;
-      readonly strategy: MainBranchCheckoutStrategy;
-      readonly signal?: AbortSignal;
-      readonly assertCurrent?: () => void;
-    }
-  ): Promise<CheckoutTargetMainBranchResult> {
-    const physicalMainRepo = await this.#requirePrimaryLocalGitTarget(target, input.signal);
-
-    const checkMainBusy = async (): Promise<boolean> => {
-      input.assertCurrent?.();
-      const linked = await listLinkedWorktreesWithDirtyProbe(physicalMainRepo, {
-        maxDirtyProbes: 0,
-        signal: input.signal
-      });
-      const grouped = await this.#groupSessionsByCheckout(physicalMainRepo, linked);
-      return grouped.mainUnderReview || grouped.mainSessions.some((s) => s.running);
+  async #checkoutScope(target: TargetDescriptor, assertCurrent: () => void, signal?: AbortSignal) {
+    const root = await this.#requirePrimaryLocalGitTarget(target, signal);
+    const group = async () => {
+      assertCurrent();
+      if (!this.#store.listSessions().length) {
+        return { mainSessions: [], mainUnderReview: false };
+      }
+      const linked = await listLinkedWorktreesWithDirtyProbe(root, { maxDirtyProbes: 0, signal });
+      const sessions = await this.#groupSessionsByCheckout(root, linked);
+      assertCurrent();
+      return sessions;
     };
-
-    const result = await checkoutMainBranch(physicalMainRepo, {
-      branch: input.branch,
-      strategy: input.strategy,
-      isBusy: checkMainBusy,
-      signal: input.signal
-    });
-
-    const linkedAfter = await listLinkedWorktreesWithDirtyProbe(physicalMainRepo, {
-      maxDirtyProbes: 0,
-      signal: input.signal
-    });
-    const groupedAfter = await this.#groupSessionsByCheckout(physicalMainRepo, linkedAfter);
-
-    return {
-      ok: result.ok,
-      status: {
-        ...result.status,
-        sessions: groupedAfter.mainSessions
-      },
-      ...(result.conflictCode === undefined ? {} : { conflictCode: result.conflictCode }),
-      ...(result.previousBranch === undefined ? {} : { previousBranch: result.previousBranch }),
-      ...(result.stashCommit === undefined ? {} : { stashCommit: result.stashCommit }),
-      ...(result.message === undefined ? {} : { message: result.message })
+    const isBusy = async () => {
+      const current = await group();
+      return current.mainUnderReview || current.mainSessions.some(row => row.running);
     };
+    const withSessions = async (review: BranchCheckoutReview): Promise<TargetCheckoutReview> => {
+      const current = await group();
+      return { ...review, status: { ...review.status, sessions: current.mainSessions } };
+    };
+    return { root, isBusy, withSessions };
   }
 
-  async undoTargetMainBranchCheckout(
-    target: TargetDescriptor,
-    input: {
-      readonly previousBranch: string;
-      readonly stashCommit?: string;
-      readonly signal?: AbortSignal;
-      readonly assertCurrent?: () => void;
-    }
-  ): Promise<UndoTargetMainBranchCheckoutResult> {
-    const physicalMainRepo = await this.#requirePrimaryLocalGitTarget(target, input.signal);
+  async reviewTargetBranchCheckout(target: TargetDescriptor, sourceRef: string, assertCurrent: () => void,
+    signal?: AbortSignal): Promise<TargetCheckoutReview> {
+    const scope = await this.#checkoutScope(target, assertCurrent, signal);
+    return scope.withSessions(await reviewMainBranchCheckout(scope.root, sourceRef, { isBusy: scope.isBusy, signal }));
+  }
 
-    const checkMainBusy = async (): Promise<boolean> => {
-      input.assertCurrent?.();
-      const linked = await listLinkedWorktreesWithDirtyProbe(physicalMainRepo, {
-        maxDirtyProbes: 0,
-        signal: input.signal
-      });
-      const grouped = await this.#groupSessionsByCheckout(physicalMainRepo, linked);
-      return grouped.mainUnderReview || grouped.mainSessions.some((s) => s.running);
-    };
-
-    const result = await undoMainBranchCheckout(physicalMainRepo, {
-      previousBranch: input.previousBranch,
-      ...(input.stashCommit === undefined || input.stashCommit === "" ? {} : { stashCommit: input.stashCommit }),
-      isBusy: checkMainBusy,
-      signal: input.signal
-    });
-
-    const linkedAfter = await listLinkedWorktreesWithDirtyProbe(physicalMainRepo, {
-      maxDirtyProbes: 0,
-      signal: input.signal
-    });
-    const groupedAfter = await this.#groupSessionsByCheckout(physicalMainRepo, linkedAfter);
-
-    return {
-      ok: result.ok,
-      status: {
-        ...result.status,
-        sessions: groupedAfter.mainSessions
-      },
-      ...(result.conflictCode === undefined ? {} : { conflictCode: result.conflictCode }),
-      ...(result.message === undefined ? {} : { message: result.message })
-    };
+  async applyTargetBranchCheckout(target: TargetDescriptor, action: BranchCheckoutAction, expectedRevision: string,
+    assertCurrent: () => void): Promise<TargetCheckoutResult> {
+    const scope = await this.#checkoutScope(target, assertCurrent);
+    const result = await applyMainBranchCheckout(scope.root, { action, expectedRevision, assertCurrent, isBusy: scope.isBusy });
+    return { ...result, review: await scope.withSessions(result.review) };
   }
 
   async #requirePrimaryLocalGitTarget(target: TargetDescriptor, signal?: AbortSignal): Promise<string> {
@@ -1159,6 +1096,9 @@ export class SessionWorktreeCleanupEngine {
     const physicalMainRepo = await resolveMainRepoRoot(target.workspaceRoot, { signal });
     if (physicalMainRepo === null) {
       throw new WorktreeServiceError("NOT_GIT_REPOSITORY", "Main branch checkout requires a non-bare Git repository.");
+    }
+    if (normalizeComparablePath(physicalMainRepo) !== normalizeComparablePath(await resolvePhysicalOrMissingPath(target.workspaceRoot))) {
+      throw new WorktreeServiceError("REPOSITORY_UNSAFE", "Select the registered primary checkout root.");
     }
     return physicalMainRepo;
   }

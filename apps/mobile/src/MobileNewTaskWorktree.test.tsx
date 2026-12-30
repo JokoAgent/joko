@@ -3,7 +3,8 @@ import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { WorktreeBranchStatusSchema } from "@joko/contracts";
+import type { CheckoutReview, ProjectCheckout } from "@joko/connection-transport";
+import { TargetBranchCheckoutReviewSchema, WorktreeBranchStatusSchema } from "@joko/contracts";
 import type { MobileBranchSync } from "./mobile-worktree-branch";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
 import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
@@ -26,7 +27,7 @@ vi.mock("react-native", async () => {
 const colors = { border: "#ddd", surface: "#fff", brandBackground: "#efe", ink: "#111", negative: "#900", muted: "#666" };
 const changed = vi.fn();
 let root: Root, host: HTMLDivElement;
-type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked" | "branchSync">;
+type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked" | "branchSync" | "checkout" | "onCheckoutBusy">;
 function Harness(props: Props) {
   const [value, setValue] = useState<WorktreeSelection>();
   return createElement(MobileNewTaskWorktree, { ...props, value, colors, locale: "en", disabled: false,
@@ -166,4 +167,78 @@ it("cancels an old owner's lookup and never adopts its branches into the next pr
   await press("Isolated Worktree");
   expect(host.querySelector('[aria-label="current"]')).not.toBeNull();
   expect(host.querySelector('[aria-label="stale"]')).toBeNull();
+});
+
+function checkoutHarness(blocked = "", dirty = true) {
+  const review = (sourceRef: string, branch: string): CheckoutReview => {
+    const value = create(TargetBranchCheckoutReviewSchema, {
+      targetId: "project", sourceRef, destination: sourceRef ? "review" : "", revision: (sourceRef ? "b" : "c").repeat(64),
+      blocked: sourceRef ? blocked : "", carryAllowed: false,
+      status: { branch, headCommit: "a".repeat(40), dirtyFiles: sourceRef && dirty ? 1 : 0,
+        sessions: [{ sessionId: "task", title: "Keep original", running: false }] },
+      files: sourceRef && dirty ? [{ path: "Draft file.ts", status: "MM", added: 2, removed: 1 }] : [],
+      ignoredCollisions: blocked ? ["assets/private.png"] : []
+    });
+    return { ...value, status: value.status! };
+  };
+  const before = review("", "main"), choice = review("refs/heads/review", "main"), after = review("", "review");
+  const apply = vi.fn<ProjectCheckout["apply"]>().mockResolvedValueOnce({ state: "complete", operationId: "original-1",
+    ok: true, review: after, previousBranch: "main", stashCommit: dirty ? "d".repeat(40) : "", undoApplied: false, conflictCode: "" })
+    .mockResolvedValueOnce({ state: "complete", operationId: "undo-first-1", ok: true, review: before, previousBranch: "",
+      stashCommit: "", undoApplied: true, conflictCode: "" });
+  const resume = vi.fn<ProjectCheckout["resume"]>().mockResolvedValue(undefined);
+  const api: ProjectCheckout = { ownerKey: "node", review: async ref => ref ? choice : before, apply, resume };
+  const props = { ownerKey: api.ownerKey, load: vi.fn(async () => proof("review")), checkout: api, onCheckoutBusy: vi.fn() };
+  return { props, apply, resume, before, choice, after };
+}
+
+it("reviews a project branch checkout, disables unsafe carry, stashes once and undoes by receipt", async () => {
+  const { props, apply, choice, after } = checkoutHarness();
+  await render(props);
+  await press("Switch project branch · main");
+  await press("review");
+  expect(host.textContent).toContain("Draft file.ts +2 −1");
+  expect(host.textContent).toContain("Keep original");
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="Carry changes and switch"]')!.disabled).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  const stash = host.querySelector<HTMLButtonElement>('[aria-label="Stash and switch"]')!;
+  await act(async () => { stash.click(); stash.click(); });
+  expect(apply).toHaveBeenCalledExactlyOnceWith(choice, { kind: "stash" }, expect.any(AbortSignal));
+  expect(host.textContent).toContain("Changes stashed");
+  await press("Undo switch");
+  expect(apply).toHaveBeenLastCalledWith(after, { kind: "undo", operationId: "original-1" }, expect.any(AbortSignal));
+  expect(host.textContent).toContain("Switch undone");
+  expect(props.onCheckoutBusy).toHaveBeenLastCalledWith(false);
+  expect(props.load).toHaveBeenCalledTimes(3);
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it("blocks an ignored collision during project branch checkout and permits explicit isolation on the same ref", async () => {
+  const { props, apply } = checkoutHarness("IGNORED_COLLISION");
+  await render(props);
+  await press("Switch project branch · main");
+  await press("review");
+  expect(host.textContent).toContain("assets/private.png");
+  expect(host.textContent).toContain("overwrite ignored files");
+  expect(host.querySelector('[aria-label="Stash and switch"]')).toBeNull();
+  await press("Use an isolated Worktree");
+  expect(changed).toHaveBeenCalledExactlyOnceWith({ sourceRef: "refs/heads/review", refreshRemote: false });
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it("switches a clean project branch checkout only after review, then retires the original owner", async () => {
+  const { props, apply, choice } = checkoutHarness("", false);
+  let resolve!: (review: CheckoutReview) => void;
+  await render(props);
+  await press("Switch project branch · main");
+  await press("review");
+  expect(apply).toHaveBeenCalledExactlyOnceWith(choice, { kind: "clean" }, expect.any(AbortSignal));
+  await press("Undo switch");
+  await press("Switch project branch · main");
+  props.checkout.review = () => new Promise(done => { resolve = done; });
+  await press("review");
+  await render({ ownerKey: "replacement", load: props.load });
+  await act(async () => resolve(choice));
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(host.textContent).not.toContain("Switch project branch");
 });

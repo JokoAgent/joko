@@ -7002,24 +7002,6 @@ export interface ResolvedTargetLinkedWorktreeView {
   readonly busy: boolean;
 }
 
-export type TargetBranchCheckoutStrategyView = "clean" | "carry" | "stash";
-
-export interface CheckoutTargetBranchResultView {
-  readonly ok: boolean;
-  readonly status?: MainCheckoutStatusView;
-  readonly conflictCode: string;
-  readonly previousBranch: string;
-  readonly stashCommit: string;
-  readonly message: string;
-}
-
-export interface UndoTargetBranchCheckoutResultView {
-  readonly ok: boolean;
-  readonly status?: MainCheckoutStatusView;
-  readonly conflictCode: string;
-  readonly message: string;
-}
-
 export interface PortableReplacementCleanupView {
   readonly importedSessionId: string;
   readonly nativeState: "pending" | "dispatched" | "unknown" | "completed";
@@ -7320,8 +7302,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   cleanupIdleWorktrees(input: CleanupIdleWorktreesInput, signal?: AbortSignal): Promise<CleanupIdleWorktreesResultView>;
   getTargetWorktreeWorkspaceSummary(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeWorkspaceSummaryView>;
   resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView>;
-  checkoutTargetBranch(targetId: string, branch: string, strategy: TargetBranchCheckoutStrategyView, signal?: AbortSignal): Promise<CheckoutTargetBranchResultView>;
-  undoTargetBranchCheckout(targetId: string, previousBranch: string, stashCommit: string, signal?: AbortSignal): Promise<UndoTargetBranchCheckoutResultView>;
+  projectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout;
   suggestWorktreeName?(targetId: string, revision: bigint, taskText: string, signal: AbortSignal): Promise<string | undefined>;
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;

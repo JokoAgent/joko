@@ -44,6 +44,8 @@ import {
   shouldTriggerAutoCleanupAfterPolicyChange,
   undoMainBranchCheckout,
   checkoutMainBranch,
+  reviewMainBranchCheckout,
+  applyMainBranchCheckout,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
   WORKTREE_IDLE_DAYS_OPTIONS,
   type GitExecFn,
@@ -1109,6 +1111,126 @@ describe("workspace-clutter", () => {
 });
 
 describe("main-checkout inspection, linked worktrees probe, and branch switch / undo", () => {
+  it("keeps a reviewed checkout read-only with filters and refuses undo after an external branch change", { timeout: 60_000 }, async () => {
+    const { repo, root } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    await git("branch", "topic");
+    const file = join(repo, "app.ts"), marker = join(root, "filter-ran");
+    const program = join(root, "filter.cjs");
+    await writeFile(program, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");`);
+    const command = "node '" + program.replaceAll("\\", "/").replaceAll("'", "'\"'\"'") + "'";
+    await writeFile(join(repo, ".gitattributes"), "*.ts filter=project\n");
+    await git("config", "filter.project.clean", command);
+    await git("config", "filter.project.required", "true");
+    await git("config", "core.fsmonitor", command);
+    await writeFile(file, "private\n");
+    const sourceRef = "refs/heads/topic";
+    expect((await reviewMainBranchCheckout(repo, sourceRef)).files.map(row => row.path)).toContain("app.ts");
+    expect(existsSync(marker)).toBe(false);
+    await git("config", "--unset", "core.fsmonitor");
+    await git("config", "--unset", "filter.project.clean");
+    await git("config", "--unset", "filter.project.required");
+    const start = await reviewMainBranchCheckout(repo, sourceRef);
+    const result = await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "carry" },
+      expectedRevision: start.revision, assertCurrent() {} });
+    expect(result.ok).toBe(true);
+    const undo = { kind: "undo" as const, previousBranch: "main", previousHead: start.status.headCommit };
+    await git("switch", "-c", "external");
+    await git("switch", "topic");
+    expect(await applyMainBranchCheckout(repo, { action: undo, expectedRevision: result.review.revision, assertCurrent() {} }))
+      .toMatchObject({ ok: false, conflictCode: "CHANGED" });
+    expect(await git("branch", "--show-current")).toBe("topic");
+    expect(await readFile(file, "utf8")).toBe("private\n");
+  });
+
+  it("binds reviewed checkout to the original edits, index, destination and repository", { timeout: 60_000 }, async () => {
+    const { repo } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    await git("branch", "topic");
+    const ref = "refs/heads/topic";
+    const file = join(repo, "app.ts");
+    await writeFile(file, "staged\n");
+    await git("add", "app.ts");
+    await writeFile(file, "draft1\n");
+    const review = () => reviewMainBranchCheckout(repo, ref);
+    const before = await review();
+    expect(before.files).toMatchObject([{ path: "app.ts", status: "MM", added: 1, removed: 1 }]);
+    expect(before.carryAllowed).toBe(true);
+    await writeFile(file, "draft2\n");
+    const apply = (revision: string) => applyMainBranchCheckout(repo, {
+      action: { kind: "switch", sourceRef: ref, strategy: "stash" }, expectedRevision: revision, assertCurrent() {}
+    });
+    expect(await apply(before.revision)).toMatchObject({ ok: false, conflictCode: "CHANGED" });
+    const updated = await review();
+    await git("add", "app.ts");
+    expect(await apply(updated.revision)).toMatchObject({ ok: false, conflictCode: "CHANGED" });
+    const current = await review();
+    const replacement = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "move branch");
+    await git("update-ref", ref, replacement);
+    expect(await apply(current.revision)).toMatchObject({ ok: false, conflictCode: "CHANGED" });
+    expect(await git("branch", "--show-current")).toBe("main");
+    expect(await git("stash", "list")).toBe("");
+    expect(await readFile(file, "utf8")).toBe("draft2\n");
+  });
+
+  it("reviews occupied, overlapping and ignored paths before carrying or stashing", { timeout: 60_000 }, async () => {
+    const { repo, addManagedWorktree } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    await addManagedWorktree(1, "occupied");
+    expect((await reviewMainBranchCheckout(repo, "refs/heads/occupied")).blocked).toBe("OCCUPIED");
+    await git("switch", "-c", "topic");
+    await writeFile(join(repo, "app.ts"), "other\n");
+    await writeFile(join(repo, "ignored.log"), "tracked\n");
+    await git("add", "-f", "app.ts", "ignored.log");
+    await git("commit", "-m", "incoming");
+    await git("switch", "main");
+    await writeFile(join(repo, ".git", "info", "exclude"), "ignored.log\n");
+    await writeFile(join(repo, "app.ts"), "local\n");
+    const sourceRef = "refs/heads/topic";
+    const review = await reviewMainBranchCheckout(repo, sourceRef);
+    expect(review.carryAllowed).toBe(false);
+    expect(await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "carry" },
+      expectedRevision: review.revision, assertCurrent() {} })).toMatchObject({ ok: false, conflictCode: "CHECKOUT_CONFLICT" });
+    await writeFile(join(repo, "ignored.log"), "private\n");
+    const blocked = await reviewMainBranchCheckout(repo, sourceRef);
+    expect(blocked).toMatchObject({ blocked: "IGNORED_COLLISION", ignoredCollisions: ["ignored.log"] });
+    expect(await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "stash" },
+      expectedRevision: blocked.revision, assertCurrent() {} })).toMatchObject({ ok: false, conflictCode: "IGNORED_COLLISION" });
+    expect(await readFile(join(repo, "ignored.log"), "utf8")).toBe("private\n");
+    expect(await git("stash", "list")).toBe("");
+  });
+
+  it("restores only a reviewed Joko stash on its own branch and leaves unrelated stashes intact", { timeout: 60_000 }, async () => {
+    const { repo } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    await git("branch", "topic");
+    await writeFile(join(repo, "app.ts"), "user\n");
+    await git("stash", "push", "-m", "manual");
+    const other = await git("rev-parse", "refs/stash");
+    await writeFile(join(repo, "app.ts"), "index\n");
+    await git("add", "app.ts");
+    await writeFile(join(repo, "app.ts"), "working\n");
+    await writeFile(join(repo, "draft.txt"), "untracked\n");
+    const sourceRef = "refs/heads/topic";
+    const review = await reviewMainBranchCheckout(repo, sourceRef);
+    const result = await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "stash" },
+      expectedRevision: review.revision, assertCurrent() {} });
+    expect(result).toMatchObject({ ok: true, previousBranch: "main", review: { status: { branch: "topic" } } });
+    const restore = (stashCommit: string, expectedRevision: string) => applyMainBranchCheckout(repo, {
+      action: { kind: "restore", stashCommit }, expectedRevision, assertCurrent() {}
+    });
+    expect((await restore(result.stashCommit!, result.review.revision)).ok).toBe(false);
+    await git("switch", "main");
+    const fresh = await reviewMainBranchCheckout(repo, "");
+    expect(fresh.stashes).toEqual([{ commit: result.stashCommit, branch: "main" }]);
+    expect((await restore(other, fresh.revision)).ok).toBe(false);
+    expect((await restore(result.stashCommit!, fresh.revision)).ok).toBe(true);
+    expect(await git("show", ":app.ts")).toBe("index");
+    expect(await readFile(join(repo, "app.ts"), "utf8")).toBe("working\n");
+    expect(await readFile(join(repo, "draft.txt"), "utf8")).toBe("untracked\n");
+    expect(await git("rev-parse", "refs/stash")).toBe(other);
+  });
+
   it("inspects main checkout, caps linked worktree dirty probes at 12, and supports clean, carry, remote-tracking, and stash+undo checkouts", { timeout: 60_000 }, async () => {
     const ws = await createTempWorkspace();
 

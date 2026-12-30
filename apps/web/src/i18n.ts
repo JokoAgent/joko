@@ -7843,6 +7843,7 @@ const en = {
   ,"worktreeBar.busyMainCheckoutPrompt": "The main workspace cannot switch to {branch} right now because a task or Git operation is active."
   ,"worktreeBar.dirtyMainCheckoutTitle": "Uncommitted changes in main workspace"
   ,"worktreeBar.dirtyMainCheckoutPrompt": "The main workspace has {count} uncommitted file(s) before switching to {branch}."
+  ,"worktreeBar.restoreStash": "Restore stashed changes"
   ,"worktreeBar.stashAndSwitch": "Stash & switch"
   ,"worktreeBar.carryAndSwitch": "Carry changes & switch"
   ,"worktreeBar.isolateThisTaskOnly": "Isolate for this task only"
@@ -13390,6 +13391,7 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.busyMainCheckoutPrompt": "主工作区当前有活动任务或 Git 操作，暂时无法切换到 {branch}。",
   "worktreeBar.dirtyMainCheckoutTitle": "主工作区有未提交修改",
   "worktreeBar.dirtyMainCheckoutPrompt": "切换到 {branch} 前，主工作区有 {count} 个未提交文件。",
+  "worktreeBar.restoreStash": "恢复暂存的更改",
   "worktreeBar.stashAndSwitch": "暂存并切换",
   "worktreeBar.carryAndSwitch": "携带修改切换",
   "worktreeBar.isolateThisTaskOnly": "仅为本任务隔离运行",

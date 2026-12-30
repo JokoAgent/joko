@@ -89,7 +89,7 @@ async function assertNoPopulatedSubmodule(cwd: string, control: WorktreeOperatio
   }
 }
 
-export async function readOnlyStatusArgs(cwd: string, control: WorktreeOperationControl): Promise<string[]> {
+export async function readOnlyStatusConfig(cwd: string, control: WorktreeOperationControl): Promise<string[]> {
   const drivers = await configuredFilterDrivers(cwd, control, "clean|process");
   await assertNoPopulatedSubmodule(cwd, control);
   const args: string[] = ["-c", "core.fsmonitor=false"];
@@ -103,6 +103,11 @@ export async function readOnlyStatusArgs(cwd: string, control: WorktreeOperation
       "-c", `filter.${driver}.required=false`
     );
   }
+  return args;
+}
+
+export async function readOnlyStatusArgs(cwd: string, control: WorktreeOperationControl): Promise<string[]> {
+  const args = await readOnlyStatusConfig(cwd, control);
   args.push("status", "--ignore-submodules=dirty", "--porcelain", "-z", "--untracked-files=all");
   return args;
 }

@@ -17,7 +17,7 @@ import {
   resolvePhysicalOrMissingPath,
   sameSparseProfile,
   syncWorktreeBranch,
-  type MainBranchCheckoutStrategy,
+  type BranchCheckoutAction,
   type ProjectSnapshotOperation,
   type ProjectSnapshotPage,
   type WorktreeAcquisition,
@@ -39,10 +39,10 @@ import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
 import {
   SessionWorktreeCleanupEngine,
   type AutoCleanupMaintenanceOptions,
-  type CheckoutTargetMainBranchResult,
+  type TargetCheckoutReview,
   type DirectCleanupIdleWorktreesResult,
   type TargetWorktreeWorkspaceSummaryResult,
-  type UndoTargetMainBranchCheckoutResult,
+  type TargetCheckoutResult,
   type WorktreeCleanupOverviewResult
 } from "./session-worktree-cleanup.js";
 
@@ -1129,30 +1129,16 @@ export class SessionWorktreeCoordinator {
     };
   }
 
-  checkoutTargetMainBranch(
-    target: TargetDescriptor,
-    input: {
-      readonly branch: string;
-      readonly strategy: MainBranchCheckoutStrategy;
-      readonly signal?: AbortSignal;
-      readonly assertCurrent?: () => void;
-    }
-  ): Promise<CheckoutTargetMainBranchResult> {
+  reviewTargetBranchCheckout(target: TargetDescriptor, sourceRef: string, assertCurrent: () => void,
+    signal?: AbortSignal): Promise<TargetCheckoutReview> {
     this.#requireInitialized();
-    return this.#cleanup.checkoutTargetMainBranch(target, input);
+    return this.#cleanup.reviewTargetBranchCheckout(target, sourceRef, assertCurrent, signal);
   }
 
-  undoTargetMainBranchCheckout(
-    target: TargetDescriptor,
-    input: {
-      readonly previousBranch: string;
-      readonly stashCommit?: string;
-      readonly signal?: AbortSignal;
-      readonly assertCurrent?: () => void;
-    }
-  ): Promise<UndoTargetMainBranchCheckoutResult> {
+  applyTargetBranchCheckout(target: TargetDescriptor, action: BranchCheckoutAction, expectedRevision: string,
+    assertCurrent: () => void): Promise<TargetCheckoutResult> {
     this.#requireInitialized();
-    return this.#cleanup.undoTargetMainBranchCheckout(target, input);
+    return this.#cleanup.applyTargetBranchCheckout(target, action, expectedRevision, assertCurrent);
   }
 
   async controlRecycle(input: WorktreeRecycleControl, options?: WorktreeCallOptions, assertCurrent?: () => void): Promise<SessionWorktreeRecycleRecord | undefined> {

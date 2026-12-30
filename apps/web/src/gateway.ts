@@ -57,7 +57,6 @@ import { hostedAgentSettingsMutation, projectHostedAgentCatalog, projectHostedAg
 import { HelpService,
   HelpRole,
   LocalAppToolPolicy,
-  TargetBranchCheckoutStrategy,
   WorktreeRecycleAction,
   WorktreeRecycleState,
   WorktreeRecycleReason,
@@ -72,7 +71,6 @@ import { HelpService,
   type WorkspaceClutterSummary
 } from "@joko/contracts";
 import type {
-  CheckoutTargetBranchResultView,
   CleanupIdleWorktreesInput,
   CleanupIdleWorktreesResultView,
   HelpMessageView,
@@ -83,9 +81,7 @@ import type {
   RepoWorktreeCleanupOverviewView,
   ResolvedTargetLinkedWorktreeView,
   SpreadsheetSheetPreviewView,
-  TargetBranchCheckoutStrategyView,
   TargetWorktreeWorkspaceSummaryView,
-  UndoTargetBranchCheckoutResultView,
   WorktreeAutoCleanupDays,
   WorktreeAutoCleanupPolicyView,
   WorktreeCleanupCandidateCategory,
@@ -117,7 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { databaseWarningPort, taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
-import { readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
+import { projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -4829,51 +4825,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
   }
 
-  async checkoutTargetBranch(
-    targetId: string,
-    branch: string,
-    strategy: TargetBranchCheckoutStrategyView,
-    signal?: AbortSignal
-  ): Promise<CheckoutTargetBranchResultView> {
-    const scope = this.captureActionScope(signal);
-    const protoStrategy = strategy === "carry"
-      ? TargetBranchCheckoutStrategy.CARRY
-      : strategy === "stash"
-        ? TargetBranchCheckoutStrategy.STASH
-        : TargetBranchCheckoutStrategy.CLEAN;
-    const response = await createClient(WorktreeService, scope.transport).checkoutTargetBranch(
-      { targetId, branch, strategy: protoStrategy },
-      { signal: scope.signal }
-    );
-    scope.signal.throwIfAborted();
-    return {
-      ok: response.ok,
-      ...(response.status === undefined ? {} : { status: mapMainCheckoutStatus(response.status) }),
-      conflictCode: response.conflictCode,
-      previousBranch: response.previousBranch,
-      stashCommit: response.stashCommit,
-      message: response.message
-    };
-  }
-
-  async undoTargetBranchCheckout(
-    targetId: string,
-    previousBranch: string,
-    stashCommit: string,
-    signal?: AbortSignal
-  ): Promise<UndoTargetBranchCheckoutResultView> {
-    const scope = this.captureActionScope(signal);
-    const response = await createClient(WorktreeService, scope.transport).undoTargetBranchCheckout(
-      { targetId, previousBranch, stashCommit },
-      { signal: scope.signal }
-    );
-    scope.signal.throwIfAborted();
-    return {
-      ok: response.ok,
-      ...(response.status === undefined ? {} : { status: mapMainCheckoutStatus(response.status) }),
-      conflictCode: response.conflictCode,
-      message: response.message
-    };
+  projectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout {
+    if (this.#taskSharing || !this.#profile) throw new GatewayError("A normal node connection is required.");
+    const scope = this.captureActionScope();
+    const ownerKey = JSON.stringify([this.#profile.serverId, this.#profile.id, this.#profile.deviceId, targetId]);
+    return projectCheckout({ targetId, transport: scope.transport, ownerKey, storage: window.localStorage,
+      storageKey: "joko.project-checkout." + sha256HexSync(new TextEncoder().encode(ownerKey)),
+      lifetime: scope.signal, newId: randomUuid, current: () => !this.#taskSharing && this.#transport === scope.transport });
   }
 
   private async requireCheckoutScope(targetId: string,
