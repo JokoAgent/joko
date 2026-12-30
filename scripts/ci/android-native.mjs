@@ -32,15 +32,16 @@ function buildTerminalReader(temporary, environment) {
   const unsigned = join(temporary, "reader-unsigned.apk");
   const signed = join(temporary, "reader.apk");
   mkdirSync(classes);
-  run(join(environment.JAVA_HOME, "bin", "javac"), ["--release", "11", "-classpath", platform, "-d", classes,
+  const jdk = join(environment.JAVA_HOME, "bin");
+  const readerJar = join(temporary, "reader.jar");
+  run(join(jdk, "javac"), ["--release", "11", "-classpath", platform, "-d", classes,
     join(source, "TerminalReader.java"), join(source, "QrReceiver.java"), join(source, "DiagramPinch.java"),
-    join(source, "DiagramSurface.java"), join(source, "DiagramSurfaceTest.java")]);
-  run(join(environment.JAVA_HOME, "bin", "java"), ["-cp", classes, "app.joko.test.terminalreader.DiagramSurfaceTest"]);
-  run(join(tools, "d8"), ["--lib", platform, "--min-api", "34", "--output", classes,
-    join(classes, "app", "joko", "test", "terminalreader", "TerminalReader.class"),
-    join(classes, "app", "joko", "test", "terminalreader", "QrReceiver.class"),
-    join(classes, "app", "joko", "test", "terminalreader", "DiagramSurface.class"),
-    join(classes, "app", "joko", "test", "terminalreader", "DiagramPinch.class")]);
+    join(source, "DiagramSurface.java")]);
+  // Include javac's nested classes in D8, keeping the host-only test outside the archive.
+  run(join(jdk, "jar"), ["--create", "--file", readerJar, "-C", classes, "."]);
+  run(join(jdk, "javac"), ["--release", "11", "-classpath", readerJar, "-d", classes, join(source, "DiagramSurfaceTest.java")]);
+  run(join(jdk, "java"), ["-cp", classes, "app.joko.test.terminalreader.DiagramSurfaceTest"]);
+  run(join(tools, "d8"), ["--lib", platform, "--min-api", "34", "--output", classes, readerJar]);
   run(join(tools, "aapt2"), ["link", "-I", platform, "--manifest", join(source, "AndroidManifest.xml"), "-o", unsigned]);
   run("zip", ["-q", "-j", unsigned, join(classes, "classes.dex")]);
   run(join(tools, "apksigner"), ["sign", "--ks", environment.JOKO_ANDROID_KEYSTORE_PATH,
