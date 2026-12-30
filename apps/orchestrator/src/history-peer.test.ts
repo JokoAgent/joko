@@ -7,6 +7,8 @@ import { DevicePeerOwner } from "./device-peer-owner.js";
 import { createDevicePeerHistoryRemote, withHistoryReadPeerPort } from "./history-peer.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
+import { persistSessionTaskActivity } from "./session-task-activity.js";
+import { createRealtimeTaskControls } from "./voice-conversation/realtime-task-controls.js";
 
 const NOW = Date.UTC(2026, 6, 1, 12, 0, 0);
 
@@ -446,6 +448,78 @@ describe("cross-device history discovery, search, and read", () => {
     for (const invalid of [{ limit: 101 }, { scope: "all", teammate_id: "one" }, { cursor: "e30" }, { view: "unknown" }, { include_deleted: true }]) {
       expect(await list(invalid)).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
     }
+  });
+
+  it("excludes a handled live checkout from both active directories and restores only its original inbox row", async () => {
+    const { localProvider, localStore: store } = setupTwoNodes();
+    const id = "release";
+    store.createSession({ ...store.getSession("local-caller").descriptor, id, title: "Release checklist",
+      binding: { opaqueRef: "release.jsonl", generation: 7 }, worktree: {
+        leaseId: "lease", workspaceId: "branch", sourceCommit: "a".repeat(40), path: "/work/release",
+        repositoryRoot: "/work/local", branch: "joko/release", sourceStrategy: "explicit", sourceRef: "refs/heads/main",
+        sourceRefreshed: false, state: "active", acquiredAt: NOW, updatedAt: NOW } });
+    store.createRun({ id: "quiet", sessionId: id, state: "running", source: "user", createdAt: NOW });
+    store.setRunNotification(id, "quiet", "silent");
+    persistSessionTaskActivity(store, id, { runId: "quiet", inboxPolicy: "silent" });
+    store.updateRunState({ runId: "quiet", state: "completed", traceId: "settle", endedAt: NOW + 1 });
+    expect(store.findSessionAttention(id)?.unread).not.toBe(true);
+    const handledAt = store.markInboxHandled(id, { silentLeaseId: "lease" }, NOW + 1000);
+    const list = (view: string) => callNested(localProvider, "list_tasks", { view, query: "release" });
+    const voice = createRealtimeTaskControls({ store, sessionId: "local-caller", generation: 7, callId: "call",
+      assertCurrent: () => {}, submit: async () => false, openTask: async () => true, isCanonical: () => false });
+    expect(await list("all")).toMatchObject({ data: { counts: { archived: 1 }, tasks: [], totalMatching: 0 } });
+    expect(await list("archived")).toMatchObject({ data: { tasks: [{ id, section: "archived",
+      lastActivityAt: new Date(handledAt).toISOString() }] } });
+    expect(await voice({ name: "list_tasks", view: "all", query: "release", limit: 1 }, "q"))
+      .toMatchObject({ state: { tasks: [] } });
+    expect(await voice({ name: "open_task", sessionId: id }, "q")).toEqual({ status: "not_accepted" });
+    store.reopenHandledInboxTask(id, handledAt);
+    expect(await list("inbox")).toMatchObject({ data: { tasks: [{ id, section: "inbox" }], counts: { archived: 0 } } });
+    expect(await voice({ name: "list_tasks", view: "all", query: "release", limit: 1 }, "next"))
+      .toMatchObject({ state: { tasks: [{ task_id: id, section: "inbox" }] } });
+    expect(store.getSession(id).descriptor).toMatchObject({ archived: false, worktree: { leaseId: "lease", state: "active" } });
+  });
+
+  it("keeps running snoozed work discoverable and ranks unread voice results before limiting navigation", async () => {
+    const { localProvider, localStore: store } = setupTwoNodes();
+    seedNode(store, "local", ["notice", "running", "later"].map(id => ({ id, title: "Review " + id, messages: [] })));
+    const event = store.appendEvent({ id: "finished", sessionId: "notice", generation: 7, traceId: "done", backendId: "pi",
+      targetId: "local-target", emittedAt: NOW, payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "done" }] } });
+    store.recordSessionAttention({ sessionId: "notice", kind: "done", sourceCursor: event.globalCursor, traceId: "notice", at: NOW });
+    store.createRun({ id: "active", sessionId: "running", state: "running", source: "user", createdAt: NOW });
+    store.setSessionSnooze("running", "indefinitely", NOW);
+    const voice = createRealtimeTaskControls({ store, sessionId: "local-caller", generation: 7, callId: "call",
+      assertCurrent: () => {}, submit: async () => false, openTask: async () => true, isCanonical: () => false });
+    for (const view of ["all", "needs_attention"] as const) {
+      expect(await voice({ name: "list_tasks", view, query: "review", limit: 1 }, "q"))
+        .toMatchObject({ state: { tasks: [{ task_id: "notice", awaiting: false }] } });
+      expect(await voice({ name: "open_task", sessionId: "later" }, "q")).toEqual({ status: "not_accepted" });
+    }
+    expect(await callNested(localProvider, "list_tasks", { view: "working" })).toMatchObject({ data: {
+      counts: { snoozed: 1, working: 1, needsAttention: 1 }, tasks: [{ id: "running", section: "snoozed", phase: "running" }] } });
+    expect(await voice({ name: "list_tasks", view: "working", query: "", limit: 1 }, "r"))
+      .toMatchObject({ state: { tasks: [{ task_id: "running", section: "snoozed", state: "running" }] } });
+    expect(await voice({ name: "open_task", sessionId: "notice" }, "q")).toEqual({ status: "not_accepted" });
+  });
+
+  it("keeps a quiet canonical chat out of the peer inbox while applying owner mute and per-turn overrides to the exact task", async () => {
+    const { localProvider, remoteStore: store, links, profiles } = setupTwoNodes();
+    links.push({ sessionId: "remote-s1", partnerId: "a", role: "canonical" });
+    profiles.push({ id: "a", displayName: "Ada", lifecycle: "active" });
+    store.upsertTarget({ ...store.getTarget("remote-target").descriptor, id: "muted", workspaceRoot: "/work/muted" },
+      { projectNotificationsMuted: true });
+    const id = "owned";
+    store.createSession({ ...store.getSession("remote-s2").descriptor, id, targetId: "muted", projectId: "muted",
+      title: "Check report", binding: { opaqueRef: "owned.jsonl", generation: 7 } });
+    const list = () => callNested(localProvider, "list_tasks", { device: "dev-mac", view: "inbox" });
+    const single = { data: { groups: [{ counts: { inbox: 1 }, tasks: [{ id: "dev-mac::remote-s2" }] }] } };
+    expect(await list()).toMatchObject(single);
+    store.createRun({ id: "override", sessionId: id, state: "completed", source: "user", createdAt: NOW, endedAt: NOW + 1 });
+    persistSessionTaskActivity(store, id, { runId: "override", inboxPolicy: "notify" });
+    expect(await list()).toMatchObject({ data: { groups: [{ counts: { inbox: 2 },
+      tasks: expect.arrayContaining([expect.objectContaining({ id: "dev-mac::owned" })]) }] } });
+    store.createRun({ id: "next", sessionId: id, state: "completed", source: "user", createdAt: NOW + 2, endedAt: NOW + 3 });
+    expect(await list()).toMatchObject(single);
   });
 
   it("qualifies task results and no-match suggestions and keeps mine tied to the original controller", async () => {

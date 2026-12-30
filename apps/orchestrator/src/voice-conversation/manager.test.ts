@@ -50,7 +50,8 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
     if (!desktop) throw new Error('Desktop proof required.');
     return desktopTaskVoiceTarget(taskHost, sessionId, desktop.deviceId);
   };
-  let manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays });
+  const isCanonical = (id: string) => !taskHost && id === sessionId;
+  let manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, isCanonical, infer, fetch: fetcher, reconnectDelays });
   let submitVoiceOperation: ServiceImpl<typeof contract.OperationService>["submitOperation"] | undefined;
   const rpc = () => createClient(contract.DesktopVoiceConversationService, createRouterTransport(router => router.service(contract.DesktopVoiceConversationService,
     createDesktopVoiceConversationService(manager, connections, submitVoiceOperation))));
@@ -67,7 +68,7 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
     submitTaskOperations: (submit: typeof submitVoiceOperation) => { submitVoiceOperation = submit; },
     rotate: () => { credentialGeneration = 'replacement'; }, disable: () => { enabled = false; },
     speechRoute: (baseUrl: string) => { speechBaseUrl = baseUrl; credentialGeneration = randomUUID(); },
-    restart: () => { manager.close(); manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays }); },
+    restart: () => { manager.close(); manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, isCanonical, infer, fetch: fetcher, reconnectDelays }); },
     close: async () => { manager.close(); await host.dispose(); store.close(); await rm(root, { recursive: true, force: true }); } };
 }
 

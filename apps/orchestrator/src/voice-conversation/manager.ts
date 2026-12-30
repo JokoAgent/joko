@@ -56,6 +56,7 @@ export class DesktopVoiceConversationManager {
   #call?: Call;
   readonly #timer: ReturnType<typeof setInterval>;
   constructor(readonly options: { readonly store: OperationalStore; readonly host: Pick<SessionHost, 'enqueueInput'> & Partial<Pick<SessionHost, 'pinLocalCodexSteer'>>;
+    readonly isCanonical: (sessionId: string) => boolean;
     readonly models: SpeechModelCatalog; readonly infer: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
     readonly companion: (sessionId: string, desktop?: ConnectionRecord) => {
       readonly identity: string; readonly token: string; readonly realtimeOnly?: boolean; readonly assertGrant?: () => void;
@@ -267,7 +268,7 @@ export class DesktopVoiceConversationManager {
                 };
               }
             }, authority.submitTaskOperation && createRealtimeTaskControls({ store: this.options.store, sessionId: session.id,
-              generation, callId, assertCurrent, submit: authority.submitTaskOperation,
+              generation, callId, assertCurrent, submit: authority.submitTaskOperation, isCanonical: this.options.isCanonical,
               openTask: (targetId, targetGeneration) => this.#offerNavigation(call, targetId, targetGeneration) }));
           call.opening = call.realtime.open();
           await call.opening; delete call.opening; assertCurrent();

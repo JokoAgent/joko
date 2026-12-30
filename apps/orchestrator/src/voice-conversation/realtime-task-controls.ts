@@ -1,14 +1,12 @@
-import { inboxAutoRunHoldUntil } from "../task-inbox-auto-run.js";
 import { createHash, randomUUID } from "node:crypto";
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { classifyTaskInbox, EntityKind, OperationMutationSchema, QueueDeliveryMode, QueueEdge, type OperationMutation } from "@joko/contracts";
+import { EntityKind, OperationMutationSchema, QueueDeliveryMode, QueueEdge, type OperationMutation } from "@joko/contracts";
 import { redactSecrets, type SessionDescriptor } from "@joko/core";
 import type { OperationalStore, QueueItemRecord } from "@joko/store";
 import { isCollaborationWorkerSession } from "../paired-worker-binding.js";
 import { readProvisionalSession } from "../session-prewarm.js";
 import { sessionReferenceMessage } from "../session-reference-text.js";
-import { taskInboxActivity } from "../session-task-activity.js";
-import { taskInboxRetention } from "../task-inbox-completion.js";
+import { compareTaskList, createTaskListReader, matchesTaskQuery } from "../task-history-list.js";
 import type { RealtimeTaskControlHandler } from "./realtime-handoff.js";
 
 type Mutation = MessageInitShape<typeof OperationMutationSchema>;
@@ -23,6 +21,7 @@ export function isVisibleVoiceTask(store: OperationalStore, task: SessionDescrip
 export function createRealtimeTaskControls(options: {
   store: OperationalStore; sessionId: string; generation: number; callId: string; assertCurrent: () => void;
   submit: SubmitVoiceTaskOperation;
+  isCanonical: (sessionId: string) => boolean;
   openTask: (sessionId: string, generation: number) => Promise<boolean>;
 }): RealtimeTaskControlHandler {
   const { store, sessionId, generation } = options;
@@ -58,31 +57,23 @@ export function createRealtimeTaskControls(options: {
       catch { return denied; }
     };
     if (request.name === "list_tasks") {
-      const schedules = store.listSchedules({ enabledOnly: true });
-      const followed = new Set(schedules.map(schedule => schedule.sessionId));
-      const scheduleIds = new Set(schedules.map(schedule => schedule.id));
-      const query = request.query.toLocaleLowerCase();
-      const now = Date.now();
-      const tasks = [];
       directoryInputId = inputId;
       listedTasks = new Map();
+      const read = createTaskListReader(store, Date.now());
+      const entries = [];
       for (const stored of store.listSessions({ excludeHidden: true })) {
         const task = stored.descriptor;
-        if (!task.title.toLocaleLowerCase().includes(query) || !isVisibleVoiceTask(store, task)) continue;
-        const run = active(task.id);
-        const awaiting = run?.descriptor.state === "waiting" || task.attention?.unread === true && task.attention.kind === "error"
-          || store.listInteractions({ sessionId: task.id, status: "open", limit: 1 }).length > 0;
-        const running = run?.descriptor.state === "running" || run?.descriptor.state === "retrying";
-        const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), awaiting, running,
-          unread: task.attention?.unread === true || store.unreadScheduleRunsForSession(task.id, now).length > 0,
-          subscribed: followed.has(task.id) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId),
-          inboxCompletion: taskInboxRetention(store, task), ...taskInboxActivity(store, stored)
-        }, now);
-        if (request.view === "needs_attention" ? !awaiting : request.view !== "all" && request.view !== section) continue;
-        tasks.push({ task_id: task.id, title: redactSecrets(task.title).slice(0, 256), state: run?.descriptor.state ?? "idle", section, awaiting });
-        listedTasks.set(task.id, task.binding.generation);
-        if (tasks.length === request.limit) break;
+        if (!isVisibleVoiceTask(store, task)) continue;
+        const title = redactSecrets(task.title).slice(0, 256);
+        if (request.query && !matchesTaskQuery(title, request.query)) continue;
+        const status = read(stored, options.isCanonical(task.id));
+        if (!status.matches(request.view)) continue;
+        entries.push({ ...status.order, generation: task.binding.generation, item: { task_id: task.id, title,
+          state: status.run?.state ?? "idle", section: status.section, awaiting: status.waiting || status.errored } });
       }
+      const page = entries.sort(compareTaskList(request.view)).slice(0, request.limit);
+      const tasks = page.map(entry => entry.item);
+      for (const entry of page) listedTasks.set(entry.id, entry.generation);
       return { ...applied, state: { tasks } };
     }
     if (request.name === "open_task") {

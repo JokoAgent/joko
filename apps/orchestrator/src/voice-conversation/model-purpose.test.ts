@@ -190,7 +190,7 @@ it("rejects legacy chat selections at preference, voice-list and playback entry 
   connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
   const fetcher = vi.fn<typeof fetch>(async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "content-type": "audio/pcm" } }));
   const manager = new DesktopVoiceConversationManager({ store: f.store, host, models: f.catalog, infer: vi.fn(async () => "unused"),
-    companion: () => ({ identity: "Companion", token: "original" }), fetch: fetcher });
+    companion: () => ({ identity: "Companion", token: "original" }), isCanonical: () => true, fetch: fetcher });
   try {
     await host.registerTarget({ id: "purpose-workspace", backendId: adapter.id, displayName: "Workspace", workspaceRoot: f.root, trusted: true, managed: true });
     const model = PI_LIKE_PROFILE.models[0]!;

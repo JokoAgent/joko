@@ -2,7 +2,7 @@ import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import type { OperationalStore, StoredSession } from "@joko/store";
 import { z } from "zod";
 import { incomingPairedWorker } from "./paired-worker-execution.js";
 import { sessionHandoffChildren } from "./session-handoff-links.js";
@@ -85,7 +85,7 @@ export function taskListOffset(cursor: unknown): number | undefined {
   } catch { return undefined; }
 }
 
-function matchesTaskQuery(haystack: string, query: string): boolean {
+export function matchesTaskQuery(haystack: string, query: string): boolean {
   const lower = haystack.toLowerCase();
   return query.toLowerCase().split(/[\s,，、;；:：/\\|()（）[\]【】_-]+/u).every(term => {
     if (lower.includes(term)) return true;
@@ -174,6 +174,57 @@ export function dispatchedBy(store: OperationalStore, context: TaskHistoryContex
   };
 }
 
+type TaskListOrder = { id: string; rank: number; at: number; deadline: number };
+
+export function compareTaskList(view: TaskListInput["view"]) {
+  return (a: TaskListOrder, b: TaskListOrder) => view === "snoozed"
+    ? a.deadline - b.deadline || a.id.localeCompare(b.id)
+    : a.rank - b.rank || b.at - a.at || b.id.localeCompare(a.id);
+}
+
+/** Callers perform their own visibility checks before projecting a task. */
+export function createTaskListReader(store: OperationalStore, now: number) {
+  const schedules = store.listSchedules({ enabledOnly: true });
+  const followed = new Set(schedules.map(schedule => schedule.sessionId));
+  const scheduleIds = new Set(schedules.map(schedule => schedule.id));
+  return (stored: StoredSession, canonical: boolean, teammateFilter = false) => {
+    const task = stored.descriptor, sessionId = task.id;
+    const run = task.archived ? undefined : (activeTurn(store, sessionId) ?? store.findLatestTaskActivityRun(sessionId))?.descriptor;
+    const open = task.archived ? [] : store.listInteractions({ sessionId, status: "open" })
+      .filter(row => row.generation === task.binding.generation);
+    const waiting = run?.state === "waiting" || open.length > 0;
+    const waitingKind = waiting ? open.some(entry => entry.kind === "permission") ? "permission" : "answer" : undefined;
+    const running = run?.state === "running" || run?.state === "retrying" || run?.state === "queued";
+    const errored = !task.archived && task.attention?.unread === true && task.attention.kind === "error";
+    const unread = !task.archived && (task.attention?.unread === true && task.attention.kind === "done"
+      || store.unreadScheduleRunsForSession(sessionId, now).length > 0);
+    const attention = waiting || errored || unread;
+    const following = !task.archived && (followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId));
+    const completion = taskInboxRetention(store, task);
+    const activity = taskInboxActivity(store, stored);
+    const section = canonical && !task.archived ? attention ? "inbox" : running ? "working" : null
+      : classifyTaskInbox({ ...task, ...activity, teammate: !teammateFilter && activity.teammate,
+        inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), inboxCompletion: completion,
+        awaiting: waiting || errored, running, unread, subscribed: following }, now) ?? null;
+    // A live task can be snoozed. A handled checkout can still be open.
+    const working = running || section === "working";
+    const matches = (view: NonNullable<TaskListInput["view"]>) => {
+      switch (view) {
+        case "all": return section !== "archived";
+        case "working": return working;
+        case "needs_attention": return attention;
+        default: return section === view;
+      }
+    };
+    const at = Math.max(task.createdAt, task.updatedAt, run?.createdAt ?? 0, run?.startedAt ?? 0, run?.endedAt ?? 0,
+      section === "archived" ? completion.handledAt ?? 0 : 0, ...open.map(row => row.createdAt));
+    const rank = section === "archived" ? 4 : waiting || errored ? 0 : running ? 2 : unread ? 1 : 3;
+    const deadline = taskSnoozeDeadline(task.snooze);
+    return { run, waiting, waitingKind, running, errored, unread, attention, following, section, working, matches,
+      order: { id: sessionId, rank, at, deadline } };
+  };
+}
+
 export function listHistoryTasks(
   store: OperationalStore, context: TaskHistoryContext, args: TaskListInput, now: number, callerId?: string
 ): Item {
@@ -186,9 +237,7 @@ export function listHistoryTasks(
   const visible = historyVisibility(store, context, !callerId, callerLink?.partnerId);
   const hiddenOrigin = !!origin && !origin.includes("::") && !visible(origin);
   const dispatched = origin ? dispatchedBy(store, context, origin) : undefined;
-  const schedules = store.listSchedules({ enabledOnly: true });
-  const followed = new Set(schedules.map(schedule => schedule.sessionId));
-  const scheduleIds = new Set(schedules.map(schedule => schedule.id));
+  const read = createTaskListReader(store, now);
   const counts = { inbox: 0, working: 0, needsAttention: 0, snoozed: 0, archived: 0 };
   const entries = [];
   for (const stored of store.listSessions({ includeArchived: true, excludeHidden: true })) {
@@ -200,22 +249,12 @@ export function listHistoryTasks(
     const incoming = incomingPairedWorker(store, sessionId);
     if (incoming && (incoming.state === "ready" || incoming.state === "opening")) continue;
     if (dispatched && !dispatched(sessionId)) continue;
-    const run = (activeTurn(store, sessionId) ?? store.listRuns({ sessionId, limit: 1 })[0])?.descriptor;
-    const open = task.archived ? [] : store.listInteractions({ sessionId, status: "open" })
-      .filter(row => row.generation === task.binding.generation);
-    const waiting = !task.archived && (run?.state === "waiting" || open.length > 0);
-    const waitingKind = waiting ? open.some(entry => entry.kind === "permission") ? "permission" : "answer" : undefined;
-    const running = !task.archived && !waiting && (run?.state === "running" || run?.state === "retrying" || run?.state === "queued");
-    const errored = !task.archived && !waiting && !running && task.attention?.unread === true && task.attention.kind === "error";
-    const unread = !task.archived && (task.attention?.unread === true || store.unreadScheduleRunsForSession(sessionId, now).length > 0);
-    const attention = waiting || errored || unread;
-    const following = followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId);
-    const inboxCompletion = taskInboxRetention(store, task);
-    const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), inboxCompletion, awaiting: waiting || errored, running, unread, subscribed: following,
-      ...taskInboxActivity(store, stored) }, now) ?? null;
-    if (section) counts[section]++;
+    const status = read(stored, link?.role === "canonical", !!teammate);
+    const { run, waiting, waitingKind, running, errored, unread, attention, following, section, order } = status;
+    if (section && section !== "working") counts[section]++;
+    if (status.working) counts.working++;
     if (attention) counts.needsAttention++;
-    if (view === "all" ? task.archived : view === "needs_attention" ? !attention : section !== view) continue;
+    if (!status.matches(view)) continue;
     const phase = waiting ? "waiting_interaction" : running ? run?.state === "queued" ? "provisioning" : "running"
       : errored ? "error" : run?.state === "completed" ? "completed" : "idle";
     if (args.phase && !(args.phase === "needs_attention" ? attention : args.phase === "waiting-permission" ? waitingKind === "permission"
@@ -225,8 +264,7 @@ export function listHistoryTasks(
     const event = store.listEvents({ sessionId, messageCompleteOnly: true, order: "desc", limit: 1 })[0];
     const message = event?.payload.type === "message_complete" && !event.payload.partnerPrivateOrigin
       && !isInternalContinuation(event.payload) ? event : undefined;
-    const at = Math.max(task.createdAt, task.updatedAt, run?.createdAt ?? 0, run?.startedAt ?? 0, run?.endedAt ?? 0,
-      ...open.map(row => row.createdAt), message?.emittedAt ?? 0);
+    const at = Math.max(order.at, message?.emittedAt ?? 0);
     const idleMinutes = Math.max(0, Math.floor((now - at) / 60000));
     if (args.idle_at_least_minutes && idleMinutes < args.idle_at_least_minutes
       || args.active_within_minutes && at < now - args.active_within_minutes * 60000) continue;
@@ -238,7 +276,7 @@ export function listHistoryTasks(
     const project = task.projectId ? short(store.findTarget(task.projectId)?.descriptor.displayName ?? "", 128) : "";
     const title = short(task.title);
     const queuedCount = !task.archived && store.countQueueItems({ sessionId, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] });
-    const deadline = taskSnoozeDeadline(task.snooze);
+    const { deadline } = order;
     const sessionUrl = callerId && taskUrl(sessionId, context.serverId);
     const item = {
       id: sessionId, title, kind: link?.role === "canonical" ? "companion" : "task", section, phase, attention, idleMinutes,
@@ -250,15 +288,14 @@ export function listHistoryTasks(
       ...(link ? { ownerBotId: link.partnerId } : {}), ...(queuedCount ? { queuedCount } : {}),
       ...(callerId === sessionId ? { isCurrent: true } : {}), ...(action ? { action } : {}), ...(preview ? { preview } : {})
     };
-    const rank = section === "archived" ? 4 : waiting || errored ? 0 : running ? 2 : unread ? 1 : 3;
-    entries.push({ item, at: section === "archived" ? inboxCompletion.handledAt ?? at : at, rank, deadline, text: [title, project, preview, action].join(" ") });
+    entries.push({ item, ...order, at, text: [title, project, preview, action].join(" ") });
   }
 
-  entries.sort((a, b) => a.rank - b.rank || b.at - a.at || b.item.id.localeCompare(a.item.id));
+  entries.sort(compareTaskList("all"));
   const query = args.query?.trim();
   const matches = query ? entries.filter(entry => matchesTaskQuery(entry.text, query)) : entries;
   const recent = query && !matches.length && entries.length && !offset ? entries.slice(0, Math.min(5, limit)) : undefined;
-  if (view === "snoozed") matches.sort((a, b) => a.deadline - b.deadline || a.item.id.localeCompare(b.item.id));
+  if (view === "snoozed") matches.sort(compareTaskList(view));
   const tasks = matches.slice(offset, offset + limit).map(entry => entry.item);
   const hasMore = offset + tasks.length < matches.length;
   return boundTaskPage({ ok: true, tasks, view, counts, totalMatching: matches.length, hasMore,

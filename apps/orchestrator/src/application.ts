@@ -2970,6 +2970,7 @@ export async function createOrchestratorApplication(
   });
   let hostedAgentAutoReview: ReturnType<typeof createHostedAgentAutoReviewer> | undefined;
   desktopVoiceConversation = new DesktopVoiceConversationManager({ store, host: sessionHost, models: new SpeechModelCatalog(store, modelRoutes),
+    isCanonical: sessionId => partnerStore.getSessionLink(sessionId)?.role === "canonical",
     dictationActive: connectionId => voiceInput.hasActiveSession(connectionId),
     companion: (sessionId, desktop) => {
       const link = partnerStore.getSessionLink(sessionId);
