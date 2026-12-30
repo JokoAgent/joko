@@ -88,6 +88,7 @@ import {
   RevisionSchema,
   GetServerInfoResponseSchema, GetSnapshotRequestSchema, GetSnapshotResponseSchema, SnapshotSchema,
   GetImageThumbnailRequestSchema, GetImageThumbnailResponseSchema, ImageThumbnailUnavailableReason,
+  ReadWorkspaceFileRequestSchema, ReadWorkspaceFileResponseSchema,
   ReadWorkspaceHtmlSnapshotRequestSchema, ReadWorkspaceHtmlSnapshotResponseSchema,
   FileKind,
   FilePreviewSchema,
@@ -1595,6 +1596,34 @@ describe("canonical image thumbnail network", () => {
   });
 });
 describe("complete Workspace HTML snapshot network", () => {
+  it("requests only a short prefix before complete Workspace HTML paging and preserves both size boundaries", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "html-profile",
+      origin: "https://node.example", serverId: "server", connectionId: "connection", deviceId: "phone", displayName: "Phone", authKey: "html-fixture-key" };
+    const limits: bigint[] = [];
+    const file = { workspaceId: "workspace", relativePath: "docs/large.html" };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("https://node.example/joko.v1.WorkspaceService/ReadWorkspaceFile");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer html-fixture-key");
+      const request = fromBinary(ReadWorkspaceFileRequestSchema, new Uint8Array(init!.body as Uint8Array));
+      expect(request).toMatchObject({ ...file, startByte: 0n, requireBlob: false, expectedRevision: { opaqueRevision: "meta:original" } });
+      limits.push(request.maximumBytes);
+      const response = create(ReadWorkspaceFileResponseSchema, { preview: {
+        entry: { ...file, kind: FileKind.REGULAR, mediaType: "text/html", revision: request.expectedRevision },
+        content: { case: "text", value: { utf8Text: "<!--", startByte: 0n, endByte: 4n, totalLines: 1 } }, truncated: true
+      } });
+      return new Response(toBinary(ReadWorkspaceFileResponseSchema, response), { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      const largest = BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES);
+      for (const byteSize of [2_097_152n, 2_097_153n, largest, largest + 1n]) {
+        const revision = create(FileRevisionSchema, { opaqueRevision: "meta:original", byteSize });
+        const preview = await mobileNetwork.readWorkspaceFile(credential, file.workspaceId, file.relativePath, revision);
+        expect(preview.entry?.revision).toEqual(revision);
+      }
+      expect(limits).toEqual([2_097_152n, 65_536n, 65_536n, 2_097_152n]);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it("binds an on-demand source check to its task generation and rejects inline, stale, partial or oversized receipts", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "html-profile", origin: "https://node.example", serverId: "server", connectionId: "connection",
       deviceId: "phone", displayName: "Phone", authKey: "html-fixture-key" };

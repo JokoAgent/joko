@@ -3365,11 +3365,15 @@ export const mobileNetwork: MobileNetwork = {
   async readWorkspaceFile(credential, workspaceId, relativePath, revision, signal) {
     const path = canonicalWorkspacePath(relativePath);
     if (!workspaceId || !revision.opaqueRevision) throw new Error("A current Workspace file revision is required.");
+    // Paged text is fetched and verified in full through the original Blob.
+    // Avoid sending another 2 MiB over the paired link just to check the prefix.
+    const inlineWindow = 2_097_152n;
+    const paged = revision.byteSize > inlineWindow && revision.byteSize <= BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES);
     const response = await createClient(WorkspaceService, credentialTransport(credential)).readWorkspaceFile({
       workspaceId,
       relativePath: path,
       startByte: 0n,
-      maximumBytes: 2_097_152n,
+      maximumBytes: paged ? 65_536n : inlineWindow,
       expectedRevision: revision
     }, options(signal));
     return assertWorkspaceFilePreview(workspaceId, path, revision, response.preview);

@@ -19831,6 +19831,16 @@ describe("native current-task Files ownership", () => {
     await expect(app.prepareFileTextSourceCopy(preview, signal, last)).rejects.toThrow("changed");
     app.closeFilesPreview();
     expect(() => lease.assertCurrent()).toThrow();
+
+    for (const [offset, reason] of [[0, "The Workspace text prefix changed before paging."],
+      [1_000_000, "The complete Workspace text bytes changed."]] as const) {
+      const changed = bytes.slice();
+      changed[offset] = 65;
+      vi.mocked(network.downloadBlob).mockResolvedValueOnce({ bytes: changed, mediaType: blob.mediaType });
+      await app.openFilesPreviewPager({ kind: "workspace-entry", entry: observed });
+      expect(app.state.files.preview).toMatchObject({ kind: "error", reason });
+      app.closeFilesPreview();
+    }
   });
 
   it("pages a large Generated file and refuses modified downloads even with the same byte count", async () => {
