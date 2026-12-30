@@ -15,7 +15,7 @@ import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type 
 import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
-import { CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
+import { CONVERSATION_HYBRID_DEBOUNCE_MS, CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
 import { SIDEBAR_HOVER_CARD_CLOSE_DELAY_MS, SIDEBAR_HOVER_CARD_OPEN_DELAY_MS } from "./SidebarHoverCard.js";
 import type { Translator } from "./types.js";
 
@@ -1609,6 +1609,53 @@ describe("Sidebar organizer display controls", () => {
     expect(buttonWithText(filters, "nav.searchFilterReset").disabled).toBe(true);
   });
 
+  it.each(["expanded", "rail"] as const)("locks dialogue search to original members without broadening an empty group in %s", async mode => {
+    vi.useFakeTimers();
+    const dialogue = { ...session(), projectId: undefined, id: "original", name: "Quartz dialogue" };
+    const project = { ...session(), name: "Quartz project" };
+    const scheduled = ["task-1", "task-2"].map(id => ({ ...dialogue, id, name: "Quartz automation",
+      automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } }));
+    const onSearchMessages = vi.fn<SidebarProps["onSearchMessages"]>(async () => []);
+    const onSearchRemoteMessages = vi.fn<NonNullable<SidebarProps["onSearchRemoteMessages"]>>(async () => []);
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      mode, snapshot: scheduleSnapshot([project, dialogue, ...scheduled]), onSearchMessages, onSearchRemoteMessages
+    });
+    if (mode === "rail") {
+      const trigger = required(view.container.querySelector<HTMLButtonElement>("[data-sidebar-rail-trigger='dialogues']"));
+      mockRect(trigger, 70, 162, 36, 36);
+      await act(async () => trigger.click());
+      await act(async () => required(document.body.querySelector<HTMLButtonElement>("[aria-label='nav.searchDialogues']")).click());
+    } else {
+      const heading = required(view.container.querySelector<HTMLElement>(".sidebar-main-view .project-group--dialogue .project-group__heading"));
+      await act(async () => heading.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+      const menu = required(document.body.querySelector<HTMLElement>(".sidebar-project-actions-menu"));
+      await act(async () => buttonWithText(menu, "nav.searchDialogues").click());
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(32));
+    const input = required(document.body.querySelector<HTMLInputElement>("#conversation-search-input"));
+    expect(input.placeholder).toBe("nav.searchProjectPlaceholder");
+    await act(async () => setNativeValue(input, "Quartz"));
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_HYBRID_DEBOUNCE_MS));
+    expect(onSearchMessages.mock.calls.map(call => call[1])).toEqual(["keyword", "hybrid"]);
+    for (const [, , filters] of onSearchMessages.mock.calls) expect(filters.sessionIds).toEqual(["original"]);
+    expect(onSearchRemoteMessages).not.toHaveBeenCalled();
+    const results = () => [...document.querySelectorAll(".conversation-search-result")].map(row => row.textContent).join(" ");
+    expect(results()).toContain("Quartz dialogue");
+    expect(results()).not.toContain("Quartz project");
+    expect(results()).not.toContain("Quartz automation");
+    const last = onSearchMessages.mock.calls.at(-1)!;
+    onSearchMessages.mockClear();
+    await view.rerenderSnapshot(scheduleSnapshot([project, { ...dialogue, projectId: "target" }, { ...dialogue, id: "joined" }]));
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_HYBRID_DEBOUNCE_MS));
+    expect(last[3].aborted).toBe(true);
+    expect(onSearchMessages).not.toHaveBeenCalled();
+    expect(onSearchRemoteMessages).not.toHaveBeenCalled();
+    expect(results()).toBe("");
+    await view.rerenderOwnerId("second");
+    expect(document.querySelector(".conversation-search__project-lock")).toBeNull();
+    expect(input.value).toBe("");
+  });
+
   it("follows the owner's task-list source until conversation search explicitly requests all sources", async () => {
     vi.useFakeTimers();
     const plugin = { ...session(), name: "QuartzPlugin", taskSource: { extensionId: "extension", installationId: "install" } };
@@ -3010,6 +3057,8 @@ interface SidebarRenderOptions {
   readonly onRenameTarget?: SidebarProps["onRenameTarget"];
   readonly onRemoveTarget?: SidebarProps["onRemoveTarget"];
   readonly onSetTargetSessionsArchived?: SidebarProps["onSetTargetSessionsArchived"];
+  readonly onSearchMessages?: SidebarProps["onSearchMessages"];
+  readonly onSearchRemoteMessages?: SidebarProps["onSearchRemoteMessages"];
   readonly onCopyTargetLink?: SidebarProps["onCopyTargetLink"];
   readonly onArchive?: SidebarProps["onArchive"];
   readonly onSnooze?: SidebarProps["onSnooze"];
@@ -3130,7 +3179,8 @@ async function renderSidebar(
       onDeleteSchedule={options.onDeleteSchedule}
       onMoveSessionProject={options.onMoveSessionProject}
       onOpenSessionWindow={options.onOpenSessionWindow}
-      onSearchMessages={async () => []}
+      onSearchMessages={options.onSearchMessages ?? (async () => [])}
+      onSearchRemoteMessages={options.onSearchRemoteMessages}
       onMessageSearchSortChange={noop}
       onSidebarDisplayPreferencesChange={onPreferencesChange}
       onSidebarOwnerLayoutChange={options.onSidebarOwnerLayoutChange ?? noop}

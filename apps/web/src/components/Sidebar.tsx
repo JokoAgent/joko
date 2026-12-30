@@ -370,6 +370,7 @@ interface SidebarProjectActions {
   readonly onRenameTarget?: (target: TargetView, name: string) => void;
   readonly onPinTarget: (target: TargetView) => void;
   readonly onSearchTarget: (target: TargetView) => void;
+  readonly onSearchDialogues: () => void;
   readonly onCopyTargetLink?: (target: TargetView) => void;
   readonly onRemoveTarget?: (target: TargetView, confirm: HTMLElement, returnFocus: HTMLElement | null, archive?: GetProjectArchivePreviewResponse) => void;
   readonly getProjectArchivePreview?: (targetId: string, signal: AbortSignal) => Promise<GetProjectArchivePreviewResponse>;
@@ -646,7 +647,11 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const [messageSearchLastActivity, setMessageSearchLastActivity] = useState<ConversationSearchLastActivityFilter>("all");
   const [messageSearchProjects, setMessageSearchProjects] = useState<readonly RemoteSessionMessageSearchProject[] | "all" | "pinned">("all");
   const [messageSearchOwnerId, setMessageSearchOwnerId] = useState(props.sidebarOwnerId);
-  const [lockedSearchTargetId, setLockedSearchTargetId] = useState<string>();
+  const [searchLock, setSearchLock] = useState<
+    { readonly kind: "project"; readonly id: string } | { readonly kind: "dialogue"; readonly ids: ReadonlySet<string> }
+  >();
+  const lockedSearchTargetId = searchLock?.kind === "project" ? searchLock.id : undefined;
+  const searchingDialogues = searchLock?.kind === "dialogue";
   const [activeSearchOptionKey, setActiveSearchOptionKey] = useState<string>();
   const [expandedSearchSessions, setExpandedSearchSessions] = useState<ReadonlySet<string>>(() => new Set());
   const [sidebarNotice, setSidebarNotice] = useState<string>();
@@ -738,10 +743,11 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     else if (hiddenProjectIds.has(request.targetId)) request.complete();
   }, [currentMachineIncluded, hiddenProjectIds, props.machineControl?.activeProfile.id, props.mode, props.open, props.sidebarOwnerId, snapshot.generation]);
   useLayoutEffect(() => () => projectRemovalFocusRef.current?.cancel(), []);
-  const lockedSearchTarget = lockedSearchTargetId === undefined ? undefined : snapshot.targets.find((target) =>
+  const lockedSearchTarget = searchingDialogues ? { name: t("nav.dialogue") }
+    : lockedSearchTargetId === undefined ? undefined : snapshot.targets.find((target) =>
     target.id === lockedSearchTargetId && !target.archived);
   const searchContextAvailable = messageSearchOwnerId === props.sidebarOwnerId
-    && (lockedSearchTargetId === undefined || (lockedSearchTarget !== undefined && currentMachineIncluded));
+    && (searchLock === undefined || (lockedSearchTarget !== undefined && currentMachineIncluded));
   const normalizedQuery = searchContextAvailable ? query.trim().toLocaleLowerCase() : "";
   const parsedUserQuery = useMemo(() => parseConversationSearchQuery(query), [query]);
   const effectiveMatchAll = menuMatchAll || parsedUserQuery.all;
@@ -762,12 +768,24 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
   // Navigation membership can change independently of the execution target.
   // A stable membership key avoids restarting searches for unrelated task updates.
-  const pinnedSearchIds = useMemo(() => messageSearchProjects === "pinned" ? pinnedNavigationSessionIds(snapshot) : undefined, [messageSearchProjects, snapshot]);
-  const localSearchSessions = useMemo(() => pinnedSearchIds ? searchSessions.filter(session => pinnedSearchIds.has(session.id)) : searchSessions, [pinnedSearchIds, searchSessions]);
-  const messageSearchSessionScopeKey = pinnedSearchIds ? JSON.stringify([...pinnedSearchIds].sort()) : localSearchProjectIds === "all" ? undefined : JSON.stringify(searchSessions
+  const dialogueActions = useMemo(() => {
+    const dialogues = navigationSessions.filter(session => sidebarNavigationProjectId(session, hiddenProjectIds) === undefined);
+    return groupSidebarScheduleSessions(dialogues, snapshot.schedules)
+      .flatMap(entry => entry.kind === "session" ? [entry.session] : []);
+  }, [navigationSessions, hiddenProjectIds, snapshot.schedules]);
+  const scopedSearchIds = useMemo(() => {
+    if (searchLock?.kind === "dialogue") {
+      // Keep the original group's identities. Moving out retires a member,
+      // and an empty group must never turn into an unrestricted body query.
+      return new Set(dialogueActions.filter(session => searchLock.ids.has(session.id)).map(session => session.id));
+    }
+    return messageSearchProjects === "pinned" ? pinnedNavigationSessionIds(snapshot) : undefined;
+  }, [dialogueActions, searchLock, messageSearchProjects, snapshot]);
+  const localSearchSessions = useMemo(() => scopedSearchIds ? searchSessions.filter(session => scopedSearchIds.has(session.id)) : searchSessions, [scopedSearchIds, searchSessions]);
+  const messageSearchSessionScopeKey = scopedSearchIds ? JSON.stringify([...scopedSearchIds].sort()) : localSearchProjectIds === "all" ? undefined : JSON.stringify(searchSessions
     .filter((session) => session.projectId !== undefined && localSearchProjectIds.includes(session.projectId))
     .map((session) => session.id).sort());
-  const searchCurrentProject = pinnedSearchIds ? pinnedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
+  const searchCurrentProject = scopedSearchIds ? scopedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
   const awaitingSessionIds = useMemo(
     () => liveAwaitingSessionIds(snapshot),
     [snapshot.sessions, snapshot.interactions, snapshot.inputHandoffs]
@@ -842,8 +860,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const sourceMode = typeof sourceSelection === "object" ? "instances" : sourceSelection === "all" ? undefined : sourceSelection;
   const localTaskSource = useMemo(() => sourceMode === "instances" ? scopedSearchInstallations(localInstallationKey, true) : sourceMode,
     [localInstallationKey, sourceMode]);
-  const remoteTaskSource = useMemo(() => sourceMode === "instances" ? scopedSearchInstallations(remoteInstallationKey, false) : sourceMode,
-    [remoteInstallationKey, sourceMode]);
+  const remoteTaskSource = useMemo(() => searchingDialogues ? false : sourceMode === "instances" ? scopedSearchInstallations(remoteInstallationKey, false) : sourceMode,
+    [searchingDialogues, remoteInstallationKey, sourceMode]);
   const selectedRemoteSearchProjects = useMemo(() => typeof messageSearchProjects === "string" ? undefined : remoteSearchProjects
     .filter(choice => messageSearchProjects.some(project => sameSearchProject(project, choice.project))), [messageSearchProjects, remoteSearchProjects]);
   const remotePinsOnly = messageSearchProjects === "pinned";
@@ -861,7 +879,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const taskSource = local ? localTaskSource : remoteTaskSource;
     if (!searchContextAvailable || taskSource === false
       || local && (!currentMachineIncluded || !searchCurrentProject)
-      || !local && (lockedSearchTargetId !== undefined || sidebarLayout.projectFilter !== "all")) return [];
+      || !local && (searchLock !== undefined || sidebarLayout.projectFilter !== "all")) return [];
     const now = Date.now();
     const cutoff = sidebarLastActivityCutoff(messageSearchLastActivity, now);
     // The palette owns its status tabs. Keep its other filters and the ordinary task-list boundary.
@@ -1052,7 +1070,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     + Number(sourceMode !== undefined || messageSearchSource === "all" && inheritedSource !== undefined)
     + Number(messageSearchBackendId !== "all")
     + Number(messageSearchLastActivity !== "all")
-    + Number(messageSearchProjects !== "all");
+    + Number(searchingDialogues || messageSearchProjects !== "all");
   const messageSearchFilterAria = t("nav.searchFilterAria", {
     source: sourceLabel,
     sort: t(props.messageSearchSort === "relevance"
@@ -1077,7 +1095,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           : messageSearchLastActivity === "30d"
             ? "nav.searchLastActivity30d"
             : "nav.searchLastActivityAll"),
-    projects: messageSearchProjects === "all"
+    projects: searchingDialogues ? t("nav.dialogue") : messageSearchProjects === "all"
       ? t("nav.searchProjectsAll")
       : messageSearchProjects === "pinned" ? t("nav.pinned") : t("nav.searchProjectsSelected", { count: messageSearchProjects.length })
   });
@@ -1128,7 +1146,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   ), [currentRemoteMessagePages, messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, props.messageSearchSort, remoteDeletedKeys, remoteMachineCaches, remoteProjectMembers, remoteSearchPatches, remoteTaskSource, requestQuery, selectedRemoteProfiles]);
   const remotePoolCapped = currentRemoteMessagePages.some((page) => page.poolCapped === true);
   const hasOfflineRemoteCacheScope = useMemo(() => {
-    if (lockedSearchTargetId !== undefined) return false;
+    if (searchLock !== undefined) return false;
     const presenceByProfile = props.machineControl?.presenceByProfile ?? {};
     const candidateProfileIds = new Set([
       ...selectedRemoteProfiles.map((profile) => profile.id),
@@ -1143,7 +1161,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       if ((remoteProjectMembers?.get(profileId)?.size ?? 0) > 0) return true;
     }
     return false;
-  }, [lockedSearchTargetId, messageSearchProjects, props.machineControl?.presenceByProfile, remoteMachineCaches, remoteProjectMembers, selectedRemoteProfiles]);
+  }, [searchLock, messageSearchProjects, props.machineControl?.presenceByProfile, remoteMachineCaches, remoteProjectMembers, selectedRemoteProfiles]);
   const showPartialSearchDisclosure = !messageSearchLoading
     && !remoteMessageSearchLoading
     && messageSearchError === undefined
@@ -1880,15 +1898,15 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   };
 
   const releaseSearchProject = (): void => {
-    if (lockedSearchTargetId === undefined) return;
-    setLockedSearchTargetId(undefined);
+    if (searchLock === undefined) return;
+    setSearchLock(undefined);
     setMessageSearchProjects("all");
   };
 
   useLayoutEffect(() => {
     if (searchContextAvailable) return;
     clearSearch();
-    setLockedSearchTargetId(undefined);
+    setSearchLock(undefined);
     setMessageSearchProjects("all");
     if (messageSearchOwnerId !== props.sidebarOwnerId) {
       setMessageSearchOwnerId(props.sidebarOwnerId);
@@ -1901,7 +1919,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   }, [messageSearchOwnerId, props.sidebarOwnerId, searchContextAvailable]);
 
   const toggleMessageSearchProject = (project: RemoteSessionMessageSearchProject): void => {
-    if (lockedSearchTargetId !== undefined) return;
+    if (searchLock !== undefined) return;
     setMessageSearchProjects((current) => {
       if (typeof current === "string") return [project];
       const next = current.filter(candidate => !sameSearchProject(candidate, project));
@@ -2229,7 +2247,23 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     ...railRemoteDialogueEntries.map(({ session }) => remoteCachedStatus(session))
   ]);
   const railDialogueBackend = dialogueBackends(snapshot.backends, snapshot.settings.backendSettings)[0];
+  const openGroupSearch = (target?: TargetView): void => {
+    closeRailPanels();
+    clearSearch();
+    setSearchLock(target ? { kind: "project", id: target.id }
+      : { kind: "dialogue", ids: new Set(dialogueActions.map(session => session.id)) });
+    setMessageSearchProjects(target ? [{ profileKey: localSearchProfileKey, projectId: target.id }] : "all");
+    if (props.mode === "rail") {
+      setRailSearchOpen(true);
+      window.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+      return;
+    }
+    props.onExpand();
+    window.requestAnimationFrame(() => props.searchInputRef.current?.focus({ preventScroll: true }));
+  };
   const projectActions: SidebarProjectActions = {
+    onSearchTarget: openGroupSearch,
+    onSearchDialogues: () => openGroupSearch(),
     projectArtwork: props.projectArtwork,
     showArchived,
     allSessions: navigationSessions,
@@ -2237,19 +2271,6 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     onNewTaskInTarget: props.onNewTaskInTarget,
     onRenameTarget: props.onRenameTarget,
     onPinTarget: props.onPinTarget,
-    onSearchTarget: (target) => {
-      closeRailPanels();
-      clearSearch();
-      setLockedSearchTargetId(target.id);
-      setMessageSearchProjects([{ profileKey: localSearchProfileKey, projectId: target.id }]);
-      if (props.mode === "rail") {
-        setRailSearchOpen(true);
-        window.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
-        return;
-      }
-      props.onExpand();
-      window.requestAnimationFrame(() => props.searchInputRef.current?.focus({ preventScroll: true }));
-    },
     onCopyTargetLink: props.onCopyTargetLink,
     getProjectArchivePreview: props.getProjectArchivePreview,
     onRemoveTarget: props.onRemoveTarget === undefined ? undefined : (target, confirm, returnFocus, archive) => {
@@ -2511,7 +2532,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               >{label}</option>)}
             </SelectControl>
           </label>
-          <fieldset className="conversation-search-filter__projects" disabled={lockedSearchTargetId !== undefined}>
+          <fieldset className="conversation-search-filter__projects" disabled={searchLock !== undefined}>
             <legend>{t("nav.searchProjects")}</legend>
             <div className="conversation-search-filter__project-list">
               <label>
@@ -2519,7 +2540,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
                 <span>{t("nav.searchPinnedOnly")}</span>
               </label>
               <label>
-                <CheckboxControl checked={messageSearchProjects === "all"} onChange={() => setMessageSearchProjects("all")} />
+                <CheckboxControl checked={!searchingDialogues && messageSearchProjects === "all"} onChange={() => setMessageSearchProjects("all")} />
                 <span>{t("nav.searchProjectsAll")}</span>
               </label>
               {visibleTargets.map((target) => <label key={target.id}>
@@ -2997,6 +3018,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         <small>{railPanel.section === "projects"
           ? railProjectEntries.length
           : railDialogueSessions.length + railRemoteDialogueEntries.length}</small>
+        {railPanel.section === "dialogues" && railDialogueSessions.length > 0 && <IconButton
+          label={t("nav.searchDialogues")} onClick={projectActions.onSearchDialogues}><Search aria-hidden="true" /></IconButton>}
         {railPanel.section === "dialogues" && railDialogueBackend !== undefined && props.onNewDialogue !== undefined && <IconButton
           label={t("newTask.dialogue")}
           onClick={() => {
@@ -6229,6 +6252,106 @@ function writeExpandedScheduleGroup(ownerId: string, groupKey: string, expanded:
   try { window.localStorage.setItem(`${SIDEBAR_EXPANDED_SCHEDULE_GROUPS_PREFIX}.${ownerId}`, JSON.stringify([...next])); } catch { /* Client storage can be unavailable. */ }
 }
 
+function useGroupMenu(t: Translator, height: number) {
+  const headerRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();
+  useEffect(() => {
+    if (menu === undefined) return;
+    const ownerDocument = headerRef.current?.ownerDocument;
+    if (ownerDocument === undefined) return;
+    const closeOutside = (event: globalThis.PointerEvent): void => {
+      const eventTarget = event.target;
+      if (eventTarget instanceof Node && (menuRef.current?.contains(eventTarget) === true || moreRef.current?.contains(eventTarget) === true)) return;
+      setMenu(undefined);
+    };
+    ownerDocument.addEventListener("pointerdown", closeOutside, true);
+    return () => ownerDocument.removeEventListener("pointerdown", closeOutside, true);
+  }, [menu]);
+  useLayoutEffect(() => {
+    if (menu === undefined) return;
+    const frame = window.requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [menu]);
+
+  const openMenuAt = (anchor: SidebarListMenuAnchor): void => {
+    const ownerWindow = headerRef.current?.ownerDocument.defaultView;
+    if (ownerWindow === null || ownerWindow === undefined) return;
+    setMenu(sidebarListMenuPosition(anchor, { width: 198, height }, { width: ownerWindow.innerWidth, height: ownerWindow.innerHeight }));
+  };
+  const runMenuAction = (action: () => void): void => {
+    setMenu(undefined);
+    action();
+  };
+  const menuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      setMenu(undefined);
+      if (event.key === "Escape") moreRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)")];
+    const current = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement);
+    const next = event.key === "ArrowDown" ? (current + 1 + items.length) % items.length
+      : event.key === "ArrowUp" ? (current - 1 + items.length) % items.length
+        : event.key === "Home" ? 0
+          : event.key === "End" ? items.length - 1
+            : undefined;
+    if (next === undefined || items.length === 0) return;
+    event.preventDefault();
+    items[next]?.focus({ preventScroll: true });
+  };
+  const trigger = <IconButton
+    buttonRef={moreRef}
+    className="project-group__action"
+    label={t("common.more")}
+    aria-haspopup="menu"
+    aria-expanded={menu !== undefined}
+    onPointerDown={(event) => event.stopPropagation()}
+    onClick={(event) => {
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (menu === undefined) openMenuAt({ kind: "trigger", right: rect.right, bottom: rect.bottom });
+      else setMenu(undefined);
+    }}
+  ><Ellipsis aria-hidden="true" /></IconButton>;
+  const renderMenu = (name: string, children: ReactNode) => menu !== undefined && createPortal(<div
+      ref={menuRef}
+      className="sidebar-list-settings__menu sidebar-project-actions-menu"
+      role="menu"
+      aria-label={name}
+      style={{ left: menu.x, top: menu.y }}
+      onKeyDown={menuKeyDown}
+    >
+      {children}
+    </div>, document.body);
+  return { headerRef, moreRef, openMenuAt, setMenu, runMenuAction, trigger, renderMenu };
+}
+
+function DialogueGroupHeading({ t, actions, children }: {
+  readonly t: Translator;
+  readonly actions: SidebarProjectActions;
+  readonly children: ReactNode;
+}): JSX.Element {
+  const { headerRef, openMenuAt, runMenuAction, trigger, renderMenu } = useGroupMenu(t, 92);
+  return <>
+    <div ref={headerRef} className="project-group__heading" onContextMenu={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      openMenuAt({ kind: "point", x: event.clientX, y: event.clientY });
+    }}>
+      {children}
+      {trigger}
+    </div>
+    {renderMenu(t("nav.dialogue"), <>
+      <button type="button" role="menuitem" onClick={() => runMenuAction(actions.onSearchDialogues)}>
+        <span>{t("nav.searchDialogues")}</span>
+      </button>
+    </>)}
+  </>;
+}
+
 function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapsed, indicator, browsableSession, workspacePath, rail = false, t, onToggle, onBrowseFiles, actions }: {
   readonly target: TargetView;
   readonly sessions: readonly SessionView[];
@@ -6243,15 +6366,12 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
   readonly onBrowseFiles: (session: SessionView) => void;
   readonly actions: SidebarProjectActions;
 }): JSX.Element {
-  const headerRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const { headerRef, moreRef, openMenuAt, setMenu, runMenuAction, trigger, renderMenu } = useGroupMenu(t, 312);
   const renameRef = useRef<HTMLInputElement>(null);
   const renameCommittedRef = useRef(false);
   const restoreRenameFocusRef = useRef(false);
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState(target.name);
-  const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();
   const [removeConfirmation, setRemoveConfirmation] = useState(false);
   const [projectArchive, setProjectArchive] = useState<GetProjectArchivePreviewResponse | "failed">();
   const projectIcon = useDisplayedProjectIcon(target, actions.projectArtwork);
@@ -6300,29 +6420,6 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
     restoreRenameFocusRef.current = false;
     moreRef.current?.focus({ preventScroll: true });
   }, [editing]);
-  useEffect(() => {
-    if (menu === undefined) return;
-    const ownerDocument = headerRef.current?.ownerDocument;
-    if (ownerDocument === undefined) return;
-    const closeOutside = (event: globalThis.PointerEvent): void => {
-      const eventTarget = event.target;
-      if (eventTarget instanceof Node && (menuRef.current?.contains(eventTarget) === true || moreRef.current?.contains(eventTarget) === true)) return;
-      setMenu(undefined);
-    };
-    ownerDocument.addEventListener("pointerdown", closeOutside, true);
-    return () => ownerDocument.removeEventListener("pointerdown", closeOutside, true);
-  }, [menu]);
-  useLayoutEffect(() => {
-    if (menu === undefined) return;
-    const frame = window.requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus({ preventScroll: true }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [menu]);
-
-  const openMenuAt = (anchor: SidebarListMenuAnchor): void => {
-    const ownerWindow = headerRef.current?.ownerDocument.defaultView;
-    if (ownerWindow === null || ownerWindow === undefined) return;
-    setMenu(sidebarListMenuPosition(anchor, { width: 198, height: 312 }, { width: ownerWindow.innerWidth, height: ownerWindow.innerHeight }));
-  };
   const beginRename = (): void => {
     if (actions.onRenameTarget === undefined) return;
     setMenu(undefined);
@@ -6336,28 +6433,6 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
     setEditing(false);
     const next = editValue.trim();
     if (commit && next !== "" && next !== target.name) actions.onRenameTarget?.(target, next);
-  };
-  const runMenuAction = (action: () => void): void => {
-    setMenu(undefined);
-    action();
-  };
-  const menuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === "Escape" || event.key === "Tab") {
-      if (event.key === "Escape") event.preventDefault();
-      setMenu(undefined);
-      if (event.key === "Escape") moreRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)")];
-    const current = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement);
-    const next = event.key === "ArrowDown" ? (current + 1 + items.length) % items.length
-      : event.key === "ArrowUp" ? (current - 1 + items.length) % items.length
-        : event.key === "Home" ? 0
-          : event.key === "End" ? items.length - 1
-            : undefined;
-    if (next === undefined || items.length === 0) return;
-    event.preventDefault();
-    items[next]?.focus({ preventScroll: true });
   };
   const renderProjectHeader = (hover?: SidebarHoverCardTriggerProps<HTMLDivElement>): JSX.Element => <div
     ref={hover?.ref}
@@ -6473,30 +6548,10 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
             actions.onNewTaskInTarget?.(target);
           }}
         ><SquarePen aria-hidden="true" /></IconButton>}
-        <IconButton
-          buttonRef={moreRef}
-          className="project-group__action"
-          label={t("common.more")}
-          aria-haspopup="menu"
-          aria-expanded={menu !== undefined}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            const rect = event.currentTarget.getBoundingClientRect();
-            if (menu === undefined) openMenuAt({ kind: "trigger", right: rect.right, bottom: rect.bottom });
-            else setMenu(undefined);
-          }}
-        ><Ellipsis aria-hidden="true" /></IconButton>
+        {trigger}
       </>}
     </div>
-    {menu !== undefined && createPortal(<div
-      ref={menuRef}
-      className="sidebar-list-settings__menu sidebar-project-actions-menu"
-      role="menu"
-      aria-label={target.name}
-      style={{ left: menu.x, top: menu.y }}
-      onKeyDown={menuKeyDown}
-    >
+    {renderMenu(target.name, <>
       {actions.onRenameTarget !== undefined && <button type="button" role="menuitem" onClick={beginRename}><span>{t("projects.rename")}</span></button>}
       <button type="button" role="menuitem" onClick={() => runMenuAction(() => actions.onPinTarget(target))}><span>{t(target.pinned ? "projects.unpin" : "projects.pin")}</span></button>
       <hr />
@@ -6509,7 +6564,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
         onClick={() => runMenuAction(() => actions.onSetTargetSessionsArchived?.(target, archiveCandidates, !actions.showArchived))}>
         <span>{t(actions.showArchived ? "projects.unarchiveAll" : "projects.archiveAll")}</span>
       </button>
-    </div>, document.body)}
+    </>)}
     <Modal
       danger
       open={removeConfirmation}
@@ -6665,7 +6720,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
     </div>;
     const groupIndicatorState = sidebarGroupIndicatorState(dialogue, priorityContext);
     return <div className="project-group project-group--dialogue">
-      <div className="project-group__heading">
+      <DialogueGroupHeading t={t} actions={projectActions}>
         <div
           role="button"
           tabIndex={0}
@@ -6683,7 +6738,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
           <small>{dialogue.length}</small>
           {collapsedDialogue && groupIndicatorState !== undefined && <SidebarRightStatusIndicator status={groupIndicatorState} active={false} t={t} />}
         </div>
-      </div>
+      </DialogueGroupHeading>
       <CollapsibleSessionRows
         sessions={dialogue}
         activeSessionId={activeSessionId}

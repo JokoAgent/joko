@@ -1055,6 +1055,46 @@ describe("session host, durable events, and reconnect semantics", () => {
     }
   });
 
+  mountedTimelineIt("locks dialogue title and body search to the original task group until explicit release", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Dialogue search Owner");
+    const backendId = fixture.adapter().id;
+    const targetId = fixture.targetId();
+    const task = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName })));
+    const original = await task("Quartz dialogue");
+    const outside = await task("Quartz project");
+    expect((await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+      payload: { case: "moveSessionProject", value: { sessionId: original } }
+    }))).state).toBe(OperationState.SUCCEEDED);
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Dialogue search Web");
+    const group = page.locator(".sidebar-main-view .project-group--dialogue");
+    await group.locator(`[data-session-id="${original}"]`).first().waitFor();
+    await page.locator(`.sidebar [data-session-id="${outside}"]`).first().waitFor();
+    const requests: (string[] | undefined)[] = [];
+    page.on("request", request => {
+      if (!request.url().endsWith("/SearchSessionMessages")) return;
+      const bytes = request.postDataBuffer();
+      if (!bytes) return;
+      const body = fromBinary(SearchSessionMessagesRequestSchema, bytes);
+      if (body.query === "Quartz") requests.push(body.filters?.sessionIds?.values);
+    });
+    await group.locator(".project-group__heading").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Search dialogues on this computer", exact: true }).click();
+    await page.getByPlaceholder("Search in Dialogue", { exact: true }).fill("Quartz");
+    const results = page.locator("#conversation-search-results");
+    await results.getByText("Quartz dialogue", { exact: true }).waitFor();
+    await waitFor(async () => requests, rows => rows.length >= 2, "both dialogue search stages");
+    expect(requests.every(ids => ids?.length === 1 && ids[0] === original)).toBe(true);
+    expect(await results.getByText("Quartz project", { exact: true }).count()).toBe(0);
+    await page.getByRole("button", { name: "Search all projects instead of Dialogue", exact: true }).click();
+    await results.getByText("Quartz project", { exact: true }).waitFor();
+    await waitFor(async () => requests, rows => rows.includes(undefined), "an explicitly unrestricted search");
+  });
+
   mountedTimelineIt("restores sidebar preview and scroll after search and keeps the rail preview reachable", { timeout: 90_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const manager = await fixture.pair("Sidebar fixture Owner");
