@@ -44,6 +44,56 @@ it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("checks only the presence of log
   }
 });
 
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("preflights a batch and observes one real click in its original tab without replay on failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-browser-batch-"));
+  const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await native.newContext();
+  const url = "https://batch.example.test/start";
+  await context.route(url, route => route.fulfill({ contentType: "text/html",
+    body: `<button id="submit">Submit</button><section id="receipt"><h1>Pending</h1></section>
+      <p>Outside the receipt</p><script>
+        let count = 0;
+        document.querySelector("button").onclick = () => document.querySelector("h1").textContent = "Accepted " + ++count;
+      </script>` }));
+  const provider = new BrowserProvider({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!,
+    profileDirectories: { sidebar: join(root, "sidebar"), external: join(root, "external") }, targetMode: "sidebar",
+    downloadDirectory: join(root, "downloads"), uploadRoots: [root], launchPersistentContext: async () => context });
+  const bridge = new BrowserToolBridgeProvider({ browser: provider, transfers: {} as BrowserTransferCoordinator, artifacts: {} as ArtifactStore });
+  try {
+    await provider.start();
+    const lease = provider.acquireAgentLease("verify-batch");
+    const page = await provider.createPage(lease, url);
+    await provider.releaseAgentLease(lease);
+    const original = context.pages().find(candidate => candidate.url() === url)!;
+    const click = { action: "act", request: { kind: "click", selector: "#submit" } };
+    const batch = { action: "batch", targetId: page.id };
+    await expect(bridge.callTool("browser", { ...batch, steps: [click, { action: "read", keep: true }] }))
+      .rejects.toThrow(/batch step 1.*keep/u);
+    expect(await original.locator("h1").innerText()).toBe("Pending");
+    const result = await bridge.callTool("browser", {
+      ...batch, steps: [{ action: "focus" }, click], afterSnapshot: { selector: "#receipt", maxChars: 500 }
+    });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { completed: 2, steps: [
+      { ok: true, action: "focus" },
+      { ok: true, action: "act", data: { afterSnapshot: {
+        ok: true, page: { id: page.id }, snapshot: expect.stringContaining("Accepted 1")
+      } } }
+    ] } });
+    expect(JSON.stringify(result)).not.toContain("Outside the receipt");
+    const failure = await bridge.callTool("browser", {
+      ...batch, steps: [click, { action: "act", request: { kind: "wait", text: "Never ready", timeoutMs: 250 } }, click]
+    });
+    expect(failure.structuredContent).toMatchObject({
+      ok: false, errorCode: "BROWSER_RUNTIME_ACTION_FAILED", completed: 1, total: 3, failedStep: 1
+    });
+    expect(await original.locator("h1").innerText()).toBe("Accepted 2");
+  } finally {
+    await provider.stop();
+    await native.close();
+    await rm(root, { force: true, recursive: true });
+  }
+}, 25_000);
+
 it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("requires visible text and the original read predicate in the same tab", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-browser-wait-"));
   const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
