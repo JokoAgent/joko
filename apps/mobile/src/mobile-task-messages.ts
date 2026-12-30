@@ -1041,6 +1041,9 @@ const mobileTaskMessageRows = [
   ["image.shared", "System image sharing completed.", "系统图片分享已完成。", "系統圖片分享已完成。", "システムの画像共有が完了しました。", "시스템 이미지 공유가 완료되었습니다."],
 
   ["preview.taskTitle", "Task", "任务", "任務", "タスク", "작업"],
+  ["preview.details", "Details", "详情", "詳細資料", "詳細", "세부 정보"],
+  ["preview.showDetails", "Show file details", "显示文件详情", "顯示檔案詳細資料", "ファイルの詳細を表示", "파일 세부 정보 보기"],
+  ["preview.hideDetails", "Hide file details", "收起文件详情", "收合檔案詳細資料", "ファイルの詳細を隠す", "파일 세부 정보 접기"],
   ["preview.filesTitle", "Files", "文件", "檔案", "ファイル", "파일"],
   ["preview.verifyingTimeline", "Verifying the exact Timeline file…", "正在验证精确的时间线文件…", "正在驗證精確的時間軸檔案…", "正確なタイムラインファイルを検証中…", "정확한 타임라인 파일 검증 중…"],
   ["preview.loadingExact", "Loading the exact observed file revision…", "正在加载精确的已观测文件修订…", "正在載入精確的已觀測檔案修訂…", "観測した正確なファイルリビジョンを読み込み中…", "관찰된 정확한 파일 리비전을 불러오는 중…"],

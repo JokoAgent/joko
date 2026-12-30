@@ -747,6 +747,21 @@ final class JokoConnectionUITests: XCTestCase {
         let pdfWindows = app.windows.containing(.button, identifier: "Back to Files")
         XCTAssertEqual(pdfWindows.count, 1, "The original workspace PDF must occupy one Files window.")
         let pdfWindow = pdfWindows.element
+        let showDetails = pdfWindow.buttons["Show file details"]
+        let hideDetails = pdfWindow.buttons["Hide file details"]
+        tapPresentedButton(showDetails, in: pdfWindow)
+        wait(hideDetails, "exists == true AND hittable == true")
+        for text in ["manual.pdf", "docs/manual.pdf"] {
+            let item = pdfWindow.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ OR value == %@", text, text)).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 10), "The original Workspace file details must include \(text).")
+            XCTAssertTrue(pdfWindow.frame.contains(item.frame) && !item.frame.isEmpty)
+        }
+        screenshot("11-workspace-file-details")
+        tapPresentedButton(hideDetails, in: pdfWindow)
+        wait(showDetails, "exists == true AND hittable == true")
+        waitForStableLayout(word)
+        XCTAssertTrue(word.isHittable)
         let toolbarFind = pdfWindow.buttons.matching(identifier: "files.pdf.find")
         XCTAssertEqual(toolbarFind.count, 1, "The Files window must own one PDF Find toolbar button.")
         let findButton = toolbarFind.element

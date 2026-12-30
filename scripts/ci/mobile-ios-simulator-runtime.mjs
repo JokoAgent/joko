@@ -772,7 +772,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   };
   stage = "UI-test reopened application identity verification";
   await assertIdentity("pre-ui-build");
-  const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted",
+  const pdfScreenshots = ["11-original-workspace-pdf", "11-workspace-file-details", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted",
     "reopened-workspace-pdf"];
   const diagramScreenshots = ["diagram-original", "diagram-zoomed", "diagram-source", "diagram-restored"];
   const modelPickerScreenshots = ["14-task-model-favorites", "15-new-task-model-favorites"];

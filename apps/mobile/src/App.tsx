@@ -10820,6 +10820,28 @@ function FileSearchResultRow({ result, colors, locale, disabled, shareDisabled, 
   </View>;
 }
 
+function FilePreviewIdentity({ colors, locale, title, sourceLabel }: {
+  colors: Colors; locale: MobileSupportedLocale; title: string; sourceLabel: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const text = <>
+    <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} ellipsizeMode="middle"
+      style={[styles.previewTitle, { color: colors.ink }]}>{title}</Text>
+    {sourceLabel !== title && <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} ellipsizeMode="middle"
+      style={[styles.caption, { color: colors.muted }]}>{sourceLabel}</Text>}
+  </>;
+  return <>
+    <View style={styles.fill}>
+      {expanded ? <ScrollView style={styles.previewDetails} nestedScrollEnabled>{text}</ScrollView> : text}
+    </View>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+      accessibilityLabel={mobileMessage(locale, expanded ? "preview.hideDetails" : "preview.showDetails")}
+      onPress={() => setExpanded(current => !current)} style={styles.previewDisclosure}>
+      <Text style={[styles.caption, { color: colors.ink }]}>{mobileMessage(locale, "preview.details")} {expanded ? "⌃" : "⌄"}</Text>
+    </Pressable>
+  </>;
+}
+
 function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sharing = false, shareProgress, shareError, backLabel,
   backAccessibilityLabel, loadingLabel, locale, copying = false, copyLabel, copyStatus, onCopy,
   onAdd, onOpenImage, onShare, onClose, onQuoted, onRetry, workspaceHtmlNavigation }: {
@@ -10886,12 +10908,14 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
   const contents = <SafeAreaView accessibilityViewIsModal style={[styles.fill, { backgroundColor: colors.background }]}
       edges={["top", "bottom", "left", "right"]}>
       {preview && <>
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
-          <Back onPress={requestClose} colors={colors} label={exactBackLabel}
-            accessibilityLabel={backAccessibilityLabel ?? mobileMessage(locale, "common.backTo", { label: exactBackLabel })}
-            disabled={blocked} />
-          <View style={styles.fill}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{preview.title}</Text>
-            <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{preview.sourceLabel}</Text></View>
+        <View style={styles.previewHeader}>
+          <View style={styles.previewIdentity}>
+            <Back onPress={requestClose} colors={colors} label={exactBackLabel}
+              accessibilityLabel={backAccessibilityLabel ?? mobileMessage(locale, "common.backTo", { label: exactBackLabel })}
+              disabled={blocked} />
+            <FilePreviewIdentity key={JSON.stringify([preview.revisionKey, preview.title, preview.sourceLabel])}
+              colors={colors} locale={locale} title={preview.title} sourceLabel={preview.sourceLabel} />
+          </View>
           {source && onOpenImage && preview.kind === "image" && <Action label={mobileMessage(locale, "preview.gallery")}
             accessibilityLabel={mobileMessage(locale, "preview.openGalleryFor", { title: preview.title })} compact colors={colors}
             disabled={blocked} onPress={() => onOpenImage(source)} />}
@@ -11698,6 +11722,12 @@ const styles = StyleSheet.create({
   fileRow: { borderWidth: 1, borderRadius: mobileRadius.panel, minHeight: 68, paddingHorizontal: 14, paddingVertical: 10,
     flexDirection: "row", alignItems: "center", gap: 10 },
   fileGlyph: { width: 22, textAlign: "center", fontSize: 18 },
+  previewHeader: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", paddingHorizontal: 16,
+    paddingTop: 16, paddingBottom: 8, gap: 8 },
+  previewIdentity: { flexDirection: "row", alignItems: "center", gap: 10, flexGrow: 1, flexShrink: 1, flexBasis: 300, minWidth: 0 },
+  previewTitle: { fontSize: 17, fontWeight: "700" },
+  previewDetails: { maxHeight: 132 },
+  previewDisclosure: { justifyContent: "center", minHeight: 44, minWidth: 44 },
   previewMetadata: { marginHorizontal: 16, marginBottom: 8, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 3 },
   previewMessage: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 28 },
   imagePreviewContainer: { flexGrow: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 16 },

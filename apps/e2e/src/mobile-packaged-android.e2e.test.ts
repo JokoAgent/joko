@@ -140,7 +140,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "wallpaper-motion-start" | "wallpaper-motion-later" | "wallpaper-still-again"
   | "offline-read-queued" | "offline-read-reopened"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
-  | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
+  | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-details" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
   | "extensions-unavailable" | "extensions-restored" | "extensions-market"
   | "group-html-inline" | "group-html-pasted" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
@@ -2055,6 +2055,12 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
   await assertAndroidWebViewText("Incorrect password. Try again.", "protected-pdf-rejected-password");
   await enterPassword("reader-demo");
   await assertAndroidWebViewText("Quartz River", "protected-pdf-open");
+  await tap("Show file details");
+  await waitNode(item => item.enabled && item.clickable && shows(item, "Hide file details"), "expanded Workspace details");
+  await waitNode(item => shows(item, protectedPdfName), "the full encrypted PDF name in the current preview");
+  await assertAndroidWebViewText("Quartz River", "protected-pdf-details");
+  await tap("Hide file details");
+  await waitNode(item => item.enabled && item.clickable && shows(item, "Show file details"), "collapsed Workspace details");
   await completeStep();
 
   await beginStep("share-protected-workspace-pdf");

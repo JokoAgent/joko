@@ -205,8 +205,12 @@ beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.doMock("react-native", () => ({
     View: surface, ScrollView: surface, SectionList: surface, Image: surface, ActivityIndicator: surface,
-    Text: ({ children, style, accessibilityRole, accessibilityLiveRegion }: { children?: ReactNode; style?: unknown; accessibilityRole?: string; accessibilityLiveRegion?: "polite" | "assertive" }) =>
-      createElement("div", { role: accessibilityRole === "alert" ? "alert" : undefined, "aria-live": accessibilityLiveRegion, "data-style": JSON.stringify(style) }, children),
+    Text: ({ children, style, accessibilityRole, accessibilityLiveRegion, numberOfLines, ellipsizeMode, selectable }: {
+      children?: ReactNode; style?: unknown; accessibilityRole?: string; accessibilityLiveRegion?: "polite" | "assertive";
+      numberOfLines?: number; ellipsizeMode?: string; selectable?: boolean;
+    }) => createElement("div", { role: accessibilityRole === "alert" ? "alert" : undefined, "aria-live": accessibilityLiveRegion,
+      "data-style": JSON.stringify(style), "data-lines": numberOfLines ?? "all", "data-ellipsis": ellipsizeMode,
+      "data-selectable": String(selectable === true) }, children),
     FlatList: forwardRef(({ data, renderItem, ListFooterComponent, ListEmptyComponent, onViewableItemsChanged, ...scrollHandlers }: { data?: readonly unknown[];
       ListFooterComponent?: ReactNode; ListEmptyComponent?: ReactNode;
       renderItem?: (value: { item: unknown; index: number }) => ReactNode; onViewableItemsChanged?: TimelineVisibility } & TimelineScrollHandlers, ref) => {
@@ -491,6 +495,45 @@ it.each([
   if (!share) { expect(button).toBeNull(); return; }
   await act(async () => button!.click());
   expect(shareFilesItem.mock.calls.map(([item]) => item)).toEqual([source]);
+});
+
+it.each([
+  { locale: "en", show: "Show file details", hide: "Hide file details" },
+  { locale: "zh-CN", show: "显示文件详情", hide: "收起文件详情" }
+] as const)("shows selectable file details for the current Files preview and resets them on revision change ($locale)", async ({ locale, show, hide }) => {
+  const title = "project-proposal-with-a-long-descriptive-title.final.pdf";
+  const path = "workspace/drafts/设计/" + title;
+  const source: MobileFilesComposerSource = { kind: "search-result", result: { kind: "workspace-name", relativePath: path } };
+  const display = async (revisionKey: string) => {
+    const preview: MobileFilePreview = { kind: "unsupported", title, sourceLabel: path, workspacePath: path,
+      revisionKey, mediaType: "application/pdf", byteSize: 64n * 1024n * 1024n, reason: { kind: "pdf-too-large", limitMiB: 30 } };
+    renderedState = { ...state, files: { ...emptyMobileFilesState(), open: true, status: "ready", authorityKey: "workspace-owner",
+      searchResults: [source.result], preview } };
+    await act(async () => root.render(createElement(FilesScreen, { colors, state: renderedState, locale,
+      initialSource: source, onBack() {}, onAdded() {} })));
+  };
+  await display("first");
+  const modal = host.querySelector<HTMLElement>("[data-native-modal]")!;
+  const button = (label: string) => modal.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const verify = (open: boolean) => {
+    expect(button(open ? hide : show)).not.toBeNull();
+    for (const text of [title, path]) {
+      const row = Array.from(modal.querySelectorAll("[data-lines]")).find(node => node.textContent === text);
+      expect(row?.getAttribute("data-lines")).toBe(open ? "all" : "1");
+      expect(row?.getAttribute("data-selectable")).toBe(String(open));
+      if (!open) expect(row?.getAttribute("data-ellipsis")).toBe("middle");
+    }
+    expect(button(mobileMessage(locale, "preview.shareTitle", { title }))).not.toBeNull();
+    expect(shareFilesItem).not.toHaveBeenCalled();
+  };
+  verify(false);
+  await act(async () => button(show)!.click());
+  verify(true);
+  await act(async () => button(hide)!.click());
+  verify(false);
+  await act(async () => button(show)!.click());
+  await display("next");
+  verify(false);
 });
 
 it("keeps the existing name-only action and explanation for a non-PDF unsupported preview", async () => {
