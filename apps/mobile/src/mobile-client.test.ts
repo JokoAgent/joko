@@ -2865,15 +2865,21 @@ describe("native input handoff captured task owner", () => {
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner })); network.readSession = vi.fn(async () => detail);
     let captured!: import("./mobile-input-handoff").MobileInputHandoffScope;
     network.inputHandoffApi = vi.fn((_credential: PairedCredential, scope: import("./mobile-input-handoff").MobileInputHandoffScope): import("./mobile-input-handoff").MobileInputHandoffApi => { captured = scope; return { ownerKey: scope.ownerKey, sessionId: scope.sessionId, deviceId: scope.deviceId,
+      ownsSharedQrFile: scope.ownsSharedQrFile,
       isCurrent: () => { try { scope.assertCurrent(scope.signal); return true; } catch { return false; } }, list: async () => [], decide: async () => true, submit: async () => true,
       openLiveView: vi.fn(), picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) }; });
     const app = client(network, memoryStorage(credential).storage); await app.start();
     expect(app.taskInputHandoffApi()).toMatchObject({ sessionId: "session", deviceId: credential.deviceId });
     captured.assertCurrent(new AbortController().signal);
+    expect(captured.ownsSharedQrFile()).toBe(true);
     owner.sessions[0]!.nativeBinding!.runtimeGeneration = 55n; detail.sessions[0]!.nativeBinding!.runtimeGeneration = 55n;
+    expect(captured.ownsSharedQrFile()).toBe(false);
     expect(() => captured.assertCurrent(new AbortController().signal)).toThrow("owner changed");
     expect(app.taskInputHandoffApi()).toBeDefined(); const refreshed = captured;
     app.setForeground(false); expect(app.taskInputHandoffApi()).toBeUndefined(); expect(() => refreshed.assertCurrent(new AbortController().signal)).toThrow();
+    expect(refreshed.ownsSharedQrFile()).toBe(true);
+    owner.devices[0]!.revoked = true;
+    expect(refreshed.ownsSharedQrFile()).toBe(false);
     expect(network.submit).not.toHaveBeenCalled();
   });
   it("filters Home attention by the actual owned native generation and drops late summaries after owner retirement", async () => {

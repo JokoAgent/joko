@@ -17,6 +17,8 @@ export interface MobileInputHandoffScope {
   readonly deviceId: string;
   readonly signal: AbortSignal;
   readonly assertCurrent: (signal: AbortSignal) => void;
+  /** Cleanup only. Never admits an operation or a read while paused. */
+  readonly ownsSharedQrFile: () => boolean;
 }
 export interface MobileInputHandoffWindow {
   readonly requestId: string;
@@ -28,6 +30,7 @@ export interface MobileInputHandoffApi {
   readonly sessionId: string;
   readonly deviceId: string;
   isCurrent(): boolean;
+  ownsSharedQrFile(): boolean;
   list(signal: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
   decide(snapshot: InputHandoffSnapshot, action: InputHandoffDecision["action"], signal: AbortSignal): Promise<boolean>;
   submit(snapshot: InputHandoffSnapshot, submission: InputHandoffSubmission, signal: AbortSignal): Promise<boolean>;
@@ -76,7 +79,7 @@ export function createMobileInputHandoffApi(options: {
   const isCurrent = () => { try { scope.signal.throwIfAborted(); scope.assertCurrent(scope.signal); return true; } catch { return false; } };
   return {
     ownerKey: scope.ownerKey, sessionId: scope.sessionId, deviceId: scope.deviceId,
-    isCurrent,
+    isCurrent, ownsSharedQrFile: scope.ownsSharedQrFile,
     openLiveView: (snapshot, signal) => invoke(signal, async (active, current) => {
       if (!snapshot.liveView || snapshot.terminal || !snapshot.requestId) throw new Error("The input window is unavailable.");
       const presentationSha256 = await mobileInputHandoffPresentationDigest(snapshot);

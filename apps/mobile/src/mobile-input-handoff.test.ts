@@ -42,7 +42,7 @@ function fixture(input: { readonly begin?: () => void; readonly upload?: () => v
     readInputHandoffPicture: request => { requests.push(request); return { jpeg: new Uint8Array([0xff, 0xd8, 0xff]), width: 200, height: 100, qrText: "https://login.example.test/qr", qrUrl: "https://login.example.test/qr" }; }
   }));
   const api = createMobileInputHandoffApi({ credential, transport, fetch: send, scope: { ownerKey: "owner-session-generation", sessionId: "session", deviceId: credential.deviceId, signal: lifetime.signal,
-    assertCurrent: signal => { signal.throwIfAborted(); if (!current) throw new Error("Owner retired"); } } });
+    ownsSharedQrFile: () => current, assertCurrent: signal => { signal.throwIfAborted(); if (!current) throw new Error("Owner retired"); } } });
   return { api, requests, lifetime, send, native, uploaded, bytes: () => bytes, retire: () => { current = false; } };
 }
 const signal = () => new AbortController().signal;

@@ -14,7 +14,7 @@ function remove(file: File): void {
 
 /** Only an explicit owner action may hand the displayed QR image to the OS. */
 export async function shareMobileInputHandoffQr(
-  picture: InputHandoffPrivatePicture, isCurrent: () => boolean
+  picture: InputHandoffPrivatePicture, isCurrent: () => boolean, pausedByChooser: () => boolean
 ): Promise<boolean> {
   if (sharing) return false;
   sharing = true;
@@ -24,10 +24,11 @@ export async function shareMobileInputHandoffQr(
     if (!isCurrent() || "accountVerification" in picture) return false;
     const original = parseInputHandoffPicture(picture);
     if (!original.qr) return false;
-    const current = () => isCurrent() && !("accountVerification" in picture)
+    const samePicture = () => !("accountVerification" in picture)
       && picture.mime === original.mime && picture.data === original.data
       && picture.width === original.width && picture.height === original.height
       && picture.qr?.text === original.qr?.text && picture.qr?.url === original.qr?.url;
+    const current = () => isCurrent() && samePicture();
     bytes = base64Decode(original.data);
     if (base64Encode(bytes) !== original.data) return false;
     inspectMobileImageOutputBytes(bytes, original.mime, original);
@@ -51,8 +52,9 @@ export async function shareMobileInputHandoffQr(
     written = await file.bytes();
     if (written.length !== bytes.length || !bytes.every((value, i) => value === written![i]) || !current()) return false;
     await share.shareAsync(file.uri, { mimeType: original.mime, UTI: "public.jpeg" });
-    if (!current()) return false;
-    // A receiving app may read after the system chooser has returned.
+    // The chooser itself can suspend the panel. Only the exact JPEG already
+    // handed to the OS may survive this pause for a delayed recipient read.
+    if (!samePicture() || (!isCurrent() && !pausedByChooser())) return false;
     setTimeout(() => remove(file), keepMs);
     temporary = undefined;
     return true;

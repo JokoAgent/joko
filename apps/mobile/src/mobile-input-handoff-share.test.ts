@@ -36,6 +36,7 @@ vi.mock("expo-file-system", () => {
 
 const root = "file:///private-cache/joko-input-handoff-qr/";
 const current = () => true;
+const notPaused = () => false;
 let picture: InputHandoffPicture;
 beforeAll(async () => {
   const jpeg = await sharp({ create: { width: 18, height: 18, channels: 3, background: "white" } }).jpeg().toBuffer();
@@ -58,8 +59,25 @@ afterEach(() => {
 });
 
 describe("private input handoff QR sharing", () => {
+  it("keeps an admitted JPEG readable for the original receiver after the system chooser pauses the app", async () => {
+    let active = true;
+    const paused = vi.fn(() => !active);
+    system.share.mockImplementationOnce(async () => { active = false; });
+    await expect(shareMobileInputHandoffQr(picture, () => active, paused)).resolves.toBe(true);
+    expect(paused).toHaveBeenCalledOnce();
+    const [[uri]] = system.share.mock.calls;
+    vi.advanceTimersByTime(119_999);
+    expect(Buffer.from(system.files.get(uri)!).toString("base64")).toBe(picture.data);
+    vi.advanceTimersByTime(1);
+    expect(system.files.size).toBe(0);
+    paused.mockClear();
+    await expect(shareMobileInputHandoffQr(picture, () => active, paused)).resolves.toBe(false);
+    expect(paused).not.toHaveBeenCalled();
+    expect(system.share).toHaveBeenCalledOnce();
+  });
+
   it("only sends the exact verified JPEG and keeps it for the receiver for two minutes", async () => {
-    await expect(shareMobileInputHandoffQr(picture, current)).resolves.toBe(true);
+    await expect(shareMobileInputHandoffQr(picture, current, notPaused)).resolves.toBe(true);
     const [[uri, options]] = system.share.mock.calls;
     expect(uri).toMatch(/^file:\/\/\/private-cache\/joko-input-handoff-qr\/qr-[a-f0-9-]{36}\.jpg$/u);
     expect(options).toEqual({ mimeType: "image/jpeg", UTI: "public.jpeg" });
@@ -76,9 +94,9 @@ describe("private input handoff QR sharing", () => {
     const { qr: _qr, ...plain } = picture;
     for (const candidate of [{ accountVerification: true as const, qr: { text: url, url } }, plain,
       { ...picture, width: 19 }, { ...picture, data: "bm90IGEganBlZw==" }]) {
-      await expect(shareMobileInputHandoffQr(candidate, current)).resolves.toBe(false);
+      await expect(shareMobileInputHandoffQr(candidate, current, notPaused)).resolves.toBe(false);
     }
-    await expect(shareMobileInputHandoffQr(picture, () => false)).resolves.toBe(false);
+    await expect(shareMobileInputHandoffQr(picture, () => false, notPaused)).resolves.toBe(false);
     expect(system.available).not.toHaveBeenCalled();
     expect(system.share).not.toHaveBeenCalled();
     expect(system.files.size).toBe(0);
@@ -86,10 +104,10 @@ describe("private input handoff QR sharing", () => {
 
   it("does not stage on an unavailable system or after the pending owner changes", async () => {
     system.available.mockResolvedValueOnce(false);
-    await expect(shareMobileInputHandoffQr(picture, current)).resolves.toBe(false);
+    await expect(shareMobileInputHandoffQr(picture, current, notPaused)).resolves.toBe(false);
     let valid = true;
     system.available.mockImplementationOnce(async () => { valid = false; return true; });
-    await expect(shareMobileInputHandoffQr(picture, () => valid)).resolves.toBe(false);
+    await expect(shareMobileInputHandoffQr(picture, () => valid, notPaused)).resolves.toBe(false);
     expect(system.files.size).toBe(0);
     expect(system.read).not.toHaveBeenCalled();
     expect(system.share).not.toHaveBeenCalled();
@@ -107,7 +125,7 @@ describe("private input handoff QR sharing", () => {
         if (change === "corrupt") copy[0] = 0;
         return copy;
       });
-      await expect(shareMobileInputHandoffQr(source, () => valid)).resolves.toBe(false);
+      await expect(shareMobileInputHandoffQr(source, () => valid, notPaused)).resolves.toBe(false);
       expect(system.files.size).toBe(0);
     }
     expect(system.share).not.toHaveBeenCalled();
@@ -115,14 +133,14 @@ describe("private input handoff QR sharing", () => {
 
   it("rejects concurrent requests and retires the file immediately on failure or late revocation", async () => {
     system.share.mockRejectedValueOnce(new Error("Chooser failed"));
-    await expect(shareMobileInputHandoffQr(picture, current)).resolves.toBe(false);
+    await expect(shareMobileInputHandoffQr(picture, current, notPaused)).resolves.toBe(false);
     expect(system.files.size).toBe(0);
     let valid = true;
     system.share.mockImplementationOnce(async () => {
-      await expect(shareMobileInputHandoffQr(picture, current)).resolves.toBe(false);
+      await expect(shareMobileInputHandoffQr(picture, current, notPaused)).resolves.toBe(false);
       valid = false;
     });
-    await expect(shareMobileInputHandoffQr(picture, () => valid)).resolves.toBe(false);
+    await expect(shareMobileInputHandoffQr(picture, () => valid, notPaused)).resolves.toBe(false);
     expect(valid).toBe(false);
     expect(system.share).toHaveBeenCalledTimes(2);
     expect(system.files.size).toBe(0);
@@ -130,9 +148,9 @@ describe("private input handoff QR sharing", () => {
 
   it("removes a previous share without letting its timer delete a later one or an unrelated file", async () => {
     system.files.set(root + "keep.jpg", new Uint8Array());
-    expect(await shareMobileInputHandoffQr(picture, current)).toBe(true);
+    expect(await shareMobileInputHandoffQr(picture, current, notPaused)).toBe(true);
     vi.advanceTimersByTime(30_000);
-    expect(await shareMobileInputHandoffQr(picture, current)).toBe(true);
+    expect(await shareMobileInputHandoffQr(picture, current, notPaused)).toBe(true);
     const second = system.share.mock.calls[1]![0];
     expect([...system.files.keys()]).toEqual([root + "keep.jpg", second]);
     vi.advanceTimersByTime(90_000);

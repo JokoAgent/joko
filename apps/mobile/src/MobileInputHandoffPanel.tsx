@@ -65,6 +65,7 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   const picture = loaded?.revision === snapshot.revision ? loaded.value : undefined;
   const live = useRef({ active: true, pending: false, serial: 0, abort: new AbortController(), api, snapshot }); live.current.api = api; live.current.snapshot = snapshot;
   const pictureBounds = useRef({ width: 0, height: 0 });
+  const pausedShare = useRef<AbortSignal | undefined>(undefined);
   const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId }), actionable = !snapshot.terminal && snapshot.phase === "ready";
   const open = wanted && actionable && !held && !waiting && snapshot.qr !== "scanned";
   const current = () => live.current.active && !live.current.abort.signal.aborted && AppState.currentState === "active" && live.current.api.isCurrent();
@@ -73,7 +74,11 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   useEffect(() => {
     const owner = live.current; owner.active = true; if (owner.abort.signal.aborted) owner.abort = new AbortController();
     const timer = setInterval(() => setNow(Date.now()), 500);
-    const app = AppState.addEventListener("change", state => { if (state !== "active") close(); });
+    const app = AppState.addEventListener("change", state => {
+      if (state === "active") return;
+      if (owner.pending) pausedShare.current = owner.abort.signal;
+      close();
+    });
     return () => { owner.active = false; owner.serial++; owner.abort.abort(); app.remove(); clearInterval(timer); };
   }, []);
   useEffect(() => {
@@ -141,8 +146,9 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   const showForm = !snapshot.accountVerification && snapshot.qr !== "scan" && !qr && !code;
   const dismiss = () => { if (!snapshot.accountVerification) close(); else if (!busy) decide("cancel"); };
   const lifetime = live.current.abort.signal;
-  const stillVisible = () => !lifetime.aborted && current() && open && live.current.snapshot.revision === snapshot.revision && !live.current.snapshot.terminal
+  const sameStep = () => live.current.snapshot.revision === snapshot.revision && !live.current.snapshot.terminal
     && !inputHandoffHeldElsewhere(live.current.snapshot, { deviceId: live.current.api.deviceId });
+  const stillVisible = () => !lifetime.aborted && current() && open && sameStep();
   const copy = (effect: () => Promise<unknown>) => {
     if (!stillVisible() || busy) return;
     const finish = (result: unknown) => { if (stillVisible()) setNotice(t(result === false ? "copyFailed" : "copied")); };
@@ -156,7 +162,8 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
     if (!picture?.qr || snapshot.accountVerification || !stillVisible()) return;
     void run(async (_latest, signal) => {
       const currentQr = () => !signal.aborted && stillVisible();
-      if (!await shareMobileInputHandoffQr(picture, currentQr) && currentQr()) setError(t("shareFailed"));
+      const pausedByChooser = () => pausedShare.current === signal && sameStep() && api.ownsSharedQrFile();
+      if (!await shareMobileInputHandoffQr(picture, currentQr, pausedByChooser) && currentQr()) setError(t("shareFailed"));
     }, false);
   };
   const hasContent = Boolean(snapshot.picture || code || snapshot.controls.some(control => control.kind === "text")) && snapshot.qr !== "scanned";

@@ -1957,7 +1957,7 @@ function taskUserInput(eventId: string, operationId: string, sequence: bigint, t
 }
 
 it("mounts owner input handoff above the actual composer and removes it when its task connection retires", async () => {
-  activeInputHandoffApi = { ownerKey: "current-native-owner", sessionId: "session", deviceId: "phone", isCurrent: () => current,
+  activeInputHandoffApi = { ownerKey: "current-native-owner", sessionId: "session", deviceId: "phone", isCurrent: () => current, ownsSharedQrFile: () => current,
     list: async () => [], decide: async () => true, submit: async () => true, openLiveView: vi.fn(), picture: async () => ({ mime: "image/jpeg", width: 1, height: 1, data: "/9j/" }) };
   await render(false);
   const panel = host.querySelector('[data-input-handoff-owner="current-native-owner"]'), composer = host.querySelector('[data-input="composer"]');

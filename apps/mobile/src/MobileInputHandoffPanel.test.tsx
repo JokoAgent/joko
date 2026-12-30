@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputHandoffPicture, InputHandoffSnapshot, InputHandoffSubmission } from "@joko/contracts";
 import type { MobileInputHandoffApi } from "./mobile-input-handoff";
 
-const native = vi.hoisted(() => ({ state: "active", share: vi.fn(async (_picture: InputHandoffPicture, current: () => boolean) => current()), listeners: new Set<(value: string) => void>(), copy: vi.fn(async () => true), image: vi.fn(async () => {}), open: vi.fn(async () => {}) }));
+const native = vi.hoisted(() => ({ state: "active", share: vi.fn(async (_picture: InputHandoffPicture, current: () => boolean, _paused: () => boolean) => current()), listeners: new Set<(value: string) => void>(), copy: vi.fn(async () => true), image: vi.fn(async () => {}), open: vi.fn(async () => {}) }));
 vi.mock("react-native-svg", () => ({
   default: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel: string }) =>
     createElement("svg", { "aria-label": accessibilityLabel }, children),
@@ -45,7 +45,7 @@ const step: InputHandoffSnapshot = { kind: "input_handoff", requestId: "request"
 const picture: InputHandoffPicture = { mime: "image/jpeg", width: 200, height: 100, data: "/9j/" };
 let root: Root, host: HTMLDivElement;
 function api(snapshot = step, ownerKey = "owner-one"): MobileInputHandoffApi {
-  return { ownerKey, sessionId: "session", deviceId: "phone", isCurrent: () => true, list: vi.fn(async () => [snapshot]),
+  return { ownerKey, sessionId: "session", deviceId: "phone", isCurrent: () => true, ownsSharedQrFile: () => true, list: vi.fn(async () => [snapshot]),
     openLiveView: vi.fn<MobileInputHandoffApi["openLiveView"]>(), decide: vi.fn(async () => true), submit: vi.fn(async () => true), picture: vi.fn(async () => picture) };
 }
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active"; native.copy.mockClear(); native.image.mockClear(); native.open.mockClear(); native.share.mockClear();
@@ -266,6 +266,32 @@ describe("native mobile input handoff owner surface", () => {
     await act(async () => finish(picture)); expect(host.querySelector("img")).toBeNull(); expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(old.submit).not.toHaveBeenCalled(); await click("Fill on this device"); expect(host.querySelector<HTMLInputElement>('input[aria-label="Password"]')!.value).toBe("");
   });
+  it("retires the panel on a chooser pause but retains only the original task's admitted share", async () => {
+    const owner = api({ ...step, picture: true, qr: "scan" });
+    let authorized = true;
+    owner.ownsSharedQrFile = () => authorized;
+    vi.mocked(owner.picture).mockResolvedValue({ ...picture, qr: { text: "example" } });
+    let finish!: (ok: boolean) => void;
+    native.share.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render(owner);
+    await click("View sign-in QR code");
+    await click("Share QR image");
+    const [, current, paused] = native.share.mock.calls[0]!;
+    expect(current()).toBe(true);
+    expect(paused()).toBe(false);
+    await act(async () => { native.state = "background"; for (const listener of [...native.listeners]) listener(native.state); });
+    expect(host.querySelector("img")).toBeNull();
+    expect(current()).toBe(false);
+    expect(paused()).toBe(true);
+    await act(async () => { native.state = "active"; for (const listener of [...native.listeners]) listener(native.state); });
+    expect(current()).toBe(false);
+    expect(paused()).toBe(true);
+    authorized = false;
+    expect(paused()).toBe(false);
+    await act(async () => finish(false));
+    expect(owner.picture).toHaveBeenCalledOnce();
+    expect(owner.submit).not.toHaveBeenCalled();
+  });
   it("keeps held steps read-only until a value-less claim and offers QR and device-code actions only from checked links", async () => {
     const held = api({ ...step, holder: { deviceId: "another-phone" } }); await render(held);
     expect(host.querySelector('button[aria-label="Fill on this device"]')).toBeNull(); await click("Take over on this device");
@@ -273,7 +299,7 @@ describe("native mobile input handoff owner surface", () => {
     const qr = api({ ...step, picture: true, qr: "scan" }, "qr-owner"); vi.mocked(qr.picture).mockResolvedValue({ ...picture, qr: { text: "https://login.example.test/qr", url: "https://login.example.test/qr" } });
     await render(qr); expect(qr.picture).not.toHaveBeenCalled(); await click("View sign-in QR code"); expect(host.querySelector("input")).toBeNull(); expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/");
     await click("Share QR image");
-    expect(native.share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: "/9j/" }), expect.any(Function));
+    expect(native.share).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: "/9j/" }), expect.any(Function), expect.any(Function));
     const stillCurrent = native.share.mock.calls[0]![1];
     expect(stillCurrent()).toBe(true);
     await click("Copy QR image"); expect(native.image).toHaveBeenCalledExactlyOnceWith("/9j/");

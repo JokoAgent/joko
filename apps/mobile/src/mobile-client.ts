@@ -3243,8 +3243,13 @@ export class MobileClient {
     const credential = this.#credential, ownerKey = this.taskHeaderSourceKey(), session = this.#selectedSession();
     if (this.#joinedTask || !credential || !ownerKey || !session || session.archived || !this.#foreground
       || this.#state.status !== "connected" || !this.#abort || !this.network.inputHandoffApi) return undefined;
-    const signal = this.#abort.signal;
+    const signal = this.#abort.signal, authority = this.#taskAuthorityKey();
     return this.network.inputHandoffApi(credential, { ownerKey, sessionId: session.sessionId, deviceId: credential.deviceId, signal,
+      ownsSharedQrFile: () => {
+        const selected = this.#selectedSession();
+        return !!authority && !this.#disposed && this.#credential === credential && !this.#joinedTask
+          && selected?.sessionId === session.sessionId && !selected.archived && this.#localTaskAuthorityKey(false) === authority;
+      },
       assertCurrent: active => { active.throwIfAborted(); signal.throwIfAborted();
         if (this.#credential !== credential || this.#joinedTask || !this.#foreground || this.taskHeaderSourceKey() !== ownerKey
           || this.#selectedSession()?.archived) throw new Error("The input handoff owner changed."); } });
@@ -19697,8 +19702,8 @@ export class MobileClient {
     return this.#foreground ? this.#localTaskAuthorityKey(offlinePresentation) : undefined;
   }
 
-  // Only an already open, view-only native presentation can retain an owner
-  // while the normal foreground transport and its command epoch are retired.
+  // An existing presentation or a file already handed to the OS can retain
+  // its owner while the foreground transport and its command epoch retire.
   #localTaskAuthorityKey(offlinePresentation: boolean): string | undefined {
     const offline = offlinePresentation && this.#hasOfflineProjection()
       && (this.#state.status === "offline" || this.#state.status === "connecting");

@@ -170,7 +170,7 @@ jobs:
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.runtime-resource-command.test.tsx
           src/mobile-markdown-resources.test.ts src/MobileMarkdownMessage.test.tsx
-          -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable|protects the task loading, live and retry text|mounts owner input handoff|pins a private input window'
+          -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable|protects the task loading, live and retry text|mounts owner input handoff|pins a private input window|exposes the native input service'
 
       - name: Verify foreground task header ownership and transport recovery
         run: >-
