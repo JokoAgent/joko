@@ -842,8 +842,9 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     : draft.recurrence === "interval" ? mobileMessage(locale, "automation.recurrence.field.interval")
       : mobileMessage(locale, "automation.recurrence.field.cron");
   return <MobileKeyboardAvoidingView style={styles.root} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
-  <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editor}>
-    <View style={styles.headerRow} {...dismiss.panHandlers}>
+    {/* Keep the drag handle outside the form. A native scroll can take the
+        vertical gesture before the header receives its release. */}
+    <View style={[styles.headerRow, styles.editorHeader]} {...dismiss.panHandlers}>
       <Button label={mobileMessage(locale, "automation.editor.close")} colors={colors} disabled={saving} onPress={close} />
       <View style={styles.headerText}>
         <Text style={[styles.title, { color: colors.ink }]}>{schedule ? mobileMessage(locale, "automation.editor.title.edit")
@@ -854,6 +855,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
       <Button label={saving ? mobileMessage(locale, "common.saving") : mobileMessage(locale, "common.save")} colors={colors} disabled={!canSave}
         onPress={() => void save()} />
     </View>
+  <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.editor, styles.editorBody]}>
     {!online && <Notice colors={colors} text={mobileMessage(locale, "automation.editor.offline")} />}
     {authoringPending && <Notice colors={colors} text={mobileMessage(locale, "automation.editor.pending")} />}
     {(error || state.error) && <Notice colors={colors} danger text={error || state.error || ""} />}
@@ -1305,6 +1307,8 @@ const styles = StyleSheet.create({
   detailPane: { flex: 1, borderLeftWidth: 1 },
   detail: { padding: 16, gap: 12 },
   editor: { padding: 16, gap: 14, paddingBottom: 40 },
+  editorHeader: { marginHorizontal: 16, marginTop: 16 },
+  editorBody: { paddingTop: 14 },
   editorSection: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12, gap: 10 },
   field: { gap: 5 },
   input: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14 },

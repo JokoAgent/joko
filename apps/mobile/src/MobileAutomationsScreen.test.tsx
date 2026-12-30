@@ -87,7 +87,7 @@ vi.mock("react-native", async () => {
       native.pan = handlers; return { panHandlers: { "data-automation-dismiss": "true" } };
     } },
     Pressable: element("button"),
-    ScrollView: element("div"),
+    ScrollView: element("article"),
     StyleSheet: { create: <T,>(value: T) => value },
     Text: element("span"),
     TextInput: ({ accessibilityLabel, value, onChangeText, editable = true, multiline, ...props }: {
@@ -763,9 +763,9 @@ describe("MobileAutomationsScreen", () => {
     expect(client.saveAutomation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "New draft" }), undefined);
   });
 
-  it("binds each discard request to one dirty editor confirmation, including the header swipe", () => {
+  it.each(["ios", "android"])("binds each discard request to one dirty editor confirmation, including the header swipe on %s", platform => {
     native.width = 900;
-    native.platform = "ios";
+    native.platform = platform;
     const { container } = mount(mobileState({}, { owner: authoringOwner() }));
     act(() => button(container, "Edit").click());
     const name = () => input(container, "Automation name");
@@ -777,7 +777,13 @@ describe("MobileAutomationsScreen", () => {
     act(() => { first[1].onPress(); first[0].onPress(); });
     expect(name().value).toBe("Stay here");
     act(() => native.alert.mock.calls[1]![2][0].onPress());
-    expect(button(container, "Close editor").closest("[data-automation-dismiss]")).not.toBeNull();
+    const handle = button(container, "Close editor").closest("[data-automation-dismiss]");
+    expect(handle).not.toBeNull();
+    // Android ScrollView can take native vertical drags before JS sees release.
+    // The title and the editable form must not share that scroll responder.
+    expect(name().closest("article")).not.toBeNull();
+    expect(handle!.closest("article")).toBeNull();
+    expect(name().closest("[data-automation-dismiss]")).toBeNull();
     const drag = (dx: number, dy: number, touches = 1) => {
       const current = native.pan!;
       const event = {} as import("react-native").GestureResponderEvent;
