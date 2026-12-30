@@ -15,6 +15,7 @@ import {
 } from "@joko/orchestrator";
 import { BoundedCommandRunner, ComputerRuntime, ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
+import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { createSessionMutation, queueItemIdFrom, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -222,6 +223,96 @@ async function computerRuntime() {
     ComputerToolProvider: load("@joko/tool-computer").ComputerToolProvider as typeof ComputerToolProvider
   };
 }
+
+if (packagedComputer) it("writes only the fresh browser field identified by the packaged Windows Computer runtime", async () => {
+  expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
+  const chrome = process.env.JOKO_BROWSER_EXECUTABLE;
+  if (!chrome || !executablePath) throw new Error("Missing the installed browser or verified driver.");
+  const runtime = await computerRuntime();
+  const root = await mkdtemp(join(tmpdir(), "joko-browser-"));
+  const workspace = join(root, "Original project");
+  let server: Awaited<ReturnType<typeof chromium.launchServer>> | undefined;
+  let provider: ComputerToolProvider | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "pnpm-workspace.yaml"), "packages: []\n");
+    server = await chromium.launchServer({ executablePath: chrome, host: "127.0.0.1", headless: false,
+      args: ["--force-renderer-accessibility=complete", "--disk-cache-dir=" + join(workspace, "cache")] });
+    const pid = server.process().pid;
+    if (!pid) throw new Error("Missing the isolated browser PID.");
+    const browser = await chromium.connect(server.wsEndpoint());
+    const page = await browser.newPage();
+    const title = "Joko field " + randomUUID();
+    await page.setContent(`<title>${title}</title><input aria-label="Untouched" value="keep">
+      <input aria-label="First field"><output>0</output>
+      <script>document.onkeydown = () => document.querySelector("output").textContent = "keydown";</script>`);
+    const untouched = page.getByLabel("Untouched", { exact: true });
+    await untouched.focus();
+    provider = new runtime.ComputerToolProvider({ executablePath, allowedPids: [pid], decorateCursor: false });
+    const tools = provider;
+    const session = await tools.openSession("browser-field-" + pid);
+    const signal = AbortSignal.timeout(90_000);
+    const windows = async (workspace_root: string) => {
+      const result = await tools.callTool(session, "list_windows", {
+        pid, on_screen_only: true, process_name: "chrome", query: title, workspace_root
+      }, signal);
+      expect(result.isError).not.toBe(true);
+      const rows = result.structuredContent?.["windows"];
+      if (!Array.isArray(rows)) throw new Error("No window list for the isolated process.");
+      return rows;
+    };
+    const found = await waitFor(() => windows(workspace), rows => rows.length > 0, "the original browser and workspace", 15_000);
+    expect(found).toHaveLength(1);
+    const [window] = found;
+    expect(window.pid).toBe(pid);
+    expect(window.window_id).toBeGreaterThan(0);
+    expect(window.identity?.kind).toBe("browser");
+    expect(window.identity?.workspace_root).toBe(workspace);
+    expect(window.identity?.hints).toEqual([expect.stringMatching(/set_value.*element_token.*type_text/u)]);
+    expect(await windows(join(root, "Original"))).toHaveLength(0);
+    const target = { pid, window_id: window.window_id };
+    const field = async (label: string) => {
+      const state = await tools.callTool(session, "get_window_state", { ...target, include_screenshot: false, query: label }, signal);
+      expect(state.isError).not.toBe(true);
+      const payload = state.structuredContent;
+      const snapshot_id = payload?.["snapshot_id"];
+      expect(snapshot_id).toEqual(expect.any(String));
+      // The public tree omits duplicate element metadata when it has indexed
+      // Markdown. Use only a reference actually returned by this observation.
+      const tree = payload?.["tree_markdown"], elements = payload?.["elements"];
+      if (typeof tree === "string" && tree.trim()) {
+        const matches = tree.split("\n").filter(line => line.includes(label)).flatMap(line => [...line.matchAll(/\[(\d+)\]/gu)]);
+        expect(matches).toHaveLength(1);
+        return { snapshot_id, element_index: Number(matches[0]![1]) };
+      }
+      if (!Array.isArray(elements)) throw new Error("Missing the original window's accessibility elements.");
+      const matches = elements.filter(item => [item.label, item.name, item.title].includes(label));
+      expect(matches).toHaveLength(1);
+      const element_token: unknown = matches[0].element_token;
+      expect(element_token).toEqual(expect.any(String));
+      return { snapshot_id, element_token };
+    };
+    const retired = await field("First field");
+    await page.getByLabel("First field").evaluate(input => input.replaceWith(Object.assign(document.createElement("input"), {
+      ariaLabel: "Current field"
+    })));
+    const current = await field("Current field");
+    expect(current.snapshot_id).not.toBe(retired.snapshot_id);
+    const fill = (reference: typeof current, value: string) => tools.callTool(session, "set_value", { ...target, ...reference, value }, signal);
+    await expect(fill(retired, "obsolete")).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+    const editor = page.getByLabel("Current field", { exact: true });
+    expect(await editor.inputValue()).toBe("");
+    const applied = await fill(current, "approved");
+    expect(applied.isError, String(applied.structuredContent?.["errorCode"])).not.toBe(true);
+    await waitFor(() => editor.inputValue(), value => value === "approved", "the approved field in Chromium", 5_000);
+    expect(await untouched.inputValue()).toBe("keep");
+    expect(await page.locator("output").textContent()).toBe("0");
+  } finally {
+    try { await provider?.closeAll(); } finally {
+      try { await server?.close(); } finally { await rm(root, { recursive: true, force: true, maxRetries: 5 }); }
+    }
+  }
+}, 120_000);
 
 if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-password", "virtual-readonly"] as const)("checks the focused Windows editor (%s) before input", async mode => {
   expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);

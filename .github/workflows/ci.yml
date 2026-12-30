@@ -2771,6 +2771,18 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture'
           exit $LASTEXITCODE
 
+      - name: Verify the packaged Windows Computer runtime targets only the current Chromium field
+        if: ${{ !cancelled() && steps.window_driver.outcome == 'success' && steps.desktop_package.outcome == 'success' && steps.browser.outcome == 'success' && inputs.scope == 'desktop-product' }}
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          JOKO_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          JOKO_CI_WINDOW_DRIVER: ${{ steps.window_driver.outputs.path }}
+          JOKO_CI_PACKAGED_COMPUTER: "1"
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'writes only the fresh browser field'
+          exit $LASTEXITCODE
+
       - name: Verify the pinned Windows NSIS compiler and uninstall lifecycle
         if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Windows' && inputs.scope == 'desktop-product' && steps.desktop_package.outcome == 'success' }}
         timeout-minutes: 5
