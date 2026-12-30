@@ -20,8 +20,47 @@ export interface ShortcutDocument {
   readonly source: { uri: string } | { baseUrl: string; html: string };
 }
 
+export interface ShortcutTransfer {
+  readonly loaded: number;
+  readonly total: number;
+  readonly bytesPerSecond?: number;
+}
 interface ShortcutFeedback {
   missing?(filename: string): void;
+  progress?(value: ShortcutTransfer): void;
+}
+
+function trackTransfer(entry: number, total: number, signal: AbortSignal, progress: (value: ShortcutTransfer) => void) {
+  // A metadata file can also be requested by the page. Count its byte ranges
+  // once toward the package, but include all received data in network speed.
+  const ranges = new Map<string, Set<number>>();
+  let loaded = entry, received = 0;
+  let last = Date.now(), timer: ReturnType<typeof setTimeout> | undefined;
+  const samples = [{ time: last, bytes: 0 }];
+  const publish = () => {
+    timer = undefined;
+    if (signal.aborted) return;
+    last = Date.now();
+    while (samples.length && last - samples[0]!.time > 3_000) samples.shift();
+    samples.push({ time: last, bytes: received });
+    const first = samples[0]!, elapsed = last - first.time;
+    progress({ loaded, total, ...(elapsed >= 500 && { bytesPerSecond: Math.round((received - first.bytes) * 1000 / elapsed) }) });
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  progress({ loaded, total });
+  return (path: string, offset: number, size: number) => {
+    const seen = ranges.get(path) ?? new Set<number>();
+    if (!seen.has(offset)) {
+      seen.add(offset);
+      ranges.set(path, seen);
+      loaded += size;
+    }
+    received += size;
+    if (timer !== undefined) return;
+    const wait = 150 - (Date.now() - last);
+    if (wait > 0) timer = setTimeout(publish, wait);
+    else publish();
+  };
 }
 
 function unavailable(): never { throw new Error("The original plugin preview is unavailable."); }
@@ -53,6 +92,8 @@ export async function openShortcutDocument(access: TaskShortcutPreview, response
   }
   const index = encode.encode(shortcutPreviewIndex(entrySha256, immersive, play, resources));
   if (index.length > limits.indexBytes || digest(index) !== revision) unavailable();
+  const received = total > entry.length && feedback?.progress
+    ? trackTransfer(entry.length, total, signal, feedback.progress) : undefined;
   const read = async (file: ExtensionCardPreviewResource, current: AbortSignal) => {
     assertCurrent(current);
     const bytes = new Uint8Array(file.byteLength);
@@ -65,6 +106,7 @@ export async function openShortcutDocument(access: TaskShortcutPreview, response
       if (result.revision !== revision || result.sha256 !== file.sha256 || result.offset !== offset
         || result.data.length !== Math.min(bytes.length - offset, limits.chunkBytes)) unavailable();
       bytes.set(result.data, offset);
+      received?.(file.path, offset, result.data.length);
     };
     try {
       // Verify the first part before issuing up to three more at a time.

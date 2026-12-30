@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardPreviewResourceSchema, ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
+import { ExtensionCardPreviewResourceSchema, ExtensionCardServicePollShortcutPreviewResponseSchema,
+  ExtensionCardServiceReadShortcutResourceResponseSchema, shortcutPreviewLimits, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
 import * as snapshots from "./mobile-file-html-snapshot";
@@ -81,7 +82,7 @@ async function mount() {
     expect(button, title).toBeDefined(); button!.click();
   });
   const state = async (value: string) => act(async () => { native.state = value; for (const listener of native.listeners) listener(value); });
-  return { element, render, click, dispatch, failed, poll, close, state };
+  return { element, render, click, dispatch, failed, poll, close, state, resource };
 }
 
 it("runs an isolated interactive document and restores the original minimized page without repeating the click", async () => {
@@ -184,6 +185,54 @@ it.each(["onContentProcessDidTerminate", "onRenderProcessGone"])(
     expect(f.failed).not.toHaveBeenCalled();
     expect(f.close).not.toHaveBeenCalled();
   });
+
+it("meters only original preview bytes during the first load and drops pending updates on reload", async () => {
+  const sources: snapshots.WorkspaceHtmlSnapshotSource[] = [];
+  vi.spyOn(snapshots, "startWorkspaceHtmlSnapshot").mockImplementation(async source => {
+    sources.push(source);
+    return { uri: "http://127.0.0.1:55320/__joko/" + "fe".repeat(24), close: async () => {} };
+  });
+  const f = await mount();
+  const part = shortcutPreviewLimits.chunkBytes;
+  const bytes = Buffer.alloc(part * 2, 5);
+  const file = create(ExtensionCardPreviewResourceSchema, { path: "level.wasm", byteLength: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex") });
+  const page = body();
+  page.resources.push(file);
+  page.revision = digest(shortcutPreviewIndex(entrySha256, true, false, page.resources));
+  f.poll.mockResolvedValue(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.resource.mockImplementation(async (revision, _path, sha256, offset) => {
+    if (offset > 0) await gate;
+    return create(ExtensionCardServiceReadShortcutResourceResponseSchema, {
+      revision, sha256, offset, data: bytes.slice(offset, offset + part)
+    });
+  });
+  await f.click("Header");
+  expect(f.element.textContent).toContain("0%");
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  const stop = new AbortController();
+  const script = await sources[0]!.resolve(file.path, bytes.length, stop.signal);
+  let reading!: Promise<Uint8Array>;
+  await act(async () => { reading = script.download(stop.signal); });
+  expect(f.element.textContent).toContain("50%");
+  expect(f.element.textContent).toContain("384.0 KB/s");
+  expect(f.element.textContent).not.toContain("level.wasm");
+  await act(async () => { release(); await reading; await vi.advanceTimersByTimeAsync(150); });
+  expect(f.element.textContent).toContain("100%");
+  await act(async () => { await script.download(stop.signal); await vi.advanceTimersByTimeAsync(150); });
+  expect(f.element.textContent).toContain("100%");
+  expect(f.element.textContent).not.toContain("200%");
+  await act(async () => { await script.download(stop.signal); });
+  await f.click("Reload");
+  await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  expect(f.element.textContent).toContain("0%");
+  expect(f.element.textContent).not.toContain("100%");
+  await act(async () => { native.web.onLoadEnd(); });
+  expect(f.element.textContent).not.toContain("%");
+  expect(f.dispatch).toHaveBeenCalledOnce();
+});
 
 it("shows only a missing script name and lets the phone dismiss or reload it without a second click", async () => {
   const sources: snapshots.WorkspaceHtmlSnapshotSource[] = [];

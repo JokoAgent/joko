@@ -4,7 +4,8 @@ import { WebView } from "react-native-webview";
 import { AppState } from "./mobile-app-state";
 import { allowMobileHtmlNavigation } from "./mobile-file-html";
 import { snapshotDocumentAddress } from "./mobile-file-html-snapshot";
-import { openShortcutDocument, type ShortcutDocument } from "./mobile-task-shortcut-document";
+import { openShortcutDocument, type ShortcutDocument, type ShortcutTransfer } from "./mobile-task-shortcut-document";
+import { formatMobileAttachmentBytes } from "./mobile-attachments";
 import { mobileExtensionCardMessages } from "./mobile-extension-card-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { OpenTaskShortcut } from "./use-mobile-task-shortcuts";
@@ -39,6 +40,7 @@ export function MobileTaskShortcutPreview(props: Props) {
   const { preview: { access, item, minimized }, locale, colors } = props;
   const [document, setDocument] = useState<ShortcutDocument>();
   const [missing, setMissing] = useState<string>();
+  const [transfer, setTransfer] = useState<ShortcutTransfer>();
   const [covered, setCovered] = useState(false);
   const [played, setPlayed] = useState(false);
   const snapshot = useRef<AbortController | undefined>(undefined);
@@ -76,6 +78,7 @@ export function MobileTaskShortcutPreview(props: Props) {
     snapshot.current = undefined;
     setDocument(undefined);
     setMissing(undefined);
+    setTransfer(undefined);
     setCovered(false);
     setPlayed(false);
     setConfirmed(false);
@@ -125,6 +128,9 @@ export function MobileTaskShortcutPreview(props: Props) {
           try {
             prepared = await openShortcutDocument(access, response, locale, visibility, resource.signal,
               () => { if (!resource.signal.aborted) retire(true); }, {
+                progress(value) {
+                  if (!resource.signal.aborted && ownsRenderer() && !loaded.current && access.current()) setTransfer(value);
+                },
                 missing(filename) {
                   if (!resource.signal.aborted && ownsRenderer()) setMissing(previous => previous ?? filename);
                 }
@@ -188,6 +194,7 @@ export function MobileTaskShortcutPreview(props: Props) {
         onLoadEnd={() => {
           if (!ownsRenderer() || !access.current()) return;
           loaded.current = true;
+          setTransfer(undefined);
           visible(showing.current && AppState.currentState === "active");
         }}
         onError={() => replaceRenderer(true)} onContentProcessDidTerminate={reclaim} onRenderProcessGone={reclaim} />}
@@ -216,6 +223,14 @@ export function MobileTaskShortcutPreview(props: Props) {
         <ActivityIndicator color={colors.muted} />
         <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{locale === "zh-CN" ? "正在打开插件预览…" : "Opening plugin preview…"}</Text>
       </View>}
+      {transfer && !missing && !hidden && <View pointerEvents="none" style={[styles.transfer, { backgroundColor: colors.background }]}>
+        <Text accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: transfer.total, now: transfer.loaded }}
+          numberOfLines={1} style={[styles.caption, { color: colors.muted }]}>
+          {Math.floor(transfer.loaded * 100 / transfer.total)}%
+          {transfer.bytesPerSecond !== undefined && " · " + formatMobileAttachmentBytes(transfer.bytesPerSecond) + "/s"}
+          {" · " + formatMobileAttachmentBytes(transfer.loaded) + " / " + formatMobileAttachmentBytes(transfer.total)}
+        </Text>
+      </View>}
     </View>
   </View>;
 }
@@ -227,6 +242,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   title: { fontSize: 15, fontWeight: "600" },
   caption: { fontSize: 12 },
+  transfer: { position: "absolute", bottom: 8, alignSelf: "center", maxWidth: "95%", paddingHorizontal: 8, paddingVertical: 4, borderRadius: mobileRadius.control },
   guide: { padding: 18, gap: 12 },
   heading: { fontSize: 20, fontWeight: "600" },
   poster: { width: "100%", aspectRatio: 16 / 9, borderRadius: mobileRadius.control },
