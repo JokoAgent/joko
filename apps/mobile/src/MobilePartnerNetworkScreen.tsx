@@ -270,6 +270,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, { everyone: m.everyone, allPartners: m.allPartners }) : undefined,
   [room, thread, messages, quoteId, snapshot?.executions, m.everyone, m.allPartners]);
   const mentionOptions = useMemo(() => searchMentions?.(mentionQuery?.query ?? "") ?? [], [searchMentions, mentionQuery?.query]);
+  const firstMention = mentionQuery ? mentionOptions[0] : undefined;
+  const firstMentionKey = firstMention?.kind === "member" ? "actor:" + firstMention.actorId : firstMention?.kind;
   const pickerLayout = mobileNetworkMentionLayout(conversationHeight, aboveMentions, actionHeight, composerHeight,
     keyboard.visible, mentionQuery ? mentionOptions.length : 0);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
@@ -1126,8 +1128,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             </View>)}
           </ScrollView>}
           {(!mentionQuery || mentionOptions.length > 0) && <ScrollView
-            key={JSON.stringify([draftKey, mentionQuery?.query, pickerLayout.horizontal])}
-            horizontal={pickerLayout.horizontal} keyboardShouldPersistTaps="handled"
+            key={JSON.stringify([draftKey, mentionQuery?.query, firstMentionKey, pickerLayout.horizontal])}
+            horizontal={pickerLayout.horizontal} keyboardShouldPersistTaps={mentionQuery ? "always" : "handled"}
             onLayout={event => setAboveMentions(event.nativeEvent.layout.y)}
             style={{ height: pickerLayout.height, flexGrow: 0, flexShrink: 0 }}>
             {!mentionQuery && picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
@@ -1135,8 +1137,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               const active = option.kind === "member" && mentions.includes(option.actorId);
               const tag = option.kind === "member" ? option.hint : option.kind;
               const hint = tag && m.mentionHints[tag];
+              const memberHint = mentionQuery && option.kind === "member" ? hint : undefined;
               return <Pressable key={option.kind === "member" ? "actor:" + option.actorId : option.kind}
-                accessibilityRole="button" accessibilityLabel={"@" + option.label} accessibilityHint={hint}
+                accessibilityRole="button" accessibilityLabel={memberHint ? `@${option.label}, ${memberHint}` : "@" + option.label}
+                accessibilityHint={memberHint ? undefined : hint}
                 accessibilityState={{ selected: active }} disabled={!canSend || busy}
                 onPress={() => option.kind === "member" ? pickMention(option.actorId) : pickMention(undefined, option.label)}
                 style={[styles.button, { flexDirection: "row", alignItems: "center", gap: 8, justifyContent: "flex-start", borderColor: active ? colors.accent : colors.border }]}>

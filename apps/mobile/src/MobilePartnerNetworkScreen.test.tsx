@@ -86,10 +86,10 @@ vi.mock("react-native", async () => {
     }) => createElement("span", { role: accessibilityRole, "data-testid": testID }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
-    Pressable: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
-      children?: ReactNode; testID?: string; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
+    Pressable: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityHint, accessibilityState, disabled, onPress, onLongPress, style }: {
+      children?: ReactNode; testID?: string; accessibilityRole?: string; accessibilityLabel?: string; accessibilityHint?: string; accessibilityState?: { checked?: boolean };
       disabled?: boolean; onPress?(): void; onLongPress?(): void; style?: { minHeight?: number } | { minHeight?: number }[];
-    }) => createElement("button", { "data-testid": testID, role: accessibilityRole, "aria-label": accessibilityLabel, "aria-checked": accessibilityState?.checked,
+    }) => createElement("button", { "data-testid": testID, role: accessibilityRole, "aria-label": accessibilityLabel, title: accessibilityHint, "aria-checked": accessibilityState?.checked,
       style: { minHeight: (Array.isArray(style) ? Object.assign({}, ...style) : style)?.minHeight },
       ref: (node: HTMLButtonElement | null) => { if (node) Object.assign(node, { __rnPress: onPress }); },
       disabled, onClick: onPress, onContextMenu: onLongPress }, children),
@@ -1182,6 +1182,40 @@ it("fits five mention rows, preserves the input and switches to one strip only f
   expect(mobileNetworkMentionLayout(278, 12, 44, 44, false, 0)).toEqual({ horizontal: true, height: 44, inputMax: 180 });
 });
 
+it("reveals a new leading phone mention but keeps the scroll offset across an unchanged refresh", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = fixture();
+    f.room.id = "mention-order";
+    for (let i = 0; i < 10; i++) {
+      f.room.members.push(create(contract.PartnerNetworkActorSchema, {
+        id: "guest-" + i, kind: "human", name: "Guest " + i, state: "joined"
+      }));
+    }
+    const { container } = await mount(f);
+    await click("Shared room");
+    await fill("@");
+    const strip = () => container.querySelector('button[aria-label="@Everyone"]')!.parentElement!;
+    const refresh = () => act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    strip().scrollLeft = 160;
+    await refresh();
+    expect(strip().scrollLeft).toBe(160);
+    f.rows.push(create(contract.PartnerNetworkMessageSchema, {
+      id: "latest", sequence: 1n, authorId: "guest-8", authorName: "Guest 8", text: "Hello"
+    }));
+    await refresh();
+    expect(strip().firstElementChild?.textContent).toContain("@Guest 8");
+    expect(strip().scrollLeft).toBe(0);
+    expect(native.composer?.draft.text).toBe("@");
+    await click("@Guest 8", strip());
+    await click("Send");
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.send.mock.calls[0]?.[0]).toMatchObject({ roomId: f.room.id, mentions: ["guest-8"], mentionAll: false });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("ranks current phone mention targets before the assistant, filters broadcasts and picks the exact recipient", async () => {
   const f = fixture();
   f.room.allowMentionAllPartners = true;
@@ -1192,11 +1226,13 @@ it("ranks current phone mention targets before the assistant, filters broadcasts
   await click("Shared room");
   const names = () => Array.from(container.querySelectorAll("button"), node => node.getAttribute("aria-label") ?? node.textContent).filter(text => text?.startsWith("@"));
   await fill("@");
-  expect(names()).toEqual(["@Allan", "@Joko", "@Nova (Owner)", "@All companions", "@Everyone"]);
+  expect(names()).toEqual(["@Allan, Recent", "@Joko, Group assistant", "@Nova (Owner), My companion", "@All companions", "@Everyone"]);
+  expect(container.querySelector('button[aria-label="@Allan, Recent"]')!.getAttribute("title")).toBeNull();
+  expect(container.querySelector('button[aria-label="@All companions"]')!.getAttribute("title")).toBe("Mention all companions");
   await fill("@All c");
   expect(names()).toEqual(["@All companions"]);
   await fill("@All");
-  expect(names()).toEqual(["@Allan", "@All companions"]);
+  expect(names()).toEqual(["@Allan, Recent", "@All companions"]);
   await click("@Allan");
   await click("Send");
   expect(f.send.mock.calls[0]?.[0]).toMatchObject({ text: "@Allan ", mentions: ["guest"], mentionAll: false, mentionAllPartners: false });
