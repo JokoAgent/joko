@@ -119,13 +119,15 @@ final class JokoConnectionUITests: XCTestCase {
     // Both WebKit and native views can publish text before it has a usable activation
     // point. Asking XCTest for hittability during that interval fails the test
     // immediately, even when the next layout exposes the real glyph bounds.
-    private func waitForStableLayout(_ element: XCUIElement, requireButton: Bool = false, timeout: TimeInterval = 10,
+    private func waitForStableLayout(_ element: XCUIElement, in window: XCUIElement? = nil,
+                                     requireButton: Bool = false, timeout: TimeInterval = 10,
                                      file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(timeout)
+        let viewport = window ?? app.windows.firstMatch
         var previous: CGRect?
         repeat {
             let frame = element.exists ? element.frame : .null
-            if !frame.isEmpty && !frame.isInfinite && app.windows.firstMatch.frame.contains(frame)
+            if !frame.isEmpty && !frame.isInfinite && viewport.frame.contains(frame)
                 && (!requireButton || (element.isEnabled && element.isHittable)) {
                 if previous == frame { return }
                 previous = frame
@@ -134,14 +136,17 @@ final class JokoConnectionUITests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.2)
         } while Date() < deadline
-        XCTFail("The original element never acquired stable on-screen bounds.", file: file, line: line)
+        let frame = try? element.snapshot().frame
+        let bounds = try? viewport.snapshot().frame
+        XCTFail("The original element never acquired stable on-screen bounds. element=\(String(describing: frame)), window=\(String(describing: bounds)).", file: file, line: line)
     }
 
     // The first Home button may already exist beneath the departing pairing
     // sheet. Only send one tap, on a stable, fully exposed native control.
-    private func tapPresentedButton(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    private func tapPresentedButton(_ button: XCUIElement, in window: XCUIElement? = nil,
+                                    file: StaticString = #filePath, line: UInt = #line) {
         wait(button, "exists == true AND enabled == true AND hittable == true", timeout: 15, file: file, line: line)
-        waitForStableLayout(button, requireButton: true, file: file, line: line)
+        waitForStableLayout(button, in: window, requireButton: true, file: file, line: line)
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
@@ -1809,13 +1814,13 @@ final class JokoConnectionUITests: XCTestCase {
         let pixels: Int
     }
 
-    private func diagramNode(_ phase: String, matching: (DiagramNode) -> Bool) throws -> DiagramNode {
+    private func diagramNode(_ phase: String, in owner: XCUIElement, matching: (DiagramNode) -> Bool) throws -> DiagramNode {
         // The task composer is another WebView. Locate the viewer by the painted
         // center node in the original file, never by its accessibility order.
         let deadline = Date().addingTimeInterval(15)
         var last: DiagramNode?
         repeat {
-            for reader in app.webViews.allElementsBoundByIndex {
+            for reader in owner.webViews.allElementsBoundByIndex {
                 guard reader.exists, reader.frame.width > app.frame.width * 0.7,
                       reader.frame.height > app.frame.height * 0.25, reader.isHittable,
                       let image = reader.screenshot().image.cgImage,
@@ -1851,28 +1856,49 @@ final class JokoConnectionUITests: XCTestCase {
     private func checkWorkspaceDiagram(returningTo title: String) throws {
         tapModelControl(app.buttons["Files"].firstMatch, "Files in the original diagram task")
         tapModelControl(app.buttons["Preview file zoom.mmd"].firstMatch, "the original Mermaid diagram")
-        let share = app.buttons["Share zoom.mmd"].firstMatch
-        waitForStableLayout(share, requireButton: true)
-        let initial = try diagramNode("diagram-original") { _ in true }
+        reportCheckpoint("diagram-preview-opened")
+        let windows = app.windows.containing(.button, identifier: "Back to Files")
+        let owner = windows.firstMatch
+        let actions = owner.buttons.matching(NSPredicate(format: "label == %@", "Share zoom.mmd"))
+        let share = actions.firstMatch
+        var previous: CGRect?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard windows.count == 1, actions.count == 1, let bounds = try? owner.snapshot().frame,
+                  let frame = try? share.snapshot().frame, !frame.isEmpty, !frame.isInfinite,
+                  bounds.contains(frame), share.isEnabled, share.isHittable else {
+                previous = nil
+                return false
+            }
+            defer { previous = frame }
+            return previous == frame
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+            let bounds = windows.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            let buttons = app.buttons.matching(identifier: "Share zoom.mmd").allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            XCTFail("No stable zoom.mmd share action in its Files window. windows=\(bounds), actions=\(buttons).")
+            return
+        }
+        reportCheckpoint("diagram-preview-ready")
+        let initial = try diagramNode("diagram-original", in: owner) { _ in true }
         initial.reader.pinch(withScale: 2, velocity: 1.5)
-        _ = try diagramNode("diagram-zoomed") { node in
+        _ = try diagramNode("diagram-zoomed", in: owner) { node in
             node.width * 10 > initial.width * 14 && node.height * 10 > initial.height * 14
                 && node.pixels * 10 > initial.pixels * 18
         }
-        let source = app.buttons["Source"].firstMatch
-        tapPresentedButton(source)
+        let source = owner.buttons["Source"].firstMatch
+        tapPresentedButton(source, in: owner)
         wait(source, "selected == true")
-        let line = app.descendants(matching: .any).matching(NSPredicate(
+        let line = owner.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", "flowchart LR", "flowchart LR")).firstMatch
         wait(line, "exists == true")
         screenshot("diagram-source")
-        tapPresentedButton(app.buttons["Rendered"].firstMatch)
+        tapPresentedButton(owner.buttons["Rendered"].firstMatch, in: owner)
         wait(line, "exists == false")
-        _ = try diagramNode("diagram-restored") { node in
+        _ = try diagramNode("diagram-restored", in: owner) { node in
             abs(node.width - initial.width) <= 2 && abs(node.height - initial.height) <= 2
         }
         XCTAssertTrue(share.exists)
-        tapPresentedButton(app.buttons["Back to Files"].firstMatch)
+        tapPresentedButton(owner.buttons["Back to Files"].firstMatch, in: owner)
         tapPresentedButton(app.buttons["Back to Task"].firstMatch)
         _ = activeTaskTimeline(title)
         let receipt = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/diagram", method: "POST"))
