@@ -55,6 +55,14 @@ export function terminalVerified(requests, steps) {
     && terminalScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
 }
 
+export const privateInputPhases = ["start", "checked", "cancelled"];
+export const privateInputScreenshots = ["private-input-open", "private-input-checked", "private-input-cancelled"];
+
+export function privateInputVerified(observations, steps) {
+  return privateInputPhases.every(phase => observations[phase]?.verified === true)
+    && privateInputScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply", "clear-reply"];
 export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared"];
 

@@ -12,6 +12,7 @@ import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDra
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
+import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { assertMobileUsageComparison, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
@@ -46,6 +47,8 @@ async function observePdfTask(): Promise<void> {
   let observeModelPicker: ((message: unknown) => void) | undefined;
   let observeExternalImport: ((message: unknown) => void) | undefined;
   let observePairedDraft: ((message: unknown) => void) | undefined;
+  let observePrivateInput: ((message: unknown) => void) | undefined;
+  const verificationScope = new AbortController();
   let observeWallpaper: ((message: unknown) => void) | undefined;
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
   let observeGroupPhoto: ((message: unknown) => void) | undefined;
@@ -209,6 +212,34 @@ async function observePdfTask(): Promise<void> {
       return runs.length === 1
         && (await manager.clients.run.getRun({ runId: runs[0]!.descriptor.id })).run?.state === RunState.SUCCEEDED;
     }, (succeeded) => succeeded, "the original PDF task's completed message");
+
+    const originalRuns = runIds();
+    let verification: Awaited<ReturnType<typeof provisionMobileVerification>> | undefined;
+    let requestId: string | undefined;
+    observePrivateInput = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "private-input-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (phase !== "start" && phase !== "checked" && phase !== "cancelled") return;
+      const reply = (verified: boolean) => {
+        if (process.connected) process.send?.({ kind: "private-input-receipt", phase, verified });
+      };
+      void (async () => {
+        if (phase === "start") {
+          if (verification) return false;
+          verification = await provisionMobileVerification(fixture, sessionId, verificationScope.signal);
+        }
+        const card = verification;
+        if (!card || JSON.stringify(runIds()) !== JSON.stringify(originalRuns)) return false;
+        if (phase === "checked") await waitFor(async () => card.checks, value => value === 1, "one private account check");
+        if (phase === "cancelled") await waitFor(async () => card.ends, value => value === 1, "the original verification cancellation");
+        const { tasks } = await manager.clients.inputHandoff.listInputHandoffTasks({});
+        if (phase === "cancelled") return card.checks === 1 && card.ends === 1 && tasks.length === 0;
+        if (tasks.length !== 1 || tasks[0]?.sessionId !== sessionId || tasks[0].generation !== generation) return false;
+        if (phase === "start") requestId = tasks[0].requestId;
+        return !!requestId && requestId === tasks[0].requestId && card.ends === 0 && card.checks === (phase === "start" ? 0 : 1);
+      })().then(reply, () => reply(false));
+    };
 
     let runsBeforeProtectedPdf: readonly string[] | undefined;
     observeProtectedPdf = message => {
@@ -386,6 +417,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observeModelPicker);
     process.on("message", observeExternalImport);
     process.on("message", observePairedDraft);
+    process.on("message", observePrivateInput);
     process.on("message", observeWallpaper);
     process.on("message", observeRuntimeHandoff);
     process.on("message", observeGroupPhoto);
@@ -396,11 +428,13 @@ async function observePdfTask(): Promise<void> {
       terminalComputer: nativeTerminal.name, terminalCommand: nativeTerminal.command, terminalOutput: nativeTerminal.output });
     await disconnected;
   } finally {
+    verificationScope.abort();
     clearInterval(observePairing);
     process.off("message", openForSimulator);
     if (observeModelPicker) process.off("message", observeModelPicker);
     if (observeExternalImport) process.off("message", observeExternalImport);
     if (observePairedDraft) process.off("message", observePairedDraft);
+    if (observePrivateInput) process.off("message", observePrivateInput);
     if (observeWallpaper) process.off("message", observeWallpaper);
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
     if (observeGroupPhoto) process.off("message", observeGroupPhoto);

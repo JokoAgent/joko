@@ -4,10 +4,26 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   computerPhases, computerScreenshots, computerVerified,
+  privateInputPhases, privateInputScreenshots, privateInputVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires the original task's private challenge, one check and confirmed cancellation on iOS", () => {
+  const observations = { start: { verified: true }, checked: { verified: true }, cancelled: { verified: true } };
+  const names = ["private-input-open", "private-input-checked", "private-input-cancelled"];
+  const steps = names.map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(privateInputPhases, Object.keys(observations));
+  assert.deepEqual(privateInputScreenshots, names);
+  assert.equal(privateInputVerified(observations, steps), true);
+  for (const phase of privateInputPhases) {
+    assert.equal(privateInputVerified({ ...observations, [phase]: { verified: false } }, steps), false);
+  }
+  for (const name of names) {
+    assert.equal(privateInputVerified(observations, steps.filter(step => step.name !== name)), false);
+  }
+});
 
 test("requires every paired iOS observation, plugin screen frame, shortcut transition and original ledger", () => {
   const receipts = { verified: ["prepare", "pair", "catalog-interrupt", "catalog-restore", "catalog-recovered", "view", "prompt", "request", "record", "share", "screen-occupied", "screen-released",

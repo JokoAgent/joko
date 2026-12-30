@@ -842,12 +842,66 @@ final class JokoConnectionUITests: XCTestCase {
         let reopened = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/reopened", method: "POST"))
         XCTAssertEqual(reopened["verified"], "true", "Reading the changed PDF must leave the original Runs intact.")
         try checkWorkspaceDiagram(returningTo: "Original workspace PDF task")
+        try checkPrivateInput()
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
         try checkImportedWallpaper()
         try checkOriginalGroupPhotos()
         try checkPairedComputers()
+    }
+
+    private func checkPrivateInput() throws {
+        let title = "Original workspace PDF task"
+        func observe(_ phase: String) throws {
+            let result = try XCTUnwrap(pdfFixtureInput("ci-private-input/\(phase)", method: "POST"))
+            XCTAssertEqual(result["verified"], "true", "The original task failed private verification at \(phase).")
+        }
+        func action(_ label: String) throws -> XCUIElement {
+            // The card behind the modal shares its labels. Only the exposed
+            // modal action may be used for a verification decision.
+            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", label))
+            var exposed: XCUIElement?
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let hits = buttons.allElementsBoundByIndex.filter { $0.isEnabled && $0.isHittable }
+                exposed = hits.count == 1 ? hits.first : nil
+                return exposed != nil
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 25), .completed, "Expected one active \(label) control.")
+            return try XCTUnwrap(exposed)
+        }
+        func safe(_ node: XCUIElementSnapshot) -> Bool {
+            let text = [node.label, node.identifier, node.value as? String ?? ""]
+            return !text.contains(where: { $0.contains("fixture-only") }) && node.children.allSatisfy(safe)
+        }
+        func verifyDialog() throws {
+            _ = try action("Current sign-in QR code")
+            _ = try action("Open on this device · accounts.google.com")
+            _ = try action("Refresh step")
+            _ = try action("Check account")
+            _ = try action("Cancel input")
+            for label in ["Copy QR content", "Copy QR image", "Share QR image"] {
+                XCTAssertFalse(app.buttons[label].firstMatch.exists)
+            }
+            let tree = try app.snapshot()
+            XCTAssertTrue(safe(tree), "Private challenge data must stay out of accessibility text.")
+        }
+        waitForTaskRead(title, timeout: 20)
+        try observe("start")
+        try verifyDialog()
+        screenshot("private-input-open")
+        try action("Check account").tap()
+        try observe("checked")
+        try verifyDialog()
+        screenshot("private-input-checked")
+        try action("Cancel input").tap()
+        try observe("cancelled")
+        for label in ["Check account", "Cancel input", "Current sign-in QR code"] {
+            wait(app.buttons[label].firstMatch, "exists == false", timeout: 25)
+        }
+        waitForTaskRead(title, composer: taskMessageEditors.firstMatch, timeout: 20)
+        XCTAssertFalse(app.staticTexts["Input requests are temporarily unavailable."].firstMatch.exists)
+        screenshot("private-input-cancelled")
     }
 
     private func checkAutomationDraft() {
