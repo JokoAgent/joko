@@ -209,7 +209,15 @@ describe("bundled mobile pdf.js browser runtime", () => {
           el.getBoundingClientRect().bottom <= el.parentElement!.getBoundingClientRect().bottom + 1)).toBe(true);
         await query.fill("quartz"); await query.press("Enter");
         await page.getByText("Matching pages (1)", { exact: true }).waitFor();
-        await page.getByRole("button", { name: "Close" }).click();
+        const close = page.getByRole("button", { name: "Close" });
+        await close.click();
+        await query.waitFor({ state: "hidden" });
+        await page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })),
+          buildMobilePdfViewerCommand(instanceId, { command: "find", sequence: 2, open: true }));
+        await query.waitFor({ state: "visible" });
+        expect(await query.inputValue()).toBe("quartz");
+        expect(await page.getByText("Matching pages (1)", { exact: true }).isVisible()).toBe(true);
+        await close.click();
         const canvas = page.locator("#page-1 canvas");
         await canvas.scrollIntoViewIfNeeded();
         const initial = (await canvas.boundingBox())!;

@@ -193,7 +193,13 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2, open: true }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
-    document.querySelector<HTMLInputElement>("#find-text")!.value = "Quartz";
+    const query = document.querySelector<HTMLInputElement>("#find-text")!;
+    expect(query.value).toBe("absent");
+    expect(document.getElementById("find-result")!.textContent).toContain("0");
+    expect(getPage).toHaveBeenCalledTimes(8);
+    query.value = "Quartz";
+    query.dispatchEvent(new Event("input"));
+    expect(document.getElementById("find-result")!.textContent).toBe("");
     // A second open can arrive under a new ID before native sees the first acknowledgement.
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3, open: true }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
@@ -201,6 +207,9 @@ describe("offline mobile PDF viewer runtime", () => {
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 4, open: false }));
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3, open: true }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 5, open: true }));
+    expect(query.value).toBe("Quartz");
+    expect(getPage).toHaveBeenCalledTimes(8);
     for (const proxy of [proxies[0]!, ...proxies.slice(2)]) expect(proxy.cleanup).not.toHaveBeenCalled();
     finishFirstPageLinks([]);
     await vi.waitFor(() => expect(proxies[0]!.cleanup).toHaveBeenCalledOnce());
@@ -212,9 +221,12 @@ describe("offline mobile PDF viewer runtime", () => {
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "dispose" }));
     await vi.waitFor(() => expect(canvases()).toEqual([]));
     expect(destroy).toHaveBeenCalledOnce();
+    expect(query.value).toBe("");
+    expect(document.getElementById("find-result")!.textContent).toBe("");
+    expect(posted.some(message => /absent|Quartz/u.test(JSON.stringify(message)))).toBe(false);
     for (const proxy of proxies.slice(6)) expect(proxy.cleanup).toHaveBeenCalledTimes(2);
     expect(posted.some(message => message["state"] === "error")).toBe(false);
-    const readCommand = vi.fn(() => buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 5, open: true }));
+    const readCommand = vi.fn(() => buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 6, open: true }));
     for (const target of [window, document]) {
       const event = new MessageEvent("message");
       Object.defineProperty(event, "data", { get: readCommand });

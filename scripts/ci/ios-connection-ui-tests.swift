@@ -744,30 +744,44 @@ final class JokoConnectionUITests: XCTestCase {
         // The opener is a native toolbar button. The search form it opens belongs to the PDF WebView.
         let openFind = app.buttons.matching(NSPredicate(format: "label == %@", "Find in PDF"))
         XCTAssertEqual(openFind.count, 1, "The PDF toolbar must expose one Find action before opening search.")
-        let closeFind = app.webViews.buttons["Close"].firstMatch
+        let originalReader = app.webViews.containing(.staticText, identifier: "Quartz").firstMatch
+        let closeFind = originalReader.buttons["Close"].firstMatch
         dismissDevelopmentNotice(overlapping: openFind.element.frame, beforeConnectionInput: false)
         // Find is a toggle. A late WebView accessibility update does not mean
         // that the first tap was lost. A second tap would close the same form.
-        let findButton = openFind.element
-        wait(findButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
-        waitForStableLayout(findButton, requireButton: true)
-        findButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
-        reportCheckpoint("11-pdf-find-tapped")
-        XCTAssertTrue(closeFind.waitForExistence(timeout: 14),
-                      "The native Find action must open the PDF reader search form. Reader acknowledged open=\(findButton.exists && findButton.isSelected).")
-        reportCheckpoint("11-pdf-find-opened")
-        let findField = app.webViews.descendants(matching: .any).matching(NSPredicate(
+        let findField = originalReader.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Find in PDF",
             XCUIElement.ElementType.searchField.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
-        wait(findField, "exists == true AND enabled == true AND hittable == true")
+        func openSearch(first: Bool) {
+            XCTAssertEqual(openFind.count, 1)
+            let findButton = openFind.element
+            wait(findButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
+            waitForStableLayout(findButton, requireButton: true)
+            findButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
+            if first { reportCheckpoint("11-pdf-find-tapped") }
+            XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "Find must open in the original PDF reader.")
+            if first { reportCheckpoint("11-pdf-find-opened") }
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
+                format: "exists == true AND enabled == true AND hittable == true"), object: findField)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed,
+                "PDF Find first=\(first) reader=\(originalReader.exists) close=\(closeFind.exists) field=\(findField.exists) buttons=\(openFind.count)")
+        }
+        openSearch(first: true)
         findField.tap()
         findField.typeText("quartz")
         wait(findField, "value ==[c] 'quartz'")
-        tap(app.webViews.buttons["Find in PDF"].firstMatch, atCenter: true)
+        tap(originalReader.buttons["Find in PDF"].firstMatch, atCenter: true)
         reportCheckpoint("11-pdf-find-submitted")
-        XCTAssertTrue(app.webViews.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS %@ OR value == %@", "Matching pages (1)", "Matching pages (1)")).firstMatch.waitForExistence(timeout: 10),
-            "The PDF reader must report a single matching page for Quartz.")
+        let matches = originalReader.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value == %@", "Matching pages (1)", "Matching pages (1)")).firstMatch
+        XCTAssertTrue(matches.waitForExistence(timeout: 10), "The PDF reader must report a single matching page for Quartz.")
+        tap(closeFind, atCenter: true)
+        wait(findField, "exists == false")
+        wait(matches, "exists == false")
+        // Reopening Find must restore the completed search without another submission.
+        openSearch(first: false)
+        wait(findField, "value ==[c] 'quartz'")
+        XCTAssertTrue(matches.waitForExistence(timeout: 10))
         screenshot("11-pdf-find-result")
         tap(closeFind, atCenter: true)
         wait(findField, "exists == false")

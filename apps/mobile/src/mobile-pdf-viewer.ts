@@ -915,7 +915,8 @@ export function buildMobilePdfViewerHtml({
         if (disposed) return; disposed = true; bytes = null; resourceCache = Object.create(null);
         if (ranges) { ranges.abort(); ranges = null; }
         listeners.abort();
-        passwordReply = null; passwordText.value = ''; passwordForm.hidden = true; closeFind(); cancelGesture();
+        passwordReply = null; passwordText.value = ''; passwordForm.hidden = true;
+        closeFind(); findText.value = ''; findResult.textContent = ''; cancelGesture();
         if (observer) observer.disconnect(); observer = null; renderTasks.forEach(cancelPageRender); renderTasks.clear();
         if (textLayerResizer) textLayerResizer.disconnect();
         document.querySelectorAll('.page-content').forEach(removePageContent);
@@ -980,13 +981,17 @@ export function buildMobilePdfViewerHtml({
 
       window.addEventListener('message', handleCommand, listenerOptions); document.addEventListener('message', handleCommand, listenerOptions);
       pages.addEventListener('scroll', function () { renderVisiblePages(); updateCurrentPage(); }, { passive: true, signal: listeners.signal });
-      function cancelFind() {
+      function cancelPendingFind() {
         findGeneration++;
         if (findReader) { void findReader.cancel().catch(function () {}); findReader = null; }
+      }
+      function resetFindResult() {
+        cancelPendingFind();
         findResult.textContent = '';
       }
       function closeFind() {
-        cancelFind(); findForm.hidden = true; findText.value = '';
+        // Keep the query and completed count only inside this reader.
+        cancelPendingFind(); findText.blur(); findForm.hidden = true;
       }
       async function pageMatches(page, query, generation) {
         var reader = page.streamTextContent().getReader();
@@ -1032,11 +1037,11 @@ export function buildMobilePdfViewerHtml({
         closeFind();
         if (findSequence) emit(currentState, null);
       }, listenerOptions);
-      findText.addEventListener('input', cancelFind, listenerOptions);
+      findText.addEventListener('input', resetFindResult, listenerOptions);
       findForm.addEventListener('submit', function (event) {
         event.preventDefault();
         if (disposed || findForm.hidden || !textSelectionAllowed) return;
-        cancelFind();
+        resetFindResult();
         var generation = findGeneration, query = findText.value.trim().toLocaleLowerCase();
         findText.blur();
         if (query) void findPages(query, generation, ++linkRequest).catch(function () {
