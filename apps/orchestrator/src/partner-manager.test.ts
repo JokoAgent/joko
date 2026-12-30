@@ -1249,7 +1249,7 @@ it.each(["changed", "extra", "unbound", "missing choices"])("keeps imported hist
       partnerPackageOpening: { greeting: "Hello", starterOptions: variant === "missing choices" ? ["Start"] : [] },
       blocks: [{ kind: "text", text: variant === "changed" ? "Real imported answer" : "Hello" },
         ...(variant === "extra" ? [{ kind: "text" as const, text: "Keep this second part" }] : [])] } });
-  await f.manager.deletePartner({ requestId: "keep-history-" + variant, partnerId: partner.id,
+  await f.manager.deletePartner({ requestId: "keep-imported-history", partnerId: partner.id,
     expectedRevision: partner.revision, confirmName: partner.displayName });
   const retained = f.operationalStore.getSession(sessionId).descriptor;
   expect(retained.archived).toBe(true);
