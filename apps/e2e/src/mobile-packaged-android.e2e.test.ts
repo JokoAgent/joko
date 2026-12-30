@@ -30,7 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
-import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow } from "./android-window.js";
+import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -314,9 +314,9 @@ afterEach(async () => {
 }, 90_000);
 
 nativeIt("pairs with a trusted node key, sends through native rich input, opens canonical resources, and resumes without resending", {
-  // The original 22-minute budget expired four seconds into the first of
-  // two native picker/crop/reset flows. Keep every individual assertion deadline.
-  timeout: 36 * 60_000
+  // The first 52 steps took 34m35s on the isolated API 36 runner. Include
+  // the five remaining paired-computer flows without changing any action deadline.
+  timeout: 45 * 60_000
 }, async () => {
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
     || !adbExecutable || !isAbsolute(adbExecutable) || !apkPath || !isAbsolute(apkPath)) {
@@ -1737,18 +1737,25 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
   const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
   const selected = (node: AndroidUiNode) => node.selected === true || node.checked === true;
   const picker = "Model group · Use a specific model";
-  const reveal = (label: string) => view.scroll(action(label), label, "later", "newTask.form", true);
+  const reveal = (label: string) => view.scroll(action(label), label, "later", "newTask.form", true, true);
   await reveal(picker);
   await view.tap(picker);
   const inspect = async (saved: boolean) => {
     const label = (saved ? "Remove favorite" : "Add favorite") + " · Phone review";
-    await reveal("Phone review");
-    await waitFor(() => view.refresh(), items => items.some(item => action(label)(item) && selected(item) === saved)
-      && items.some(item => action("Phone review")(item) && !selected(item))
-      && items.some(item => action("Use a specific model")(item) && selected(item)), "the original exact choice and " + label);
+    // Closing an alert can return focus to the first field. Short gutter
+    // swipes keep the two adjacent choices in view without touching a row.
+    // Do not reopen the chooser or change the selection to obtain a match.
+    await view.scroll(item => action("Phone review")(item) && visibleGroupChoice(view.current() ?? [], "Phone review") === item,
+      "the full original group and exact choice", "later", "newTask.form", true, true);
+    const bounds = await waitFor(async () => {
+      const items = await view.refresh();
+      if (items.some(item => action(label)(item) && selected(item) === saved))
+        return visibleGroupChoice(items, "Phone review")?.bounds;
+    }, value => !!value, "the original exact choice and " + label);
+    if (!bounds) throw new Error("Missing original model group bounds.");
+    return bounds;
   };
-  const choose = async (label: "Cancel" | "Add favorite" | "Remove favorite") => {
-    const { bounds } = await view.wait(action("Phone review"), "the original group row");
+  const choose = async (label: "Cancel" | "Add favorite" | "Remove favorite", bounds: AndroidUiNode["bounds"]) => {
     const x = String(Math.round((bounds.x1 + bounds.x2) / 2)), y = String(Math.round((bounds.y1 + bounds.y2) / 2));
     await interaction("swipe", () => adb("shell", "input", "swipe", x, y, x, y, "750"));
     const button = (text: string) => (node: AndroidUiNode) => node.enabled && node.clickable
@@ -1758,25 +1765,18 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
     if (label === "Cancel") await screenshot("group-favorite-menu");
     const choice = await view.wait(button(label), "the group alert action " + label);
     await interaction("tap", () => tapNode(choice));
-    // Closing a system alert can return Android focus to the first field.
-    // Reacquire the original form, then the still expanded group. Never
-    // reopen the picker or select a model to make the readback pass.
     await view.wait(item => item.resourceId?.endsWith("newTask.form") === true && item.scrollable === true,
       "the original new task form after the group alert");
-    await view.scroll(item => item.clickable && shows(item, "Phone review"), "the original group row after the alert",
-      "later", "newTask.form", true);
-    await view.wait(action("Phone review"), "the enabled original group after saving");
   };
-  await inspect(false);
-  await choose("Cancel");
-  await inspect(false);
+  await choose("Cancel", await inspect(false));
+  const afterCancel = await inspect(false);
   second.verifyGroupFavorite("cancelled");
-  await choose("Add favorite");
+  await choose("Add favorite", afterCancel);
   await inspect(true);
   second.verifyGroupFavorite("saved");
   await screenshot("group-favorite-saved");
   const openControl = async (label: string) => {
-    await view.scroll(action(label), label, "later", "newTask.form", true, true);
+    await reveal(label);
     await view.tap(label);
   };
   await openControl("Model");
@@ -1790,8 +1790,7 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
   await screenshot("group-favorite-filter");
   await openControl("Model");
   await openControl(picker);
-  await inspect(true);
-  await choose("Remove favorite");
+  await choose("Remove favorite", await inspect(true));
   await inspect(false);
   await screenshot("group-favorite-removed");
   await view.scroll(action("Back to Tasks"), "return to paired Home", "earlier", "newTask.form");

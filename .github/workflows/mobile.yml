@@ -358,7 +358,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
 
       - name: Exercise native pairing, input, resources and recovery on the isolated AVD
-        timeout-minutes: 48
+        # 10 minutes for boot, 45 for the full GUI sequence and 2 for diagnostics.
+        timeout-minutes: 57
         uses: ReactiveCircus/android-emulator-runner@v2
         env:
           JOKO_ANDROID_TEST_APK: ${{ steps.native-artifact.outputs.apk-path }}
