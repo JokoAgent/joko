@@ -202,11 +202,13 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     const groupId = "phone-review";
     const groupScope = () => JSON.stringify({
       sessions: store.listSessions({}).map(row => row.descriptor.id).sort(),
+      goals: store.listCollaborationGoals({}).map(row => row.id).sort(),
       runs: store.listRuns({}).map(row => row.descriptor.id).sort(), inputs: rows().map(row => row.operationId),
       requests: fixture.providerRequests.length, generation: String(binding())
     });
     let groupRead: { connectionId: string; scope: string; groupRevision: bigint; revision: bigint; cursor: bigint;
       models: string; next: "cancelled" | "saved" | "removed" } | undefined;
+    let workerRead: { connectionId: string; scope: string; groupRevision: bigint; favorites: bigint; next: "configured" | "remembered" } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
     let screenConnection: string | undefined;
@@ -374,9 +376,21 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           || (phase === "cancelled" ? changes.length !== 0 || settings.revision !== read.revision : !changedOnce)) {
           throw new Error("The paired group favorite, its owner revision or the original task changed unexpectedly.");
         }
-        if (phase === "removed") groupRead = undefined;
-        else groupRead = { ...read, revision: settings.revision, cursor: store.health().globalCursor, next: phase === "cancelled" ? "saved" : "removed" };
+        if (phase === "removed") {
+          workerRead = { connectionId: read.connectionId, scope: read.scope, groupRevision: read.groupRevision,
+            favorites: settings.revision, next: "configured" };
+          groupRead = undefined;
+        } else groupRead = { ...read, revision: settings.revision, cursor: store.health().globalCursor, next: phase === "cancelled" ? "saved" : "removed" };
         return settings.revision;
+      },
+      verifyWorkerPreferences(phase: "configured" | "remembered") {
+        const read = workerRead;
+        if (!read || read.next !== phase || read.connectionId !== phone().id || read.scope !== groupScope()
+          || fixture.application.providerGroups!.taskModels.savedSelection(groupId)?.expectedRevision !== read.groupRevision
+          || fixture.application.modelFavorites.snapshot().revision !== read.favorites) {
+          throw new Error("The Worker setup changed the pairing, team, model group, favorites or original task.");
+        }
+        workerRead = phase === "configured" ? { ...read, next: "remembered" } : undefined;
       },
       async prepareInvitations() {
         phone();

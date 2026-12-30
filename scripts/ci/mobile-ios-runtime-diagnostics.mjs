@@ -9,12 +9,13 @@ const exec = promisify(execFile);
 
 export const computerPhases = ["prepare", "pair", "catalog-interrupt", "catalog-restore", "catalog-recovered", "view", "prompt", "request", "record", "share",
   "screen-occupied", "screen-released", "shortcut-ready", "shortcut-closed",
-  "favorite-prepare", "favorite-cancelled", "favorite-saved", "favorite-removed", "invitations", "withdrawn", "member-note"];
+  "favorite-prepare", "favorite-cancelled", "favorite-saved", "favorite-removed", "worker-configured", "worker-remembered",
+  "invitations", "withdrawn", "member-note"];
 export const computerScreenshots = ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources",
   "extensions-all", "extensions-unavailable", "extensions-restored", "extension-source",
   "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide", "shortcut-blue",
   "shortcut-gold", "shortcut-minimized", "shortcut-restored", "group-favorite-menu", "group-favorite-saved", "group-favorite-removed",
-  "account-invitations", "account-withdrawn", "account-member-note"];
+  "worker-configured", "worker-remembered", "account-invitations", "account-withdrawn", "account-member-note"];
 
 export function computerVerified(observations, widgetUsage, steps) {
   return widgetUsage?.verified === true && observations.verified.length === computerPhases.length

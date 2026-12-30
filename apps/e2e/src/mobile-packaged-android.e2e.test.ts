@@ -97,6 +97,8 @@ const evidenceSteps = {
     "script-from-original-snapshot", "touch-changes-state", "minimize-resume-preserves-document", "original-card-and-task-no-extra-run"] },
   "toggle-group-favorite": { action: "model-picker", assertions: ["original-paired-pi-project", "long-press-cancel-no-write",
     "one-favorite-write-per-toggle", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
+  "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
+    "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
     "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
   "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
@@ -135,6 +137,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-removed" | "toggle-group-favorite-error"
+  | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -1215,7 +1218,8 @@ async function runNativeScenario(): Promise<void> {
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
-        || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite")
+        || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite"
+        || failedStep === "restore-worker-choices")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1443,6 +1447,10 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await verifyAndroidGroupFavorite(second);
     await completeStep();
 
+    await beginStep("restore-worker-choices");
+    await verifyAndroidWorkerChoices(second);
+    await completeStep();
+
     await beginStep("withdraw-account-invitation");
     const labels = await second.prepareInvitations();
     await tap("Open menu");
@@ -1637,8 +1645,7 @@ async function observePluginScreen(name: "plugin-screen-preview" | "plugin-scree
   return observed;
 }
 
-async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
-  second.prepareGroupFavorite();
+async function openPairedPiProject(): Promise<AndroidScreen> {
   const view = new AndroidScreen();
   const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
   const selected = (node: AndroidUiNode) => node.selected === true || node.checked === true;
@@ -1647,6 +1654,14 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
   const project = "Project Real Pi E2E workspace";
   if (!selected(await view.wait(action(project), "the original Pi project"))) await view.tap(project);
   await view.wait(item => action(project)(item) && selected(item), "the selected Pi project");
+  return view;
+}
+
+async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
+  second.prepareGroupFavorite();
+  const view = await openPairedPiProject();
+  const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
+  const selected = (node: AndroidUiNode) => node.selected === true || node.checked === true;
   const picker = "Model group · Use a specific model";
   const reveal = (label: string) => view.scroll(action(label), label, "later", "newTask.form", true);
   await reveal(picker);
@@ -1686,6 +1701,45 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
   await view.tap("Back to Tasks");
   await view.wait(action("Open menu"), "the original paired Home after the model picker");
   second.verifyGroupFavorite("removed");
+}
+
+async function verifyAndroidWorkerChoices(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
+  const view = await openPairedPiProject();
+  const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
+  const open = async (label: string) => {
+    await view.scroll(action(label), label, "later", "newTask.form", true);
+    await view.tap(label);
+  };
+  const choose = async (picker: string, value: string) => {
+    await view.scroll(action(picker), picker, "later", undefined, true);
+    await view.tap(picker);
+    await view.scroll(action(value), value, "later", undefined, true);
+    await view.tap(value);
+  };
+  await open("Configure collaboration");
+  await view.wait(action("Developer"), "the initial Worker role");
+  await choose("Developer", "Reviewer");
+  await choose("Model group · Use a specific model", "Phone review");
+  await choose("Follow default · Ask before actions", "Ask before actions");
+  await view.scroll(action("Confirm"), "save the Worker configuration", "later");
+  await view.tap("Confirm");
+  const inspect = async (phase: "configured" | "remembered", role: "Developer" | "Reviewer") => {
+    await view.wait(action(role), "the " + phase + " Worker role");
+    await view.scroll(action("Model group · Phone review"), "the original Worker model group", "later");
+    await view.scroll(action("Ask before actions"), "the explicit Worker permission", "later");
+    expect(view.current()!.some(action("Follow default · Ask before actions"))).toBe(false);
+    await screenshot(phase === "configured" ? "worker-configured" : "worker-remembered");
+    second.verifyWorkerPreferences(phase);
+    await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+  };
+  await open("Collaboration configured");
+  await inspect("configured", "Reviewer");
+  await open("Remove configuration");
+  await open("Configure collaboration");
+  await inspect("remembered", "Developer");
+  await view.scroll(action("Back to Tasks"), "return to paired Home", "earlier", "newTask.form");
+  await view.tap("Back to Tasks");
+  await view.wait(action("Open menu"), "the same paired Home after the Worker settings");
 }
 
 async function returnToAndroidTasks(): Promise<AndroidScreen> {

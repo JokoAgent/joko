@@ -622,6 +622,13 @@ describe("mounted Extension Library main-view bridge", () => {
         expect((await clients.settings.getSettings({})).settings?.modelFavorites?.revision?.value).toBe(committed);
         expected = committed;
       }
+      const settings = (await clients.settings.getSettings({})).settings!;
+      expect(settings.workerModelGroupsAvailable).toBe(true);
+      expect(settings.collaboration?.defaultWorkerPermissionMode ?? "").toMatch(/^(ask)?$/u);
+      expect(() => computer.verifyWorkerPreferences("remembered")).toThrow("Worker setup");
+      computer.verifyWorkerPreferences("configured");
+      computer.verifyWorkerPreferences("remembered");
+      expect(() => computer.verifyWorkerPreferences("configured")).toThrow("Worker setup");
     } finally { abort.abort(); await computer.close(); }
   }, 120_000);
 

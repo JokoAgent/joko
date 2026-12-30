@@ -1166,6 +1166,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPhoneShortcut(title: title) { phase in _ = try observe(phase) }
         returnToPairedHome(from: title)
         try checkPhoneGroupFavorite { phase in _ = try observe(phase) }
+        try checkPhoneWorkerChoices { phase in _ = try observe(phase) }
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
         let retained = "Revoke invitation " + (try XCTUnwrap(invitations["retained"]))
@@ -1221,13 +1222,17 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("account-member-note")
     }
 
-    private func checkPhoneGroupFavorite(observe: (String) throws -> Void) throws {
-        try observe("favorite-prepare")
+    private func openPairedPiProject() {
         tapPresentedButton(app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch)
         let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Real Pi E2E workspace")).firstMatch
         wait(project, "exists == true AND enabled == true")
         if !project.isSelected { tapPresentedButton(project) }
         wait(project, "selected == true")
+    }
+
+    private func checkPhoneGroupFavorite(observe: (String) throws -> Void) throws {
+        try observe("favorite-prepare")
+        openPairedPiProject()
         func reveal(_ label: String) -> XCUIElement {
             let button = app.buttons[label].firstMatch
             wait(button, "exists == true AND enabled == true", timeout: 20)
@@ -1270,6 +1275,54 @@ final class JokoConnectionUITests: XCTestCase {
         tapPresentedButton(back)
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
         try observe("favorite-removed")
+    }
+
+    private func checkPhoneWorkerChoices(observe: (String) throws -> Void) throws {
+        openPairedPiProject()
+        func button(_ label: String, above: Bool = false) -> XCUIElement {
+            let control = app.buttons[label].firstMatch
+            for _ in 0..<4 {
+                if control.waitForExistence(timeout: 2), control.isHittable, app.frame.contains(control.frame) { break }
+                if above { app.swipeDown() } else { app.swipeUp() }
+            }
+            waitForStableLayout(control, requireButton: true)
+            return control
+        }
+        func requireChoice(_ label: String, _ value: String) {
+            let picker = button(label)
+            let matches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: picker)
+            XCTAssertEqual(XCTWaiter.wait(for: [matches], timeout: 10), .completed, "Expected \(label) to retain \(value)")
+        }
+        func choose(_ label: String, _ value: String) {
+            tapPresentedButton(button(label))
+            tapPresentedButton(app.buttons[value].firstMatch)
+            requireChoice(label, value)
+        }
+        tapPresentedButton(button("Configure collaboration"))
+        requireChoice("Role", "Developer")
+        choose("Role", "Reviewer")
+        choose("Model group", "Phone review")
+        requireChoice("Permissions", "Follow default · Ask before actions")
+        choose("Permissions", "Ask before actions")
+        tapPresentedButton(button("Confirm"))
+        let role = app.buttons["Role"].firstMatch
+        wait(role, "exists == false")
+        func inspect(_ phase: String, _ expectedRole: String) throws {
+            requireChoice("Role", expectedRole)
+            requireChoice("Model group", "Phone review")
+            requireChoice("Permissions", "Ask before actions")
+            screenshot(phase)
+            try observe(phase)
+            tapPresentedButton(button("Close", above: true))
+            wait(role, "exists == false")
+        }
+        tapPresentedButton(button("Collaboration configured"))
+        try inspect("worker-configured", "Reviewer")
+        tapPresentedButton(button("Remove configuration"))
+        tapPresentedButton(button("Configure collaboration"))
+        try inspect("worker-remembered", "Developer")
+        tapPresentedButton(button("Back to Tasks", above: true))
+        wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
