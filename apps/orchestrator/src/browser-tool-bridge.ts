@@ -127,6 +127,7 @@ const READ_DEFAULT_CHARS = 8_000;
 const READ_MAX_CHARS = 20_000;
 const AFTER_SNAPSHOT_DEFAULT_MAX_CHARS = 4_000;
 const AFTER_SNAPSHOT_ACTIONS = new Set<string>(["act", "open", "navigate", "upload", "cdp"]);
+
 const WAIT_CONDITION_KEYS = ["text", "textGone", "selector", "url", "loadState", "fn"] as const;
 const SAME_SITE_TABS_LIMIT = 5;
 const SAME_SITE_TABS_TIMEOUT_MS = 3_000;
@@ -148,6 +149,10 @@ export interface SameSiteTabSummary {
   readonly url: string;
   readonly title?: string;
   readonly owner?: "user" | "joko";
+}
+
+function supportsAfterSnapshot(action: string, input: Readonly<Record<string, unknown>>): boolean {
+  return AFTER_SNAPSHOT_ACTIONS.has(action) && !(action === "act" && optionalRecord(input, "request")?.["kind"] === "close");
 }
 
 export function normalizeUnifiedBrowserArgs(
@@ -1008,11 +1013,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (input["steps"] !== undefined && action !== "batch") throw new Error("steps is only accepted by action=batch.");
     if (input["commands"] !== undefined && action !== "cdp") throw new Error("commands is only accepted by action=cdp.");
     if ((input["pages"] !== undefined || input["keep"] !== undefined) && action !== "read") throw new Error("pages and keep are only accepted by action=read.");
-    const afterSnapshot = optionalRecord(input, "afterSnapshot");
+    // Batch options are assigned during preflight so the snapshot belongs to the final step's receipt.
+    const afterSnapshot = action === "batch" ? undefined : optionalRecord(input, "afterSnapshot");
     if (afterSnapshot !== undefined) {
-      const request = optionalRecord(input, "request");
-      if (!AFTER_SNAPSHOT_ACTIONS.has(action) || (action === "act" && request?.["kind"] === "close")) {
-        throw new Error("afterSnapshot is only accepted by act (excluding close), open, navigate, upload, and cdp.");
+      if (!supportsAfterSnapshot(action, input)) {
+        throw new Error("afterSnapshot requires act (excluding close), open, navigate, upload, cdp or a batch ending in a supported action.");
       }
       assertObjectArguments(afterSnapshot, afterSnapshotSchema, "Browser afterSnapshot");
     }
@@ -1589,10 +1594,17 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       throw new Error(`batch requires 1 to ${BATCH_MAX_STEPS} step objects.`);
     }
     const steps: Readonly<Record<string, unknown>>[] = [];
+    const afterSnapshot = optionalRecord(input, "afterSnapshot");
     let imageSteps = 0;
     for (const [index, rawStepEntry] of rawSteps.entries()) {
       if (!isRecord(rawStepEntry)) throw new Error(`batch step ${index} must be an object.`);
-      const rawStep = normalizeUnifiedBrowserArgs(rawStepEntry);
+      let rawStep = normalizeUnifiedBrowserArgs(rawStepEntry);
+      if (afterSnapshot !== undefined && index === rawSteps.length - 1) {
+        if (rawStep["afterSnapshot"] !== undefined || !supportsAfterSnapshot(String(rawStep["action"]), rawStep)) {
+          throw new Error("Batch afterSnapshot requires a last step of open, navigate, act (excluding close), or cdp without its own afterSnapshot. No steps ran.");
+        }
+        rawStep = { ...rawStep, afterSnapshot };
+      }
       assertObjectArguments(rawStep, unifiedSchema, `Browser batch step ${index}`);
       const stepAction = requiredEnum(rawStep, "action", unifiedActions);
       rejectRenderFields(rawStep);
@@ -1617,8 +1629,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       if (stepAction === "navigate") agentUrl(requiredString(rawStep, "url", 8_192));
       const stepAfterSnapshot = optionalRecord(rawStep, "afterSnapshot");
       if (stepAfterSnapshot !== undefined) {
-        const request = optionalRecord(rawStep, "request");
-        if (!AFTER_SNAPSHOT_ACTIONS.has(stepAction) || (stepAction === "act" && request?.["kind"] === "close")) {
+        if (!supportsAfterSnapshot(stepAction, rawStep)) {
           throw new Error(`batch step ${index}: afterSnapshot is not allowed on action "${stepAction}".`);
         }
         assertObjectArguments(stepAfterSnapshot, afterSnapshotSchema, `Browser batch step ${index} afterSnapshot`);

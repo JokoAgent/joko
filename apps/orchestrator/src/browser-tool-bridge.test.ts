@@ -2062,6 +2062,38 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect(browser.inspectLoginFields).toHaveBeenCalledOnce();
   });
 
+  it("attaches outer batch afterSnapshot only to the last action on its resulting tab", async () => {
+    const { bridge, browser } = fixture();
+    const steps = [
+      { action: "open", url: "https://open.test/" },
+      { action: "act", request: { kind: "click", selector: "#go" } }
+    ];
+    const result = await bridge.callTool("browser", {
+      action: "batch", steps, afterSnapshot: { selector: "#content", maxChars: 500 }
+    });
+    expect(result.structuredContent).toMatchObject({
+      ok: true, data: { completed: 2, steps: [
+        { ok: true, action: "open" },
+        { ok: true, action: "act", data: { afterSnapshot: { ok: true, snapshot: '- button "Continue"' } } }
+      ] }
+    });
+    expect(browser.snapshot).toHaveBeenCalledExactlyOnceWith("page-1", expect.anything(),
+      expect.objectContaining({ selector: "#content", maxChars: 500 }));
+    expect(steps[1]).not.toHaveProperty("afterSnapshot");
+  });
+
+  it("rejects conflicting or ineligible outer batch afterSnapshot before any action runs", async () => {
+    const { bridge, browser } = fixture();
+    const click = { action: "act", request: { kind: "click", selector: "#go" } };
+    for (const last of [{ action: "tabs" }, { action: "act", request: { kind: "close" } }, { ...click, afterSnapshot: {} }]) {
+      await expect(bridge.callTool("browser", {
+        action: "batch", targetId: "page-1", steps: [click, last], afterSnapshot: {}
+      })).rejects.toThrow(/afterSnapshot.*last step/u);
+    }
+    expect(browser.act).not.toHaveBeenCalled();
+    expect(browser.snapshot).not.toHaveBeenCalled();
+  });
+
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
     const { bridge, browser } = fixture();
     await expect(bridge.callTool("browser", {
