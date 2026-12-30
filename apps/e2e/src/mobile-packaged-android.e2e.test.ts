@@ -83,7 +83,7 @@ const evidenceSteps = {
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
   "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "single-use-invitation-copy-and-revocation", "system-back-through-original-room-and-directory", "no-extra-run"] },
   "read-group-html": { action: "group-attachment", assertions: ["original-paired-group-and-blobs", "inert-inline-and-paged-tails",
-    "source-toggle", "background-dismissal-and-reopen", "no-pixel-requests", "no-extra-run"] },
+    "source-toggle", "pasted-inline-source-sha256", "background-dismissal-and-reopen", "no-pixel-requests", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger", "automatic-weekly-source", "two-computer-widget-consent"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details",
@@ -132,7 +132,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
   | "extensions-unavailable" | "extensions-restored"
-  | "group-html-inline" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
+  | "group-html-inline" | "group-html-pasted" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
@@ -182,7 +182,7 @@ type AndroidEvidence = {
     installedSha256?: string;
   };
   website?: { addressEntered: boolean; copiedAddressVerified: boolean; requestCount: number; requestsWithCredentials: number };
-  groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean };
+  groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean; pastedSourceSha256?: string };
   workspacePdf?: { name: string; originalSha256: string; revisedSha256: string };
   terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
   steps: EvidenceStep[];
@@ -2502,6 +2502,30 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
     };
     await open(inline.name);
     await assertGroupHtmlTitle(inline.title, "group-html-inline");
+    await tap("Source");
+    const source = await waitFor(nodes, items => items.some(item => shows(item, "Copy source") && item.clickable && item.enabled)
+      && items.some(item => item.text?.includes("Archive source")), "the original inline group source", 15_000);
+    expect(source.some(item => shows(item, "Copy this page"))).toBe(false);
+    await tap("Copy source");
+    await waitNode(item => shows(item, "Copy source") && item.enabled && item.clickable, "the settled inline copy control");
+    await tap("Find");
+    await interaction("text-entry", async () => {
+      const field = (item: AndroidUiNode) => item.className === "android.widget.EditText" && item.enabled && !item.password
+        && item.contentDescription === "Find in file";
+      const editor = await waitNode(item => field(item) && (!item.text || item.text === "Find in file"), "the empty source search field");
+      await tapNode(editor);
+      await adb("shell", "input", "keyevent", "KEYCODE_PASTE");
+      const pasted = await waitNode(item => field(item) && !!item.text && item.text !== "Find in file", "the pasted inline source");
+      expect(Buffer.byteLength(pasted.text!)).toBe(inline.size);
+      receipt.pastedSourceSha256 = createHash("sha256").update(pasted.text!).digest("hex");
+      expect(receipt.pastedSourceSha256).toBe(inline.sha256Hex);
+    });
+    await waitFor(nodes, items => items.some(item => shows(item, "1/1")), "one full-source match", 10_000);
+    await screenshot("group-html-pasted");
+    if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    await tap("Rendered");
+    await waitFor(nodes, items => !items.some(item => shows(item, "Find in file")) && items.some(item => shows(item, "Source")),
+      "the inline renderer after the paste", 15_000);
     await tap("Close");
     await open(paged.name);
     await assertGroupHtmlTitle(paged.title, "group-html-paged");

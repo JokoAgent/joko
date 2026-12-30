@@ -114,8 +114,8 @@ test("requires large iOS workspace HTML, the refreshed chapter and a credential-
   }
 });
 
-test("requires both unmodified iOS group HTML attachments, isolated rendering and all five viewer frames", () => {
-  const steps = ["group-html-inline", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"]
+test("requires both original iOS group HTML attachments, the pasted source and all six isolated viewer frames", () => {
+  const steps = ["group-html-inline", "group-html-pasted", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"]
     .map(name => ({ name, screenshotExported: true }));
   assert.deepEqual(groupHtmlScreenshots, steps.map(item => item.name));
   const files = { verified: "true", groupId: "room", inline: "b".repeat(64), paged: "a".repeat(64),

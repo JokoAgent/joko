@@ -11,7 +11,10 @@ export async function provisionNativeGroupHtml(origin: string, manager: PairedCl
     throw new Error("Missing the original idle HTML attachment group.");
   }
   const upload = async (id: string, name: string, title: string, paged: boolean) => {
-    const body = '<meta name="viewport" content="width=device-width">\n<!-- Archive source -->\n'
+    // Keep the entire inline source pasteable into the single-line native
+    // Find field. The multi-page fixture still spans thousands of lines.
+    const separator = paged ? "\n" : " ";
+    const body = '<meta name="viewport" content="width=device-width">' + separator + '<!-- Archive source -->' + separator
       + (paged ? "<!--\n" + ("x".repeat(999) + "\n").repeat(2_100) + "-->\n" : "")
       // The title exists as a continuous string only in the rendered document.
       + '<h1 style="font: bold 28px sans-serif">' + title.replace(" ", "&#32;") + "</h1>"

@@ -26,7 +26,7 @@ export function computerVerified(observations, widgetUsage, steps) {
 export const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"];
 export const groupHtmlPhases = ["html-prepare", "html-closed"];
-export const groupHtmlScreenshots = ["group-html-inline", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"];
+export const groupHtmlScreenshots = ["group-html-inline", "group-html-pasted", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"];
 
 export const workspaceHtmlPhases = ["guide-prepare", "guide-revise", "guide-website", "guide-closed"];
 export const workspaceHtmlScreenshots = ["guide-link", "guide-chapter", "guide-back", "guide-forward", "guide-refreshed",

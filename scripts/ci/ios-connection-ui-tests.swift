@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import Vision
 import XCTest
@@ -2534,6 +2535,27 @@ final class JokoConnectionUITests: XCTestCase {
         }
         open("garden.html")
         inspect("Quiet garden", "group-html-inline")
+        tapPresentedButton(source)
+        wait(source, "exists == true AND selected == true")
+        XCTAssertFalse(app.buttons["Copy this page"].firstMatch.exists)
+        tapPresentedButton(app.buttons["Copy source"].firstMatch)
+        wait(app.staticTexts["Copied."].firstMatch, "exists == true")
+        tapPresentedButton(app.buttons["Find"].firstMatch)
+        let search = app.textFields["Find in file"].firstMatch
+        wait(search, "exists == true AND hittable == true")
+        wait(app.keyboards.firstMatch, "exists == true")
+        search.press(forDuration: 0.8)
+        let paste = try XCTUnwrap(visibleTextMenuAction("Paste"))
+        paste.tap()
+        wait(app.staticTexts["1/1"].firstMatch, "exists == true")
+        let copied = try XCTUnwrap(search.value as? String)
+        XCTAssertEqual(String(copied.utf8.count), files["inlineBytes"])
+        let digest = SHA256.hash(data: Data(copied.utf8)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(digest, files["inline"])
+        screenshot("group-html-pasted")
+        tapPresentedButton(rendered)
+        wait(rendered, "exists == true AND selected == true")
+        wait(search, "exists == false")
         tapPresentedButton(app.buttons["Close"].firstMatch)
         wait(source, "exists == false")
         open("mountain.html")
