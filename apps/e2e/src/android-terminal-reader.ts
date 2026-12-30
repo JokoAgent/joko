@@ -1,3 +1,23 @@
+export function protectedPdfControl(report: string, mode: "pdf-field" | "pdf-open"): [string, string] {
+  const lines = report.split(/\r?\n/u);
+  const value = (key: string) => {
+    const prefix = "INSTRUMENTATION_RESULT: " + key + "=";
+    const entries = lines.filter(line => line.startsWith(prefix));
+    return entries.length === 1 ? entries[0]!.slice(prefix.length) : undefined;
+  };
+  const center = /^([1-9]\d{0,4}),([1-9]\d{0,4})$/u.exec(value("center") ?? "");
+  const codes = lines.filter(line => line.startsWith("INSTRUMENTATION_CODE:"));
+  if (codes.length !== 1 || codes[0] !== "INSTRUMENTATION_CODE: -1" || value("control") !== mode || !center
+    || !["webView", "completeTree", "originalPdf", "controls"].every(key => value(key) === "true")
+    || !["outputs", "surfaces", "secureFields", "openButtons"].every(key => value(key) === "1")
+    || !/^[1-9]\d{0,4}$/u.test(value("webChildren") ?? "")) {
+    const counts = report.matchAll(
+      /^INSTRUMENTATION_RESULT: (webView|nodeCount|completeTree|originalPdf|controls|outputs|surfaces|documents|webChildren|focused|secureFields|openButtons)=(true|false|\d{1,5})\r?$/gmu);
+    throw new Error("Missing the protected PDF form for " + mode + ". " + Array.from(counts, field => field[1] + "=" + field[2]).join(", "));
+  }
+  return [center[1]!, center[2]!];
+}
+
 export type TerminalControl = "open" | "input" | "send";
 
 /** One observer spans creation of the WebView, exact native input and output.

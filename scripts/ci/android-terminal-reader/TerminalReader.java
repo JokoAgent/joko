@@ -87,8 +87,9 @@ public final class TerminalReader extends Instrumentation {
         // Ask the WebView for its screen reader tree. The rendered terminal
         // has virtual rows, which may be missing from the first child cache.
         boolean draft = "draft".equals(mode);
-        if ("terminal".equals(mode)) info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
-        if ("terminal".equals(mode) || draft) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
+        boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
+        if ("terminal".equals(mode) || pdf) info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
         boolean opened = false, entering = false, sending = false;
         Rect originalSend = new Rect();
@@ -96,7 +97,6 @@ public final class TerminalReader extends Instrumentation {
         boolean focused = false, outputFocused = false;
         long deadline = SystemClock.elapsedRealtime() + (coldStart ? 45000 : 25000);
         Bundle result = new Bundle();
-        boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
         if (!pdf && !("terminal".equals(mode) && command != null && command.matches("cat /[A-Za-z0-9._/-]+")
                 && deviceId != null && deviceId.matches("[a-f0-9-]{36}"))
                 && !(draft && expectedDraft != null)) {
@@ -116,12 +116,15 @@ public final class TerminalReader extends Instrumentation {
                 int terminalScreens = 0, outputs = 0;
                 Rect screen = new Rect(), output = new Rect(), header = new Rect(), close = new Rect();
                 ArrayList<Document> documents = new ArrayList<>();
+                Document fieldOwner = null, buttonOwner = null;
+                int pdfShares = 0;
                 boolean originalTask = false;
                 boolean originalDevice = false;
                 int matches = 0;
                 int fields = 0, buttons = 0;
                 Rect field = new Rect(), button = new Rect();
                 int visited = 0;
+                boolean truncated = false;
                 while (!pending.isEmpty() && ++visited <= 4096) {
                     Visit visit = pending.remove();
                     AccessibilityNodeInfo node = visit.node;
@@ -130,12 +133,14 @@ public final class TerminalReader extends Instrumentation {
                             && "app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
                         boolean web = "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
                         webView |= web;
-                        if (opened) {
-                            if (ownsId(node, "deviceTerminal.screen")) {
+                        if (opened || pdf) {
+                            if (pdf && document == null && node.isEnabled() && node.isClickable()
+                                    && labelled(node, "Share protected-reading.pdf")) pdfShares++;
+                            if (opened && ownsId(node, "deviceTerminal.screen")) {
                                 terminalScreens++;
                                 node.getBoundsInScreen(screen);
                             }
-                            if (ownsId(node, "deviceTerminal.output")) {
+                            if (ownsId(node, pdf ? "files.pdf.viewer" : "deviceTerminal.output")) {
                                 outputs++;
                                 node.getBoundsInScreen(output);
                             }
@@ -170,11 +175,11 @@ public final class TerminalReader extends Instrumentation {
                             if (node.isEnabled() && node.isPassword()
                                     && "android.widget.EditText".equals(String.valueOf(node.getClassName()))) {
                                 fields++;
+                                fieldOwner = document;
                                 node.getBoundsInScreen(field);
-                            } else if (!node.isPassword() && node.isEnabled() && node.isClickable()
-                                    && ("Open".equals(String.valueOf(node.getText()))
-                                        || "Open".equals(String.valueOf(node.getContentDescription())))) {
+                            } else if (node.isEnabled() && node.isClickable() && labelled(node, "Open")) {
                                 buttons++;
+                                buttonOwner = document;
                                 node.getBoundsInScreen(button);
                             }
                         } else if (!opened) {
@@ -196,11 +201,14 @@ public final class TerminalReader extends Instrumentation {
                             node.getBoundsInScreen(button);
                         }
                     }
+                    if (node.getChildCount() > 4096 - pending.size()) truncated = true;
                     for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
                         AccessibilityNodeInfo child = node.getChild(i);
                         if (child != null) pending.add(new Visit(child, document));
                     }
                 }
+                boolean completeTree = !truncated && pending.isEmpty();
+                result.putBoolean("completeTree", completeTree);
                 result.putBoolean("webView", webView);
                 result.putInt("nodeCount", visited);
                 Document selected = null;
@@ -219,7 +227,7 @@ public final class TerminalReader extends Instrumentation {
                         && Math.max(header.bottom, close.bottom) <= output.top
                         && output.bottom <= Math.min(field.top, button.top);
                 int webChildren = selected == null ? 0 : selected.web.getChildCount();
-                boolean originalTerminal = opened && pending.isEmpty() && controls && terminalScreens == 1
+                boolean originalTerminal = opened && completeTree && controls && terminalScreens == 1
                         && fields == 1 && buttons == 1 && outputs == 1 && surfaces == 1
                         && (terminalWindow == -1 || terminalWindow == root.getWindowId());
                 if (!pdf && !draft) {
@@ -235,7 +243,6 @@ public final class TerminalReader extends Instrumentation {
                     if (!opened) result.putBoolean("originalDevice", originalDevice);
                     result.putInt("buttons", buttons);
                     result.putInt("fields", fields);
-                    result.putBoolean("completeTree", pending.isEmpty());
                 }
                 if (originalTerminal) {
                     AccessibilityNodeInfo terminalSurface = selected.web;
@@ -266,21 +273,37 @@ public final class TerminalReader extends Instrumentation {
                     result.putBoolean("originalTask", originalTask);
                     result.putInt("editors", fields);
                     result.putInt("exactMatches", matches);
-                    if (webView && pending.isEmpty() && originalTask && fields == 1 && matches == 1) {
+                    if (webView && completeTree && originalTask && fields == 1 && matches == 1) {
                         finish(Activity.RESULT_OK, result);
                         return;
                     }
                 } else if (pdf) {
+                    boolean originalPdf = completeTree && pdfShares == 1 && outputs == 1 && surfaces == 1;
+                    boolean form = originalPdf && fields == 1 && buttons == 1 && fieldOwner == selected && buttonOwner == selected
+                            && !field.isEmpty() && !button.isEmpty() && output.contains(field) && output.contains(button);
+                    // The WebView can expose just its root until a screen reader requests focus.
+                    // Never move input focus or ask for text from the password field.
+                    if (originalPdf && !form && !focused) {
+                        focused = selected.web.isAccessibilityFocused()
+                                || selected.web.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                    }
+                    result.putBoolean("originalPdf", originalPdf);
+                    result.putInt("documents", documents.size());
+                    result.putInt("outputs", outputs);
+                    result.putInt("surfaces", surfaces);
+                    result.putInt("webChildren", webChildren);
+                    result.putBoolean("focused", focused);
+                    result.putBoolean("controls", form);
                     result.putInt("secureFields", fields);
                     result.putInt("openButtons", buttons);
-                    if (webView && pending.isEmpty() && fields == 1 && buttons == 1 && !field.isEmpty() && !button.isEmpty()) {
+                    if (form && webChildren > 0) {
                         Rect target = "pdf-field".equals(mode) ? field : button;
                         result.putString("control", mode);
                         result.putString("center", target.centerX() + "," + target.centerY());
                         finish(Activity.RESULT_OK, result);
                         return;
                     }
-                } else if (pending.isEmpty() && buttons == 1 && !button.isEmpty()) {
+                } else if (completeTree && buttons == 1 && !button.isEmpty()) {
                     if (!opened && originalDevice) {
                         opened = true;
                         announce("open", button);

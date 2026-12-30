@@ -1,6 +1,25 @@
 import { execFile } from "node:child_process";
 import { expect, it, vi } from "vitest";
-import { confirmDeviceTerminal, readDeviceTerminal } from "./android-terminal-reader.js";
+import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
+
+it("requires a complete original PDF document and its two secure form controls after each layout", () => {
+  const report = ["webView=true", "completeTree=true", "originalPdf=true", "outputs=1", "surfaces=1",
+    "webChildren=1", "secureFields=1", "openButtons=1", "controls=true", "control=pdf-field", "center=318,601"]
+    .map(value => "INSTRUMENTATION_RESULT: " + value).join("\r\n") + "\r\nINSTRUMENTATION_CODE: -1\r\n";
+  expect(protectedPdfControl(report, "pdf-field")).toEqual(["318", "601"]);
+  const moved = report.replace("pdf-field", "pdf-open").replace("318,601", "922,409");
+  expect(protectedPdfControl(moved, "pdf-open")).toEqual(["922", "409"]);
+  for (const bad of [moved, report + report, report.replace("originalPdf=true", "originalPdf=false"),
+    report.replace("outputs=1", "outputs=2"), report.replace("surfaces=1", "surfaces=0"),
+    report.replace("surfaces=1", "surfaces=2"), report.replace("secureFields=1", "secureFields=2"),
+    report.replace("openButtons=1", "openButtons=0"), report.replace("completeTree=true", "completeTree=false"),
+    report.replace("controls=true", "controls=false"), report.replace("webChildren=1", "webChildren=0"),
+    report.replace("318,601", "-1,0"), report.replace("CODE: -1", "CODE: 0"),
+    report + "INSTRUMENTATION_RESULT: center=320,602", report.replace("secureFields=1", "secureFields=private")]) {
+    expect(() => protectedPdfControl(bad, "pdf-field")).toThrow(/Missing the protected PDF form.*webView=true/u);
+    expect(() => protectedPdfControl(bad, "pdf-field")).not.toThrow(/private|318,601|922,409/u);
+  }
+});
 
 const open = "INSTRUMENTATION_STATUS: terminalControl=open,11,22\r\n";
 const input = "INSTRUMENTATION_STATUS: terminalControl=input,333,444\r\n";

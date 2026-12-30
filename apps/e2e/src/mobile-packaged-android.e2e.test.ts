@@ -29,7 +29,7 @@ import { provisionWorkspaceGuide } from "./native-mobile-workspace-html-fixture.
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
-import { confirmDeviceTerminal, readDeviceTerminal } from "./android-terminal-reader.js";
+import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
 import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -1908,16 +1908,7 @@ async function tapAndroidPdfControl(mode: "pdf-field" | "pdf-open"): Promise<voi
   // Keep the accessibility connection alive until the WebView publishes the
   // secure input and its submit button together. Re-read after the IME moves.
   const report = await adb("shell", "am", "instrument", "-w", "-r", "-e", "mode", mode, readerPackage + "/.TerminalReader");
-  const value = (key: string) => {
-    const entries = report.split(/\r?\n/u).filter(line => line.startsWith(`INSTRUMENTATION_RESULT: ${key}=`));
-    return entries.length === 1 ? entries[0]!.split("=")[1] : undefined;
-  };
-  const center = /^([1-9]\d{0,4}),([1-9]\d{0,4})$/u.exec(value("center") ?? "");
-  if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || value("webView") !== "true" || value("control") !== mode
-    || value("secureFields") !== "1" || value("openButtons") !== "1" || !center) {
-    throw new Error(`Missing the protected PDF form for ${mode} (WebView ${value("webView")}, enabled secure fields ${value("secureFields")}, Open buttons ${value("openButtons")}).`);
-  }
-  await adb("shell", "input", "tap", center[1]!, center[2]!);
+  await adb("shell", "input", "tap", ...protectedPdfControl(report, mode));
 }
 
 async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {

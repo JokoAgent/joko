@@ -302,6 +302,7 @@ export function MobilePdfViewer({
     {source !== undefined ? <PdfWebView
       key={`${instanceId}:${resource.rendererGeneration}`}
       ref={attachWebView}
+      testID="files.pdf.viewer"
       accessibilityLabel={mobileMessage(locale, "preview.pdfLabel", { title })}
       accessibilityState={{ busy: resource.phase === "recovering"
         || viewerStatus?.state === "receiving" || viewerStatus?.state === "rendering",

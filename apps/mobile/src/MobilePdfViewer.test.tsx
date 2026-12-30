@@ -27,6 +27,7 @@ const bridge = vi.hoisted(() => ({
   onAppStateChange: ((_state: string): void => undefined),
   onResourcePressure: (() => undefined) as () => void,
   props: undefined as undefined | {
+    testID: string;
     allowFileAccess: boolean;
     allowFileAccessFromFileURLs: boolean;
     allowUniversalAccessFromFileURLs: boolean;
@@ -151,6 +152,7 @@ describe("MobilePdfViewer", () => {
         uri: "file:///cache/joko-pdf-preview/preview-pdf-retry.pdf"
       })));
       const original = bridge.props!;
+      expect(original.testID).toBe("files.pdf.viewer");
       const ready = { type: "joko-pdf-viewer/status", instanceId: "pdf-retry", state: "ready",
         pageCount: 0, currentPage: 0, renderedPages: 0, zoomPercent: 100, error: null };
       await message(ready);
