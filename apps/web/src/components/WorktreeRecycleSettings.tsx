@@ -137,7 +137,7 @@ export function WorktreeAutoCleanupControls({
   );
 }
 
-function candidateBadges(candidate: WorktreeCleanupCandidateView, t: Translator): readonly {
+export function candidateBadges(candidate: WorktreeCleanupCandidateView, t: Translator): readonly {
   readonly key: string;
   readonly label: string;
   readonly tone: "safe" | "warning" | "info" | "neutral";
@@ -153,21 +153,22 @@ function candidateBadges(candidate: WorktreeCleanupCandidateView, t: Translator)
   if (!candidate.managed) {
     badges.push({ key: "unmanaged", label: t("worktreeCleanup.badge.unmanaged"), tone: "warning" });
   }
-  if (candidate.activeSessions.length > 0) {
+  if (candidate.activeSessions.length > 0 || candidate.protectedReason === "active-session" || candidate.protectedReason === "running-session") {
     badges.push({ key: "active", label: t("worktreeCleanup.badge.activeTask"), tone: "info" });
   }
-  if (candidate.hasKeepSentinel) {
+  if (candidate.hasKeepSentinel || candidate.protectedReason === "keep-sentinel") {
     badges.push({ key: "keep", label: t("worktreeCleanup.badge.keep"), tone: "neutral" });
   }
-  if (candidate.locked) {
+  if (candidate.locked || candidate.protectedReason === "locked") {
     badges.push({ key: "locked", label: t("worktreeCleanup.badge.locked"), tone: "neutral" });
   }
-  if (!candidate.dirtyFilesKnown || candidate.dirtyFiles > 0) {
+  if (candidate.protectedReason === "check-unavailable" || (!candidate.dirtyFilesKnown && candidate.category === "caution")) {
+    badges.push({ key: "unknown", label: t("worktreeCleanup.badge.unavailable"), tone: "warning" });
+  }
+  if (candidate.dirtyFilesKnown && candidate.dirtyFiles > 0) {
     badges.push({
       key: "dirty",
-      label: candidate.dirtyFilesKnown
-        ? t("worktreeCleanup.badge.dirtyCount", { count: candidate.dirtyFiles })
-        : t("worktreeCleanup.badge.dirty"),
+      label: t("worktreeCleanup.badge.dirtyCount", { count: candidate.dirtyFiles }),
       tone: "warning"
     });
   }

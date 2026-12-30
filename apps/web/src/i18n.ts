@@ -7799,7 +7799,7 @@ const en = {
   ,"worktreeCleanup.unpushedSnapshotNote": "Git recovery snapshot saved before removal"
   ,"worktreeCleanup.selectUnpushedAria": "Include unpushed worktree {branch} with recovery snapshot"
   ,"worktreeCleanup.badge.safe": "SAFE"
-  ,"worktreeCleanup.badge.dirty": "DIRTY"
+  ,"worktreeCleanup.badge.unavailable": "CHECK UNAVAILABLE"
   ,"worktreeCleanup.badge.dirtyCount": "DIRTY ({count})"
   ,"worktreeCleanup.badge.unpushedCount": "UNPUSHED ({count})"
   ,"worktreeCleanup.badge.unmanaged": "UNMANAGED"
@@ -7858,7 +7858,15 @@ const en = {
   ,"worktreeBar.manageWorktrees": "Manage worktrees…"
   ,"worktreeBar.idleCountBadge": "{count} IDLE"
   ,"worktreeBar.snooze7d": "Snooze 7d"
-  ,"worktreeBar.clutterCounts": "{branches} local branches · {worktrees} worktrees"
+  ,"worktreeBar.clutterCounts": "Local branches {branches} · Worktrees {worktrees}"
+  ,"worktreeBar.direct": "Direct cleanup"
+  ,"worktreeBar.review": "AI review"
+  ,"worktreeBar.skipped": "Skipped {path}. {reason}"
+  ,"worktreeBar.recovery": "Recovery reference for {path}"
+  ,"worktreeBar.confirmUnpushed": "Selected worktrees with unpushed commits ({count}) will be removed after saving recovery snapshots. Continue?"
+  ,"worktreeBar.select": "Select {branch}"
+  ,"worktreeBar.confirm": "Confirm cleanup"
+  ,"worktreeBar.cleanSelected": "Clean selected ({count})"
   ,"worktreeBar.askAiToClean": "Draft a cleanup review"
   ,"worktreeBar.reviewScope": "AI review scope"
   ,"worktreeBar.reviewScope.merged": "Merged branches"
@@ -13316,7 +13324,7 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeCleanup.unpushedSnapshotNote": "移除前将保存 Git 恢复快照引用",
   "worktreeCleanup.selectUnpushedAria": "勾选包含未推送提交的工作树 {branch}（移除前保存恢复快照）",
   "worktreeCleanup.badge.safe": "安全",
-  "worktreeCleanup.badge.dirty": "有未提交",
+  "worktreeCleanup.badge.unavailable": "无法检查",
   "worktreeCleanup.badge.dirtyCount": "未提交 ({count})",
   "worktreeCleanup.badge.unpushedCount": "未推送 ({count})",
   "worktreeCleanup.badge.unmanaged": "外部创建",
@@ -13376,6 +13384,14 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.idleCountBadge": "{count} 闲置",
   "worktreeBar.snooze7d": "静默 7 天",
   "worktreeBar.clutterCounts": "{branches} 个本地分支 · {worktrees} 个工作树",
+  "worktreeBar.direct": "直接清理",
+  "worktreeBar.review": "AI 评估",
+  "worktreeBar.skipped": "已跳过 {path}。{reason}",
+  "worktreeBar.recovery": "{path} 的恢复引用",
+  "worktreeBar.confirmUnpushed": "选中的工作树中有 {count} 个包含未推送的提交。将先为它们保存恢复快照，再执行移除。继续吗？",
+  "worktreeBar.select": "选择 {branch}",
+  "worktreeBar.confirm": "确认清理",
+  "worktreeBar.cleanSelected": "清理选中项（{count}）",
   "worktreeBar.askAiToClean": "生成清理评估草稿",
   "worktreeBar.reviewScope": "AI 评估范围",
   "worktreeBar.reviewScope.merged": "已合并分支",

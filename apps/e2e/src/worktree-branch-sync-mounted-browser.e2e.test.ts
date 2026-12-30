@@ -199,6 +199,107 @@ mountedIt("follows the global on-demand choice after a project override and send
   expect(errors).toEqual([]);
 });
 
+mountedIt("cleans only selected worktrees and reports a recoverable unpushed commit in the project picker", { timeout: 90_000 }, async () => {
+  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  fixture = node;
+  const { store, sessionHost } = node.application, repository = node.workspaceDirectory, targetId = node.targetId();
+  await sessionHost.registerTarget({ ...store.getTarget(targetId).descriptor, managed: false }, { workspaceId: "workspace-main" });
+  await git(repository, "init", "-b", "main");
+  await git(repository, "config", "user.name", "Cleanup owner");
+  await git(repository, "config", "user.email", "cleanup@example.test");
+  await writeFile(join(repository, "file.txt"), "shared content\n");
+  await git(repository, "add", "file.txt");
+  await git(repository, "commit", "-m", "shared content");
+  const base = await git(repository, "rev-parse", "HEAD");
+  const parent = join(node.rootDirectory, "data", "worktrees", "repo-0123456789abcdef0123");
+  await mkdir(parent, { recursive: true });
+  const checkout = async (slot: string, branch: string) => {
+    const directory = join(parent, `wt-${slot.repeat(24)}`);
+    await git(repository, "worktree", "add", "-b", "joko/ephemeral/" + branch, directory, "main");
+    return directory;
+  };
+  const merged = await checkout("1", "merged"), retained = await checkout("2", "retained"), local = await checkout("3", "local");
+  const locked = await checkout("4", "locked");
+  await git(repository, "worktree", "lock", locked);
+  await writeFile(join(local, "file.txt"), "committed only here\n");
+  await git(local, "commit", "-am", "retain this commit");
+  const unpushed = await git(local, "rev-parse", "HEAD");
+  browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const requests: string[] = [], errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(?:CleanupIdleWorktrees|SetWorktreeAutoCleanupPolicy)$/u.test(path)) requests.push(path);
+  });
+  await page.goto(`${node.baseUrl}/#/tasks/new?target=${encodeURIComponent(targetId)}`, { waitUntil: "domcontentloaded" });
+  await pairMountedNode(page, node, "Cleanup Web");
+  const picker = page.locator(".new-task-worktree-capsule__trigger");
+  await picker.waitFor();
+  await selectSystemTheme(page);
+  await setBrowserColorScheme(page, "light");
+  await page.setViewportSize({ width: 390, height: 900 });
+  await closeCompactNavigationDrawer(page);
+  await picker.click();
+  await page.getByRole("button", { name: /Manage worktrees/u }).click();
+  await page.getByRole("radio", { name: "Direct cleanup" }).click();
+  const direct = page.locator(".new-task-branch-popover__cleanup-summary");
+  const select = (name: string) => direct.getByRole("checkbox", { name: "Select joko/ephemeral/" + name, exact: true });
+  expect(await select("merged").isChecked()).toBe(true);
+  expect(await select("retained").isChecked()).toBe(true);
+  expect(await select("local").isChecked()).toBe(false);
+  const protectedItem = direct.locator(".worktree-cleanup-candidate").filter({ hasText: "joko/ephemeral/locked" });
+  expect(await protectedItem.innerText()).toContain("LOCKED");
+  expect(await protectedItem.innerText()).not.toContain("DIRTY");
+  expect(await protectedItem.getByRole("checkbox").count()).toBe(0);
+  await select("retained").click();
+  await select("local").click();
+  const clean = direct.getByRole("button", { name: "Clean selected (2)" });
+  await clean.click();
+  await direct.getByRole("button", { name: "Cancel", exact: true }).click();
+  await clean.click();
+  expect(requests).toEqual([]);
+  expect(await git(local, "rev-parse", "HEAD")).toBe(unpushed);
+  expect(await direct.getByRole("button", { name: "Cancel", exact: true })
+    .evaluate(button => document.activeElement === button)).toBe(true);
+  expect(await direct.getByRole("button", { name: "Confirm cleanup", exact: true }).evaluate(button => {
+    const pane = button.closest('[role="dialog"]')!.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    return bounds.top >= pane.top && bounds.bottom <= pane.bottom;
+  })).toBe(true);
+  const evidence = process.env.RUNNER_TEMP ? resolve(process.env.RUNNER_TEMP, "joko-web-evidence/worktree-branch-sync") : undefined;
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    await page.screenshot({ path: resolve(evidence, "branch-confirm-390.png"), fullPage: true });
+  }
+  await direct.getByRole("button", { name: "Confirm cleanup", exact: true }).click();
+  const receipt = direct.getByRole("status");
+  await receipt.getByText(/^refs\/joko\/worktree-recovery\/direct-cleanup\//u).waitFor();
+  await page.locator(".new-task-branch-popover__cleanup-summary[aria-busy=false]").waitFor();
+  expect(await receipt.innerText()).toContain("Cleaned 2 worktree(s)");
+  expect(await direct.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const ref = await receipt.locator("code").innerText();
+  // The recovery commit captures the tree and keeps the original unpushed commit as its parent.
+  expect(await git(repository, "rev-parse", ref + "^1")).toBe(unpushed);
+  expect(await git(repository, "rev-parse", ref + "^{tree}")).toBe(await git(repository, "rev-parse", unpushed + "^{tree}"));
+  expect(await git(repository, "show", ref + ":file.txt")).toBe("committed only here");
+  await expect(readFile(join(merged, ".git"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(readFile(join(local, ".git"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(repository, "branch", "--list", "joko/ephemeral/merged")).toBe("");
+  expect(await git(repository, "rev-parse", "refs/heads/joko/ephemeral/local")).toBe(unpushed);
+  expect(await git(retained, "rev-parse", "HEAD")).toBe(base);
+  expect(await git(locked, "rev-parse", "HEAD")).toBe(base);
+  expect(await git(repository, "rev-parse", "HEAD")).toBe(base);
+  expect(await select("retained").isChecked()).toBe(true);
+  expect(await select("local").count()).toBe(0);
+  await page.getByText("Local branches 4 · Worktrees 2", { exact: true }).waitFor();
+  await receipt.scrollIntoViewIfNeeded();
+  expect(requests.map(path => path.split("/").at(-1))).toEqual(["CleanupIdleWorktrees", "CleanupIdleWorktrees"]);
+  expect(node.adapter().sendCalls).toHaveLength(0);
+  expect(errors).toEqual([]);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "branch-receipt-390.png"), fullPage: true });
+});
+
 mountedIt("updates the selected branch through the production page and recovers its lost admission ACK without a second update", { timeout: 90_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const projectTarget = fixture.application.store.getTarget(fixture.targetId()).descriptor;
@@ -308,6 +409,13 @@ mountedIt("updates the selected branch through the production page and recovers 
   });
   await openBranchPicker();
   await page.getByRole("button", { name: /Manage worktrees/u }).click();
+  await page.getByRole("radio", { name: "Direct cleanup" }).click();
+  const direct = page.locator(".new-task-branch-popover__cleanup-summary");
+  await direct.getByText("Auto-clean idle worktrees", { exact: true }).first().waitFor();
+  expect(await direct.getByRole("button", { name: "Clean selected (0)" }).isDisabled()).toBe(true);
+  expect(await direct.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "branch-direct-390.png"), fullPage: true });
+  await page.getByRole("radio", { name: "AI review", exact: true }).click();
   const scope = page.getByRole("group", { name: "AI review scope" });
   const review = scope.getByRole("button", { name: "Draft a cleanup review" });
   await review.scrollIntoViewIfNeeded();

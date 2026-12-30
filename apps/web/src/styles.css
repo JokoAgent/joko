@@ -6478,8 +6478,13 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 @media (any-hover: hover) { .new-task-branch-popover__manage-btn:hover, .new-task-branch-popover__snooze-btn:hover, .new-task-branch-popover__back:hover { background: var(--surface-hover); color: var(--text); } }
 .new-task-branch-popover__subpane-header { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .new-task-branch-popover__subpane-header strong { font-size: var(--text-12); }
-.new-task-branch-popover__cleanup-summary { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.new-task-branch-popover__cleanup-summary { display: grid; min-width: 0; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; overflow-wrap: anywhere; }
+.new-task-branch-popover__cleanup-summary summary { cursor: pointer; font-size: var(--text-12); }
+.new-task-branch-popover__cleanup-summary .worktree-cleanup-candidates { max-height: 224px; overflow: auto; margin: 0; padding: 4px 0; list-style: none; }
+.new-task-branch-popover__cleanup-summary .worktree-cleanup-candidate { display: flex; align-items: flex-start; gap: 8px; }
+.new-task-branch-popover__cleanup-summary .worktree-cleanup-overview__result p { color: var(--text); margin: 4px 0; }
 .new-task-branch-popover__cleanup-stats { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--text-11); color: var(--text-soft); }
-.new-task-branch-popover__cleanup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.new-task-branch-popover__cleanup-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.new-task-branch-popover__cleanup-confirm { display: grid; gap: 8px; padding: 8px 0; font-size: var(--text-12); }
 .new-task-branch-popover__review { min-width: 0; display: grid; justify-items: start; gap: 8px; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); }
 .new-task-branch-popover__review legend { padding: 0 8px 0 0; font-size: var(--text-12); font-weight: 600; }

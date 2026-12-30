@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, Check, GitBranch, Search, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, GitBranch, Search, Sparkles } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type {
   LinkedWorktreeSummaryView,
@@ -7,20 +7,12 @@ import type {
   TargetBranchCheckoutStrategyView,
   TargetWorktreeProbeView,
   TargetWorktreeWorkspaceSummaryView,
-  WorktreeAutoCleanupDays,
-  WorktreeAutoCleanupPolicyView,
-  WorktreeCleanupOverviewView,
   WorktreeSourceView
 } from "../model.js";
 import type { Translator } from "./types.js";
-import { Button, CheckboxControl, Spinner, cx } from "./ui.js";
+import { Button, CheckboxControl, SegmentedControl, cx } from "./ui.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
-import {
-  WORKTREE_CLEANUP_BATCH_LIMIT,
-  WorktreeAutoCleanupControls,
-  chunkCleanupIds,
-  formatEstimatedWorktreeBytes
-} from "./WorktreeRecycleSettings.js";
+import { ProjectWorktreeCleanup } from "./ProjectWorktreeCleanup.js";
 
 export type NewTaskWorktreeMode = "main" | "existing" | "new" | "oneoff";
 
@@ -156,13 +148,6 @@ export interface NewTaskBranchPopoverProps {
   readonly onPrepareDraft?: (prompt: string, action: "resolve" | "cleanup") => void;
 }
 
-const DEFAULT_POLICY: WorktreeAutoCleanupPolicyView = {
-  enabled: false,
-  idleDays: 14,
-  deleteMergedBranches: true,
-  customized: false
-};
-
 export function NewTaskBranchPopover({
   controller,
   targetId,
@@ -208,47 +193,15 @@ export function NewTaskBranchPopover({
   const [checkoutError, setCheckoutError] = useState<string>();
   const [undoReceipt, setUndoReceipt] = useState<CheckoutUndoReceipt>();
 
-  const [cleanupOverview, setCleanupOverview] = useState<WorktreeCleanupOverviewView>();
-  const [cleanupPolicy, setCleanupPolicy] = useState<WorktreeAutoCleanupPolicyView>(
-    () => summary?.policy ?? DEFAULT_POLICY
-  );
-  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupMode, setCleanupMode] = useState<"direct" | "review">("review");
   const [scopes, setScopes] = useState<Record<CleanupScope, boolean>>({ merged: true, worktrees: true, unpushed: false });
-  const [cleanupError, setCleanupError] = useState<string>();
   const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (summary?.policy !== undefined) {
-      setCleanupPolicy(summary.policy);
-    }
-  }, [summary?.policy]);
 
   useEffect(() => {
     if (subpane === "branches") {
       searchInputRef.current?.focus();
     }
   }, [subpane]);
-
-  useEffect(() => {
-    if (subpane !== "cleanup" || typeof controller.listWorktreeCleanupOverview !== "function") return;
-    const abort = new AbortController();
-    setCleanupBusy(true);
-    setCleanupError(undefined);
-    void controller.listWorktreeCleanupOverview([targetId], abort.signal)
-      .then((result) => {
-        if (abort.signal.aborted) return;
-        setCleanupOverview(result);
-        setCleanupPolicy(result.policy);
-      })
-      .catch((cause: unknown) => {
-        if (abort.signal.aborted) return;
-        setCleanupError(cause instanceof Error ? cause.message : t("worktreeRecycle.loadFailed"));
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setCleanupBusy(false);
-      });
-    return () => abort.abort();
-  }, [controller, subpane, t, targetId]);
 
   const linkedWorktrees = summary?.linkedWorktrees ?? [];
   const selectedSource = useMemo(
@@ -419,70 +372,8 @@ export function NewTaskBranchPopover({
     onClose();
   };
 
-  const repoSafeCleanupIds = useMemo(
-    () => (cleanupOverview?.repos ?? [])
-      .flatMap((repo) => repo.candidates)
-      .filter((candidate) => candidate.category === "safe")
-      .map((candidate) => candidate.cleanupId),
-    [cleanupOverview]
-  );
-
-  const patchInlineCleanupPolicy = async (patch: {
-    readonly enabled?: boolean;
-    readonly idleDays?: WorktreeAutoCleanupDays;
-    readonly deleteMergedBranches?: boolean;
-  }): Promise<void> => {
-    if (cleanupBusy || typeof controller.setWorktreeAutoCleanupPolicy !== "function") return;
-    const previous = cleanupPolicy;
-    setCleanupPolicy({
-      ...previous,
-      ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-      ...(patch.idleDays === undefined ? {} : { idleDays: patch.idleDays }),
-      ...(patch.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: patch.deleteMergedBranches }),
-      customized: true
-    });
-    setCleanupBusy(true);
-    setCleanupError(undefined);
-    try {
-      const saved = await controller.setWorktreeAutoCleanupPolicy(patch);
-      setCleanupPolicy(saved);
-      if (typeof controller.listWorktreeCleanupOverview === "function") {
-        const nextOverview = await controller.listWorktreeCleanupOverview([targetId]);
-        setCleanupOverview(nextOverview);
-      }
-      onRefreshWorkspaceSummary();
-    } catch (cause) {
-      setCleanupPolicy(previous);
-      setCleanupError(cause instanceof Error ? cause.message : t("worktreeRecycle.actionFailed"));
-    } finally {
-      setCleanupBusy(false);
-    }
-  };
-
-  const cleanRepoSafe = async (): Promise<void> => {
-    if (cleanupBusy || repoSafeCleanupIds.length === 0 || typeof controller.cleanupIdleWorktrees !== "function") return;
-    setCleanupBusy(true);
-    setCleanupError(undefined);
-    try {
-      for (const chunk of chunkCleanupIds(repoSafeCleanupIds, WORKTREE_CLEANUP_BATCH_LIMIT)) {
-        await controller.cleanupIdleWorktrees({
-          cleanupIds: chunk,
-          allowUnpushed: false,
-          deleteMergedBranches: cleanupPolicy.deleteMergedBranches
-        });
-      }
-      if (typeof controller.listWorktreeCleanupOverview === "function") {
-        const nextOverview = await controller.listWorktreeCleanupOverview([targetId]);
-        setCleanupOverview(nextOverview);
-      }
-      onRefreshWorkspaceSummary();
-    } catch (cause) {
-      setCleanupError(cause instanceof Error ? cause.message : t("worktreeRecycle.actionFailed"));
-    } finally {
-      setCleanupBusy(false);
-    }
-  };
-
+  const supportsDirect = typeof controller.listWorktreeCleanupOverview === "function"
+    && typeof controller.cleanupIdleWorktrees === "function";
   const clutter = summary?.clutter;
 
   if (subpane === "cleanup") {
@@ -502,81 +393,45 @@ export function NewTaskBranchPopover({
           <strong>{t("worktreeBar.manageWorktrees")}</strong>
         </div>
 
-        <WorktreeAutoCleanupControls
-          policy={cleanupPolicy}
-          disabled={disabled || cleanupBusy}
-          t={t}
-          onPatchPolicy={(patch) => { void patchInlineCleanupPolicy(patch); }}
-        />
-
-        <div className="new-task-branch-popover__cleanup-summary">
-          {cleanupBusy && cleanupOverview === undefined ? (
-            <p className="muted"><Spinner />{t("common.loading")}</p>
-          ) : (
-            <>
-              <div className="new-task-branch-popover__cleanup-stats">
-                <span>
-                  {t("worktreeCleanup.summarySafe", {
-                    count: repoSafeCleanupIds.length,
-                    size: formatEstimatedWorktreeBytes(
-                      cleanupOverview?.totalReclaimableBytes ?? clutter?.estimatedIdleBytes ?? 0,
-                      cleanupOverview?.totalReclaimableApproximate ?? clutter?.estimatedIdleApproximate ?? false
-                    )
-                  })}
-                </span>
-                {clutter !== undefined && (
-                  <span>
-                    {t("worktreeBar.clutterCounts", {
-                      branches: clutter.localBranchCount,
-                      worktrees: clutter.worktreeCount
-                    })}
-                  </span>
-                )}
-              </div>
-              <div className="new-task-branch-popover__cleanup-actions">
-                <Button
-                  tone={repoSafeCleanupIds.length > 0 ? "primary" : "secondary"}
-                  disabled={disabled || cleanupBusy || repoSafeCleanupIds.length === 0}
-                  onClick={() => { void cleanRepoSafe(); }}
-                >
-                  <Trash2 aria-hidden="true" />
-                  <span>{t("worktreeCleanup.cleanAllSafe", { count: repoSafeCleanupIds.length })}</span>
-                </Button>
-              </div>
-              <fieldset className="new-task-branch-popover__review">
-                <legend>{t("worktreeBar.reviewScope")}</legend>
-                {cleanupScopes.map(scope => <label key={scope} className="new-task-branch-popover__refresh-row">
-                  <CheckboxControl
-                    checked={scopes[scope]}
-                    disabled={disabled || cleanupBusy || !onPrepareDraft || !repositoryPath || (selectedCount === 1 && scopes[scope])}
-                    onChange={() => setScopes(current => ({ ...current, [scope]: !current[scope] }))}
-                  />
-                  <span>{t(`worktreeBar.reviewScope.${scope}`)}</span>
-                </label>)}
-                <Button
-                  tone="ghost"
-                  disabled={disabled || cleanupBusy || !onPrepareDraft || !repositoryPath}
-                  onClick={() => {
-                    if (!repositoryPath || !onPrepareDraft) return;
-                    const prompt = buildWorktreeAiCleanupPrompt({
-                      repositoryPath,
-                      protectedWorktreePaths: clutter?.protectedWorktreePaths ?? [],
-                      scopes, t
-                    });
-                    onPrepareDraft(prompt, "cleanup");
-                    onClose();
-                  }}
-                >
-                  <Sparkles aria-hidden="true" />
-                  <span>{t("worktreeBar.askAiToClean")}</span>
-                </Button>
-              </fieldset>
-            </>
-          )}
-          {cleanupError !== undefined && (
-            <p className="inline-error" role="alert">{cleanupError}</p>
-          )}
-        </div>
+        {clutter && <div className="new-task-branch-popover__cleanup-stats">
+          {t("worktreeBar.clutterCounts", { branches: clutter.localBranchCount, worktrees: clutter.worktreeCount })}
+        </div>}
+        {supportsDirect && <SegmentedControl<"direct" | "review"> label={t("worktreeBar.manageWorktrees")} value={cleanupMode}
+          options={[{ value: "direct", label: t("worktreeBar.direct") }, { value: "review", label: t("worktreeBar.review") }]}
+          onChange={setCleanupMode} />}
+        {supportsDirect && cleanupMode === "direct" ? (
+          <ProjectWorktreeCleanup key={JSON.stringify([ownerKey, targetId])} controller={controller} t={t}
+            disabled={disabled} targetId={targetId} onRefreshWorkspaceSummary={onRefreshWorkspaceSummary} />
+        ) : (
+          <fieldset className="new-task-branch-popover__review">
+            <legend>{t("worktreeBar.reviewScope")}</legend>
+            {cleanupScopes.map(scope => <label key={scope} className="new-task-branch-popover__refresh-row">
+              <CheckboxControl
+                checked={scopes[scope]}
+                disabled={disabled || !onPrepareDraft || !repositoryPath || (selectedCount === 1 && scopes[scope])}
+                onChange={() => setScopes(current => ({ ...current, [scope]: !current[scope] }))}
+              />
+              <span>{t(`worktreeBar.reviewScope.${scope}`)}</span>
+            </label>)}
+            <Button
+              tone="ghost"
+              disabled={disabled || !onPrepareDraft || !repositoryPath}
+              onClick={() => {
+                if (!repositoryPath || !onPrepareDraft) return;
+                const prompt = buildWorktreeAiCleanupPrompt({
+                  repositoryPath,
+                  protectedWorktreePaths: clutter?.protectedWorktreePaths ?? [],
+                  scopes, t
+                });
+                onPrepareDraft(prompt, "cleanup");
+                onClose();
+              }}
+            >
+              <Sparkles aria-hidden="true" />
+              <span>{t("worktreeBar.askAiToClean")}</span>
+            </Button>
+          </fieldset>
+        )}
       </div>
     );
   }
@@ -932,7 +787,10 @@ export function NewTaskBranchPopover({
           type="button"
           className="new-task-branch-popover__manage-btn"
           disabled={disabled}
-          onClick={() => setSubpane("cleanup")}
+          onClick={() => {
+            setCleanupMode(supportsDirect && (clutter?.idleWorktreeCount ?? 0) > 0 ? "direct" : "review");
+            setSubpane("cleanup");
+          }}
         >
           <span>{t("worktreeBar.manageWorktrees")}</span>
           {clutter !== undefined && clutter.tier !== "healthy" && (

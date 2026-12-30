@@ -17,6 +17,7 @@ import type {
   TargetWorktreeProbeView,
   TargetWorktreeWorkspaceSummaryView,
   TargetView,
+  WorktreeCleanupCandidateView,
   WorktreeSourceView
 } from "../model.js";
 import { planBranchSelection } from "./NewTaskBranchPopover.js";
@@ -150,7 +151,136 @@ function makeController(): AppController {
   } as unknown as AppController;
 }
 
+function cleanupCandidate(id: string, patch: Partial<WorktreeCleanupCandidateView> = {}): WorktreeCleanupCandidateView {
+  return { cleanupId: id, repoKey: "repo", pathDisplay: "/worktrees/" + id, name: id, branch: "feature/" + id,
+    headCommit: "a".repeat(40), managed: true, locked: false, hasKeepSentinel: false, dirtyFiles: 0,
+    dirtyFilesKnown: true, merged: true, unpushedCommits: 0, idleDays: 21, estimatedBytes: 512,
+    estimatedBytesKnown: true, estimatedBytesApproximate: false, category: "safe", protectedReason: "", activeSessions: [], ...patch };
+}
+
+async function openCleanup(candidates: WorktreeCleanupCandidateView[]) {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  roots.push(root);
+  const controller = makeController();
+  const list = vi.mocked(controller.listWorktreeCleanupOverview);
+  const empty = await list();
+  list.mockClear().mockResolvedValue({ ...empty, repos: [{ repoKey: "repo", repoDisplayName: "Project", repoPathDisplay: "/project",
+    targetIds: ["target-1"], candidates, safeCount: candidates.filter(item => item.category === "safe").length,
+    cautionCount: 0, protectedCount: 0, safeReclaimableBytes: 1024, safeReclaimableApproximate: false }] });
+  const cleanup = vi.mocked(controller.cleanupIdleWorktrees);
+  const refresh = vi.fn();
+  const show = (owner: string) => act(async () => root.render(<NewTaskWorktreeBar controller={controller} targetId="target-1" ownerKey={owner}
+    probe={probe} sources={sources} summary={summary} loading={false} probeNeedsRetry={false} projectWorktreeEnabled
+    wtOneOff={false} wtUseMainOnce={false} worktreeSourceRef="refs/heads/main" refreshWorktreeRemote={false}
+    clutterSnoozed={false} disabled={false} t={(key, values) => translate("en", key, values)}
+    onRetryProbe={vi.fn()} onSetProjectWorktreeEnabled={vi.fn()} onSelectExistingWorktree={vi.fn()} onSetOneOff={vi.fn()}
+    onSetUseMainOnce={vi.fn()} onSelectSourceRef={vi.fn()} onSetRefreshRemote={vi.fn()} onRefreshWorkspaceSummary={refresh}
+    onBranchUpdated={vi.fn()} onSnoozeClutter={vi.fn()} onPrepareDraft={vi.fn()} />));
+  await show("original");
+  const click = async (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+  await click(".new-task-worktree-capsule__trigger");
+  await click(".new-task-branch-popover__manage-btn");
+  const check = (id: string) => host.querySelector<HTMLButtonElement>(`[role=checkbox][aria-label="Select feature/${id}"]`);
+  const toggle = async (id: string) => act(async () => check(id)!.click());
+  const button = (label: string) => [...host.querySelectorAll("button")].find(el => el.textContent === label);
+  const press = async (label: string) => act(async () => button(label)!.click());
+  return { host, list, cleanup, show, check, toggle, button, press, refresh };
+}
+
 describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
+  it("limits cleanup to the selected rows, reconfirms unpublished work and displays the actual outcomes", async () => {
+    const f = await openCleanup([cleanupCandidate("safe"), cleanupCandidate("keep"),
+      cleanupCandidate("local", { category: "caution", merged: false, unpushedCommits: 2 }),
+      cleanupCandidate("dirty", { category: "caution", dirtyFiles: 1, unpushedCommits: 2 }),
+      cleanupCandidate("locked", { category: "protected", locked: true })]);
+    expect(f.list).toHaveBeenCalledWith(["target-1"], expect.any(AbortSignal));
+    expect(f.check("safe")?.getAttribute("aria-checked")).toBe("true");
+    expect(f.check("local")?.getAttribute("aria-checked")).toBe("false");
+    expect(f.check("dirty")).toBeNull();
+    expect(f.check("locked")).toBeNull();
+    expect(f.host.textContent).toContain("/worktrees/locked");
+    await f.toggle("keep");
+    await f.toggle("local");
+    await f.press("Clean selected (2)");
+    expect(f.cleanup).not.toHaveBeenCalled();
+    await f.press("Cancel");
+    await f.press("Clean selected (2)");
+    await f.toggle("safe");
+    expect(f.button("Confirm cleanup")).toBeUndefined();
+    await f.toggle("safe");
+    await f.press("Clean selected (2)");
+    expect(f.cleanup).not.toHaveBeenCalled();
+    f.cleanup.mockImplementation(async ({ cleanupIds, allowUnpushed }) => ({
+      removedCleanupIds: cleanupIds.filter(id => id === "local"), deletedBranches: [], reclaimedBytes: 0,
+      recoverySnapshots: allowUnpushed ? [{ branch: "feature/local", pathDisplay: "/worktrees/local", ref: "refs/joko/recovery/test", commit: "a".repeat(40) }] : [],
+      skipped: cleanupIds.includes("safe") ? [{ cleanupId: "safe", pathDisplay: "/worktrees/safe", reason: "active", message: "Another session is using this directory" }] : []
+    }));
+    f.list.mockRejectedValueOnce(new Error("Cannot refresh the list"));
+    await f.press("Confirm cleanup");
+    expect(f.cleanup.mock.calls.map(([input]) => input)).toEqual([
+      { cleanupIds: ["safe"], allowUnpushed: false, deleteMergedBranches: true },
+      { cleanupIds: ["local"], allowUnpushed: true, deleteMergedBranches: true }
+    ]);
+    expect(f.host.textContent).toContain("refs/joko/recovery/test");
+    expect(f.host.textContent).toContain("Another session is using this directory");
+    expect(f.host.textContent).toContain("Cleaned 1");
+    expect(f.check("safe")).toBeNull();
+    expect(f.refresh).toHaveBeenCalledOnce();
+    await f.press("Retry");
+    expect(f.check("safe")?.getAttribute("aria-checked")).toBe("true");
+    expect(f.check("local")?.getAttribute("aria-checked")).toBe("false");
+    expect(f.cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains confirmed results after a later cleanup fails and retries only the overview", async () => {
+    const f = await openCleanup([cleanupCandidate("safe"),
+      cleanupCandidate("other", { category: "caution", merged: false, unpushedCommits: 1 })]);
+    f.cleanup.mockResolvedValueOnce({ removedCleanupIds: ["safe"], skipped: [], deletedBranches: ["feature/safe"],
+      recoverySnapshots: [], reclaimedBytes: 512 }).mockRejectedValueOnce(new Error("Connection interrupted"));
+    await f.toggle("other");
+    await f.press("Clean selected (2)");
+    await f.press("Confirm cleanup");
+    expect(f.host.querySelector('[role="status"]')?.textContent).toContain("Cleaned 1");
+    expect(f.host.querySelector('[role="alert"]')?.textContent).toContain("could not be confirmed");
+    expect(f.check("other")).toBeNull();
+    expect(f.list).toHaveBeenCalledOnce();
+    await f.press("Retry");
+    expect(f.list).toHaveBeenCalledTimes(2);
+    expect(f.cleanup).toHaveBeenCalledTimes(2);
+    expect(f.check("other")?.getAttribute("aria-checked")).toBe("false");
+    expect(f.host.querySelector('[role="status"]')?.textContent).toContain("Cleaned 1");
+  });
+
+  it("explains locks, unavailable checks and active tasks without claiming uninspected files are dirty", async () => {
+    const protectedRow = { category: "protected", dirtyFilesKnown: false, estimatedBytesKnown: false } as const;
+    const f = await openCleanup([
+      cleanupCandidate("locked", { ...protectedRow, protectedReason: "locked", locked: true }),
+      cleanupCandidate("active", { ...protectedRow, protectedReason: "active-session" }),
+      cleanupCandidate("unknown", { ...protectedRow, protectedReason: "check-unavailable" })
+    ]);
+    expect(f.host.textContent).toContain("LOCKED");
+    expect(f.host.textContent).toContain("ACTIVE TASK");
+    expect(f.host.textContent).toContain("CHECK UNAVAILABLE");
+    expect(f.host.textContent).not.toContain("DIRTY");
+    expect(f.button("Clean selected (0)")?.disabled).toBe(true);
+    expect(f.cleanup).not.toHaveBeenCalled();
+  });
+
+  it("stops a multi-batch cleanup when the original project connection retires", async () => {
+    const f = await openCleanup(Array.from({ length: 201 }, (_, index) => cleanupCandidate("wt" + index)));
+    const first = Promise.withResolvers<Awaited<ReturnType<AppController["cleanupIdleWorktrees"]>>>();
+    f.cleanup.mockReturnValueOnce(first.promise);
+    await f.press("Clean selected (201)");
+    expect(f.cleanup.mock.calls[0]?.[0].cleanupIds).toHaveLength(200);
+    await f.show("replacement");
+    expect(f.cleanup.mock.calls[0]?.[1]?.aborted).toBe(true);
+    await act(async () => first.resolve({ removedCleanupIds: [], skipped: [], deletedBranches: [], recoverySnapshots: [], reclaimedBytes: 0 }));
+    expect(f.cleanup).toHaveBeenCalledOnce();
+    expect(f.refresh).not.toHaveBeenCalled();
+    expect(f.host.textContent).not.toContain("Cleaned");
+  });
+
   it.each(["en", "zh-CN"] as const)("keeps at least one audit scope and fills a review-only cleanup draft in %s", async locale => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
@@ -169,6 +299,7 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
     const click = async (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
     await click(".new-task-worktree-capsule__trigger");
     await click(".new-task-branch-popover__manage-btn");
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent === tr("worktreeBar.review"))!.click());
     const scope = "fieldset [role=checkbox]";
     const choices = () => [...host.querySelectorAll<HTMLButtonElement>(scope)];
     const checked = () => choices().map(button => button.getAttribute("aria-checked"));

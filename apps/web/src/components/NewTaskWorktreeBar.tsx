@@ -124,7 +124,7 @@ export function NewTaskWorktreeBar({
 
   useEffect(() => {
     setOpen(false);
-  }, [targetId]);
+  }, [targetId, ownerKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -270,6 +270,7 @@ export function NewTaskWorktreeBar({
 
       {open && (
         <NewTaskBranchPopover
+          key={JSON.stringify([ownerKey, targetId])}
           controller={controller}
           targetId={targetId}
           ownerKey={ownerKey}
