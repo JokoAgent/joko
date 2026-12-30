@@ -12561,8 +12561,8 @@ export class MobileClient {
 
   #modeWrites: Promise<void> = Promise.resolve();
 
-  /** Mode belongs to the paired phone and project, independently of the
-   * service-owned source branch and the exact options in a retained draft. */
+  /** Keep a phone's choice per paired repository. Authority and draft
+   * ownership still belong to the exact registered directory. */
   newTaskWorktreeMode(targetId: string) {
     const driver = this.newTaskDrafts?.driver;
     const project = () => {
@@ -12570,33 +12570,46 @@ export class MobileClient {
       if (!current || this.#joinedTask || this.#state.owner?.scope?.kind.case !== "owner"
         || current.target.location?.kind.case !== "serviceNode" || current.workspace?.kind !== WorkspaceKind.USER_PROJECT
         || !current.workspace.trusted || !current.workspace.serverPathDisplay) return;
-      return JSON.stringify([mobileCredentialKey(current.credential), projectPathKey(current.workspace.serverPathDisplay)]);
+      return { pairing: mobileCredentialKey(current.credential), path: projectPathKey(current.workspace.serverPathDisplay) };
     };
     const scope = project();
     if (!driver || !scope) return;
-    const ownerKey = bytesToHex(sha256(new TextEncoder().encode(scope)));
-    const key = "joko.mobile.worktree-mode." + ownerKey;
+    const fingerprint = (path: string) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([scope.pairing, path]))));
+    const ownerKey = fingerprint(scope.path);
+    type Probe = Pick<MobileAutomationWorktreeProof, "targetId" | "eligibility" | "repositoryRoot">;
+    const storageKey = (proof?: Probe) => {
+      if (proof && proof.targetId !== targetId) throw new Error("The Worktree probe returned a different project.");
+      const path = proof?.eligibility === "eligible" ? projectPathKey(proof.repositoryRoot ?? "") : scope.path;
+      const separator = path.startsWith("/") ? "/" : "\\";
+      if (!path || (scope.path !== path && !scope.path.startsWith(path.endsWith(separator) ? path : path + separator))) {
+        throw new Error("The Worktree repository does not contain this project.");
+      }
+      return "joko.mobile.worktree-mode." + fingerprint(path);
+    };
     const epoch = this.#epoch;
+    const authority = this.newTaskWorktreeOwnerKey(targetId);
     const current = () => {
-      if (epoch !== this.#epoch || project() !== scope) throw new Error("The project or phone connection changed.");
+      const active = project();
+      if (epoch !== this.#epoch || active?.pairing !== scope.pairing || active.path !== scope.path
+        || this.newTaskWorktreeOwnerKey(targetId) !== authority) throw new Error("The project or phone connection changed.");
     };
     return {
       ownerKey,
-      read: async (signal: AbortSignal) => {
+      read: async (signal: AbortSignal, proof?: Probe) => {
         await this.#modeWrites;
         signal.throwIfAborted();
         current();
-        const value = await driver.getItem(key);
+        const value = await driver.getItem(storageKey(proof));
         signal.throwIfAborted();
         current();
         if (value === null) return;
         if (value === "main" || value === "immediate" || value === "on-demand") return value;
         throw new Error("The phone's saved Worktree mode is invalid.");
       },
-      save: (mode: "main" | "immediate" | "on-demand") => {
+      save: (mode: "main" | "immediate" | "on-demand", proof?: Probe) => {
         const saving = this.#modeWrites.then(async () => {
           current();
-          await driver.setItem(key, mode);
+          await driver.setItem(storageKey(proof), mode);
           current();
         });
         this.#modeWrites = saving.catch(() => undefined);
@@ -12683,7 +12696,7 @@ export class MobileClient {
     return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
       ...(probe.eligibility === "eligible" && probe.sourcePreference && !this.#joinedTask
         && this.#state.owner?.scope?.kind.case === "owner" && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted
-        && { sourcePreference: probe.sourcePreference, checkoutDefault: probe.checkoutDefault }),
+        && { sourcePreference: probe.sourcePreference, checkoutDefault: probe.checkoutDefault, repositoryRoot: probe.repositoryRoot }),
       ...(probe.eligibility === "eligible" && probe.onDemandAvailable
         && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted && { onDemandAvailable: true }),
       ...(probe.sparseProfiles && { sparseProfiles: probe.sparseProfiles }),

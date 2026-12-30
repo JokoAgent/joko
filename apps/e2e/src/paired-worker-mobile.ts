@@ -50,7 +50,7 @@ interface DispatchPhone {
     signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference>;
   setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined,
     signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
-  loadNewTaskWorktree(targetId: string): Promise<{ onDemandAvailable?: boolean;
+  loadNewTaskWorktree(targetId: string): Promise<{ onDemandAvailable?: boolean; repositoryRoot?: string;
     checkoutDefault?: import("@joko/connection-transport").CheckoutDefault;
     sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference; sources: { ref: string; commit: string }[] }>;
   newTaskProjectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout | undefined;

@@ -224,15 +224,16 @@ const client = new Proxy({
   taskModelGroupTransport,
   refreshNewTaskGroupMedia: async () => {},
   restoreNewTaskModel: async (targetId: string) => targetId,
-  newTaskWorktreeMode: (targetId: string) => ({ ownerKey: targetId, read: () => readWorktreeMode(targetId),
-    save: (mode: string) => saveWorktreeMode(targetId, mode) }),
+  newTaskWorktreeMode: (targetId: string) => ({ ownerKey: targetId,
+    read: (_signal: AbortSignal, proof?: { repositoryRoot?: string }) => readWorktreeMode(targetId, proof?.repositoryRoot),
+    save: (mode: string, proof?: { repositoryRoot?: string }) => saveWorktreeMode(targetId, mode, proof?.repositoryRoot) }),
   newTaskWorktreeOwnerKey: (targetId: string) => `worktree-${targetId}`,
-  loadNewTaskWorktree: async (targetId: string): Promise<import("./mobile-automation-authoring").MobileAutomationWorktreeProof> => ({ targetId, eligibility: "eligible", canRefreshRemote: true,
+  loadNewTaskWorktree: async (targetId: string): Promise<import("./mobile-automation-authoring").MobileAutomationWorktreeProof> => ({ targetId, eligibility: "eligible", canRefreshRemote: true, repositoryRoot: "/project",
     sources: [{ ref: "refs/heads/review", displayName: "review", commit: "a".repeat(40), remote: false, current: false }] }),
   create: createNewTask, canQueueOfflineNewTask
 }, { get: (object, key) => key in object ? object[key as keyof typeof object] : () => undefined });
-const readWorktreeMode = vi.fn(async (_id: string): Promise<string | undefined> => undefined);
-const saveWorktreeMode = vi.fn(async (_id: string, _mode: string) => {});
+const readWorktreeMode = vi.fn(async (_id: string, _repository?: string): Promise<string | undefined> => undefined);
+const saveWorktreeMode = vi.fn(async (_id: string, _mode: string, _repository?: string) => {});
 let SessionsScreen: typeof import("./App").SessionsScreen;
 let NewTaskScreen: typeof import("./App").NewTaskScreen;
 type ScreenProps = ComponentProps<typeof import("./App").SessionsScreen>;
@@ -1736,17 +1737,20 @@ it("keeps a different source's new-task Worker form out of the phone screen and 
 
 it.each([
   ["on-demand", true, true, undefined, "on-demand"], ["main", true, true, undefined, "main"],
-  ["immediate", true, true, undefined, "immediate"], ["on-demand", true, false, undefined, "main"],
+  ["immediate", true, true, undefined, "immediate"], ["on-demand", true, false, undefined, "on-demand"],
+  ["immediate", true, false, undefined, "immediate"], ["on-demand", true, false, "main", "main"],
   ["on-demand", false, true, undefined, "immediate"], ["on-demand", true, true, "main", "main"],
-  ["main", true, true, "on-demand", "on-demand"]
-] as const)("inherits the original computer checkout default %s (capable %s, root %s, local %s)", async (mode, capable, atRepositoryRoot, local, expected) => {
+  ["main", true, true, "on-demand", "on-demand"],
+  ["on-demand", true, false, undefined, "immediate", "/inspect"],
+  ["main", true, false, "on-demand", "on-demand", "/inspect"]
+] as const)("inherits the original computer checkout default %s (capable %s, root %s, local %s → %s)", async (mode, capable, atRepositoryRoot, local, expected, text: string = "Keep my input") => {
   prepareWorktreeProject();
   const identity = { profileId: "profile" };
-  newTaskDrafts.save(identity, { targetId: "project", name: "Review", input: plainTextMobileComposerDraft("Keep my input") });
+  newTaskDrafts.save(identity, { targetId: "project", name: "Review", input: plainTextMobileComposerDraft(text) });
   await newTaskDrafts.flush(identity);
   const proof = vi.spyOn(client, "loadNewTaskWorktree").mockImplementation(async targetId => ({
     targetId, eligibility: "eligible", sources: [], canRefreshRemote: false, onDemandAvailable: capable,
-    checkoutDefault: { mode, atRepositoryRoot, sequence: mode === "on-demand" ? 0n : 3n,
+    repositoryRoot: "/project", checkoutDefault: { mode, atRepositoryRoot, sequence: mode === "on-demand" ? 0n : 3n,
       projectBinding: "a".repeat(64), revision: "b".repeat(64) }
   }));
   onTestFinished(() => proof.mockRestore());
@@ -1758,10 +1762,11 @@ it.each([
   expect(newTaskDrafts.readSync(identity)?.worktree).toBeUndefined();
   readWorktreeMode.mockResolvedValueOnce(local);
   await press(mobileMessage("en", "newTask.projectAccessibility", { name: "Another project" }));
-  expect(readWorktreeMode).toHaveBeenCalledExactlyOnceWith("project-other");
+  expect(readWorktreeMode).toHaveBeenCalledExactlyOnceWith("project-other", "/project");
   const saved = newTaskDrafts.readSync(identity);
   expect(saved?.targetId).toBe("project-other");
-  expect(saved?.input.text).toBe("Keep my input");
+  expect(saved?.input.text).toBe(text);
+  if (text.startsWith("/") && local === "on-demand") expect(button(message("newTask.createAndSend")).disabled).toBe(true);
   expect(saved?.worktree).toEqual(expected === "main" ? undefined :
     { refreshRemote: false, ...(expected === "on-demand" && { onDemand: true }) });
   expect(saveWorktreeMode).not.toHaveBeenCalled();
@@ -1838,7 +1843,7 @@ it.each([false, true])("restores and submits the Worktree branch with a selected
   readWorktreeMode.mockClear();
   saveWorktreeMode.mockClear();
   await press("Isolated Worktree"); await press("review");
-  expect(saveWorktreeMode).toHaveBeenCalledExactlyOnceWith("project", "immediate");
+  expect(saveWorktreeMode).toHaveBeenCalledExactlyOnceWith("project", "immediate", "/project");
   await newTaskDrafts.flush({ profileId: "profile" });
   await act(async () => root.unmount()); root = createRoot(host);
   await act(async () => root.render(form()));
@@ -1856,16 +1861,16 @@ it.each([false, true])("restores and submits the Worktree branch with a selected
   expect(button("Isolated Worktree").getAttribute("aria-checked")).toBe("false");
   expect(newTaskDrafts.readSync({ profileId: "profile" })).toMatchObject({ targetId: "project-other" });
   expect(newTaskDrafts.readSync({ profileId: "profile" })?.worktree).toBeUndefined();
-  expect(readWorktreeMode).toHaveBeenCalledWith("project-other");
+  expect(readWorktreeMode).toHaveBeenCalledWith("project-other", "/project");
   readWorktreeMode.mockResolvedValueOnce("on-demand");
   await press(mobileMessage("en", "newTask.projectAccessibility", { name: state.owner!.targets.find(target => target.targetId === "project")!.displayName }));
   expect(newTaskDrafts.readSync({ profileId: "profile" })?.worktree).toEqual({ refreshRemote: false, onDemand: true });
   expect(button("Check out on demand").getAttribute("aria-checked")).toBe("true");
   expect(host.textContent).toContain("unavailable");
   await press("Check out immediately");
-  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "immediate");
+  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "immediate", "/project");
   await press("Isolated Worktree");
-  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "main");
+  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "main", "/project");
   let acknowledge!: (value: string) => void;
   readWorktreeMode.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
   await press(mobileMessage("en", "newTask.projectAccessibility", { name: "Another project" }));

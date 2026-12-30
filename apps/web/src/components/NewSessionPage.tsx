@@ -1089,7 +1089,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const computerDefault = currentWorktreeProbe?.checkoutDefault;
   const projectWorktreeMode = projectWorktreeOverride(controller.state.preferences, projectWorktreeKey);
   const inheritedMode = computerDefault && inheritedCheckoutMode(computerDefault,
-    currentWorktreeProbe.onDemandAvailable === true && !selectedGroupId && !extraDirectoryIds.length && !mentions.length);
+    currentWorktreeProbe.onDemandAvailable === true && !selectedGroupId && !extraDirectoryIds.length && !mentions.length, "directory");
   const heldMode = heldCheckout?.owner === worktreeOwnerKey ? heldCheckout.mode : undefined;
   const checkoutMode = projectWorktreeMode ?? heldMode ?? inheritedMode ?? "main";
   const worktreeEnabled = pendingIsolation?.owner === worktreeOwnerKey

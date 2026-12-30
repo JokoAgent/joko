@@ -69,6 +69,7 @@ export interface MobileAutomationWorktreeSource {
 }
 
 export interface MobileAutomationWorktreeProof {
+  readonly repositoryRoot?: string;
   readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
   readonly checkoutDefault?: import("@joko/connection-transport").CheckoutDefault;
   readonly onDemandAvailable?: boolean;

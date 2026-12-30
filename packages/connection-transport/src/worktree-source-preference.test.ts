@@ -31,10 +31,15 @@ it.each([{ targetId: "other" }, { revision: "" }, { sourceRef: "refs/heads/notes
 const initialDefault = { mode: "on-demand" as const, revision: expectedRevision, sequence: 0n, atRepositoryRoot: true, projectBinding };
 const computer = { ...initialDefault, targetId, mode: NewTaskCheckoutMode.ON_DEMAND };
 it("distinguishes fresh and saved computer modes, the registered subdirectory and unsupported checkout", () => {
-  expect(inheritedCheckoutMode(initialDefault, true)).toBe("on-demand");
-  expect(inheritedCheckoutMode(initialDefault, false)).toBe("immediate");
-  expect(inheritedCheckoutMode({ ...initialDefault, sequence }, false)).toBe("on-demand");
-  expect(inheritedCheckoutMode({ ...initialDefault, atRepositoryRoot: false }, true)).toBe("main");
+  for (const scope of ["directory", "repository"] as const) {
+    expect(inheritedCheckoutMode(initialDefault, true, scope)).toBe("on-demand");
+    expect(inheritedCheckoutMode(initialDefault, false, scope)).toBe("immediate");
+    expect(inheritedCheckoutMode({ ...initialDefault, sequence }, false, scope)).toBe("on-demand");
+  }
+  const subdirectory = { ...initialDefault, atRepositoryRoot: false };
+  expect(inheritedCheckoutMode(subdirectory, true, "directory")).toBe("main");
+  expect(inheritedCheckoutMode(subdirectory, true, "repository")).toBe("on-demand");
+  expect(inheritedCheckoutMode(subdirectory, false, "repository")).toBe("immediate");
 });
 
 it.each(["saved", "foreign", "scope", "stale", "mismatch", "reused", "unspecified"])(

@@ -3424,12 +3424,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     const current = () => !signal.aborted && mountedRef.current && profileIdRef.current === original
       && draftRef.current.targetId === targetId && !draftRef.current.worktree
       && !mobileNewTaskDrafts.readSync({ profileId: original })?.submission;
-    void projectMode.read(signal).then(async local => {
+    void (async () => {
+      const proof = worktreeOwnerKey ? await client.loadNewTaskWorktree(targetId, signal) : undefined;
       if (!current()) return;
-      const proof = local !== "main" && worktreeOwnerKey ? await client.loadNewTaskWorktree(targetId, signal) : undefined;
+      const local = await projectMode.read(signal, proof);
       if (!current()) return;
+      const { input, taskModelGroup } = draftRef.current;
+      const canDefer = !!proof?.onDemandAvailable && !mobileCheckoutRequiresDirectory(input, !!taskModelGroup);
       const mode = local ?? (proof?.checkoutDefault
-        ? inheritedCheckoutMode(proof.checkoutDefault, !!proof.onDemandAvailable && !draftRef.current.taskModelGroup) : undefined);
+        ? inheritedCheckoutMode(proof.checkoutDefault, canDefer, "repository") : undefined);
       if (mode === "immediate" || mode === "on-demand") {
         const sparseProfile = resolveSparseProfile(proof?.sparseProfiles, undefined);
         const sourceRef = proof?.sourcePreference?.sourceRef;
@@ -3437,7 +3440,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           ...(sourceRef && { sourceRef }), ...(sparseProfile && { sparseProfile }) } });
       }
       setModeRequest(undefined);
-    }).catch(() => {
+    })().catch(() => {
       if (current()) setModeRequest({ ...modeRequest, failed: true });
     });
     return () => controller.abort();
@@ -5100,12 +5103,12 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         client.setTargetWorktreeSourcePreference(draft.targetId, revision, sourceRef, signal)}
       branchSync={sourceRef => client.newTaskBranchSync?.(draft.targetId, sourceRef)}
       disabled={!worktreeOwnerKey || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
-      load={signal => client.loadNewTaskWorktree(draft.targetId, signal)} onChange={worktree => {
+      load={signal => client.loadNewTaskWorktree(draft.targetId, signal)} onChange={(worktree, proof) => {
         const previous = draftRef.current;
         if (previous.targetId !== draft.targetId || profileIdRef.current !== profileId) return;
         patchDraft({ worktree });
         if (projectMode && (!!previous.worktree !== !!worktree || !!previous.worktree?.onDemand !== !!worktree?.onDemand)) {
-          void projectMode.save(!worktree ? "main" : worktree.onDemand ? "on-demand" : "immediate").catch(() => {
+          void projectMode.save(!worktree ? "main" : worktree.onDemand ? "on-demand" : "immediate", proof).catch(() => {
             if (mountedRef.current && profileIdRef.current === profileId && draftRef.current.targetId === draft.targetId) {
               setError(locale === "zh-CN" ? "未能在本机保存此项目的工作树模式。" : "Could not save this project’s Worktree mode on this phone.");
             }

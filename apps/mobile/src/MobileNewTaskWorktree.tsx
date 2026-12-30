@@ -14,11 +14,11 @@ import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draf
 import { mobileCheckoutProblem } from "./mobile-checkout-reservation";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, onReadySelection, saveSource, watchSource, followSource, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange: change, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, onReadySelection, saveSource, watchSource, followSource, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
-  readonly onChange: (value: WorktreeSelection | undefined) => void;
+  readonly onChange: (value: WorktreeSelection | undefined, proof: MobileAutomationWorktreeProof | undefined) => void;
   readonly disabled: boolean;
   readonly onDemandBlocked?: boolean;
   readonly checkout?: import("@joko/connection-transport").ProjectCheckout;
@@ -35,6 +35,7 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   const latest = useRef(load); latest.current = load;
   const [loaded, setProof] = useState<{ owner: string; proof: MobileAutomationWorktreeProof }>();
   const proof = loaded?.owner === ownerKey ? loaded?.proof : undefined;
+  const onChange = (next: WorktreeSelection | undefined) => change(next, proof);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);

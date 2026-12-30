@@ -42,8 +42,8 @@ export interface CheckoutDefault {
   readonly atRepositoryRoot: boolean;
 }
 
-export function inheritedCheckoutMode(value: CheckoutDefault, canDefer: boolean): WorktreePreference {
-  if (!value.atRepositoryRoot) return "main";
+export function inheritedCheckoutMode(value: CheckoutDefault, canDefer: boolean, scope: "directory" | "repository"): WorktreePreference {
+  if (scope === "directory" && !value.atRepositoryRoot) return "main";
   // A fresh computer prefers deferred checkout on a capable Backend.
   // Never downgrade an explicitly saved selection on capability loss.
   return value.sequence === 0n && value.mode === "on-demand" && !canDefer ? "immediate" : value.mode;

@@ -660,6 +660,7 @@ export interface ScheduleHistoryPage {
 }
 
 export interface MobileTargetWorktreeProbe {
+  readonly repositoryRoot?: string;
   readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
   readonly checkoutDefault?: import("@joko/connection-transport").CheckoutDefault;
   readonly onDemandAvailable?: boolean;
@@ -3557,6 +3558,7 @@ export const mobileNetwork: MobileNetwork = {
     return {
       targetId,
       eligibility: mobileWorktreeEligibility(response.eligibility),
+      ...(includeSparseProfiles && response.eligibility === WorktreeEligibility.ELIGIBLE && { repositoryRoot: response.repositoryRootDisplay }),
       ...(response.sourcePreference && { sourcePreference: readWorktreeSourcePreference(targetId, response.sourcePreference) }),
       ...(response.checkoutDefault && { checkoutDefault: readCheckoutDefault(targetId, response.sourcePreference?.projectBinding, response.checkoutDefault) }),
       ...(response.onDemandAvailable && { onDemandAvailable: true }),

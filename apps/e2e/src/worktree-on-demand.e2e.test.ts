@@ -154,6 +154,7 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
     const challenge = await phone.requestPairing(fixture.baseUrl, name);
     await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
     const proof = await phone.loadNewTaskWorktree(targetId);
+    expect(proof.repositoryRoot).toBe(fixture.workspaceDirectory);
     expect(proof.onDemandAvailable).toBe(true);
     expect(proof.checkoutDefault).toMatchObject({ mode: "on-demand", atRepositoryRoot: true, sequence: 0n });
     const settings = (await fixture.pair()).clients.worktree;
