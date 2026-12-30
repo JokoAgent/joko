@@ -337,7 +337,8 @@ async function connectFirstProfile() {
   vi.mocked(discoverOrchestratorNodesAt).mockResolvedValue([]);
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: profiles.find(profile => profile.origin === origin)!.serverId,
     displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false }));
-  const localUse = vi.fn(async () => undefined), hostUse = vi.fn(async (_id: string, _extensionId: string, _revision: bigint) => undefined);
+  const localUse = vi.fn<LocalState["recordExtensionSuggestionUse"]>(async () => undefined);
+  const hostUse = vi.fn(async (_id: string, _extensionId: string, _revision: bigint) => undefined);
   const deleteAuthKey = vi.fn(async () => undefined);
   vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => profiles, listMachineCaches: async () => [], deleteAuthKey, recordExtensionSuggestionUse: localUse,
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
@@ -373,11 +374,15 @@ it.each([true, false])("records a successful suggestion only for its original co
     await act(async () => view.app.connect(view.profiles[1]!));
     await original.recordExtensionSuggestionUse("retired", 8n);
     expect(view.hostUse).toHaveBeenCalledOnce();
-    await view.app.recordExtensionSuggestionUse("installed", 9n);
+    await view.app.recordExtensionSuggestionUse("installed", 9n, 123);
     expect(view.hostUse).toHaveBeenLastCalledWith("second", "installed", 9n);
     expect(view.localUse).not.toHaveBeenCalled();
   } else {
-    expect(view.localUse).toHaveBeenCalledExactlyOnceWith(expect.any(String), "installed");
+    expect(view.localUse).toHaveBeenCalledExactlyOnceWith("node-first\u0000first", "installed", undefined);
+    await act(async () => view.app.connect(view.profiles[1]!));
+    await view.app.recordExtensionSuggestionUse("installed", 9n, 123);
+    expect(view.localUse).toHaveBeenCalledTimes(2);
+    expect(view.localUse).toHaveBeenLastCalledWith("node-second\u0000second", "installed", 123);
     expect(view.hostUse).not.toHaveBeenCalled();
   }
 });
