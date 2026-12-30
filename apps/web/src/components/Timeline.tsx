@@ -72,6 +72,7 @@ import { ExtensionMessageLayout, ExtensionMessageSlot } from "./ExtensionMessage
 import { remarkExtensionMessages } from "./extension-message-document.js";
 import { assistantForkBlockedMessageIds, finalAssistantMessageIds, resolveMessageDeleteTarget, resolveMessageForkTarget } from "./message-actions.js";
 import { SelectionQuoteButton } from "./SelectionQuoteButton.js";
+import { copyTimelineSelection } from "./timeline-selection.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
 import { SentPastedTextInline } from "./SentPastedTextInline.js";
 import { buildSentPastedTextMessageSegments, projectSentPastedTextMessageBody } from "./sent-pasted-text.js";
@@ -1542,6 +1543,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
       <div
         ref={bindScrollRoot}
         className="timeline"
+        onCopy={copyTimelineSelection}
         data-timeline-session-id={sessionId}
         data-selection-quote-context=""
         onScroll={onScroll}

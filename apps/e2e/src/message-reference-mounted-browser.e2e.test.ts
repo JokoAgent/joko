@@ -186,6 +186,21 @@ mountedIt.each(["keyboard", "touch"] as const)("opens a completed tool payload w
     await select(privateInput);
     expect(await add.count()).toBe(0);
     await select(excerpt);
+    await add.waitFor();
+    const copied = await tool.locator("pre").filter({ hasText: excerpt }).evaluate(pre => {
+      const transfer = new DataTransfer();
+      const handled = !pre.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: transfer }));
+      const pasted = document.createElement("template");
+      pasted.innerHTML = transfer.getData("text/html");
+      return { handled, plain: transfer.getData("text/plain"), selected: window.getSelection()?.toString(),
+        rich: pasted.content.textContent, code: pasted.content.querySelector("pre")?.textContent,
+        internal: !!pasted.content.querySelector("button, [data-selection-quote-tool-output], [id], [class]") };
+    });
+    expect(copied).toEqual({ handled: true, plain: excerpt, selected: excerpt, rich: excerpt, code: excerpt, internal: false });
+    await add.waitFor({ state: "detached" });
+    expect(store.listQueueItems({ sessionId })).toEqual([]);
+    expect(fixture.providerRequests).toEqual([]);
+    await select(excerpt);
     await add.click();
     await page.locator(".composer-rich-editor__content [data-selection-quote-chip]").getByText(excerpt, { exact: true }).waitFor();
     expect(store.listQueueItems({ sessionId })).toEqual([]);

@@ -125,6 +125,35 @@ afterEach(async () => {
 });
 
 describe("Timeline viewport journeys", () => {
+  it("copies only the selected reply content with semantic markup and leaves the original range intact", async () => {
+    await render({ items: [{ ...item("answer", 1, "assistant"), text:
+      "Before **[Open project](https://example.invalid/guide)** and after.\n\n| Head | Value |\n| --- | --- |\n| Row | 42 |\n\nUnselected" }] });
+    await flushFrames();
+    const body = timeline().querySelector<HTMLElement>(".message-assistant__body")!;
+    const link = body.querySelector("strong a")!;
+    const value = body.querySelector("tbody tr td:last-child")!;
+    const selection = window.getSelection()!;
+    const words = link.firstChild!;
+    selection.setBaseAndExtent(value.firstChild!, 1, words, 5);
+    const clipboard = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData: (format: string, text: string) => clipboard.set(format, text) } });
+    try {
+      await act(async () => { link.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+      expect(clipboard.get("text/plain")).toBe("project and after.\n\nHead\tValue\nRow\t4");
+      const pasted = document.createElement("template");
+      pasted.innerHTML = clipboard.get("text/html")!;
+      const anchor = pasted.content.querySelector("strong a");
+      expect(anchor?.textContent).toBe("project");
+      expect(anchor?.getAttribute("href")).toBe("https://example.invalid/guide");
+      expect(pasted.content.querySelector("tbody td:last-child")?.textContent).toBe("4");
+      expect(pasted.content.querySelector("button, [data-selection-quote-message-id], [class], [id]")).toBeNull();
+      expect(selection.anchorNode).toBe(value.firstChild);
+      expect(selection.focusNode).toBe(words);
+    } finally { selection.removeAllRanges(); }
+  });
+
   it("closes only the current gallery preview after the desktop confirms opening its file", async () => {
     vi.stubGlobal("jokoDesktop", { capabilities: ["files.open"] });
     let finishFirst!: (result: JokoDesktopOpenFileResult) => void;

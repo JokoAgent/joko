@@ -10,6 +10,7 @@ import {
   SELECTION_QUOTE_MAX_CHARS
 } from "../selection-quote.js";
 import { randomUuid } from "../web-crypto.js";
+import { selectedMessageText } from "./timeline-selection.js";
 import "./selection-quote.css";
 
 export const TIMELINE_SELECTION_QUOTE_MAX_CHARS = SELECTION_QUOTE_MAX_CHARS;
@@ -324,62 +325,6 @@ export function SelectionQuoteButton({
     </div>,
     ownerDocument.body
   );
-}
-
-// A native selection spanning several messages must keep each source event.
-// Range.toString() concatenates the raw text nodes, including hidden UI.
-function selectedMessageText(body: Element, range: Range): string {
-  const view = body.ownerDocument.defaultView;
-  if (!view) return "";
-  let result = "";
-  let breaks = 0;
-  let gap = false;
-  const append = (value: string): void => {
-    if (!value) return;
-    if (result && breaks) {
-      const have = (result.endsWith("\n\n") ? 2 : result.endsWith("\n") ? 1 : 0)
-        + (value.startsWith("\n\n") ? 2 : value.startsWith("\n") ? 1 : 0);
-      result += "\n".repeat(Math.max(0, breaks - have));
-    } else if (gap && result && !/\s$/u.test(result) && !/^\s/u.test(value)) result += " ";
-    gap = false;
-    breaks = 0;
-    result += value;
-  };
-  const walk = (element: Element, selectable: boolean, inRow = false): void => {
-    if (element.matches("button, input, select, textarea, script, style, [hidden], .sr-only, .katex-mathml, .timeline-code-block__toolbar")) return;
-    const style = view.getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse"
-      || style.contentVisibility === "hidden" || style.opacity === "0") return;
-    const canSelect = style.userSelect === "text" || style.userSelect === "all" || (selectable && style.userSelect !== "none");
-    if (element.tagName === "BR") { if (canSelect) append("\n"); return; }
-    const grid = style.display === "grid" || style.display === "inline-grid";
-    const row = grid || ((style.display === "flex" || style.display === "inline-flex") && !style.flexDirection.startsWith("column"));
-    const spaced = grid || (row && (Number.parseFloat(style.columnGap || style.gap.split(" ").at(-1) || "0") > 0
-      || style.justifyContent.startsWith("space-")));
-    const block = element.tagName === "P" ? 2 : !inRow && /^(block|grid|flex|table|table-row|list-item)$/u.test(style.display) ? 1 : 0;
-    breaks = Math.max(breaks, block);
-    const summary = element.matches("details:not([open])") ? element.querySelector(":scope > summary") : undefined;
-    let hasCell = false;
-    const before = result.length;
-    for (const child of element.childNodes) {
-      if ((summary !== undefined && child !== summary) || !range.intersectsNode(child)) continue;
-      if (spaced && result.length > before) gap = true;
-      if (child.nodeType === 3 && canSelect) {
-        const text = child.textContent ?? "";
-        append(text.slice(child === range.startContainer ? range.startOffset : 0,
-          child === range.endContainer ? range.endOffset : text.length));
-      } else if (child instanceof view.Element) {
-        if (style.display === "table-row" && child.matches("td, th")) {
-          if (hasCell) append("\t");
-          hasCell = true;
-        }
-        walk(child, canSelect, row);
-      }
-    }
-    breaks = Math.max(breaks, block);
-  };
-  walk(body, true);
-  return result;
 }
 
 function readOrdinaryMessageRange(
