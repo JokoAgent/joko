@@ -30,7 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
-import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice } from "./android-window.js";
+import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -1263,8 +1263,28 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await fill("Joko node address", origin, true);
     await fill("Trusted node invitation or public key", publicKey, true, true);
     await tap("Check node identity", true);
-    await tap("Request pairing", true);
-    await fill("Pairing code", await second.pairingCode(), true);
+    const form = new AndroidScreen();
+    const target = await form.scroll(item => item === visiblePairingRequest(form.current() ?? []),
+      "the enabled pairing button after inspecting the second node", "later", undefined, true);
+    let previous: AndroidUiNode | undefined = target;
+    const stable = await waitFor(async () => {
+      const current = visiblePairingRequest(await form.refresh());
+      const same = previous && current && isDeepStrictEqual(previous.bounds, current.bounds);
+      previous = current;
+      return same ? current : undefined;
+    }, item => item !== undefined, "a stable pairing button on the second node", 25_000);
+    await interaction("tap", () => tapNode(stable!));
+    const code = await second.pairingCode().catch(async error => {
+      // Do not retry a potentially accepted request or export the pairing form.
+      const latest = await nodes().catch(() => undefined);
+      console.info(JSON.stringify({ phase: "second-node-request", bounds: stable!.bounds, observed: !!latest,
+        requestEnabled: !!latest && !!visiblePairingRequest(latest),
+        codeField: latest?.some(item => shows(item, "Pairing code")),
+        sameIdentity: latest?.some(item => shows(item, "Identity: " + second.inputs.serverId)),
+        pairingAvailable: latest?.some(item => (item.text ?? item.contentDescription)?.endsWith("Pairing available")) }));
+      throw error;
+    });
+    await fill("Pairing code", code, true);
     await tap("Pair this device", true);
     await waitNode(item => item.enabled && shows(item, "Open task " + title), "second node's Pi task", 45_000);
     await completeStep();

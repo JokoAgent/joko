@@ -45,6 +45,19 @@ export function checkMobileHome(reference: readonly AndroidUiNode[], current: re
   }
 }
 
+// Inspecting the node inserts its identity card above the button. Android can
+// expose the text or a clipped button at the WebView edge during that reflow.
+export function visiblePairingRequest(nodes: readonly AndroidUiNode[]): AndroidUiNode | undefined {
+  const [button, duplicate] = nodes.filter(node => node.enabled && node.clickable
+    && (node.text === "Request pairing" || node.contentDescription === "Request pairing"));
+  if (!button || duplicate) return undefined;
+  const { x1, x2, y1, y2 } = button.bounds;
+  if (x2 <= x1 || y2 <= y1) return undefined;
+  const view = nodes.find(node => node.scrollable && node.className === "android.webkit.WebView");
+  if (view && (y1 <= view.bounds.y1 || y2 >= view.bounds.y2 || x1 < view.bounds.x1 || x2 > view.bounds.x2)) return undefined;
+  return button;
+}
+
 // A group name is also present in the system alert and in the model search
 // results. Only use the expanded chooser's row for the next long press.
 export function visibleGroupChoice(nodes: readonly AndroidUiNode[], group: string): AndroidUiNode | undefined {

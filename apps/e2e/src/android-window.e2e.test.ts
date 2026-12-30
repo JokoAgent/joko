@@ -1,10 +1,22 @@
 import { expect, it } from "vitest";
-import { checkMobileHome, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice } from "./android-window.js";
+import { checkMobileHome, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
 
 const start = '<hierarchy><node package="app.joko.mobile" bounds="[5,8][123,92]" clickable="true" ';
 const first = 'content-desc="Open menu" resource-id="open" class="android.widget.Button"/>';
 const second = '<node package="app.joko.mobile" bounds="[560,8][662,92]" clickable="true" content-desc="Create Partner or group"/>';
 const home = start + first + second + "</hierarchy>";
+
+it("targets only a single enabled pairing button inside the node form after identity inspection", () => {
+  const form = '<node package="app.joko.mobile" class="android.webkit.WebView" scrollable="true" bounds="[0,68][1080,1800]"/>';
+  const button = '<node package="app.joko.mobile" class="android.widget.Button" clickable="true" text="Request pairing" bounds="[32,1280][1048,1388]"/>';
+  const label = '<node package="app.joko.mobile" text="Request pairing" bounds="[103,1302][800,1350]"/>';
+  const choose = (xml: string) => visiblePairingRequest(readMobileWindow(report("<hierarchy>" + xml + "</hierarchy>")));
+  expect(choose(form + label + button)?.bounds).toEqual({ x1: 32, y1: 1280, x2: 1048, y2: 1388 });
+  expect(choose(form + button.replace("text=", "content-desc="))?.clickable).toBe(true);
+  for (const xml of [form + label, form + button + button, form + button.replace("clickable", 'enabled="false" clickable'),
+    form + button.replace("1388", "1800"), form + button.replace("1280", "68"),
+    form + button.replace("Request pairing", "Pair this device")]) expect(choose(xml)).toBeUndefined();
+});
 
 it("reacquires the full original group and selected specific model together after a native alert", () => {
   const form = '<node package="app.joko.mobile" resource-id="newTask.form" scrollable="true" bounds="[0,63][1080,1800]"/>';
