@@ -6481,3 +6481,5 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .new-task-branch-popover__cleanup-summary { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
 .new-task-branch-popover__cleanup-stats { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--text-11); color: var(--text-soft); }
 .new-task-branch-popover__cleanup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.new-task-branch-popover__review { min-width: 0; display: grid; justify-items: start; gap: 8px; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); }
+.new-task-branch-popover__review legend { padding: 0 8px 0 0; font-size: var(--text-12); font-weight: 600; }

@@ -100,33 +100,22 @@ export function planBranchSelection(input: {
   return { kind: "checkout-main-clean", branch: input.source.name, sourceRef: input.source.ref };
 }
 
-export function buildWorktreeAiCleanupPrompt(input: {
+const cleanupScopes = ["merged", "worktrees", "unpushed"] as const;
+type CleanupScope = typeof cleanupScopes[number];
+
+function buildWorktreeAiCleanupPrompt(input: {
   readonly repositoryPath: string;
   readonly protectedWorktreePaths: readonly string[];
-  readonly locale: string;
+  readonly scopes: Readonly<Record<CleanupScope, boolean>>;
+  readonly t: Translator;
 }): string {
-  const protectedLines = input.protectedWorktreePaths.length > 0
-    ? input.protectedWorktreePaths.map((entry) => `- ${entry}`).join("\n")
-    : input.locale === "zh-CN"
-      ? "- （当前无已标记的受保护工作树路径，但仍须逐一用 git status 核验）"
-      : "- (None currently listed, still verify every worktree with git status before removal)";
-  if (input.locale === "zh-CN") {
-    return [
-      `请检查并清理当前仓库（${input.repositoryPath}）中陈旧、已合并的本地分支与闲置 Git worktree。`,
-      "安全约束：",
-      "1. 先列出所有 git worktree list 与已合并分支，展示拟删除清单与保留清单。",
-      "2. 严禁触碰任何包含未提交修改、未推送提交、已锁定或带有 .worktree-keep 的工作树。",
-      "3. 以下受保护路径正在被任务或主检出占用，严禁修改或移除：",
-      protectedLines
-    ].join("\n");
-  }
+  const { t, scopes, repositoryPath, protectedWorktreePaths } = input;
   return [
-    `Inspect and clean up stale merged local branches and idle Git worktrees in this repository (${input.repositoryPath}).`,
-    "Safety rules:",
-    "1. Inspect `git worktree list` and merged branches first, summarizing what can be removed vs kept.",
-    "2. Never remove any worktree with uncommitted files, unpushed commits, a Git lock, or a `.worktree-keep` file.",
-    "3. Do NOT touch or remove any of these active/protected worktree paths:",
-    protectedLines
+    t("worktreeBar.reviewIntro", { path: repositoryPath }),
+    ...cleanupScopes.filter(scope => scopes[scope]).map(scope => `- ${t(`worktreeBar.reviewFocus.${scope}`)}`),
+    t("worktreeBar.reviewProtect"),
+    ...(protectedWorktreePaths.length ? [t("worktreeBar.reviewPaths"), ...protectedWorktreePaths.map(path => `- ${path}`)] : []),
+    t("worktreeBar.reviewReport")
   ].join("\n");
 }
 
@@ -224,6 +213,7 @@ export function NewTaskBranchPopover({
     () => summary?.policy ?? DEFAULT_POLICY
   );
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [scopes, setScopes] = useState<Record<CleanupScope, boolean>>({ merged: true, worktrees: true, unpushed: false });
   const [cleanupError, setCleanupError] = useState<string>();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -496,6 +486,8 @@ export function NewTaskBranchPopover({
   const clutter = summary?.clutter;
 
   if (subpane === "cleanup") {
+    const repositoryPath = summary?.targetId === targetId ? summary.repositoryRoot : undefined;
+    const selectedCount = cleanupScopes.filter(scope => scopes[scope]).length;
     return (
       <div className="new-task-branch-popover" role="dialog" aria-label={t("worktreeBar.manageWorktrees")}>
         <div className="new-task-branch-popover__subpane-header">
@@ -550,23 +542,35 @@ export function NewTaskBranchPopover({
                   <Trash2 aria-hidden="true" />
                   <span>{t("worktreeCleanup.cleanAllSafe", { count: repoSafeCleanupIds.length })}</span>
                 </Button>
+              </div>
+              <fieldset className="new-task-branch-popover__review">
+                <legend>{t("worktreeBar.reviewScope")}</legend>
+                {cleanupScopes.map(scope => <label key={scope} className="new-task-branch-popover__refresh-row">
+                  <CheckboxControl
+                    checked={scopes[scope]}
+                    disabled={disabled || cleanupBusy || !onPrepareDraft || !repositoryPath || (selectedCount === 1 && scopes[scope])}
+                    onChange={() => setScopes(current => ({ ...current, [scope]: !current[scope] }))}
+                  />
+                  <span>{t(`worktreeBar.reviewScope.${scope}`)}</span>
+                </label>)}
                 <Button
                   tone="ghost"
-                  disabled={disabled || cleanupBusy || !onPrepareDraft}
+                  disabled={disabled || cleanupBusy || !onPrepareDraft || !repositoryPath}
                   onClick={() => {
+                    if (!repositoryPath || !onPrepareDraft) return;
                     const prompt = buildWorktreeAiCleanupPrompt({
-                      repositoryPath: summary?.repositoryRoot ?? targetId,
+                      repositoryPath,
                       protectedWorktreePaths: clutter?.protectedWorktreePaths ?? [],
-                      locale: controller.state.effectiveLocale
+                      scopes, t
                     });
-                    onPrepareDraft?.(prompt, "cleanup");
+                    onPrepareDraft(prompt, "cleanup");
                     onClose();
                   }}
                 >
                   <Sparkles aria-hidden="true" />
                   <span>{t("worktreeBar.askAiToClean")}</span>
                 </Button>
-              </div>
+              </fieldset>
             </>
           )}
           {cleanupError !== undefined && (

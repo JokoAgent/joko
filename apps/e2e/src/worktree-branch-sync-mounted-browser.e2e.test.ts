@@ -301,6 +301,29 @@ mountedIt("updates the selected branch through the production page and recovers 
   for (const fragment of ["origin/main", "2 ahead", "1 behind", "tracked.txt", "One file has uncommitted changes", "Do not push"]) {
     expect(prompt).toContain(fragment);
   }
+  const cleanups: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(?:CleanupIdleWorktrees|SetWorktreeAutoCleanupPolicy)$/u.test(path)) cleanups.push(path);
+  });
+  await openBranchPicker();
+  await page.getByRole("button", { name: /Manage worktrees/u }).click();
+  const scope = page.getByRole("group", { name: "AI review scope" });
+  const review = scope.getByRole("button", { name: "Draft a cleanup review" });
+  await review.scrollIntoViewIfNeeded();
+  expect(await scope.getByRole("checkbox", { checked: true }).count()).toBe(2);
+  expect(await scope.getByRole("checkbox", { name: "Unpushed work and stashes" }).isChecked()).toBe(false);
+  expect(await scope.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "branch-cleanup-390.png"), fullPage: true });
+  await review.click();
+  await expect.poll(() => branchPicker.getAttribute("aria-expanded")).toBe("false");
+  const cleanup = await draft.innerText();
+  for (const fragment of ["merged local branches", "idle worktrees", ".worktree-keep", "wait for my confirmation"]) {
+    expect(cleanup).toContain(fragment);
+  }
+  expect(cleanup).not.toContain("git stash");
+  expect(cleanup).not.toContain("origin/main");
+  expect(cleanups).toEqual([]);
   expect(await git(repository, "rev-parse", "HEAD")).toBe(before);
   expect(await readFile(join(repository, "other.txt"), "utf8")).toBe("unfinished changes\n");
   expect(await git(repository, "rev-parse", "origin/main")).toBe(await git(publisher, "rev-parse", "HEAD"));

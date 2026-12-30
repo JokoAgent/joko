@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
 import {
   WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS,
   normalizeWorktreeProjectKey,
@@ -150,6 +151,46 @@ function makeController(): AppController {
 }
 
 describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
+  it.each(["en", "zh-CN"] as const)("keeps at least one audit scope and fills a review-only cleanup draft in %s", async locale => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const controller = makeController();
+    const prepare = vi.fn<(prompt: string, action: "resolve" | "cleanup") => void>();
+    const savePreference = vi.fn();
+    const tr: Translator = (key, values) => translate(locale, key, values);
+    await act(async () => root.render(<NewTaskWorktreeBar controller={controller} targetId="target-1" ownerKey="owner-1"
+      probe={probe} sources={sources} summary={summary} loading={false} probeNeedsRetry={false} projectWorktreeEnabled
+      wtOneOff={false} wtUseMainOnce={false} worktreeSourceRef="refs/heads/main" refreshWorktreeRemote={false}
+      clutterSnoozed={false} disabled={false} t={tr} onRetryProbe={vi.fn()} onSetProjectWorktreeEnabled={savePreference}
+      onSelectExistingWorktree={vi.fn()} onSetOneOff={vi.fn()} onSetUseMainOnce={vi.fn()} onSelectSourceRef={vi.fn()}
+      onSetRefreshRemote={vi.fn()} onRefreshWorkspaceSummary={vi.fn()} onBranchUpdated={vi.fn()} onSnoozeClutter={vi.fn()}
+      onPrepareDraft={prepare} />));
+    const click = async (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(".new-task-worktree-capsule__trigger");
+    await click(".new-task-branch-popover__manage-btn");
+    const scope = "fieldset [role=checkbox]";
+    const choices = () => [...host.querySelectorAll<HTMLButtonElement>(scope)];
+    const checked = () => choices().map(button => button.getAttribute("aria-checked"));
+    expect(checked()).toEqual(["true", "true", "false"]);
+    for (const index of [2, 0, 1, 2]) await act(async () => choices()[index]!.click());
+    expect(checked()).toEqual(["false", "false", "true"]);
+    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === tr("worktreeBar.askAiToClean"))!.click());
+    expect(prepare).toHaveBeenCalledOnce();
+    const [prompt, action] = prepare.mock.calls[0]!;
+    expect(action).toBe("cleanup");
+    const required = locale === "en"
+      ? ["unpushed commits", "stash", "wait for my confirmation", "active sessions", "draft pull requests", "running processes"]
+      : ["未推送的提交", "Git stash 记录", "等待我确认", "活动会话", "草稿拉取请求", "运行中的进程"];
+    for (const phrase of [...required, ".worktree-keep", "/worktrees/wt-running", summary.repositoryRoot!]) expect(prompt).toContain(phrase);
+    expect(prompt).not.toContain(locale === "en" ? "merged local branches" : "已合并的本地分支");
+    expect(prompt).not.toContain(locale === "en" ? "idle worktrees" : "闲置工作树");
+    expect(host.querySelector(".new-task-branch-popover")).toBeNull();
+    expect(controller.cleanupIdleWorktrees).not.toHaveBeenCalled();
+    expect(controller.setWorktreeAutoCleanupPolicy).not.toHaveBeenCalled();
+    expect(savePreference).not.toHaveBeenCalled();
+  });
+
   it("isolates worktree and sparse profile preferences on literal POSIX siblings", () => {
     const paths = ["/srv/project", "/srv/project ", "/srv/project\\one", "/srv/project/one"];
     expect(paths.map(path => normalizeWorktreeProjectKey(path + "/"))).toEqual(paths);

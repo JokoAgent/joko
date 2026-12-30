@@ -7859,7 +7859,18 @@ const en = {
   ,"worktreeBar.idleCountBadge": "{count} IDLE"
   ,"worktreeBar.snooze7d": "Snooze 7d"
   ,"worktreeBar.clutterCounts": "{branches} local branches · {worktrees} worktrees"
-  ,"worktreeBar.askAiToClean": "Ask AI to clean branches & worktrees"
+  ,"worktreeBar.askAiToClean": "Draft a cleanup review"
+  ,"worktreeBar.reviewScope": "AI review scope"
+  ,"worktreeBar.reviewScope.merged": "Merged branches"
+  ,"worktreeBar.reviewScope.worktrees": "Idle worktrees"
+  ,"worktreeBar.reviewScope.unpushed": "Unpushed work and stashes"
+  ,"worktreeBar.reviewIntro": "Review this repository for cleanup opportunities without changing anything. The repository is {path}. Check the following items."
+  ,"worktreeBar.reviewFocus.merged": "Find merged local branches that are safe to remove."
+  ,"worktreeBar.reviewFocus.worktrees": "Identify idle worktrees and estimate the space they use."
+  ,"worktreeBar.reviewFocus.unpushed": "Flag unpushed commits, uncommitted edits and git stash entries for my review."
+  ,"worktreeBar.reviewProtect": "Check git worktree list, git status and branch history. Protect the main checkout, active sessions, unarchived tasks and paths used by running processes. Exclude locked directories, .worktree-keep markers, uncommitted or unmerged work, unpublished commits and branches tied to open or draft pull requests."
+  ,"worktreeBar.reviewPaths": "Keep these protected worktrees untouched."
+  ,"worktreeBar.reviewReport": "Group the findings by what is safe to clean, what needs my approval and what must be protected. Highlight the largest items, number the options and wait for my confirmation before making any changes."
   ,"worktreeBar.branchDrifted": "The existing worktree switched from {expected} to {actual}. Review the refreshed branch before sending."
   ,"worktreeBar.detachedHead": "detached HEAD"
   ,"modelPicker.title": "Choose a model"
@@ -13365,7 +13376,18 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.idleCountBadge": "{count} 闲置",
   "worktreeBar.snooze7d": "静默 7 天",
   "worktreeBar.clutterCounts": "{branches} 个本地分支 · {worktrees} 个工作树",
-  "worktreeBar.askAiToClean": "让 AI 协助清理分支与工作树",
+  "worktreeBar.askAiToClean": "生成清理评估草稿",
+  "worktreeBar.reviewScope": "AI 评估范围",
+  "worktreeBar.reviewScope.merged": "已合并分支",
+  "worktreeBar.reviewScope.worktrees": "闲置工作树",
+  "worktreeBar.reviewScope.unpushed": "未推送的改动和贮藏记录",
+  "worktreeBar.reviewIntro": "请只读检查仓库 {path}，评估以下项目的清理空间。",
+  "worktreeBar.reviewFocus.merged": "找出可安全移除的已合并的本地分支。",
+  "worktreeBar.reviewFocus.worktrees": "找出闲置工作树，估算各自的磁盘占用。",
+  "worktreeBar.reviewFocus.unpushed": "列出需要我确认的未推送的提交、未提交的改动和 Git stash 记录。",
+  "worktreeBar.reviewProtect": "核对 git worktree list、git status 和分支历史。保护主检出、活动会话、未归档任务以及运行中的进程占用的路径。排除锁定目录、带 .worktree-keep 标记的路径、未提交或未合并的改动、未发布的提交，以及关联开放或草稿拉取请求的分支。",
+  "worktreeBar.reviewPaths": "保留以下受保护的工作树，不要改动。",
+  "worktreeBar.reviewReport": "按可安全清理、需要我确认和受保护三类列出结果。标明占用空间最大的项目，给出编号选项，等待我确认后再做任何改动。",
   "worktreeBar.branchDrifted": "已有工作树的分支已从 {expected} 变为 {actual}，请确认刷新后的分支再发送。",
   "worktreeBar.detachedHead": "分离头指针",
   "modelPicker.title": "选择模型",
