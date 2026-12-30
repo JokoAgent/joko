@@ -4,7 +4,9 @@ import {
   CollaborationWorkerStatus,
   GetTaskProviderGroupUsageRequestSchema,
   PartnerDraftSchema,
-  PermissionMode
+  PermissionMode,
+  TaskModelGroupSchema,
+  TaskModelGroupStrategy
 } from "@joko/contracts";
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { captureCollaboration } from "./collaboration-evidence.js";
@@ -346,6 +348,73 @@ describe("mounted Collaboration Goal product chain", () => {
     expect(await permission.inputValue()).toBe("auto");
     expect(await form.getByLabel("Label").inputValue()).toBe("");
     expect(await form.getByLabel("Initial assignment").inputValue()).toBe("");
+  });
+
+  mountedIt("keeps a withdrawn Worker group visible without assigning its same-name replacement through production Web", { timeout: 120_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true
+    });
+    const owner = await node.pair("Worker group manager");
+    const { collaboration, operation } = owner.clients;
+    const targetId = "workspace-real-pi";
+    const sessionId = sessionIdFrom(await submit(operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    }), "mounted-worker-group-lead"));
+    const models = node.application.providerGroups!.taskModels;
+    const source = required(models.list().sources.find(item => item.available && item.source?.backendId === "pi"
+      && item.source.providerId === REAL_PI_PROVIDER_ID && item.source.modelId === REAL_PI_MODEL_ID)?.source, "Worker group source");
+    const save = (groupId: string) => models.save(models.list().config?.revision ?? 0n, [create(TaskModelGroupSchema, {
+      groupId, name: "Review group", strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+    })]);
+    save("review-original");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    await page.goto(node.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    await pairMountedNode(page, node, "Worker group Web");
+    const open = page.getByRole("button", { name: "Open collaboration", exact: true });
+    const panel = page.locator(".collaboration-panel");
+    await open.click();
+    await panel.getByLabel("Goal title").fill(GOAL_TITLE);
+    await panel.getByLabel("Objective").fill(GOAL_OBJECTIVE);
+    await panel.getByRole("button", { name: "Create Goal", exact: true }).click();
+    const add = panel.locator(".collaboration-panel__create-worker > summary");
+    const form = panel.locator(".collaboration-panel__create-worker form");
+    const group = form.getByLabel("Model groups");
+    const createWorker = form.getByRole("button", { name: "Add worker", exact: true });
+    await add.click();
+    await form.getByLabel("Label").fill("First reviewer");
+    await form.getByLabel("Role").fill("Read changes");
+    const review = page.getByRole("option", { name: "Review group", exact: true });
+    await group.click();
+    await review.click();
+    await createWorker.click();
+    await expect.poll(() => form.getByLabel("Label").inputValue(), { timeout: 30_000 }).toBe("");
+    const access = await collaboration.listCollaborationGoals({ sessionId });
+    const goalId = required(access.access.find(row => row.goal?.title === GOAL_TITLE)?.goal?.goalId, "Worker group Goal");
+    const workers = async () => (await collaboration.getCollaborationGoal({ goalId, viewerSessionId: sessionId })).tree?.workers;
+    const first = required((await workers())?.[0]?.sessionId, "original Worker");
+    expect(models.binding(first)).toMatchObject({ groupId: "review-original", rotationCommitted: false });
+    await panel.getByRole("button", { name: "Close", exact: true }).click();
+    save("review-replacement");
+    await open.click();
+    await add.click();
+    expect(await form.getByLabel("Role").inputValue()).toBe("Read changes");
+    await form.getByLabel("Label").fill("Second reviewer");
+    await group.click();
+    await review.waitFor();
+    expect(await page.getByRole("option", { name: "review-original", exact: true }).getAttribute("aria-selected")).toBe("true");
+    expect(await review.getAttribute("aria-selected")).toBe("false");
+    expect(await createWorker.isDisabled()).toBe(true);
+    expect(await workers()).toHaveLength(1);
+    await review.click();
+    await createWorker.click();
+    await expect.poll(() => form.getByLabel("Label").inputValue(), { timeout: 30_000 }).toBe("");
+    const after = await workers();
+    expect(after).toHaveLength(2);
+    expect(after?.find(worker => worker.sessionId === first)?.route?.taskModelGroupId).toBe("review-original");
+    const second = required(after?.find(worker => worker.sessionId !== first)?.sessionId, "new Worker");
+    expect(models.binding(second)).toMatchObject({ groupId: "review-replacement", rotationCommitted: false });
+    expect(node.providerRequests).toHaveLength(0);
   });
 
   mountedIt("drives Queue editing, responsive focus, locale, lifecycle confirmation, and restart recovery through production Web", { timeout: 180_000 }, async (context) => {
