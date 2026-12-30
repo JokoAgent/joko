@@ -600,6 +600,21 @@ describe("mounted Extension Library main-view bridge", () => {
       finally { expect((await clients.extension.closeExtensionLiveScreen({ leaseId: lease!.leaseId })).closed).toBe(true); }
       await computer.verifyScreen("released");
       computer.verifyShortcut("ready");
+      const { groupId, groupRevision, revision } = computer.prepareGroupFavorite();
+      expect(() => computer.verifyGroupFavorite("saved")).toThrow("paired group favorite");
+      expect(computer.verifyGroupFavorite("cancelled")).toBe(revision);
+      let expected = revision;
+      for (const saved of [true, false]) {
+        const result = await submit(clients.operation, connectionId, create(OperationMutationSchema, {
+          payload: { case: "updateModelFavorites", value: { expectedRevision: { value: expected },
+            change: { case: "modelGroup", value: { groupId, expectedGroupRevision: { value: groupRevision }, saved } } } }
+        }));
+        expect(result.state).toBe(OperationState.SUCCEEDED);
+        const committed = computer.verifyGroupFavorite(saved ? "saved" : "removed");
+        expect(committed).toBeGreaterThan(expected);
+        expect((await clients.settings.getSettings({})).settings?.modelFavorites?.revision?.value).toBe(committed);
+        expected = committed;
+      }
     } finally { abort.abort(); await computer.close(); }
   }, 120_000);
 

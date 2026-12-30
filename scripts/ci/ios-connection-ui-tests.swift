@@ -1132,6 +1132,7 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("diagnostics-shared")
         try checkPhoneShortcut(title: title) { phase in _ = try observe(phase) }
         returnToPairedHome(from: title)
+        try checkPhoneGroupFavorite { phase in _ = try observe(phase) }
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
         let retained = "Revoke invitation " + (try XCTUnwrap(invitations["retained"]))
@@ -1185,6 +1186,57 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(member.exists && member.isHittable && bounds.contains(member.frame))
         XCTAssertTrue(visibleAction(remove) && visibleAction(app.buttons["Pause Team A"].firstMatch))
         screenshot("account-member-note")
+    }
+
+    private func checkPhoneGroupFavorite(observe: (String) throws -> Void) throws {
+        try observe("favorite-prepare")
+        tapPresentedButton(app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch)
+        let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Real Pi E2E workspace")).firstMatch
+        wait(project, "exists == true AND enabled == true")
+        if !project.isSelected { tapPresentedButton(project) }
+        wait(project, "selected == true")
+        func reveal(_ label: String) -> XCUIElement {
+            let button = app.buttons[label].firstMatch
+            wait(button, "exists == true AND enabled == true", timeout: 20)
+            for _ in 0..<4 where !button.isHittable || !app.frame.contains(button.frame) { app.swipeUp() }
+            waitForStableLayout(button, requireButton: true)
+            return button
+        }
+        tapPresentedButton(reveal("Model group · Use a specific model"))
+        func inspect(_ saved: Bool) {
+            let label = (saved ? "Remove favorite" : "Add favorite") + " · Phone review"
+            let star = reveal(label)
+            XCTAssertEqual(star.isSelected, saved)
+            XCTAssertFalse(app.buttons["Phone review"].firstMatch.isSelected)
+            XCTAssertTrue(app.buttons["Use a specific model"].firstMatch.isSelected)
+        }
+        func choose(_ label: String) {
+            reveal("Phone review").press(forDuration: 0.8)
+            let alert = app.alerts["Phone review"].firstMatch
+            wait(alert, "exists == true")
+            if label == "Cancel" {
+                XCTAssertTrue(alert.buttons["Add favorite"].firstMatch.exists)
+                screenshot("group-favorite-menu")
+            }
+            tapModelControl(alert.buttons[label].firstMatch, label)
+            wait(alert, "exists == false")
+        }
+        inspect(false)
+        choose("Cancel")
+        inspect(false)
+        try observe("favorite-cancelled")
+        choose("Add favorite")
+        inspect(true)
+        try observe("favorite-saved")
+        screenshot("group-favorite-saved")
+        choose("Remove favorite")
+        inspect(false)
+        screenshot("group-favorite-removed")
+        let back = app.buttons["Back to Tasks"].firstMatch
+        for _ in 0..<4 where !back.isHittable || !app.frame.contains(back.frame) { app.swipeDown() }
+        tapPresentedButton(back)
+        wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
+        try observe("favorite-removed")
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {

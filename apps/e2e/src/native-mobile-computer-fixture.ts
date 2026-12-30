@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  DeviceKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState, verifyMobileDiagnosticJournal
+  DeviceKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState,
+  TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal
 } from "@joko/contracts";
 
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
@@ -198,6 +199,14 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       return connections.fence(active[0]!);
     };
     const rows = () => store.listQueueItems({ sessionId: task });
+    const groupId = "phone-review";
+    const groupScope = () => JSON.stringify({
+      sessions: store.listSessions({}).map(row => row.descriptor.id).sort(),
+      runs: store.listRuns({}).map(row => row.descriptor.id).sort(), inputs: rows().map(row => row.operationId),
+      requests: fixture.providerRequests.length, generation: String(binding())
+    });
+    let groupRead: { connectionId: string; scope: string; groupRevision: bigint; revision: bigint; cursor: bigint;
+      models: string; next: "cancelled" | "saved" | "removed" } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
     let screenConnection: string | undefined;
@@ -332,6 +341,42 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         else if (!originalShortcut || originalShortcut.cardId !== item.cardId || originalShortcut.revision !== item.revision
           || originalShortcut.connectionId !== current.id)
           throw new Error("Viewing a phone preview changed its original card, revision or connection.");
+      },
+      prepareGroupFavorite() {
+        const current = phone();
+        const groups = fixture.application.providerGroups!.taskModels;
+        const catalog = groups.list();
+        const source = catalog.sources.find(row => row.available && row.source?.backendId === "pi"
+          && row.source.providerId === REAL_PI_PROVIDER_ID && row.source.modelId === REAL_PI_MODEL_ID)?.source;
+        const before = fixture.application.modelFavorites.snapshot();
+        if (!source || groupRead || catalog.config?.groups.length || before.modelGroupIds?.length !== 0) {
+          throw new Error("Missing the original Pi source or clean group catalog.");
+        }
+        const { revision: groupRevision } = groups.save(catalog.config?.revision ?? 0n, [create(TaskModelGroupSchema, {
+          groupId, name: "Phone review", strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+        })]);
+        groupRead = { connectionId: current.id, scope: groupScope(), groupRevision, revision: before.revision, cursor: store.health().globalCursor,
+          models: JSON.stringify(before.favorites), next: "cancelled" };
+        return { groupId, groupRevision, revision: before.revision };
+      },
+      verifyGroupFavorite(phase: "cancelled" | "saved" | "removed") {
+        const read = groupRead;
+        const settings = fixture.application.modelFavorites.snapshot();
+        if (!read || read.next !== phase) throw new Error("Unexpected paired group favorite phase.");
+        // Settings carry the store transaction's revision. Other owners may
+        // have committed in between, so count the actual favorite events.
+        const changes = store.listEvents({ afterCursor: read.cursor }).filter(row => row.payload.type === "model_favorites_changed");
+        const changedOnce = changes.length === 1 && changes[0]!.revision === settings.revision && settings.revision > read.revision;
+        if (read.connectionId !== phone().id || read.scope !== groupScope()
+          || fixture.application.providerGroups!.taskModels.savedSelection(groupId)?.expectedRevision !== read.groupRevision
+          || JSON.stringify(settings.favorites) !== read.models
+          || JSON.stringify(settings.modelGroupIds) !== JSON.stringify(phase === "saved" ? [groupId] : [])
+          || (phase === "cancelled" ? changes.length !== 0 || settings.revision !== read.revision : !changedOnce)) {
+          throw new Error("The paired group favorite, its owner revision or the original task changed unexpectedly.");
+        }
+        if (phase === "removed") groupRead = undefined;
+        else groupRead = { ...read, revision: settings.revision, cursor: store.health().globalCursor, next: phase === "cancelled" ? "saved" : "removed" };
+        return settings.revision;
       },
       async prepareInvitations() {
         phone();

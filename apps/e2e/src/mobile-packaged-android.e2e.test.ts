@@ -90,6 +90,8 @@ const evidenceSteps = {
     "native-60-fps-hd-selection", "avc-key-and-button-delta", "touch-recovers-rotated-key", "released-original-screen", "no-extra-run"] },
   "play-plugin-shortcut": { action: "plugin-shortcut", assertions: ["installed-card-and-header", "localized-guide",
     "script-from-original-snapshot", "touch-changes-state", "minimize-resume-preserves-document", "original-card-and-task-no-extra-run"] },
+  "toggle-group-favorite": { action: "model-picker", assertions: ["original-paired-pi-project", "long-press-cancel-no-write",
+    "one-favorite-write-per-toggle", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
     "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
   "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
@@ -126,6 +128,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
+  | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -1150,7 +1153,7 @@ async function runNativeScenario(): Promise<void> {
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
-        || failedStep === "read-group-html" || failedStep === "leave-automation-draft")
+        || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1373,8 +1376,12 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     second.verifyShortcut("closed");
     await completeStep();
 
-    await beginStep("withdraw-account-invitation");
+    await beginStep("toggle-group-favorite");
     await returnToAndroidTasks();
+    await verifyAndroidGroupFavorite(second);
+    await completeStep();
+
+    await beginStep("withdraw-account-invitation");
     const labels = await second.prepareInvitations();
     await tap("Open menu");
     await tap("Settings", true);
@@ -1566,6 +1573,57 @@ async function observePluginScreen(name: "plugin-screen-preview" | "plugin-scree
   if (!observed) throw new Error("Missing the rendered plugin screen.");
   console.info(JSON.stringify({ phase: name, ...observed }));
   return observed;
+}
+
+async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
+  second.prepareGroupFavorite();
+  const view = new AndroidScreen();
+  const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
+  const selected = (node: AndroidUiNode) => node.selected === true || node.checked === true;
+  const entry = await view.wait(item => action("New task")(item) || action("New")(item), "the paired new-task action");
+  await interaction("tap", () => tapNode(entry));
+  const project = "Project Real Pi E2E workspace";
+  if (!selected(await view.wait(action(project), "the original Pi project"))) await view.tap(project);
+  await view.wait(item => action(project)(item) && selected(item), "the selected Pi project");
+  const picker = "Model group · Use a specific model";
+  const reveal = (label: string) => view.scroll(action(label), label, "later", "newTask.form", true);
+  await reveal(picker);
+  await view.tap(picker);
+  const inspect = async (saved: boolean) => {
+    const label = (saved ? "Remove favorite" : "Add favorite") + " · Phone review";
+    await reveal("Phone review");
+    await waitFor(() => view.refresh(), items => items.some(item => action(label)(item) && selected(item) === saved)
+      && items.some(item => action("Phone review")(item) && !selected(item))
+      && items.some(item => action("Use a specific model")(item) && selected(item)), "the original exact choice and " + label);
+  };
+  const choose = async (label: "Cancel" | "Add favorite" | "Remove favorite") => {
+    const { bounds } = await view.wait(action("Phone review"), "the original group row");
+    const x = String(Math.round((bounds.x1 + bounds.x2) / 2)), y = String(Math.round((bounds.y1 + bounds.y2) / 2));
+    await interaction("swipe", () => adb("shell", "input", "swipe", x, y, x, y, "750"));
+    const button = (text: string) => (node: AndroidUiNode) => node.enabled && node.clickable
+      && node.className === "android.widget.Button" && node.text?.toLowerCase() === text.toLowerCase();
+    await waitFor(() => view.refresh(), items => items.some(item => item.text === "Phone review")
+      && items.some(button("Cancel")) && items.some(button(label === "Cancel" ? "Add favorite" : label)), "the group favorite alert");
+    if (label === "Cancel") await screenshot("group-favorite-menu");
+    const choice = await view.wait(button(label), "the group alert action " + label);
+    await interaction("tap", () => tapNode(choice));
+    await view.wait(action("Phone review"), "the original group row after the alert");
+  };
+  await inspect(false);
+  await choose("Cancel");
+  await inspect(false);
+  second.verifyGroupFavorite("cancelled");
+  await choose("Add favorite");
+  await inspect(true);
+  second.verifyGroupFavorite("saved");
+  await screenshot("group-favorite-saved");
+  await choose("Remove favorite");
+  await inspect(false);
+  await screenshot("group-favorite-removed");
+  await view.scroll(action("Back to Tasks"), "return to paired Home", "earlier", "newTask.form");
+  await view.tap("Back to Tasks");
+  await view.wait(action("Open menu"), "the original paired Home after the model picker");
+  second.verifyGroupFavorite("removed");
 }
 
 async function returnToAndroidTasks(): Promise<AndroidScreen> {
