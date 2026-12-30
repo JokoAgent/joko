@@ -107,7 +107,9 @@ export function MobileCollaborationSheet(props: {
   const groupTransport = props.visible && form && !form.placement ? targets.find(target => target.id === form.targetId)?.modelGroups : undefined;
   const [catalog, setCatalog] = useState<{ key: string; value?: MobileTaskModelGroupCatalog }>();
   const groupKey = groupTransport?.ownerKey;
+  const modelGroups = catalog && catalog.key === groupKey ? catalog.value : undefined;
   useEffect(() => {
+    setCatalog(undefined);
     if (!groupTransport) return;
     const request = new AbortController();
     void groupTransport.list(request.signal).then(value => {
@@ -137,7 +139,7 @@ export function MobileCollaborationSheet(props: {
     if (confirmation === "fullAccess" && !fullAccess) setConfirmation(undefined);
   }, [confirmation, fullAccess]);
   const submit = (): void => {
-    if (!mobileWorkerFormValid(form, targets) || props.disabled || busy || loading) return;
+    if (!mobileWorkerFormValid(form, targets, modelGroups) || props.disabled || busy || loading) return;
     if (confirmation === "fullAccess" && !fullAccess) return;
     if (fullAccess && confirmation !== "fullAccess") { setConfirmation("fullAccess"); return; }
     const exact = normalizeMobileWorkerForm(form!);
@@ -171,7 +173,7 @@ export function MobileCollaborationSheet(props: {
     }).catch(failure => { if (mounted.current && context.current.owner === original && context.current.props.visible) setError(errorText(failure, props.locale)); });
   };
   const content: MobileCollaborationViewProps = { colors: props.colors, locale: props.locale, view, targets, form,
-    modelGroups: catalog && catalog.key === groupKey ? catalog.value : undefined,
+    modelGroups,
     devices, selectedDevice: execution?.device, onDevice: id => { void onDevice(id); },
     onPaired: props.api?.controlPaired && (async (worker, action) => {
       if (!view || props.disabled || busy) return false;

@@ -18,7 +18,11 @@ export function mobileWorkerFormIdentity(owner: MobileConnectionProfile, session
 interface WorkerPreferences {
   readonly version: 1;
   readonly backendId?: string;
-  readonly selections: Readonly<Record<string, { readonly model?: MobileModelControlSelection; readonly permissionMode?: PermissionMode }>>;
+  readonly selections: Readonly<Record<string, {
+    readonly model?: MobileModelControlSelection;
+    readonly taskModelGroupId?: string;
+    readonly permissionMode?: PermissionMode;
+  }>>;
 }
 interface StoredWorkerForm {
   readonly version: 2;
@@ -50,6 +54,12 @@ export class MobileWorkerStorage {
       ?? targets.find(value => value.backendId === preferences?.backendId) ?? targets.find(value => value.id === initialTargetId) ?? targets[0];
     if (!target) return undefined;
     const preference = preferences?.selections[target.backendId];
+    const defaults = { role: "developer", targetId: target.id, initialTask: "",
+      permissionMode: mobileWorkerPermissionMode(target, settings, preference?.permissionMode),
+      ...(preference?.permissionMode === undefined && { followDefault: true as const }) };
+    if (target.modelGroups && preference?.taskModelGroupId !== undefined) {
+      return normalizeMobileWorkerForm({ ...defaults, taskModelGroupId: preference.taskModelGroupId });
+    }
     const selection = preference?.model;
     const route = selection && target.models.find(value => value.providerId === selection.providerId && value.modelId === selection.modelId);
     const model = route && (typeof selection.fastMode === "boolean" || selection.fastMode === "ultrafast")
@@ -57,9 +67,7 @@ export class MobileWorkerStorage {
         ...(target.canSetEffort && route.efforts.some(value => value.id === selection.effortId) ? { effortId: selection.effortId } : {}),
         fastMode: resolveMobileModelSpeed(route, selection.fastMode, target.canSetFastMode && route.canSetFastMode !== false) }
       : target.defaultModel;
-    const permissionMode = mobileWorkerPermissionMode(target, settings, preference?.permissionMode);
-    return { role: "developer", targetId: target.id, permissionMode, initialTask: "",
-      ...(preference?.permissionMode === undefined && { followDefault: true }), ...(model === undefined ? {} : { model }) };
+    return { ...defaults, ...(model === undefined ? {} : { model }) };
   }
   async remember(profileId: string, target: MobileWorkerTarget, input: MobileWorkerForm): Promise<void> {
     const form = normalizeMobileWorkerForm(input), raw = await this.driver.getItem(preferenceKey(profileId));
@@ -67,7 +75,8 @@ export class MobileWorkerStorage {
     if (old && (old.version !== 1 || !old.selections || typeof old.selections !== "object" || Array.isArray(old.selections))) throw new Error("The worker preferences are invalid.");
     await this.driver.setItem(preferenceKey(profileId), JSON.stringify({ version: 1, backendId: target.backendId,
       selections: { ...old?.selections, [target.backendId]: {
-        ...(!form.followDefault && { permissionMode: form.permissionMode }), ...(form.model && { model: form.model })
+        ...(!form.followDefault && { permissionMode: form.permissionMode }), ...(form.model && { model: form.model }),
+        ...(form.taskModelGroupId && { taskModelGroupId: form.taskModelGroupId })
       } } }));
   }
   async save(identity: MobileWorkerFormIdentity, input: MobileWorkerForm): Promise<void> {

@@ -137,6 +137,34 @@ describe("mobile collaboration native form controller", () => {
     expect(change).toHaveBeenLastCalledWith(view, tree.workers[0], { taskModelGroup: { groupId: "review", revision: "23" } }, expect.any(AbortSignal));
   });
 
+  it.each(["android", "ios"] as const)("requires the current owner's Worker group before submitting a restored form on %s", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const value = api();
+    const restored = { role: "developer", initialTask: "Run review", permissionMode: PermissionMode.ASK, targetId: "target", taskModelGroupId: "review" };
+    vi.mocked(value.restore).mockResolvedValue(restored);
+    const next = Promise.withResolvers<{ revision: string; groups: { id: string; name: string }[] }>();
+    const target = { ...value.targets[0]!, modelGroups: { ownerKey: "catalog", list: () => next.promise } };
+    await render({ ...value, targets: [target] });
+    await press("Enable collaboration");
+    expect(value.enable).not.toHaveBeenCalled();
+    await act(async () => next.resolve({ revision: "3", groups: [{ id: "review", name: "Review" }] }));
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith(restored, expect.any(AbortSignal));
+    const other = api({ role: "ordinary" }, "other");
+    vi.mocked(other.restore).mockResolvedValue(restored);
+    await render({ ...other, targets: [{ ...target, modelGroups: { ownerKey: "other-catalog",
+      list: async () => ({ revision: "4", groups: [{ id: "different", name: "Review" }] }) } }] });
+    await press("Enable collaboration");
+    expect(other.enable).not.toHaveBeenCalled();
+    if (platform === "ios") {
+      const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Model group"]')!;
+      await act(async () => { picker.value = ""; picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    } else { await press("Model group · review"); await press("Use a specific model"); }
+    await press("Enable collaboration");
+    expect(other.enable).toHaveBeenCalledExactlyOnceWith({ role: "developer", initialTask: "Run review",
+      permissionMode: PermissionMode.ASK, targetId: "target" }, expect.any(AbortSignal));
+  });
+
   it.each(["android", "ios"] as const)("submits Ultrafast on %s for a worker route that has no ordinary Fast tier", async platform => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
     const value = api();

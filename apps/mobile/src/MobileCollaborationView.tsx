@@ -52,7 +52,8 @@ export function mobileWorkerStatus(worker: CollaborationWorker, locale: MobileSu
     [CollaborationWorkerStatus.DISPATCH_UNKNOWN]: copy.unknown, [CollaborationWorkerStatus.ARCHIVED]: copy.archived };
   return statuses[worker.status] ?? copy.unknown;
 }
-export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, targets: readonly MobileWorkerTarget[]): boolean {
+export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, targets: readonly MobileWorkerTarget[],
+  modelGroups: MobileTaskModelGroupCatalog | undefined): boolean {
   if (!form) return false;
   try { normalizeMobileWorkerForm(form); } catch { return false; }
   const target = targets.find(value => value.id === form.targetId), route = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
@@ -60,7 +61,7 @@ export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, target
     && form.model.effortId === target.defaultModel.effortId && form.model.fastMode === target.defaultModel.fastMode;
   return !!target && sameWorkerPlacement(form.placement, target.placement) && (!form.workingDirectory || target.placement?.supportsWorkingDirectory === true)
     && (!form.partner || !!target.partners?.some(partner => partner.partnerId === form.partner!.partnerId && partner.profileVersion === form.partner!.profileVersion))
-    && (!form.taskModelGroupId || !!target.modelGroups)
+    && (!form.taskModelGroupId || !!target.modelGroups && !!modelGroups?.groups.some(group => group.id === form.taskModelGroupId))
     && target.permissionModes.includes(form.permissionMode) && (!form.model || defaultSelection || !!route
     && (!form.model.effortId || target.canSetEffort && route.efforts.some(value => value.id === form.model!.effortId))
     && (!form.model.fastMode || target.canSetFastMode && route.canSetFastMode !== false && mobileModelSupportsSpeed(route, form.model.fastMode)));
@@ -193,6 +194,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
   const disabled = props.busy || props.disabled, target = targets.find(value => value.id === form.targetId);
   const model = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
   const permissions = workerPermissionChoices(props, target);
+  const canSubmit = !disabled && mobileWorkerFormValid(form, targets, props.modelGroups);
   const patch = (value: Partial<MobileWorkerForm>) => props.onForm({ ...form, ...value });
   const choices = (id: string, label: string, options: readonly { readonly id: string; readonly label: string; readonly select: () => void }[]) => <View style={styles.stack}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={() => setPicker(picker === id ? undefined : id)} style={styles.button}>
@@ -236,7 +238,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       editable={!disabled} onChangeText={initialTask => patch({ initialTask })} style={[styles.input, styles.taskInput, { color: colors.ink, borderColor: colors.border }]} />
     <Text style={{ color: colors.muted }}>{copy.taskHint}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable}
-      disabled={disabled || !mobileWorkerFormValid(form, targets)} onPress={props.onSubmit} style={[styles.button, { backgroundColor: colors.brandBackground }, (disabled || !mobileWorkerFormValid(form, targets)) && styles.disabled]}>
+      disabled={!canSubmit} onPress={props.onSubmit} style={[styles.button, { backgroundColor: colors.brandBackground }, !canSubmit && styles.disabled]}>
       <Text style={{ color: colors.ink }}>{props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable}</Text></Pressable>
     {props.view?.role === "lead" && <Pressable accessibilityRole="button" accessibilityLabel={copy.cancel} disabled={disabled} onPress={props.onCancel} style={styles.button}><Text style={{ color: colors.ink }}>{copy.cancel}</Text></Pressable>}
   </View>;

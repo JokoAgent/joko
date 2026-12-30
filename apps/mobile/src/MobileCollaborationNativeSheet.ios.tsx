@@ -199,7 +199,7 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
     </Section>
     <Section><Button label={props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable} onPress={props.onSubmit}
       modifiers={[buttonStyle("borderedProminent"), buttonBorderShape("roundedRectangle", mobileRadius.control),
-        foregroundStyle(mobileAccentInk), disabled(block || !mobileWorkerFormValid(form, props.targets)), frame({ minHeight: 44 })]} />
+        foregroundStyle(mobileAccentInk), disabled(block || !mobileWorkerFormValid(form, props.targets, props.modelGroups)), frame({ minHeight: 44 })]} />
       {props.view?.role === "lead" && <Button label={copy.cancel} onPress={props.onCancel} modifiers={[disabled(block)]} />}
     </Section>
   </>;

@@ -115,6 +115,25 @@ describe("mobile collaboration contract and local recovery", () => {
     const retired = new AbortController(); retired.abort(); await expect(rpc.createWorker(result.goal!, exact, "developer", "retired", retired.signal)).rejects.toThrow();
     expect(createWorker).toHaveBeenCalledTimes(2);
   });
+  it("remembers only one Worker model or group per profile and Backend without retaining private form text", async () => {
+    const values = new Map<string, string>();
+    const storage = new MobileWorkerStorage({ getItem: async key => values.get(key) ?? null,
+      setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
+    const model = { providerId: "provider", modelId: "base", fastMode: false };
+    const target: MobileWorkerTarget = { id: "target", name: "Project", backendId: "backend", backendName: "Backend",
+      models: [], defaultModel: model, permissionModes: [PermissionMode.ASK, PermissionMode.AUTO], canSetEffort: true, canSetFastMode: true,
+      modelGroups: { ownerKey: "profile-target", list: async () => ({ revision: "5", groups: [{ id: "review", name: "Review" }] }) } };
+    await storage.remember("profile", target, { ...form, role: "Private role", initialTask: "Private task", taskModelGroupId: "review" });
+    const reopened = new MobileWorkerStorage(storage.driver);
+    expect(await reopened.defaults("profile", [target], target.id)).toEqual({ ...form, taskModelGroupId: "review" });
+    expect([...values.values()].join("")).not.toContain("Private");
+    for (const [profile, other] of [["different", target], ["profile", { ...target, backendId: "other" }]] as const) {
+      expect(await reopened.defaults(profile, [other], target.id)).toEqual({ ...form, followDefault: true, permissionMode: PermissionMode.ASK, model });
+    }
+    expect(await reopened.defaults("profile", [{ ...target, modelGroups: undefined }], target.id)).toEqual({ ...form, model });
+    await reopened.remember("profile", target, { ...form, model });
+    expect(await storage.defaults("profile", [target], target.id)).toEqual({ ...form, model });
+  });
   it("remembers route settings without role/task text and converges stale preferences against the current catalog", async () => {
     const values = new Map<string, string>(), storage = new MobileWorkerStorage({ getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
     const target: MobileWorkerTarget = { id: "target", name: "Project", backendId: "backend", backendName: "Backend", models: [], permissionModes: [PermissionMode.ASK, PermissionMode.AUTO], canSetEffort: true, canSetFastMode: true };
